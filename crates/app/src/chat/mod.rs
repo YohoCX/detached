@@ -988,36 +988,68 @@ impl SessionChat {
         State::Idle
     }
 
-    pub fn menu(&self, cx: &App) -> ui::Menu {
+    pub fn history(&self, cx: &App) -> Option<ConversationHistory> {
         let scope = Workspace::get(cx).scope().clone();
         let live = self.tab.chat.as_ref().map(|c| c.read(cx));
-        let conversation = self
+        let (provider, id) = self
             .past
             .as_ref()
             .map(|(p, id, _)| (p.id, id.as_str()))
-            .or_else(|| live.and_then(|c| Some((c.provider.id, c.conversation(cx)?))));
-        let mut menu = ui::Menu::default();
-        if let Some((provider, id)) = conversation {
-            let edit = HistoryEdit {
+            .or_else(|| live.and_then(|c| Some((c.provider.id, c.conversation(cx)?))))?;
+        let indexed = if scope.id().is_local() {
+            model::history_owned(id, provider, cx)
+        } else {
+            None
+        };
+        let owned = indexed.or_else(|| {
+            let key = format!("sidebar.history.{provider}");
+            kernel::resource::find_named::<ArchiveHistory>(cx, scope.id(), &key).and_then(|r| {
+                r.read(cx)
+                    .value
+                    .as_ref()?
+                    .history
+                    .chats
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.owned)
+            })
+        });
+        Some(ConversationHistory {
+            edit: HistoryEdit {
                 provider: provider.into(),
                 repo: self.tab.repo.clone(),
                 id: id.into(),
                 archived: Some(true),
-            };
-            let available =
-                self.worker.is_none() && live.is_none_or(|c| !c.busy(cx) && !c.terminal);
-            let tab = (!self.past_only && scope.id().is_local()).then(|| self.tab.clone());
-            menu = history_menu(edit, tab, available, cx);
+            },
+            tab: (!self.past_only && scope.id().is_local()).then(|| self.tab.clone()),
+            enabled: scope.is_connected()
+                && owned == Some(true)
+                && self.worker.is_none()
+                && live.is_none_or(|c| !c.busy(cx) && !c.terminal),
+            scope,
+        })
+    }
+
+    pub fn can_end(&self) -> bool {
+        !self.past_only && self.worker.is_none()
+    }
+
+    pub fn end(&self, window: &mut Window, cx: &mut App) {
+        let tab = &self.tab;
+        if let Some(chat) = tab.chat.as_ref().filter(|c| c.read(cx).is_mirror()) {
+            command(chat, ChatAction::End, cx);
+        } else {
+            end(&tab.repo, tab.n, tab.owner.as_ref(), window, cx);
         }
-        if !self.past_only && self.worker.is_none() {
-            let tab = self.tab.clone();
-            menu = menu.item("End chat", move |window, cx| {
-                if let Some(chat) = tab.chat.as_ref().filter(|c| c.read(cx).is_mirror()) {
-                    command(chat, ChatAction::End, cx);
-                } else {
-                    end(&tab.repo, tab.n, tab.owner.as_ref(), window, cx);
-                }
-            });
+    }
+
+    pub fn menu(&self, cx: &App) -> ui::Menu {
+        let mut menu = self
+            .history(cx)
+            .map_or_else(ui::Menu::default, ConversationHistory::menu);
+        if self.can_end() {
+            let chat = self.clone();
+            menu = menu.item("End chat", move |window, cx| chat.end(window, cx));
         }
         let chat = self.clone();
         menu.item("Open conversation", move |window, cx| {
@@ -1076,43 +1108,67 @@ pub(crate) fn history_menu(
     cx: &App,
 ) -> ui::Menu {
     let scope = Workspace::get(cx).scope().clone();
-    let enabled = enabled && scope.is_connected();
-    let label = if edit.archived == Some(true) {
-        "Archive conversation"
-    } else {
-        "Unarchive conversation"
-    };
-    let change = move |edit, window: &mut Window, cx: &mut App| {
-        edit_history(scope.clone(), edit, tab.clone(), window, cx);
-    };
-    let archive = change.clone();
-    let deletion = HistoryEdit {
-        archived: None,
-        ..edit.clone()
-    };
-    ui::Menu::default()
-        .item_if(enabled, label, move |w, cx| archive(edit.clone(), w, cx))
-        .item_if(enabled, "Delete conversation…", move |window, cx| {
-            let change = change.clone();
-            let edit = deletion.clone();
-            let p = provider(&edit.provider);
-            let detail = (p.delete == detached_core::adapters::DeletePolicy::KeepExternal)
-                .then(|| format!("{} keeps its copy.", p.name));
-            let prompt = window.prompt(
-                gpui_kit::PromptLevel::Warning,
-                "Delete this conversation?",
-                detail.as_deref(),
-                &["Delete", "Cancel"],
-                cx,
-            );
-            window
-                .spawn(cx, async move |cx| {
-                    if matches!(prompt.await, Ok(0)) {
-                        _ = cx.update(|window, cx| change(edit, window, cx));
-                    }
-                })
-                .detach();
-        })
+    ConversationHistory {
+        enabled: enabled && scope.is_connected(),
+        scope,
+        edit,
+        tab,
+    }
+    .menu()
+}
+
+#[derive(Clone)]
+pub(crate) struct ConversationHistory {
+    scope: Scope,
+    edit: HistoryEdit,
+    tab: Option<Tab>,
+    pub enabled: bool,
+}
+
+impl ConversationHistory {
+    pub fn delete_note(&self) -> Option<String> {
+        let p = provider(&self.edit.provider);
+        (p.delete == detached_core::adapters::DeletePolicy::KeepExternal)
+            .then(|| format!("{} keeps its copy.", p.name))
+    }
+
+    pub fn apply(mut self, archived: Option<bool>, window: &mut Window, cx: &mut App) {
+        if self.enabled {
+            self.edit.archived = archived;
+            edit_history(self.scope, self.edit, self.tab, window, cx);
+        }
+    }
+
+    fn menu(self) -> ui::Menu {
+        let archived = self.edit.archived;
+        let label = if archived == Some(true) {
+            "Archive conversation"
+        } else {
+            "Unarchive conversation"
+        };
+        let archive = self.clone();
+        ui::Menu::default()
+            .item_if(self.enabled, label, move |w, cx| {
+                archive.clone().apply(archived, w, cx)
+            })
+            .item_if(self.enabled, "Delete conversation…", move |window, cx| {
+                let target = self.clone();
+                let prompt = window.prompt(
+                    gpui_kit::PromptLevel::Warning,
+                    "Delete this conversation?",
+                    target.delete_note().as_deref(),
+                    &["Delete", "Cancel"],
+                    cx,
+                );
+                window
+                    .spawn(cx, async move |cx| {
+                        if matches!(prompt.await, Ok(0)) {
+                            _ = cx.update(|window, cx| target.apply(None, window, cx));
+                        }
+                    })
+                    .detach();
+            })
+    }
 }
 
 fn edit_history(

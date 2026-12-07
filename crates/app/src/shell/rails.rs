@@ -1407,13 +1407,17 @@ fn session_row(
                     .children(members)
                     .children(chat_rows)
                     .when(earlier > 0, |d| {
+                        let label = format!("Chat history ({earlier})");
                         d.child(
                             ui::quiet_button(
                                 SharedString::from(format!("sessions.earlier.{history_id}")),
-                                format!("+ {earlier} earlier"),
+                                label.clone(),
                                 cx,
                             )
                             .test_support()
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .tab_index(0)
                             .on_hint_click(move |_, _, cx| {
                                 crate::search::session_chats(&history_id, cx)
                             }),

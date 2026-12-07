@@ -1213,6 +1213,13 @@ fn index(cx: &App) -> Option<&BTreeMap<String, Entry>> {
     cx.try_global::<Index>()?.all.as_ref()
 }
 
+/// Ownership recorded in the local index, when the conversation has an entry.
+pub fn history_owned(id: &str, provider: &str, cx: &App) -> Option<bool> {
+    index(cx)?
+        .get(id)
+        .map(|e| e.owner.as_deref() == Some(provider))
+}
+
 /// The index's placed chats but archived ones, with the provider that shows each unless it
 /// deleted it.
 fn entries(cx: &App) -> impl Iterator<Item = (&String, &Entry, &Home, &'static Provider)> {

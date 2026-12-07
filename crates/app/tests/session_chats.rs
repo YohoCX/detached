@@ -341,6 +341,158 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn history_cancel_returns_to_the_filtered_chat_in_its_own_session(cx: &mut TestAppContext) {
+    use detached_core::chat_index::{self, Home};
+
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let set = adopted(sb);
+        let workspace = sb.state.get_settings().workspaces[0].id.clone();
+        session = set.id;
+        for (id, title, owner, cwd) in [
+            (
+                "mine",
+                "Release plan for Desktop · review",
+                &session[..],
+                set.members[0].path.clone(),
+            ),
+            (
+                "external",
+                "Release plan for Desktop · follow-up",
+                &session,
+                set.members[0].path.clone(),
+            ),
+            (
+                "elsewhere",
+                "Release plan for Desktop · main",
+                sessions::MAIN,
+                sb.solo().display().to_string(),
+            ),
+        ] {
+            if id != "external" {
+                chat_index::created_in(&sb.state, id, "codex", Some(&cwd)).unwrap();
+            }
+            chat_index::place(
+                &sb.state,
+                id,
+                &cwd,
+                Home {
+                    workspace: workspace.clone(),
+                    session: owner.into(),
+                    provider: Some("codex".into()),
+                    title: Some(title.into()),
+                    ..Home::default()
+                },
+            )
+            .unwrap();
+        }
+    });
+    app.click(SharedString::from(format!("sessions.expand.{session}")));
+    app.click(SharedString::from(format!("sessions.earlier.{session}")));
+    app.input("Release plan");
+    let row = |i: usize| ("palette.row", i);
+    let action = |i: usize| ("palette.history.action", i);
+    let owned = "Release plan for Desktop · review";
+    let foreign = "Release plan for Desktop · follow-up";
+    let i = (0..2)
+        .find(|&i| app.find(row(i)).unwrap().label() == Some(owned))
+        .unwrap();
+    assert_eq!(app.find(row(1 - i)).unwrap().label(), Some(foreign));
+    assert!(app.find(row(2)).is_none());
+
+    app.click(("palette.chat.actions", i));
+    assert_eq!(
+        app.find(action(2)).unwrap().label(),
+        Some("Delete conversation…")
+    );
+    app.click(action(2));
+    assert_eq!(
+        app.find("palette.history.title").unwrap().label(),
+        Some(owned)
+    );
+    assert_eq!(
+        app.find("palette.history.note").unwrap().label(),
+        Some("Codex keeps its copy.")
+    );
+    app.click(action(0));
+    let query = app.find("palette.query").unwrap();
+    assert_eq!(query.value(), Some("Release plan"));
+    assert_eq!(query.focused(), Some(true));
+    assert_eq!(app.find(row(i)).unwrap().selected(), Some(true));
+    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+
+    app.update(|w, cx| w.right_click(row(1 - i), cx));
+    assert_eq!(
+        app.find("palette.history.title").unwrap().label(),
+        Some(foreign)
+    );
+    assert_eq!(
+        app.find(action(0)).unwrap().label(),
+        Some("Open conversation")
+    );
+    assert_eq!(
+        app.find(action(1)).unwrap().label(),
+        Some("Back to chat history")
+    );
+    assert!(app.find(action(2)).is_none());
+    app.press("escape");
+    assert_eq!(app.find(row(1 - i)).unwrap().selected(), Some(true));
+}
+
+#[gpui_kit::test]
+fn history_rechecks_an_open_chat_before_confirming_delete(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
+    app.update(|_, cx| chat::ask(repo.clone(), "history target".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            chat::find(&repo, 0, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+        })
+    });
+    app.click("doc.session-overview");
+    app.click("overview.allChats");
+    app.input("history target");
+    app.press("shift-f10");
+    let action = |i: usize| ("palette.history.action", i);
+    assert_eq!(
+        app.find(action(2)).unwrap().label(),
+        Some("Delete conversation…")
+    );
+    assert_eq!(app.find(action(3)).unwrap().label(), Some("End chat"));
+    app.click(action(2));
+    let chat = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
+    app.update(|_, cx| chat.update(cx, |c, cx| c.send("wait history-test", cx)));
+    wait_until(app, |app| app.update(|_, cx| chat.read(cx).busy(cx)));
+    assert_eq!(app.find(action(0)).unwrap().label(), Some("Cancel"));
+    assert!(app.find(action(1)).is_none());
+    app.press("escape");
+    app.press("shift-f10");
+    assert_eq!(app.find(action(1)).unwrap().label(), Some("End chat"));
+    assert_eq!(
+        app.find(action(2)).unwrap().label(),
+        Some("Back to chat history")
+    );
+    std::fs::write(app.sb.path("claude/history-test"), "").unwrap();
+    wait_until(app, |app| {
+        app.find(action(1))
+            .is_some_and(|a| a.label() == Some("Archive conversation"))
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| chat.read(cx).can_continue_in_terminal(cx))
+    });
+    let (run, id, _ready) =
+        app.update(|_, cx| chat.update(cx, |c, cx| c.reserve_terminal(cx)).unwrap());
+    assert_eq!(app.find(action(1)).unwrap().label(), Some("End chat"));
+    assert!(app.find(action(3)).is_none());
+    app.update(|_, cx| {
+        kernel::session::release_terminal(&id, cx);
+        chat.update(cx, |c, cx| c.finish_terminal(&run, Ok(vec![]), cx));
+    });
+}
+
+#[gpui_kit::test]
 fn overview_and_chats_limit_long_multibyte_snippets(cx: &mut TestAppContext) {
     let mut session = String::new();
     let cx = &mut open_app_with(cx, |sb| {

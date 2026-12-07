@@ -3248,41 +3248,127 @@ fn a_folder_s_chat_snapshots_each_repo_in_it_and_goes_back_in_each(cx: &mut Test
 
 #[gpui_kit::test]
 fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestAppContext) {
-    let mut transcript = PathBuf::new();
+    let titles = [
+        "Release notes for the desktop client A",
+        "Release notes for the desktop client B",
+    ];
+    let mut files = vec![];
     let app = &mut open_seeded(cx, |sb| {
-        transcript = past(sb, &sb.solo(), "unplaced", "Before session layouts", 60);
+        for (id, title, age) in [
+            ("a", titles[0], 60),
+            ("b", titles[1], 120),
+            ("other", "Unrelated", 180),
+        ] {
+            files.push(past(sb, &sb.solo(), id, title, age));
+        }
     });
     app.click("sessions.expand.main");
-    let earlier = |app: &mut VisualTestContext| {
-        wait_until(app, |cx| cx.find("sessions.earlier.main").is_some());
-        app.click("sessions.earlier.main");
-        app.input("Before session layouts");
-        wait_until(app, |cx| {
-            label(cx, ("palette.row", 0usize)).as_deref() == Some("Before session layouts")
-        });
-        app.update(|w, cx| w.right_click(("palette.row", 0usize), cx));
+    let earlier = "sessions.earlier.main";
+    wait_until(app, |cx| {
+        label(cx, earlier).as_deref() == Some("Chat history (3)")
+    });
+    app.click(earlier);
+    let query = "Release notes";
+    app.input(query);
+    let row = |i: usize| ("palette.row", i);
+    let action = |i: usize| ("palette.history.action", i);
+    let first = label(app, row(0)).unwrap();
+    let second = label(app, row(1)).unwrap();
+    assert!(
+        titles.contains(&first.as_str()) && titles.contains(&second.as_str()) && first != second
+    );
+    assert!(app.find(row(2)).is_none());
+    let back_at = |cx: &mut VisualTestContext, i, title: &str| {
+        let query_field = cx.find("palette.query").unwrap();
+        assert_eq!(query_field.value(), Some(query));
+        assert_eq!(query_field.focused(), Some(true));
+        let selected = cx.find(row(i)).unwrap();
+        assert_eq!(selected.label(), Some(title));
+        assert_eq!(selected.selected(), Some(true));
+        assert!(cx.find("palette.history").is_none());
     };
-    earlier(app);
-    app.update(|w, cx| assert!(menu::pick("Archive conversation", w, cx)));
-    wait_until(app, |cx| cx.find("sessions.earlier.main").is_none());
+
+    app.press("down");
+    app.press("shift-f10");
+    assert!(app.find("palette.query").is_none());
+    assert_eq!(
+        label(app, "palette.history.title").as_deref(),
+        Some(second.as_str())
+    );
+    app.press("escape");
+    back_at(app, 1, &second);
+
+    let more = ("palette.chat.actions", 1usize);
+    app.press("tab");
+    assert_eq!(app.find(more).unwrap().focused(), Some(true));
+    app.press("enter");
+    app.click(action(2));
+    app.press("enter");
+    assert_eq!(app.find(more).unwrap().focused(), Some(true));
+    app.press("shift-tab");
+    back_at(app, 1, &second);
+
+    app.update(|w, cx| w.right_click(row(0), cx));
+    assert_eq!(
+        label(app, "palette.history.title").as_deref(),
+        Some(first.as_str())
+    );
+    assert_eq!(
+        label(app, action(1)).as_deref(),
+        Some("Archive conversation")
+    );
+    app.click(action(1));
+    wait_until(app, |cx| {
+        cx.find(row(1)).is_none() && label(cx, row(0)) == Some(second.clone())
+    });
+    back_at(app, 0, &second);
+
+    app.click(("palette.chat.actions", 0usize));
+    assert_eq!(
+        label(app, action(2)).as_deref(),
+        Some("Delete conversation…")
+    );
+    app.click(action(2));
+    assert_eq!(
+        label(app, "palette.history.title").as_deref(),
+        Some(second.as_str())
+    );
+    assert_eq!(label(app, action(0)).as_deref(), Some("Cancel"));
+    assert_eq!(app.find(action(0)).unwrap().focused(), Some(true));
+    app.press("enter");
+    back_at(app, 0, &second);
+    assert!(files.iter().all(|f| f.exists()));
+
+    app.press("shift-f10");
+    app.press("down");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    assert_eq!(label(app, action(1)).as_deref(), Some("Delete"));
+    assert_eq!(app.find(action(1)).unwrap().focused(), Some(true));
+    app.press("enter");
+    let deleted = titles.iter().position(|s| *s == second).unwrap();
+    wait_until(app, |cx| {
+        !files[deleted].exists() && cx.find("palette.empty").is_some()
+    });
+    assert!(files[1 - deleted].exists() && files[2].exists());
+    assert_eq!(app.find("palette.query").unwrap().value(), Some(query));
+    assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+
+    app.press("escape");
     app.click("sessions.archive");
+    let archived = ("archive.pastChat", 0usize);
     wait_until(app, |cx| {
-        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Before session layouts")
+        label(cx, archived).as_deref() == Some(first.as_str())
     });
-    app.update(|w, cx| w.right_click(("archive.pastChat", 0usize), cx));
+    app.update(|w, cx| w.right_click(archived, cx));
     app.update(|w, cx| assert!(menu::pick("Unarchive conversation", w, cx)));
-    wait_until(app, |cx| cx.find(("archive.pastChat", 0usize)).is_none());
-    earlier(app);
-    app.update(|w, cx| assert!(menu::pick("Delete conversation…", w, cx)));
-    app.cx.simulate_prompt_answer("Cancel");
-    settle(app);
-    assert!(transcript.exists());
-    earlier(app);
-    app.update(|w, cx| assert!(menu::pick("Delete conversation…", w, cx)));
-    app.cx.simulate_prompt_answer("Delete");
     wait_until(app, |cx| {
-        !transcript.exists() && cx.find("sessions.earlier.main").is_none()
+        label(cx, earlier).as_deref() == Some("Chat history (2)")
     });
+    app.click(earlier);
+    app.input(query);
+    assert_eq!(label(app, row(0)), Some(first));
 }
 
 #[gpui_kit::test]
@@ -4781,6 +4867,24 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     wait_until(cx, |cx| {
         cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == checkout))
     });
+    cx.click("doc.session-overview");
+    cx.click("overview.allChats");
+    cx.input("Confirm the full brief");
+    let worker = (0..4usize)
+        .find(|i| description(cx, ("palette.row", *i)).is_some_and(|d| d.ends_with(" · Worker")))
+        .unwrap();
+    cx.click(("palette.chat.actions", worker));
+    assert_eq!(
+        label(cx, ("palette.history.action", 0usize)).as_deref(),
+        Some("Open conversation")
+    );
+    assert_eq!(
+        label(cx, ("palette.history.action", 1usize)).as_deref(),
+        Some("Back to chat history")
+    );
+    assert!(cx.find(("palette.history.action", 2usize)).is_none());
+    cx.press("escape");
+    cx.press("enter");
     let i = index_of(cx, &format!("{} asks", CLAUDE.name));
     cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
     cx.click(("chat.allow", i));
