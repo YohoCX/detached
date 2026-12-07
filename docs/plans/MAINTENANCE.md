@@ -138,7 +138,7 @@ Windows code neither built nor checked.
     as `adapters.yml:44` does. Why: release runs no tests, and the release path broke four times
     on one day. Risk low. Check: `make release` on a commit without a green Check refuses.
     Owner: yes.
-11. **Check on a schedule.** A nightly `schedule` on main for `check.yml` (save-if already limits
+11. **Check on a schedule.** Declined by the owner 2026-12-07: no automatic runs. A nightly `schedule` on main for `check.yml` (save-if already limits
     the cache to main). Why: today a red main is found by the next person who runs it. Risk low,
     costs runner minutes. Owner: yes (amends decisions/2026-11-18-ci-speed.md).
 12. **A release dry run before tagging.** Run `release.yml` by hand on the release commit, or on
@@ -158,7 +158,7 @@ Windows code neither built nor checked.
     `ramdisk` stays macOS-only, `/tmp` is tmpfs. Then `drive` on Linux's headless renderer (TECHDEBT
     row). Risk low for warm, medium for drive. Check: `make warm` in a new worktree, then a build.
     Owner: yes for drive.
-17. **A Fedora host package.** cargo-packager has no rpm; either an rpm from `package.sh` like the
+17. **A Fedora host package.** Accepted 2026-12-07: an rpm next to the deb. cargo-packager has no rpm; either an rpm from `package.sh` like the
     relay's deb, or README steps for the AppImage plus `packaging/detached.service`. Risk medium.
     Owner: yes.
 18. **Dependency audit.** `cargo deny check advisories bans` in Check, with a short `deny.toml`.
@@ -166,7 +166,7 @@ Windows code neither built nor checked.
 19. **Kernel test helpers for integration tests.** A `testutil` feature on kernel exporting
     `wait_until`, used by `src/lib.rs` and both files in `tests/`. Risk low. Check: `make check`.
     Owner: no; after 1-5.
-20. **Watch `tests/chat.rs`.** 8 flake fixes in 300 commits; once Check runs nightly (11), a
-    repeat failure there gets a TECHDEBT row the same day. Owner: no.
+20. **Watch `tests/chat.rs`.** 8 flake fixes in 300 commits; a repeat failure there gets a
+    TECHDEBT row the same day. Owner: no.
 
 Safe tonight: 1, 2, 3, 4, 5, and 6 (checked by `sh -n`).
