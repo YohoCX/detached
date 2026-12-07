@@ -1,11 +1,11 @@
-use detached_core::backend::{self, Tool};
+use detached_core::backend::{self, Answer, Reply, Tool};
 use detached_core::host::Act;
 use detached_core::sessions::mission::{self, Proposal};
 use futures::channel::oneshot;
-use gpui::{App, AppContext, Entity, Task};
+use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
-use super::{Answer, Reply, Session};
+use super::Session;
 use crate::blocking;
 
 pub(super) fn propose(
