@@ -273,6 +273,15 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     app.click("room.notes.choose");
     wait_until(app, |cx| cx.find(("menu.item", 0usize)).is_some());
     app.click(("menu.item", 0usize));
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::SessionOverview)
+    );
+    assert_eq!(
+        label(app, "room.notes.send").as_deref(),
+        Some("Create chat and send 2 notes")
+    );
+    app.click("room.notes.send");
     let Some(Doc::Chat { repo, n }) = app.workspace(|w, _| w.shown().cloned()) else {
         panic!("Expected a new session chat");
     };
@@ -322,6 +331,8 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     app.click("room.notes.choose");
     wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
     app.click(("menu.item", 1usize));
+    assert_eq!(prompts(app).len(), 1);
+    app.click("room.notes.send");
     wait_until(app, |cx| prompts(cx).len() == 2);
     let second = &prompts(app)[1];
     assert!(second.contains("Explain the web change."));

@@ -331,7 +331,8 @@ impl Chat {
         !self.is_mirror()
             && !self.terminal
             && self.live(cx).is_none_or(|s| !s.read(cx).is_worker())
-            && (!self.is_new(cx) || (can_start(cx) && provider_config(cx).shows(self.provider)))
+            && (!self.is_new(cx)
+                || (Settings::ready(cx) && provider_config(cx).shows(self.provider)))
     }
 
     pub fn requeue(&mut self, submission: Submission, cx: &mut Context<Self>) -> bool {
