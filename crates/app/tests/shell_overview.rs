@@ -168,6 +168,7 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let checkout = worktree(sb, "api", "repair");
+        std::fs::write(checkout.join("draft.txt"), "Local work\n").unwrap();
         let ws = &sb.state.get_settings().workspaces[0].id;
         session = sessions::adopt(&sb.state, ws, "Repair", &[checkout.display().to_string()])
             .unwrap()
@@ -179,7 +180,22 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
         .unwrap();
     });
     let session_row = SharedString::from(format!("sessions.row.{session}"));
+    let status = |app: &mut VisualTestContext| {
+        app.find(session_row.clone())
+            .and_then(|row| row.description().map(String::from))
+            .unwrap_or_default()
+    };
     app.click(session_row.clone());
+    wait_until(app, |app| {
+        status(app)
+            .lines()
+            .any(|line| line.starts_with("Repository: ") && line.ends_with("●1"))
+    });
+    let repository = status(app)
+        .lines()
+        .find(|line| line.starts_with("Repository: "))
+        .unwrap()
+        .to_owned();
     app.click("room.prompt.input");
     app.input("die");
     app.click("room.prompt.send");
@@ -198,15 +214,12 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
     wait_until(app, |app| {
         app.find(SharedString::from(row.clone())).is_some()
     });
-    wait_until(app, |app| {
-        app.find(session_row.clone())
-            .and_then(|row| row.description().map(String::from))
-            .is_some_and(|text| {
-                let lines = text.lines().collect::<Vec<_>>();
-                lines.contains(&"Chat: Failed")
-                    && lines.contains(&"Repository: repair · 1 repo · clean")
-            })
-    });
+    let failed = status(app);
+    assert!(
+        failed.lines().any(|line| line == "Chat: Failed"),
+        "{failed}"
+    );
+    assert!(failed.lines().any(|line| line == repository), "{failed}");
     app.click("rail.overview");
     app.click(SharedString::from(format!("{row}.restart")));
     wait_until(app, |app| {
