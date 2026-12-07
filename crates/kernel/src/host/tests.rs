@@ -104,6 +104,364 @@ fn report(cx: &mut TestAppContext, to: &str, from: &str, text: &str) {
 }
 
 #[gpui::test]
+fn read_sources_match_git_and_the_checkout_without_attaching_it(cx: &mut TestAppContext) {
+    use detached_core::sessions;
+    let sb = Sandbox::new();
+    let repo = sb.path("repo");
+    let other = sb.path("neighbor");
+    for path in [&repo, &other] {
+        std::fs::create_dir(path).unwrap();
+        sb.git(path, &["init", "-q"]);
+        sb.commit(path, "tracked", "HEAD-marker\n", "initial");
+    }
+    std::fs::write(repo.join("tracked"), "modified-marker\n").unwrap();
+    std::fs::write(repo.join("new"), "untracked-marker\n").unwrap();
+    let (ws, _) = api::add_folder_in(&sb.state, None, repo.display().to_string()).unwrap();
+    let second = api::save_workspace(&sb.state, "Neighbor".into(), None).unwrap();
+    api::add_folder_in(&sb.state, Some(second), other.display().to_string()).unwrap();
+    let set = sessions::new_mission(&sb.state, Some(&ws)).unwrap().1;
+    let who = Identity {
+        workset: Some((ws.clone(), set.id.clone())),
+        repos: Some(vec![]),
+        can: &["assemble", "mission"],
+        ..Identity::owner()
+    };
+    let tree_list = sb.git(&repo, &["worktree", "list", "--porcelain"]);
+    let status = sb.git(&repo, &["status", "--porcelain"]);
+    let sha = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let fresh = detached_core::state::AppState::new(
+        sb.state.config_dir.clone(),
+        sb.state.get_settings(),
+        sb.state.env(),
+        sb.state.tokens.clone(),
+    );
+    cx.update(|cx| crate::init(Arc::new(fresh), cx));
+    cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&ScopeId::local(ws.clone()), cx))
+    });
+    let path = repo.to_str().unwrap();
+    wait_until(cx, |cx| {
+        Repo::get_in(cx, &ScopeId::local(ws.clone()), path)
+            .and_then(|r| r.status())
+            .is_some_and(|s| s.changes.len() == 2)
+    });
+    let repo_query = |fields: &str| format!("{{repo(path:{}){{{fields}}}}}", json!(path));
+    let selected = ask(
+        cx,
+        &Identity::owner(),
+        &repo_query(
+            r#"
+        legacy: search(pattern:"HEAD-marker",rev:"HEAD") {text}
+        head: file(path:"tracked", source:REVISION, rev:"HEAD"){text source revision repo}
+        working: file(path:"tracked", source:WORKTREE){text source repo}
+        new: file(path:"new", source:WORKTREE){text source}
+        missing: file(path:"absent", source:WORKTREE){text}
+        legacyDiff: diff(base:"HEAD",head:"HEAD")
+        changed: diffRead(base:"HEAD",source:WORKTREE,path:"tracked"){text source}
+        status{files{path kind source revision}}
+    "#,
+        ),
+    );
+    assert!(selected.get("errors").is_none(), "{selected}");
+    let data = &selected["data"]["repo"];
+    assert_eq!(data["legacy"][0]["text"], "HEAD-marker");
+    assert_eq!(
+        data["head"],
+        json!({"text":"HEAD-marker\n","source":"REVISION","revision":sha,"repo":path})
+    );
+    assert_eq!(
+        data["working"],
+        json!({"text":"modified-marker\n","source":"WORKTREE","repo":path})
+    );
+    assert_eq!(
+        data["new"],
+        json!({"text":"untracked-marker\n","source":"WORKTREE"})
+    );
+    assert!(data["missing"]["text"].is_null());
+    assert_eq!(data["legacyDiff"], "");
+    assert!(
+        data["changed"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("+modified-marker")
+    );
+    assert_eq!(data["changed"]["source"], "WORKTREE");
+    let files = data["status"]["files"].as_array().unwrap();
+    for (file, kind) in [("tracked", "MODIFIED"), ("new", "UNTRACKED")] {
+        assert!(
+            files.contains(&json!({"path":file,"kind":kind,"source":"WORKTREE","revision":sha}))
+        );
+    }
+    let search = |path: &Path, pattern: &str| {
+        format!(
+            "{{availableSearch(path:{},pattern:{},source:WORKTREE){{path text source repo}}}}",
+            json!(path),
+            json!(pattern)
+        )
+    };
+    let result = ask(cx, &who, &search(&repo, "untracked-marker"));
+    assert_eq!(
+        result["data"]["availableSearch"],
+        json!([{"path":"new","text":"untracked-marker","source":"WORKTREE","repo":path}])
+    );
+    assert_eq!(
+        ask(cx, &who, &search(&repo, "absent-marker"))["data"]["availableSearch"],
+        json!([])
+    );
+    let denied = ask(cx, &who, &search(&other, "HEAD-marker"));
+    assert!(
+        denied["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("workspace.available")
+    );
+    assert!(who.repos.as_ref().unwrap().is_empty());
+    assert!(
+        sessions::chat_repos(&sb.state, &ws, &set.id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        sb.git(&repo, &["worktree", "list", "--porcelain"]),
+        tree_list
+    );
+    assert_eq!(sb.git(&repo, &["status", "--porcelain"]), status);
+    std::fs::rename(&repo, sb.path("moved-repo")).unwrap();
+    let missing = ask(cx, &who, &search(&repo, "HEAD-marker"));
+    assert!(missing["data"]["availableSearch"].is_null());
+    assert!(!missing["errors"].as_array().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn first_read_distinguishes_available_attached_and_missing_checkouts(cx: &mut TestAppContext) {
+    use detached_core::sessions;
+    let sb = Sandbox::new();
+    let folder = sb.path("repos");
+    std::fs::create_dir(&folder).unwrap();
+    let (ws, _) = api::add_folder_in(&sb.state, None, folder.display().to_string()).unwrap();
+    let neighbor = api::save_workspace(&sb.state, "Empty neighbor".into(), None).unwrap();
+    let blank = sessions::new_mission(&sb.state, Some(&neighbor)).unwrap().1;
+    let empty = sessions::new_mission(&sb.state, Some(&ws)).unwrap().1;
+    let mut mains = vec![];
+    let mut paths = vec![];
+    for name in ["api", "web"] {
+        let main = folder.join(name);
+        std::fs::create_dir(&main).unwrap();
+        sb.git(&main, &["init", "-q"]);
+        sb.commit(&main, "file", name, "initial");
+        let worktree = sb.path(&format!("{name}-topic"));
+        sb.git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "topic",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        mains.push(main);
+        paths.push(worktree.display().to_string());
+    }
+    let mixed = sessions::adopt(&sb.state, &ws, "Mixed", &paths).unwrap();
+    std::fs::rename(&paths[1], sb.path("temporarily-moved")).unwrap();
+    let git_inventory = || {
+        mains
+            .iter()
+            .map(|main| {
+                (
+                    sb.git(main, &["branch", "--list"]),
+                    sb.git(main, &["worktree", "list", "--porcelain"]),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = git_inventory();
+    let identity = |workspace: &str, session: &str| Identity {
+        workset: Some((workspace.into(), session.into())),
+        repos: Some(sessions::chat_repos(&sb.state, workspace, session).unwrap()),
+        can: &["assemble", "mission"],
+        ..Identity::owner()
+    };
+    let fresh = detached_core::state::AppState::new(
+        sb.state.config_dir.clone(),
+        sb.state.get_settings(),
+        sb.state.env(),
+        sb.state.tokens.clone(),
+    );
+    cx.update(|cx| crate::init(Arc::new(fresh), cx));
+    cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&ScopeId::local(ws.clone()), cx))
+    });
+    wait_until(cx, |cx| {
+        Workspace::get(cx)
+            .sessions_in(&ScopeId::local(ws.clone()))
+            .iter()
+            .any(|set| set.id == mixed.id && set.members.iter().any(|m| !m.state.usable()))
+    });
+
+    let q = "{ workspace { repos { path } available { name path } awaitingRepos { path state } nextStep } }";
+    let no_catalog = ask(cx, &identity(&neighbor, &blank.id), q);
+    let blank_counts = &no_catalog["extensions"]["workspace"];
+    assert_eq!(blank_counts["availableCount"], 0);
+    assert_eq!(blank_counts["attachedCount"], 0);
+    assert!(
+        blank_counts["nextStep"]
+            .as_str()
+            .unwrap()
+            .contains("add a repository")
+    );
+    let unbound = identity(&ws, &empty.id);
+    let catalogue = ask(cx, &unbound, q);
+    let choices = &catalogue["data"]["workspace"]["available"];
+    assert_eq!(choices.as_array().unwrap().len(), 2);
+    for main in &mains {
+        assert!(
+            choices
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["path"] == main.to_str().unwrap())
+        );
+    }
+    assert_eq!(catalogue["extensions"]["workspace"]["attachedCount"], 0);
+    assert!(
+        catalogue["extensions"]["workspace"]["nextStep"]
+            .as_str()
+            .unwrap()
+            .contains("assemble")
+    );
+    let bound = identity(&ws, &mixed.id);
+    let first = ask(cx, &bound, "{ schema }");
+    let counts = &first["extensions"]["workspace"];
+    assert_eq!(counts["availableCount"], 2);
+    assert_eq!(counts["attachedCount"], 1);
+    assert_eq!(counts["awaitingCount"], 1);
+    assert!(counts["nextStep"].as_str().unwrap().contains("resolve"));
+    let full = ask(cx, &bound, q);
+    let old_shape = ask(cx, &bound, "{ workspace { repos { path } } }");
+    assert_eq!(
+        old_shape["data"]["workspace"]["repos"],
+        json!([{"path":paths[0]}])
+    );
+    assert_eq!(
+        full["data"]["workspace"]["awaitingRepos"][0]["path"],
+        paths[1]
+    );
+    cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.switch_scope(&ScopeId::local(neighbor.clone()), cx)
+        })
+    });
+    assert_eq!(ask(cx, &unbound, q), catalogue);
+    assert_eq!(git_inventory(), before);
+    assert!(
+        sessions::get(&sb.state, &ws, &empty.id)
+            .unwrap()
+            .members
+            .is_empty()
+    );
+    assert_eq!(
+        sessions::get(&sb.state, &ws, &mixed.id)
+            .unwrap()
+            .members
+            .len(),
+        2
+    );
+}
+
+#[gpui::test]
+fn reading_schema_reports_the_mission_stage_without_advancing_or_launching(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::sessions::{self, mission};
+    let Sandbox {
+        dir: _profile,
+        state,
+    } = Sandbox::new();
+    let (ws, set) = sessions::new_mission(&state, None).unwrap();
+    let owner = (ws, set.id);
+    let core = Arc::new(state);
+    let who = Identity {
+        workset: Some(owner.clone()),
+        can: &["mission", "assemble"],
+        repos: Some(vec![]),
+        ..Identity::owner()
+    };
+    cx.update(|cx| crate::init(core.clone(), cx));
+    let read = |cx: &mut TestAppContext| {
+        let response = ask(cx, &who, "{ schema }");
+        assert!(response.get("errors").is_none());
+        assert!(
+            response["data"]["schema"]
+                .as_str()
+                .unwrap()
+                .contains("type Mission")
+        );
+        response["extensions"]["mission"].clone()
+    };
+    let new = read(cx);
+    assert_eq!(new["stage"], "NEW");
+    assert!(new["nextStep"].as_str().unwrap().contains("goal"));
+    assert_eq!(read(cx), new);
+
+    let mut brief = mission::Brief {
+        goal: "Inspect the workspace".into(),
+        ..Default::default()
+    };
+    mission::propose(&core, &owner, brief.clone()).unwrap();
+    let draft = read(cx);
+    assert_eq!(draft["stage"], "DRAFT");
+    assert!(
+        draft["missing"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("verification"))
+    );
+    assert!(draft["nextStep"].as_str().unwrap().contains("verification"));
+    assert_ne!(new["nextStep"], draft["nextStep"]);
+    assert_eq!(read(cx), draft);
+
+    brief.limits = "Read only".into();
+    brief.acceptance = "Report both repository names".into();
+    brief.verification = "Compare against workspace.available".into();
+    let proposal = mission::propose(&core, &owner, brief).unwrap();
+    mission::approve(&core, &owner, proposal.revision, "owner-click".into(), 123).unwrap();
+    let agreed = read(cx);
+    assert_eq!(agreed["stage"], "AGREED");
+    assert_eq!(agreed["missing"], json!([]));
+    assert_eq!(agreed["approvedBy"], "owner");
+    assert_ne!(draft["nextStep"], agreed["nextStep"]);
+
+    let mut reopened = cx.new_app();
+    let fresh = detached_core::state::AppState::new(
+        core.config_dir.clone(),
+        core.get_settings(),
+        core.env(),
+        core.tokens.clone(),
+    );
+    reopened.update(|cx| crate::init(Arc::new(fresh), cx));
+    assert_eq!(read(&mut reopened), agreed);
+    let question = ask(
+        &mut reopened,
+        &who,
+        "{ mission { goal verification stage } sessions { id } }",
+    );
+    assert_eq!(
+        question["data"]["mission"]["verification"],
+        agreed["verification"]
+    );
+    assert_eq!(question["data"]["sessions"], json!([]));
+    assert_eq!(read(&mut reopened), agreed);
+    let worker = ask(&mut reopened, &Identity::of(Kind::Chat, ""), "{ schema }");
+    assert_eq!(
+        worker["data"]["schema"],
+        ask(cx, &who, "{ schema }")["data"]["schema"]
+    );
+    assert!(worker.pointer("/extensions/mission").is_none());
+}
+
+#[gpui::test]
 fn inbox_pages_mark_only_returned_text_and_keep_the_cursor_across_arrivals(
     cx: &mut TestAppContext,
 ) {

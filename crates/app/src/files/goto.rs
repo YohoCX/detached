@@ -1,9 +1,10 @@
 //! Go to Line's field, over a file or a diff.
 
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div, px,
+    Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use crate::ui::{radius, theme};
@@ -78,12 +79,17 @@ impl Render for GotoLine {
                     .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(Goto::Back)))
                     .child(Input::new(&self.input))
                     .children(self.invalid.then(|| {
+                        let hint = "Use a line or line:column, such as 12:3.";
                         div()
+                            .id("viewer.goto.invalid")
+                            .test_support()
+                            .role(Role::Alert)
+                            .aria_label(hint)
                             .p(crate::ui::space::SM)
                             .bg(t.panel_bg)
                             .text_color(t.error)
                             .text_size(crate::ui::text::small())
-                            .child("Use a line or line:column, such as 12:3.")
+                            .child(hint)
                     })),
             )
     }

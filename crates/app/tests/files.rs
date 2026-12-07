@@ -568,15 +568,40 @@ fn go_to_line_moves_the_cursor_and_records_the_line(cx: &mut TestAppContext) {
         assert!(!editor_focused(cx), "the field has focus");
         cx.input(typed);
         cx.press("enter");
-        assert!(editor_focused(cx));
+        wait_until(cx, editor_focused);
     };
+    goto(cx, "12");
+    assert_eq!(rest_of_line(cx), "line 12");
     goto(cx, "12:3");
     assert_eq!(rest_of_line(cx), "ne 12");
-    goto(cx, "nowhere");
-    assert_eq!(rest_of_line(cx), "ne 12", "an invalid line only refocuses");
+    cx.press("left");
+
     cx.press("secondary-l");
+    for typed in ["x", "7x:0", ":4"] {
+        cx.press("secondary-a");
+        cx.input(typed);
+        cx.press("enter");
+        let field = cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("input-state")
+                .into_iter()
+                .find(|e| e.focused() == Some(true))
+        });
+        assert_eq!(field.as_ref().and_then(|e| e.value()), Some(typed));
+        assert!(!editor_focused(cx));
+        let hint = cx
+            .find("viewer.goto.invalid")
+            .expect("invalid address hint");
+        assert!(hint.visible());
+        assert_eq!(
+            hint.label(),
+            Some("Use a line or line:column, such as 12:3.")
+        );
+    }
     cx.press("escape");
-    assert!(editor_focused(cx), "Escape refocuses");
+    wait_until(cx, editor_focused);
+    assert!(cx.find("viewer.goto.invalid").is_none());
+    assert_eq!(rest_of_line(cx), "ne 12", "Escape keeps the valid address");
     cx.press("secondary-[");
     cursor_at(cx, "line 1");
     cx.press("secondary-]");

@@ -455,8 +455,10 @@ impl Review {
         } else {
             "Merge availability unknown · Refresh to check again".into()
         };
-        let rebase = rows.iter().filter(|r| r.can_rebase()).count();
-        let publish = rows.iter().filter(|r| r.can_publish()).count();
+        // The table can show cached rows while the selected session's load is pending.
+        let action_rows = loaded.and_then(|r| r.value.as_deref()).unwrap_or_default();
+        let rebase = action_rows.iter().filter(|r| r.can_rebase()).count();
+        let publish = action_rows.iter().filter(|r| r.can_publish()).count();
         let actions = match &self.confirm {
             Some((action, rows)) => confirmation(
                 action,
@@ -1029,16 +1031,28 @@ fn confirmation(
         .collect::<Vec<_>>()
         .join(", ");
     let chord = keymap::chord_for("review.confirm", cx);
+    let summary = format!("{verb} {names}?");
+    let available = online && enabled;
     div()
         .id("review.confirmation")
         .test_support()
+        .role(Role::Group)
+        .aria_label(summary.clone())
         .flex()
         .items_center()
         .flex_wrap()
         .gap(space::SM)
-        .child(format!("{verb} {names}?"))
+        .child(summary)
         .when(!online, |d| {
-            d.child("Connection lost. Reconnect to confirm these repositories.")
+            let message = "Connection lost. Reconnect to confirm these repositories.";
+            d.child(
+                div()
+                    .id("review.confirm.offline")
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .child(message),
+            )
         })
         .when(online && !enabled && *action == Action::Merge, |d| {
             d.child("Cancel to review the current merge availability.")
@@ -1055,14 +1069,17 @@ fn confirmation(
                     cx.notify();
                 })),
         )
-        .when(online && enabled, |d| {
-            d.child(
-                ui::primary_button("review.confirm", "Confirm", cx)
-                    .test_support()
-                    .gap(space::SM)
-                    .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                    .on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-            )
+        .when(!online || enabled, |d| {
+            let button = ui::primary_button("review.confirm", "Confirm", cx)
+                .role(Role::Button)
+                .aria_label("Confirm")
+                .gap(space::SM)
+                .when(!available, |b| b.opacity(0.5).cursor_default())
+                .when(available, |b| {
+                    b.when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
+                });
+            d.child(ui::disabled(button, !available).test_support())
         })
 }
 

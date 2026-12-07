@@ -42,6 +42,11 @@ use crate::{chat, dock, keymap, sessions};
 
 const MAC: bool = cfg!(target_os = "macos");
 
+struct SessionRowFocus {
+    handle: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopBar {
     Workspace,
@@ -1327,6 +1332,39 @@ impl Render for Shell {
             Side::Sessions
                 .pane(list_size, list)
                 .when(list.is_some(), |pane| {
+                    let workspace = Workspace::get(cx);
+                    let scope = workspace.scope().id();
+                    let focus_keys = std::iter::once(detached_core::sessions::MAIN)
+                        .chain(
+                            workspace
+                                .sessions()
+                                .iter()
+                                .filter(|s| s.visible())
+                                .map(|s| s.id.as_str()),
+                        )
+                        .map(|id| (id.to_owned(), scope.ui_key("rail.session.focus", &[id])))
+                        .collect::<Vec<_>>();
+                    let row_focus = focus_keys
+                        .into_iter()
+                        .map(|(id, key)| {
+                            let state = window.use_keyed_state(key, cx, |window, cx| {
+                                let handle = cx.focus_handle().tab_index(0).tab_stop(true);
+                                SessionRowFocus {
+                                    _subscriptions: [
+                                        cx.on_focus_in(&handle, window, |_, _, cx| cx.notify()),
+                                        cx.on_focus_out(&handle, window, |_, _, _, cx| cx.notify()),
+                                    ],
+                                    handle,
+                                }
+                            });
+                            (id, state.read(cx).handle.clone())
+                        })
+                        .collect::<HashMap<_, _>>();
+                    let keyboard_row = window
+                        .last_input_was_keyboard()
+                        .then(|| row_focus.iter().find(|(_, focus)| focus.is_focused(window)))
+                        .flatten()
+                        .map(|(id, _)| id.as_str());
                     let plugins = self
                         .plugins
                         .1
@@ -1342,6 +1380,8 @@ impl Render for Shell {
                             waiting: &waiting,
                             attention: &attention,
                             overview: &self.overview_state,
+                            row_focus: &row_focus,
+                            keyboard_row,
                             ready_count,
                             plugins,
                             quota: self.quota.read(cx).value.as_ref(),

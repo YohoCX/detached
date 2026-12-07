@@ -7,7 +7,7 @@ use gpui_kit::{ElementId, Modifiers, SharedString, TestAppContext, VisualTestCon
 use kernel::doc::{Doc, Location};
 use kernel::ui_state;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
@@ -424,17 +424,19 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     new_session_form(cx);
     cx.click("sessions.mode.adopt");
     wait_until(cx, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
+    let mut candidate = |name: &str| {
+        (0usize..2)
+            .map(|i| ("sessions.candidate", i))
+            .find(|&id| label(cx, id).as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("missing worktree candidate {name}"))
+    };
+    let topic = candidate("api · topic");
+    let other = candidate("api · other");
     cx.input("Release");
-    cx.click(("sessions.candidate", 0usize));
-    cx.click(("sessions.candidate", 1usize));
-    assert_eq!(
-        cx.find(("sessions.candidate", 0usize)).unwrap().checked(),
-        Some(false)
-    );
-    assert_eq!(
-        cx.find(("sessions.candidate", 1usize)).unwrap().checked(),
-        Some(true)
-    );
+    cx.click(topic);
+    cx.click(other);
+    assert_eq!(cx.find(topic).unwrap().checked(), Some(false));
+    assert_eq!(cx.find(other).unwrap().checked(), Some(true));
     cx.click("sessions.submit");
     wait_until(cx, |cx| cx.workspace(|w, _| w.session_name() == "Release"));
     assert!(cx.find("sessions.provision").is_none());
@@ -443,12 +445,21 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     let list = sessions::list(&cx.sb.state, &ws).unwrap().sets;
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].members.len(), 1);
-    cx.click("sessions.rename");
+    assert_eq!(
+        Path::new(&list[0].members[0].path).canonicalize().unwrap(),
+        cx.sb.path("api-other").canonicalize().unwrap()
+    );
+    session_menu(cx, "Rename session…");
     cx.input("Next release");
     cx.click("sessions.submit");
     wait_until(cx, |cx| {
         cx.workspace(|w, _| w.session_name() == "Next release")
     });
+    let renamed = sessions::list(&cx.sb.state, &ws).unwrap().sets;
+    assert_eq!(renamed.len(), 1);
+    assert_eq!(renamed[0].name, "Next release");
+    assert_eq!(renamed[0].id, list[0].id);
+    assert_eq!(renamed[0].members[0].path, list[0].members[0].path);
 }
 
 #[gpui_kit::test]

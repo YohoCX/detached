@@ -534,6 +534,7 @@ fn host_review_fast_forwards_then_rebases_the_second_session_with_confirmation(
         &["worktree", "add", "-qb", "second", second.to_str().unwrap()],
     );
     sb.commit(&second, "extra", "second session", "second");
+    let second_head = sb.git(&second, &["rev-parse", "HEAD"]);
     adopt_as(&sb, "Second", &[&second]);
     let home = sb.state.get_settings().workspaces[0].id.clone();
     let Sandbox { dir: _host, state } = sb;
@@ -574,20 +575,30 @@ fn host_review_fast_forwards_then_rebases_the_second_session_with_confirmation(
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD"]), reviewed);
 
     select(&mut app, "Second");
-    wait_until(&mut app, |app| app.find("review.rebase").is_some());
+    wait_until(&mut app, |app| {
+        selected(app).as_deref() == Some("Second") && app.find("review.rebase").is_some()
+    });
     assert!(app.find("review.merge").is_none());
     app.press("a");
     assert!(app.find("review.confirmation").is_none());
     app.click("review.rebase");
+    wait_until(&mut app, |app| app.find("review.cancel").is_some());
+    assert_eq!(app.sb.git(&second, &["rev-parse", "HEAD"]), second_head);
     app.click("review.cancel");
+    wait_until(&mut app, |app| {
+        app.find("review.confirmation").is_none() && app.find("review.rebase").is_some()
+    });
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD"]), reviewed);
+    assert_eq!(app.sb.git(&second, &["rev-parse", "HEAD"]), second_head);
     app.click("review.rebase");
+    wait_until(&mut app, |app| app.find("review.confirm").is_some());
     app.click("review.confirm");
     wait_until(&mut app, |app| {
         app.find(("review.result", 0usize))
             .is_some_and(|row| row.label() == Some("Already merged"))
     });
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD^"]), reviewed);
+    assert_ne!(app.sb.git(&second, &["rev-parse", "HEAD"]), second_head);
     assert_eq!(
         app.sb.git(&repo, &["rev-parse", "HEAD"]),
         app.sb.git(&second, &["rev-parse", "HEAD"])
@@ -597,6 +608,171 @@ fn host_review_fast_forwards_then_rebases_the_second_session_with_confirmation(
             .git(&app.sb.path("repos/api"), &["rev-list", "--count", "HEAD"]),
         "1"
     );
+}
+
+#[gpui_kit::test]
+fn remote_review_keeps_confirmation_until_reconnected_and_sends_once(cx: &mut TestAppContext) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use detached_core::error::Error;
+    use detached_core::sessions::acceptance::Action;
+    use futures::channel::mpsc;
+    use futures::future::select;
+    use futures::{StreamExt, pin_mut};
+    use gpui_kit::{Modifiers, Task};
+    use kernel::calls::{self, Call, Pipe};
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let repos = ["api", "web"].map(|name| member(&sb, name, true));
+    for (repo, _) in &repos {
+        sb.state
+            .add_folder(None, repo.display().to_string())
+            .unwrap();
+    }
+    adopt(&sb, &repos.each_ref().map(|(_, tree)| tree.as_path()));
+    let before = heads(&sb, "main");
+    let topic = heads(&sb, "topic");
+    let home = sb.state.get_settings().workspaces[0].id.clone();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let online = Rc::new(Cell::new(true));
+    let feeds = Rc::new(RefCell::new(Vec::<Task<()>>::new()));
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded::<Pipe>();
+    let (served, accepted) = (feeds.clone(), writes.clone());
+    let _accept = host.update(|cx| {
+        cx.spawn(async move |cx| {
+            while let Some(mut downstream) = rx.next().await {
+                let accepted = accepted.clone();
+                let task = cx.spawn(async move |cx| {
+                    let Some(frame) = downstream.rx.next().await else {
+                        return;
+                    };
+                    let mut request: serde_json::Value =
+                        serde_json::from_slice(&frame[4..]).unwrap();
+                    if let Ok(Call::AcceptSession { rows, action, .. }) =
+                        serde_json::from_value(request["start"]["call"].take())
+                    {
+                        accepted.borrow_mut().push((rows, action));
+                    }
+                    let (mut upstream, pipe) = Pipe::pair();
+                    let _handler = cx.update(|cx| calls::serve_local(cx, pipe));
+                    upstream.tx.try_send(frame).unwrap();
+                    let toward_host = downstream.rx.map(Ok).forward(upstream.tx);
+                    let toward_client = upstream.rx.map(Ok).forward(downstream.tx);
+                    pin_mut!(toward_host, toward_client);
+                    let _ = select(toward_host, toward_client).await;
+                });
+                served.borrow_mut().push(task);
+            }
+        })
+    });
+    let app = &mut open_app(cx);
+    let connected = online.clone();
+    let remote = app.update(|_, cx| {
+        let remote = Remote::connect(
+            "review-host".into(),
+            home,
+            move || {
+                std::future::ready(if connected.get() {
+                    open_test_pipe(&tx)
+                } else {
+                    Err(Error::Other("offline".into()))
+                })
+            },
+            cx,
+        );
+        detached_app::remote::register_host("Review host".into(), remote.clone(), cx);
+        remote
+    });
+    let state = |app: &mut VisualTestContext| app.update(|_, cx| remote.read(cx).state().clone());
+    wait_until(app, |app| state(app) == LinkState::Online);
+    app.update(|_, cx| detached_app::remote::switch_to_host(remote.clone(), cx));
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    assert_availability(app, 2);
+    app.click("review.merge");
+    let prompt = label(app, "review.confirmation").unwrap();
+    assert!(prompt.contains("api (topic → main)"), "{prompt}");
+    assert!(prompt.contains("web (topic → main)"), "{prompt}");
+    let current_heads = |sb: &Sandbox| {
+        repos
+            .each_ref()
+            .map(|(repo, _)| sb.git(repo, &["rev-parse", "main"]))
+    };
+    assert_eq!(current_heads(&app.sb), before);
+
+    online.set(false);
+    feeds.borrow_mut().clear();
+    wait_until(app, |app| {
+        state(app) == LinkState::Reconnecting && app.find("shell.linkBanner").is_some()
+    });
+    let button = app.find("review.confirm").unwrap();
+    assert!(button.visible());
+    assert_eq!(button.disabled(), Some(true));
+    assert_eq!(
+        label(app, "review.confirm.offline").as_deref(),
+        Some("Connection lost. Reconnect to confirm these repositories.")
+    );
+    let former_button = button.bounds().center();
+    app.click("review.confirm");
+    app.press("enter");
+    assert_eq!(
+        label(app, "review.confirmation").as_deref(),
+        Some(prompt.as_str())
+    );
+    assert!(writes.borrow().is_empty());
+    assert_eq!(current_heads(&app.sb), before);
+
+    app.executor().advance_clock(Duration::from_secs(30));
+    wait_until(app, |app| {
+        state(app) == LinkState::Down && app.find("shell.hostDown").is_some()
+    });
+    assert!(app.find("review.confirmation").is_none());
+    assert!(app.find("review.confirm").is_none());
+    app.simulate_click(former_button, Modifiers::none());
+    app.press("enter");
+    assert!(app.find("shell.hostDown").is_some());
+    assert!(writes.borrow().is_empty());
+    assert_eq!(current_heads(&app.sb), before);
+
+    online.set(true);
+    app.click("shell.hostDown.retry");
+    wait_until(app, |app| {
+        state(app) == LinkState::Online
+            && app
+                .find("review.confirm")
+                .is_some_and(|button| button.disabled().is_none())
+    });
+    assert_eq!(
+        label(app, "review.confirmation").as_deref(),
+        Some(prompt.as_str())
+    );
+    assert!(app.find("review.confirm.offline").is_none());
+    assert!(writes.borrow().is_empty());
+    app.click("review.confirm");
+    app.press("enter");
+    wait_until(app, |app| {
+        (0..2usize).all(|i| label(app, ("review.result", i)).as_deref() == Some("Already merged"))
+    });
+    let writes = writes.borrow();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].1 == Action::Merge);
+    let mut targets: Vec<_> = writes[0]
+        .0
+        .iter()
+        .map(|row| row.checkout.as_str())
+        .collect();
+    targets.sort_unstable();
+    let expected = repos.each_ref().map(|(_, tree)| tree.to_str().unwrap());
+    assert_eq!(targets, expected);
+    assert_eq!(current_heads(&app.sb), topic);
 }
 
 #[gpui_kit::test]

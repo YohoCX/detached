@@ -54,12 +54,12 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
     if let Some(stale) = &stale {
         tip += &format!(" · {stale}");
     }
+    let age_id = SharedString::from(format!("{id}.age"));
     let data_age = |cx: &App| {
         stale.clone().map(|label| {
-            div()
+            super::page::labeled(age_id.clone(), label)
                 .text_size(text::label())
                 .text_color(theme(cx).muted)
-                .child(label)
         })
     };
     let aria_label = match layout {
@@ -161,5 +161,11 @@ mod tests {
         assert_eq!(measurement(&limit, 2800), (89.99, false, None));
         limit.used = 90.;
         assert_eq!(measurement(&limit, 2801), (90., true, Some(1801)));
+        for (used, low) in [(42., false), (90., true)] {
+            limit.used = used;
+            for (minutes, age) in [(29, None), (30, None), (31, Some(31 * 60))] {
+                assert_eq!(measurement(&limit, 1000 + minutes * 60), (used, low, age));
+            }
+        }
     }
 }

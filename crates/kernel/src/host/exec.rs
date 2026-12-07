@@ -135,7 +135,7 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
             "The result is larger than 256 KB: select fewer fields, pass a limit, or read messages with inboxPage.".into(),
         );
     }
-    if snap.session_needs_repos
+    if (snap.session_needs_repos || !snap.awaiting_repos.is_empty())
         && let Ok(Some(available)) = c.available()
     {
         out["extensions"] = json!({

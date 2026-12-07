@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
+/// Recorded after an agent acknowledges a stop requested through Finish work.
+pub const AGENT_STOPPED_BY_OWNER: &str = "Stopped at the owner’s request from Finish work";
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Summary {
     pub goal: String,
@@ -189,7 +192,7 @@ pub fn edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Record> {
                 })?;
             if !matches!(record.results.get(&key), Some(Outcome::Confirmed(_))) {
                 if matches!(job, Job::Agent { .. } | Job::Process { .. })
-                    && (matches!(outcome, Outcome::Confirmed(ref text) if text == "Stop requested" || text == "Stopped")
+                    && (matches!(outcome, Outcome::Confirmed(ref text) if matches!(text.as_str(), "Stop requested" | "Stopped" | AGENT_STOPPED_BY_OWNER))
                         || matches!(outcome, Outcome::Failed(ref text) if text.starts_with("Stop requested.")))
                 {
                     record.stopped_work = true;

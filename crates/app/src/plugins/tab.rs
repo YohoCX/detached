@@ -146,6 +146,7 @@ struct View {
 }
 
 pub(super) fn open_tuis(plugin: &Plugin, machine: &Machine, cx: &App) -> Vec<String> {
+    let workspace = Workspace::get(cx);
     let mut titles: Vec<_> = crate::dock::open_views(cx)
         .into_iter()
         .filter_map(|(session, view)| {
@@ -159,7 +160,14 @@ pub(super) fn open_tuis(plugin: &Plugin, machine: &Machine, cx: &App) -> Vec<Str
             {
                 return None;
             }
-            let session = session.as_deref().unwrap_or("Main");
+            let session = match session.as_deref() {
+                None | Some(detached_core::sessions::MAIN) => "Main checkouts",
+                Some(id) => workspace
+                    .sessions_in(view.scope.id())
+                    .iter()
+                    .find(|session| session.id == id)
+                    .map_or(id, |session| session.name.as_str()),
+            };
             Some(format!("{} · session {session} · {}", tab.title, view.cwd))
         })
         .collect();

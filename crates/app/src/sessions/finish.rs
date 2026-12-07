@@ -260,6 +260,13 @@ fn last_pending(history: &[Record], target: &Target) -> Option<Record> {
 }
 
 impl Sheet {
+    fn remember(&mut self, record: &Record, cx: &mut Context<Self>) {
+        let history = self.history.get_or_insert_with(Vec::new);
+        history.retain(|r| r.id != record.id);
+        history.push(record.clone());
+        cx.notify();
+    }
+
     fn read(&mut self, cx: &mut Context<Self>) {
         let task = self.scope.work_history(cx);
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -338,7 +345,15 @@ impl Sheet {
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let mut record = match saved {
-                    Some(record) => record,
+                    Some(saved) => {
+                        // An acknowledgement can be lost after the host persisted a step.
+                        cx.update(|_, cx| scope.work_history(cx))
+                            .map_err(|_| Error::Cancelled)?
+                            .await?
+                            .into_iter()
+                            .find(|r| r.id == saved.id)
+                            .ok_or_else(|| Error::Other("This finish operation is no longer in work history.".into()))?
+                    }
                     None => {
                         cx.update(|_, cx| {
                             scope.edit_finish(
@@ -354,6 +369,10 @@ impl Sheet {
                         .await?
                     }
                 };
+                let _ = this.update(cx, |sheet, cx| sheet.remember(&record, cx));
+                if record.completed.is_some() {
+                    return Ok(());
+                }
                 let roster = record.jobs.clone();
                 let unlisted = cx.update(|_, cx| {
                     preview(&scope, "", &record.target, cx).jobs.into_iter()
@@ -389,12 +408,7 @@ impl Sheet {
                         })
                         .map_err(|_| Error::Cancelled)?
                         .await?;
-                    let _ = this.update(cx, |sheet, cx| {
-                        let history = sheet.history.get_or_insert_with(Vec::new);
-                        history.retain(|r| r.id != record.id);
-                        history.push(record.clone());
-                        cx.notify();
-                    });
+                    let _ = this.update(cx, |sheet, cx| sheet.remember(&record, cx));
                     if let Some(error) = failed {
                         return Err(Error::Other(error));
                     }
@@ -482,7 +496,7 @@ async fn execute(
                     })
                     .map_err(|_| Error::Cancelled)?;
                 if !busy {
-                    return Ok("Stopped".into());
+                    return Ok(detached_core::sessions::finish::AGENT_STOPPED_BY_OWNER.into());
                 }
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
@@ -613,7 +627,8 @@ impl Render for Sheet {
                 .map_or(plan.jobs.as_slice(), |record| record.jobs.as_slice());
             let objects: Vec<AnyElement> = roster
                 .iter()
-                .map(|job| {
+                .enumerate()
+                .map(|(i, job)| {
                     let detail = pending
                         .as_ref()
                         .and_then(|record| record.results.get(&job.key()));
@@ -622,17 +637,15 @@ impl Render for Sheet {
                         Some(Outcome::Failed(why)) => format!(" · {why}"),
                         None => String::new(),
                     };
-                    div()
+                    ui::page::labeled(("work.finish.job", i), format!("{}{result}", label(job)))
                         .text_size(text::small())
-                        .child(format!("{}{result}", label(job)))
                         .into_any_element()
                 })
                 .collect();
             out = out
                 .child(
-                    div()
-                        .text_size(text::heading())
-                        .child(format!("Finish {}", plan.title)),
+                    ui::page::labeled("work.finish.title", format!("Finish {}", plan.title))
+                        .text_size(text::heading()),
                 )
                 .children(objects)
                 .children(plan.steps.iter().map(|step| muted(step.clone(), cx)))
@@ -641,9 +654,11 @@ impl Render for Sheet {
                 })
                 .when(!plan.checkouts.is_empty(), |out| {
                     out.child(div().child("Working copies")).children(
-                        plan.checkouts
-                            .iter()
-                            .map(|detail| muted(detail.clone(), cx)),
+                        plan.checkouts.iter().enumerate().map(|(i, detail)| {
+                            ui::page::labeled(("work.finish.checkout", i), detail.clone())
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                        }),
                     )
                 })
                 .when(pending.is_none(), |out| {
@@ -745,15 +760,17 @@ impl Render for Sheet {
                             )
                         }),
                     )
-                    .children(record.jobs.iter().map(|job| {
+                    .children(record.jobs.iter().enumerate().map(|(i, job)| {
                         let result = match record.results.get(&job.key()) {
                             Some(Outcome::Confirmed(result)) => result.as_str(),
                             Some(Outcome::Failed(result)) => result.as_str(),
                             None => "Pending",
                         };
-                        div()
-                            .text_size(text::small())
-                            .child(format!("{} · {result}", label(job)))
+                        ui::page::labeled(
+                            format!("work.history.job.{}.{i}", record.id),
+                            format!("{} · {result}", label(job)),
+                        )
+                        .text_size(text::small())
                     }))
                     .when(record.completed.is_none(), |d| {
                         d.child(button(

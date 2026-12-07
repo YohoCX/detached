@@ -230,21 +230,24 @@ impl Render for Page {
                 let status = Repo::get(cx, &path_).and_then(|r| r.status());
                 let branch = status.and_then(|s| s.branch.clone()).unwrap_or_default();
                 let id = |what| SharedString::from(format!("worktrees.{what}.{i}"));
+                let failed_here = self.error_path.as_ref() == Some(&path_);
+                let detail: Option<SharedString> = self
+                    .error
+                    .as_ref()
+                    .filter(|_| failed_here)
+                    .map(|(_, e)| e.clone().into());
                 let label = div()
                     .id(id("tree"))
                     .test_support()
                     .aria_label(format!("{name} · {branch}"))
+                    .when_some(detail.clone(), |label, detail| {
+                        label.aria_description(detail)
+                    })
                     .flex()
                     .items_center()
                     .gap(ui::space::SM)
                     .child(div().font_weight(FontWeight::MEDIUM).child(name))
                     .child(tag(branch, cx));
-                let failed_here = self.error_path.as_ref() == Some(&path_);
-                let detail = self
-                    .error
-                    .as_ref()
-                    .filter(|_| failed_here)
-                    .map(|(_, e)| e.clone().into());
                 let mut line = item(label, detail, cx).child(path(id("path"), path_.clone(), cx));
                 if self.confirm.as_ref() == Some(&path_) {
                     let p = path_.clone();

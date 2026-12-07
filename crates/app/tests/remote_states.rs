@@ -78,6 +78,186 @@ fn manage(host: &TestAppContext, command: Command) -> Reply {
 }
 
 #[gpui_kit::test]
+fn interrupted_finish_resumes_the_hosts_journal_after_client_restart(cx: &mut TestAppContext) {
+    check_lost_finish_reply(cx, false);
+}
+
+#[gpui_kit::test]
+fn retry_after_a_lost_final_finish_reply_only_reads_the_completed_journal(cx: &mut TestAppContext) {
+    check_lost_finish_reply(cx, true);
+}
+
+fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
+    use detached_core::sessions::{self, finish};
+
+    let mut session = String::new();
+    let (host, _profile, ws) = boot_host(cx, |sb| {
+        let workspace = sb.state.get_settings().workspaces[0].id.clone();
+        session = sessions::new_mission(&sb.state, Some(&workspace))
+            .unwrap()
+            .1
+            .id;
+    });
+    let server = host.update(|cx| cx.to_async());
+    let host_core = host.read(|cx| kernel::core(cx).clone());
+    let mut app = open_app(cx);
+    let local_workspace = app.workspace(|w, _| w.scope().id().workspace.clone());
+    let interrupt = Rc::new(Cell::new(false));
+    let armed = interrupt.clone();
+    let write_count = Rc::new(Cell::new(0));
+    let writes = write_count.clone();
+    let remote = app.update(|_, cx| {
+        Remote::connect(
+            "finish-host".into(),
+            ws.clone(),
+            move || {
+                let (client, mut pipe) = Pipe::pair();
+                if armed.get() {
+                    let writes = writes.clone();
+                    server
+                        .update(|cx| {
+                            cx.spawn(async move |cx| {
+                                let Some(start) = pipe.rx.next().await else {
+                                    return;
+                                };
+                                let request: serde_json::Value =
+                                    serde_json::from_slice(&start[4..]).unwrap();
+                                let record_step =
+                                    request.pointer("/start/call/editFinish/Record").is_some();
+                                if record_step {
+                                    writes.set(writes.get() + 1);
+                                }
+                                let (mut upstream, host) = Pipe::pair();
+                                let _serving = cx.update(|cx| calls::serve_local(cx, host));
+                                upstream.tx.send(start).await.unwrap();
+                                while let Some(reply) = upstream.rx.next().await {
+                                    let response: serde_json::Value =
+                                        serde_json::from_slice(&reply[4..]).unwrap();
+                                    // Lose the acknowledgement only after the host has journaled its first step.
+                                    if record_step
+                                        && response.pointer("/reply/finishRecord").is_some_and(
+                                            |r| !final_reply || !r["completed"].is_null(),
+                                        )
+                                    {
+                                        break;
+                                    }
+                                    if pipe.tx.send(reply).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            })
+                        })
+                        .detach();
+                } else {
+                    server.update(|cx| calls::serve_local(cx, pipe)).detach();
+                }
+                std::future::ready(Ok(client))
+            },
+            cx,
+        )
+    });
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    app.update(|_, cx| remote::switch_to_host(remote.clone(), cx));
+    wait_until(&mut app, |app| {
+        app.workspace(|w, _| {
+            w.sessions_in(w.scope().id())
+                .iter()
+                .any(|s| s.id == session)
+        })
+    });
+    app.click("rail.overview");
+    app.click("overview.finish");
+    wait_until(&mut app, |app| app.find("work.finish.start").is_some());
+    interrupt.set(true);
+    app.click("work.finish.start");
+    wait_until(&mut app, |app| app.find("work.finish.error").is_some());
+    let before = finish::list(&host_core, &ws).unwrap().remove(0);
+    if final_reply {
+        assert!(before.completed.is_some());
+        let total = write_count.get();
+        assert_eq!(total, before.jobs.len());
+        assert_eq!(
+            label(&mut app, "work.finish.start").as_deref(),
+            Some("Resume finish")
+        );
+        app.click("work.finish.start");
+        wait_until(&mut app, |app| app.find("work.finish.start").is_none());
+        assert!(app.find("work.finish.error").is_none());
+        assert_eq!(
+            write_count.get(),
+            total,
+            "Retry wrote a step already confirmed by the host"
+        );
+        let records = finish::list(&host_core, &ws).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].completed, before.completed);
+        assert_eq!(records[0].id, before.id);
+        return;
+    }
+    assert!(before.completed.is_none());
+    assert_eq!(before.results.len(), 1);
+    assert!(matches!(
+        before.results.get(&format!("archive:{session}")),
+        Some(finish::Outcome::Confirmed(_))
+    ));
+    assert!(
+        sessions::get(&host_core, &ws, &session)
+            .unwrap()
+            .archived
+            .is_some()
+    );
+    assert!(
+        before
+            .jobs
+            .iter()
+            .any(|job| matches!(job, finish::Job::Archive { session: id, .. } if *id == session))
+    );
+    let TestApp { cx: old_window, sb } = app;
+    drop(old_window);
+    drop(remote);
+    let mut restarted = cx.new_app();
+    let mut app = boot_app(&mut restarted, &sb);
+    let online = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("finish-host".into(), ws.clone(), server, cx))
+    });
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| online.read(cx).state() == &LinkState::Online)
+    });
+    app.update(|_, cx| remote::switch_to_host(online.clone(), cx));
+    app.click("rail.overview");
+    app.click("overview.history");
+    let resume = format!("work.history.resume.{}", before.id);
+    wait_until(&mut app, |app| app.find(resume.clone()).is_some());
+    app.click(resume);
+    assert_eq!(
+        label(&mut app, "work.finish.start").as_deref(),
+        Some("Resume finish")
+    );
+    app.click("work.finish.start");
+    wait_until(&mut app, |_| {
+        finish::list(&host_core, &ws).unwrap()[0]
+            .completed
+            .is_some()
+    });
+    let records = finish::list(&host_core, &ws).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, before.id);
+    assert!(
+        sessions::get(&host_core, &ws, &session)
+            .unwrap()
+            .archived
+            .is_some()
+    );
+    assert!(
+        finish::list(&sb.state, &local_workspace)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[gpui_kit::test]
 fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     cx: &mut TestAppContext,
 ) {

@@ -220,6 +220,8 @@ impl ChatView {
                         .child(
                             ui::button(("chat.queue.undo", key as usize), "Undo", cx)
                                 .test_support()
+                                .role(Role::Button)
+                                .aria_label("Undo")
                                 .tab_index(0)
                                 .on_hint_click(
                                     cx.listener(move |this, _, _, cx| this.undo_queued(key, cx)),

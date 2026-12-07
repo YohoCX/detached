@@ -10,7 +10,7 @@ use detached_core::host::{SendAct, WatchAct};
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, point, px, size};
 use kernel::doc::Doc;
 use kernel::host::Identity;
 use kernel::inbox;
@@ -831,7 +831,14 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     });
     let (ws, id) = owner;
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{id}")));
+    let row = SharedString::from(format!("sessions.row.{id}"));
+    let progress = SharedString::from(format!("sessions.row.{id}.tasks"));
+    let has_progress = |app: &mut VisualTestContext, summary: &str| {
+        app.find(row.clone())
+            .and_then(|row| row.description().map(String::from))
+            .is_some_and(|description| description.lines().any(|line| line == summary))
+    };
+    app.click(row.clone());
     assert!(app.find("tasks.progress").is_none());
     app.click("tasks.add");
     app.input("Write the parser");
@@ -840,17 +847,40 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
         label(app, "tasks.row.1").as_deref() == Some("Write the parser")
     });
     assert_eq!(label(app, "tasks.progress").as_deref(), Some("0/1"));
+    wait_until(app, |app| has_progress(app, "Tasks: 0 of 1 complete"));
     app.click("tasks.check.1");
     wait_until(app, |app| {
         label(app, "tasks.progress").as_deref() == Some("1/1")
     });
-    let progress = SharedString::from(format!("sessions.row.{id}.tasks"));
     app.click("rail.overview");
+    wait_until(app, |app| has_progress(app, "Tasks: 1 of 1 complete"));
+    assert!(app.find(progress.clone()).is_none());
+    let summary = SharedString::from(format!("sessions.row.{id}.summary"));
+    assert!(app.find(summary.clone()).is_none());
+    let mut visited = Vec::new();
+    while app.find(summary.clone()).is_none() {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(
+            !visited.contains(&focus),
+            "Tab must reach the compact session row"
+        );
+        visited.push(focus);
+        app.press("tab");
+    }
+    assert_eq!(app.find(row.clone()).unwrap().focused(), Some(true));
+    let details = app.find(summary).expect("keyboard-focused status");
+    assert!(details.visible());
+    assert_eq!(
+        details.label().unwrap().lines().next(),
+        Some("Tasks: 1 of 1 complete")
+    );
+    let grip = app.find("grip.session.list").unwrap().bounds().center();
+    app.update(|w, cx| w.drag(grip, grip + point(px(60.), px(0.)), cx));
     assert_eq!(
         label(app, progress.clone()).as_deref(),
         Some("Tasks: 1 of 1 complete")
     );
-    app.click(SharedString::from(format!("sessions.row.{id}")));
+    app.click(row);
 
     let added = Edit {
         items: vec![Item {
@@ -864,6 +894,9 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     app.update(|_, cx| kernel::invalidate::activated(cx));
     wait_until(app, |app| {
         label(app, "tasks.progress").as_deref() == Some("1/2")
+    });
+    wait_until(app, |app| {
+        label(app, progress.clone()).as_deref() == Some("Tasks: 1 of 2 complete")
     });
     let by = app.find("tasks.by.2").unwrap();
     assert_eq!(

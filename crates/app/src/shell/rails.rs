@@ -1,5 +1,7 @@
 //! The Stillness left rail (full and slim) and right rail (Working now, Events, Processes).
 
+use std::collections::HashMap;
+
 use detached_core::adapters::PROVIDERS;
 use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
@@ -8,8 +10,8 @@ use detached_core::types::{InProgress, RepoStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Role, SharedString,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
@@ -34,6 +36,8 @@ pub(super) struct LeftData<'a> {
     pub waiting: &'a [Entry],
     pub attention: &'a [sessions::attention::MissionAttention],
     pub overview: &'a Entity<OverviewState>,
+    pub row_focus: &'a HashMap<String, FocusHandle>,
+    pub keyboard_row: Option<&'a str>,
     pub ready_count: usize,
     pub plugins: &'a [Plugin],
     pub quota: Option<&'a Snapshot>,
@@ -131,13 +135,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(space::XXS)
-        .child(session_row(
-            None,
-            selected_session,
-            selected_chat,
-            d.narrow,
-            cx,
-        ))
+        .child(session_row(None, selected_session, selected_chat, &d, cx))
         .when_some(provisional, |list, (name, _)| {
             list.child(
                 div()
@@ -160,7 +158,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             w.sessions()
                 .iter()
                 .filter(|s| s.visible())
-                .map(|set| session_row(Some(set), selected_session, selected_chat, d.narrow, cx)),
+                .map(|set| session_row(Some(set), selected_session, selected_chat, &d, cx)),
         );
 
     let enabled_plugins: Vec<_> = d
@@ -1062,7 +1060,7 @@ fn session_row(
     set: Option<&Workset>,
     selected_session: Option<&str>,
     selected_chat: Option<&Doc>,
-    narrow: bool,
+    d: &LeftData<'_>,
     cx: &App,
 ) -> AnyElement {
     let w = Workspace::get(cx);
@@ -1070,6 +1068,9 @@ fn session_row(
     let (id, name) = set.map_or((MAIN, "Main checkouts"), |set| {
         (set.id.as_str(), set.name.as_str())
     });
+    let narrow = d.narrow;
+    let focus = &d.row_focus[id];
+    let keyboard_focused = d.keyboard_row == Some(id);
     let scope = w.scope().id();
     let mut chats = chat::chats_of(scope, id, cx);
     let reports = chat::worker_reports(scope, &chats, cx);
@@ -1242,7 +1243,7 @@ fn session_row(
 
     let tasks = set.and_then(|set| kernel::workset::tasks::progress(cx, &set.id));
     let task_summary = tasks.map(|(done, total)| format!("Tasks: {done} of {total} complete"));
-    let detail = [
+    let summary = [
         task_summary.clone(),
         badge.map(|state| format!("Chat: {state:?}")),
         Some(format!(
@@ -1252,11 +1253,9 @@ fn session_row(
     ]
     .into_iter()
     .flatten()
-    .collect::<Vec<_>>()
-    .join(
-        "
-",
-    );
+    .collect::<Vec<_>>();
+    let detail = summary.join("\n");
+    let row_focus = focus.clone();
     let progress = tasks.filter(|_| !narrow).map(|(done, total)| {
         let label = format!("{done}/{total}");
         let summary = format!("Tasks: {done} of {total} complete");
@@ -1320,6 +1319,7 @@ fn session_row(
         .child(
             ui::pressable(SharedString::from(format!("sessions.row.{id}")))
                 .test_support()
+                .track_focus(focus)
                 .group(ui::HOVER)
                 .role(Role::ListItem)
                 .aria_label(title.clone())
@@ -1334,6 +1334,15 @@ fn session_row(
                 .rounded(radius::ITEM)
                 .when(selected, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
                 .when(!selected, |d| d.hover(|d| d.bg(t.hover)))
+                .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
+                .on_key_down(move |e, window, cx| {
+                    if row_focus.is_focused(window)
+                        && !e.keystroke.modifiers.modified()
+                        && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        cx.stop_propagation();
+                    }
+                })
                 .on_hint_click(move |_, window, cx| sessions::open_room(&id, window, cx))
                 .on_aux_click(move |e, window, cx| {
                     if !e.is_secondary() {
@@ -1443,7 +1452,23 @@ fn session_row(
                         .font_family(mono(cx))
                         .child(div().min_w_0().truncate().child(meta.sub_left))
                         .child(sub_right),
-                ),
+                )
+                .when(narrow && keyboard_focused, |row| {
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "sessions.row.{label_id}.summary"
+                            )))
+                            .test_support()
+                            .aria_label(summary.join("\n"))
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .children(summary.into_iter().map(|line| div().child(line))),
+                    )
+                }),
         )
         .when(expanded && (has_chats || !members.is_empty()), |d| {
             d.child(

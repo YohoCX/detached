@@ -2856,21 +2856,38 @@ fn queued_edits_and_removal_undo_preserve_the_composer(cx: &mut TestAppContext) 
     cx.input("the next draft");
     cx.click("chat.queue.1");
     wait_until(cx, |cx| cx.find("chat.queue.editor").is_some());
+    cx.input(" cancelled edit");
     assert_eq!(composer(cx).value(), Some("the next draft"));
     cx.click("chat.queue.cancel");
     assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("two"));
     assert_eq!(cx.find("chat.queue.1").unwrap().label(), Some("three"));
+    cx.click("chat.queue.1");
+    cx.press("secondary-a");
+    cx.input("edited three");
+    cx.click("chat.queue.save");
+    assert_eq!(composer(cx).value(), Some("the next draft"));
     cx.click("chat.queue.0.remove");
-    assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("three"));
+    assert_eq!(
+        cx.find("chat.queue.0").unwrap().label(),
+        Some("edited three")
+    );
+    assert!(cx.find("chat.queue.1").is_none());
     let undo = cx.update(|w, cx| {
         use gpui_kit::test::TestQueryExt as _;
         w.render_frame(cx);
-        w.find_by_label("Undo").path().last().unwrap().clone()
+        let button = w.find_by_label("Undo");
+        assert_eq!(button.role(), Some(Role::Button));
+        button.path().last().unwrap().clone()
     });
     cx.click(undo);
     assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("two"));
+    assert_eq!(
+        cx.find("chat.queue.1").unwrap().label(),
+        Some("edited three")
+    );
     std::fs::write(cx.sb.path("claude/g1"), "").unwrap();
-    wait_for_item(cx, "said three");
+    let two = index_of(cx, "said two");
+    assert!(two < index_of(cx, "said edited three"));
     assert_eq!(composer(cx).value(), Some("the next draft"));
 }
 
@@ -3204,20 +3221,50 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     wait_for_item(cx, "exited with code 3");
     idle(cx);
     cx.click("sessions.row.main");
-    cx.update(|_, cx| {
+    assert_eq!(
+        cx.workspace(|w, _| w.session_id().to_owned()),
+        detached_core::sessions::MAIN
+    );
+    let chat = cx.update(|_, cx| {
         let scope = kernel::calls::ScopeId::local(owner.0.into());
         let chat = kernel::chat::find(&scope, owner.1, &cwd, n, cx).unwrap();
+        assert!(!chat.read(cx).visible());
         chat.update(cx, |chat, cx| {
-            chat.send("query { workspace { repos { path } } }", cx)
+            assert!(chat.send("query { workspace { repos { path } } }", cx));
         });
+        chat
     });
+    wait_until(cx, |cx| cx.update(|_, cx| !chat.read(cx).busy(cx)));
+    let replies = cx.update(|_, cx| {
+        chat.read(cx)
+            .feed(cx)
+            .filter_map(|(_, item)| match item {
+                Item::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let answer = json!({"workspace": {"repos": [{"path": repo}]}});
+    assert!(
+        replies.iter().any(|reply| {
+            serde_json::from_str::<serde_json::Value>(reply)
+                .is_ok_and(|got| got["data"] == answer && got.get("errors").is_none())
+        }),
+        "background chat replies: {replies:?}"
+    );
     cx.click(row);
     cx.click(SharedString::from(format!("sessions.expand.{session}")));
     cx.click(SharedString::from(format!(
         "sessions.chat.{session}.{cwd}.{n}"
     )));
-    let answer = json!({"data": {"workspace": {"repos": [{"path": repo}]}}});
-    wait_for_item(cx, &answer.to_string());
+    assert_eq!(
+        cx.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: cwd.clone(),
+            n
+        })
+    );
+    wait_for_item(cx, &format!(r#""path":{}"#, json!(repo)));
     idle(cx);
     new_chat(cx);
     say(cx, "write second.md Other scratch; hi");
@@ -4894,13 +4941,13 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     wait_until(cx, |cx| {
         cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == checkout))
     });
+    let worker_chat = cx.workspace(|w, _| w.shown().cloned());
     cx.click("doc.session-overview");
     cx.click("overview.allChats");
     cx.input("Confirm the full brief");
+    let title = brief.lines().next().unwrap();
     let worker_row = |cx: &mut VisualTestContext| {
-        (0..4usize).find(|i| {
-            description(cx, ("palette.row", *i)).is_some_and(|d| d.ends_with(" · Worker"))
-        })
+        (0..4usize).find(|i| label(cx, ("palette.row", *i)).as_deref() == Some(title))
     };
     wait_until(cx, |cx| worker_row(cx).is_some());
     let worker = worker_row(cx).unwrap();
@@ -4916,6 +4963,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     assert!(cx.find(("palette.history.action", 2usize)).is_none());
     cx.press("escape");
     cx.press("enter");
+    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), worker_chat);
     let i = index_of(cx, &format!("{} asks", CLAUDE.name));
     cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
     cx.click(("chat.allow", i));

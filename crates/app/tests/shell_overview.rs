@@ -22,14 +22,14 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
     cx: &mut TestAppContext,
 ) {
+    let now = detached_core::os::now() as u64 * 1000;
+    let window = Limit {
+        name: "Week".into(),
+        used: 90.,
+        resets: Some(now + 3_600_000),
+        read_at: now - 2_100_000,
+    };
     let app = &mut open_app_with(cx, |sb| {
-        let now = detached_core::os::now() as u64 * 1000;
-        let window = Limit {
-            name: "Week".into(),
-            used: 90.,
-            resets: Some(now + 3_600_000),
-            read_at: now - 2_100_000,
-        };
         for provider in [CLAUDE.id, CODEX.id] {
             limits::record(&sb.state, provider, None, std::slice::from_ref(&window)).unwrap();
         }
@@ -40,6 +40,10 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
         };
         sb.state.set_block(BLOCK, config).unwrap();
     });
+    let saved = limits::Snapshot::load(&app.sb.state).unwrap();
+    for provider in [CLAUDE.id, CODEX.id] {
+        assert_eq!(saved.current(provider), std::slice::from_ref(&window));
+    }
     app.simulate_resize(size(px(1400.), px(900.)));
     wait_until(app, |app| label(app, "rail.limit.claude.Week").is_some());
     assert_eq!(
@@ -51,9 +55,18 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
             .unwrap()
             .description()
             .unwrap()
-            .contains("Read 35 min ago")
+            .contains("Data from 35 min ago")
     );
     assert!(app.find("rail.limit.codex.Week").is_none());
+    for mode in [
+        detached_app::ui::theme::Mode::Light,
+        detached_app::ui::theme::Mode::Dark,
+    ] {
+        app.update(|w, cx| detached_app::ui::theme::set_mode(mode, w, cx));
+        let age = app.find("rail.limit.claude.Week.age").unwrap();
+        assert_eq!(age.label(), Some("Data from 35 min ago"));
+        assert!(age.visible());
+    }
     app.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
 }
 

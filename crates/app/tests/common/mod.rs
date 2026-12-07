@@ -558,10 +558,11 @@ pub fn wait_until(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestCo
 
 pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
     wait_until(cx, |cx| cx.find(id).is_some());
-    let control = cx.find(id).unwrap();
-    if !control.visible() {
-        let body = cx.find("settings.body").unwrap().bounds();
-        let scroll = body.bottom() - control.bounds().bottom() - px(12.);
+    let bounds = cx.find(id).unwrap().bounds();
+    let body = cx.find("settings.body").unwrap().bounds();
+    // GPUI clicks the center. A clipped button can already have a visible edge.
+    if !body.contains(&bounds.center()) {
+        let scroll = body.center().y - bounds.center().y;
         cx.update(|w, cx| {
             w.scroll(
                 "settings.body",
@@ -571,7 +572,8 @@ pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
         });
     }
     wait_until(cx, |cx| {
-        cx.find(id).is_some_and(|control| control.visible())
+        cx.find(id)
+            .is_some_and(|control| control.visible() && body.contains(&control.bounds().center()))
     });
 }
 

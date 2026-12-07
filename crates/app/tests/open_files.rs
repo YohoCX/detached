@@ -326,6 +326,63 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
 }
 
 #[gpui_kit::test]
+fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_draft(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        for name in ["api", "web"] {
+            let repo = repo(sb, name);
+            write(&repo, [("settings/config.json", name)]);
+        }
+    });
+    let api = app.sb.path("repos/api/settings/config.json");
+    let web = app.sb.path("repos/web/settings/config.json");
+    for (path, initial) in [(&api, "api"), (&web, "web")] {
+        open(app, path);
+        wait_until(app, |cx| editor_text(cx).as_deref() == Some(initial));
+        app.input("X");
+        wait_until(app, |cx| {
+            editor_text(cx).as_deref() == Some(&format!("X{initial}"))
+        });
+    }
+    let confirm = |cx: &mut VisualTestContext| {
+        assert!(!cx.simulate_close());
+        settle(cx);
+        let (title, detail) = cx
+            .pending_prompt()
+            .expect("both open drafts need a decision");
+        assert_eq!(title, "Save changes before closing?");
+        let mut listed: Vec<_> = detail.lines().collect();
+        listed.sort();
+        assert_eq!(listed, ["api · config.json", "web · config.json"]);
+    };
+    confirm(app);
+    app.simulate_prompt_answer("Cancel");
+    settle(app);
+    for (path, text) in [(&api, "Xapi"), (&web, "Xweb")] {
+        open(app, path);
+        wait_until(app, |cx| editor_text(cx).as_deref() == Some(text));
+    }
+    std::fs::write(&web, "external").unwrap();
+    confirm(app);
+    app.simulate_prompt_answer("Save");
+    wait_until(app, |cx| {
+        std::fs::read_to_string(&api).unwrap() == "Xapi" && cx.find("code.keep").is_some()
+    });
+    assert_eq!(editor_text(app).as_deref(), Some("Xweb"));
+    assert_eq!(std::fs::read_to_string(&web).unwrap(), "external");
+
+    open(app, &api);
+    wait_until(app, |cx| editor_text(cx).as_deref() == Some("Xapi"));
+    app.input("Y");
+    confirm(app);
+    app.simulate_prompt_answer("Discard 2 files");
+    wait_until(app, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
+    assert_eq!(std::fs::read_to_string(api).unwrap(), "Xapi");
+    assert_eq!(std::fs::read_to_string(web).unwrap(), "external");
+}
+
+#[gpui_kit::test]
 fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
     let mut first = TestAppContext::single();
     let TestApp { mut cx, sb } = open_app(&mut first);
@@ -408,17 +465,20 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     cx.input("L");
     wait_until(&mut cx, |cx| changed(cx, &loose));
 
+    let scope = cx.workspace(|w, _| w.scope().id().clone());
+    let loose_draft = scope.draft_key(loose.clone());
+    let repo_draft = scope.draft_key(repo_file.clone());
+    let data = &sb.state.data_dir;
     drop(cx);
     first.quit();
     assert_eq!(std::fs::read_to_string(&repo_file).unwrap(), "repo text\n");
     assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose text");
+    assert_eq!(repo_draft.load(data).unwrap().text, "Rrepo text\n");
+    assert_eq!(loose_draft.load(data).unwrap().text, "Lloose text");
 
     std::fs::write(&loose, "loose on disk").unwrap();
     let mut second = TestAppContext::single();
     let mut cx = boot_app(&mut second, &sb);
-    let scope = cx.workspace(|w, _| w.scope().id().clone());
-    let loose_draft = scope.draft_key(loose.clone());
-    let repo_draft = scope.draft_key(repo_file);
     cx.click("sessions.row.main");
     cx.click(loose_id(&loose));
     wait_until(&mut cx, |cx| {
@@ -427,9 +487,23 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     assert!(changed(&mut cx, &loose));
     assert!(cx.find("code.changed").is_some());
     cx.press("secondary-s");
-    wait_until(&mut cx, |cx| !changed(cx, &loose));
+    wait_until(&mut cx, |cx| {
+        cx.activity(|a, _| {
+            a.message
+                .as_ref()
+                .is_some_and(|m| m.error && m.text.contains("changed on disk"))
+        })
+    });
+    assert!(changed(&mut cx, &loose));
+    assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose on disk");
+    assert_eq!(loose_draft.load(data).unwrap().text, "Lloose text");
+    cx.click("code.keep");
+    wait_until(&mut cx, |cx| cx.find("code.changed").is_none());
+    cx.press("secondary-s");
+    wait_until(&mut cx, |cx| {
+        !changed(cx, &loose) && loose_draft.load(data).is_none()
+    });
     assert_eq!(std::fs::read_to_string(&loose).unwrap(), "Lloose text");
-    assert_eq!(loose_draft.load(&sb.state.data_dir), None);
 
     cx.click("doc.file.a.txt");
     wait_until(&mut cx, |cx| {
@@ -441,8 +515,9 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     settle(&cx);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Discard");
-    wait_until(&mut cx, |_| repo_draft.load(&sb.state.data_dir).is_none());
+    wait_until(&mut cx, |_| repo_draft.load(data).is_none());
     assert!(!repo_dirty(&mut cx));
+    assert_eq!(std::fs::read_to_string(&repo_file).unwrap(), "repo text\n");
     drop(cx);
     second.quit();
 
@@ -458,6 +533,8 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
         editor_text(cx).as_deref() == Some("Lloose text")
     });
     assert!(!changed(&mut third, &loose));
+    assert_eq!(loose_draft.load(data), None);
+    assert_eq!(repo_draft.load(data), None);
 }
 
 #[gpui_kit::test]

@@ -261,32 +261,56 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
     let mut f = HostChat::open(cx);
     let message = "say delivered";
     let executor = f.app.foreground_executor().clone();
+    let file = f.app.sb.path("brief.txt");
+    std::fs::write(&file, "retry attachment").unwrap();
     f.app.input(message);
+    paste_files(&mut f.app, &[&file]);
+    wait_until(&mut f.app, |app| {
+        label(app, "chat.attached.0").is_some_and(|name| name.ends_with("16 B"))
+    });
     let first = f.hold_request();
     f.app.press("enter");
     let mut pipe = executor.block_test(first).unwrap();
-    let read = |frame: &[u8]| {
+    let read_call = |frame: &[u8]| {
         let mut request: serde_json::Value = serde_json::from_slice(&frame[4..]).unwrap();
-        let call = serde_json::from_value(request["start"]["call"].take()).unwrap();
+        serde_json::from_value(request["start"]["call"].take()).unwrap()
+    };
+    let read_prompt = |frame: &[u8]| {
+        let call = read_call(frame);
         let Call::ChatAction {
             chat,
             action: ChatAction::Prompt { receipt, prompt },
         } = call
         else {
-            panic!("expected the chat prompt")
+            panic!("expected the chat prompt, got {}", json!(call));
         };
         (chat, receipt, prompt)
     };
-    let first = read(&executor.block_test(pipe.rx.next()).unwrap());
+    let first = read_prompt(&executor.block_test(pipe.rx.next()).unwrap());
     drop(pipe);
     let retry = wait_status(&mut f.app, "Delivery unconfirmed");
     assert_eq!(f.count(message), 0);
     f.app.input("next phrase");
-    let second = f.hold_request();
+    let lookup = f.hold_request();
     f.app.click(("chat.retry", retry));
+    let mut lookup = executor.block_test(lookup).unwrap();
+    let request = executor.block_test(lookup.rx.next()).unwrap();
+    let Call::PromptReceipt { chat, receipt } = read_call(&request) else {
+        panic!("Retry should first check whether the host has the receipt");
+    };
+    assert_eq!((&chat, &receipt), (&first.0, &first.1));
+    let (mut upstream, host) = Pipe::pair();
+    let _lookup = f.host.update(|cx| serve_local(cx, host));
+    upstream.tx.try_send(request).unwrap();
+    let absent = executor.block_test(upstream.rx.next()).unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&absent[4..]).unwrap();
+    assert_eq!(reply["reply"], json!({"promptReceipt": null}));
+
+    let second = f.hold_request();
+    lookup.tx.try_send(absent).unwrap();
     let mut client = executor.block_test(second).unwrap();
     let request = executor.block_test(client.rx.next()).unwrap();
-    let (id, receipt, prompt) = read(&request);
+    let (id, receipt, prompt) = read_prompt(&request);
     assert_eq!((&id, &receipt, &prompt), (&first.0, &first.1, &first.2));
 
     let (mut upstream, host) = Pipe::pair();
@@ -295,6 +319,9 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
     let ack = executor.block_test(upstream.rx.next()).unwrap();
     let ack: serde_json::Value = serde_json::from_slice(&ack[4..]).unwrap();
     assert_eq!(ack["reply"], "accepted");
+    let written = executor.block_test(upstream.rx.next()).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&written[4..]).unwrap();
+    assert_eq!(written["reply"], "written");
     drop(client);
     let old = f.app.update(|_, cx| f.remote.read(cx).scope().clone());
     drop(f.remote);
@@ -324,7 +351,7 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
         executor.block_test(replay),
         WriteOutcome::Confirmed(())
     ));
-    f.host.read(|cx| {
+    let attachment = f.host.read(|cx| {
         let chat = f.chat.read(cx);
         assert_eq!(
             chat.prompt_state(&receipt, cx),
@@ -336,7 +363,23 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
                 .count(),
             1
         );
+        let chips: Vec<_> = chat
+            .feed(cx)
+            .filter_map(|(_, item)| match item {
+                Item::Attached(chips) => Some(chips),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].name, "File 1 · brief.txt");
+        chips[0].saved.clone().unwrap()
     });
+    wait_until(&mut f.app, |_| attachment.is_file());
+    assert_eq!(
+        std::fs::read_to_string(attachment).unwrap(),
+        "retry attachment"
+    );
     assert_eq!(
         items(&mut f.app)
             .iter()
@@ -345,4 +388,5 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
         1
     );
     assert_eq!(composer(&mut f.app).value(), Some("next phrase"));
+    f.host.update(|cx| kernel::chat::close(&f.chat, cx));
 }
