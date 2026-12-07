@@ -64,9 +64,9 @@ fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and
     });
     let repo = cx.sb.path("repos/main");
     let path = repo.join(".detached/processes/check.toml");
-    wait_until(cx, |cx| cx.find(("processes.check.preview", 1)).is_some());
+    wait_until(cx, |cx| cx.find(("processes.check.preview", 1usize)).is_some());
     assert!(cx.find("processes.empty").is_some());
-    cx.click(("processes.check.preview", 0));
+    cx.click(("processes.check.preview", 0usize));
     wait_label(cx, "processes.check.command", "pnpm run lint");
     assert_eq!(
         label(cx, "processes.check.folder"),
@@ -79,7 +79,7 @@ fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and
     cx.click("processes.check.cancel");
     wait_until(cx, |cx| cx.find("processes.check.save").is_none());
     assert!(!path.exists() && processes::list(&core(cx), &repo).unwrap().is_empty());
-    cx.click(("processes.check.preview", 0));
+    cx.click(("processes.check.preview", 0usize));
     wait_label(cx, "processes.check.command", "pnpm run lint");
     cx.click("processes.check.save");
     wait_until(cx, |cx| cx.find("processes.untrusted").is_some());
@@ -119,7 +119,7 @@ fn a_failed_process_refresh_replaces_cached_empty_hints_and_retry_recovers(
         )
         .unwrap();
     });
-    wait_until(cx, |cx| cx.find(("processes.check.preview", 0)).is_some());
+    wait_until(cx, |cx| cx.find(("processes.check.preview", 0usize)).is_some());
     let repo = cx.sb.path("repos/main");
     let store = detached_core::store::RepoStore::open(&core(cx), &repo).unwrap();
     let local = store.local.join("local");
@@ -131,10 +131,10 @@ fn a_failed_process_refresh_replaces_cached_empty_hints_and_retry_recovers(
     });
     wait_until(cx, |cx| cx.find("processes.load.error").is_some());
     assert!(cx.find("processes.empty").is_none() && cx.find("processes.check.missing").is_none());
-    assert!(cx.find(("processes.check.preview", 0)).is_none());
+    assert!(cx.find(("processes.check.preview", 0usize)).is_none());
     std::fs::remove_file(&invalid).unwrap();
     cx.click("processes.retry");
-    wait_until(cx, |cx| cx.find(("processes.check.preview", 0)).is_some());
+    wait_until(cx, |cx| cx.find(("processes.check.preview", 0usize)).is_some());
     assert!(cx.find("processes.load.error").is_none());
 }
 
