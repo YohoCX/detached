@@ -4897,9 +4897,13 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     cx.click("doc.session-overview");
     cx.click("overview.allChats");
     cx.input("Confirm the full brief");
-    let worker = (0..4usize)
-        .find(|i| description(cx, ("palette.row", *i)).is_some_and(|d| d.ends_with(" · Worker")))
-        .unwrap();
+    let worker_row = |cx: &mut VisualTestContext| {
+        (0..4usize).find(|i| {
+            description(cx, ("palette.row", *i)).is_some_and(|d| d.ends_with(" · Worker"))
+        })
+    };
+    wait_until(cx, |cx| worker_row(cx).is_some());
+    let worker = worker_row(cx).unwrap();
     cx.click(("palette.chat.actions", worker));
     assert_eq!(
         label(cx, ("palette.history.action", 0usize)).as_deref(),

@@ -1181,28 +1181,26 @@ fn the_stats_page_shows_dispositions(cx: &mut TestAppContext) {
         Some("No change to suggest: none has five findings or more behind it.")
     );
     app.click("council.stats.role.bugs.details");
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        let labels = texts(w);
-        for expected in [
-            "0 deferred",
-            "0 open",
-            "0 set aside",
-            "1.5 M tokens per fix",
-            "1 confirmed by verify and then dismissed",
-            "Most frequent dismissal reason: the name is the API's",
-        ] {
-            assert!(
-                labels.iter().any(|text| text.text() == expected),
-                "{expected}"
-            );
-        }
-    });
+    for (i, expected) in [
+        "0 deferred",
+        "0 open",
+        "0 set aside",
+        "1.5 M tokens per fix",
+        "1 confirmed by verify and then dismissed",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let metric = app.find(("council.stats.metric", i)).unwrap();
+        assert_eq!(metric.label(), Some(expected));
+    }
+    assert_eq!(
+        label(&mut app, "council.stats.reason").as_deref(),
+        Some("Most frequent dismissal reason: the name is the API's"),
+    );
     app.click("council.stats.role.bugs.details");
-    app.update(|w, cx| {
-        w.render_frame(cx);
-        assert!(!texts(w).iter().any(|t| t.text() == "1.5 M tokens per fix"));
-    });
+    assert!(app.find(("council.stats.metric", 3usize)).is_none());
+    assert!(app.find("council.stats.reason").is_none());
 }
 
 /// A live review's mode, the Fix's re-check mode, and roles whose text is the fake's script; the

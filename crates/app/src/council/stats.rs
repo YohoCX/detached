@@ -164,13 +164,25 @@ impl StatsView {
                                     .flex_wrap()
                                     .gap(space::SM)
                                     .text_size(text::small())
-                                    .children(metrics.into_iter().map(|m| div().child(m))),
+                                    .children(metrics.into_iter().enumerate().map(
+                                        |(i, metric)| {
+                                            div()
+                                                .id(("council.stats.metric", i))
+                                                .test_support()
+                                                .aria_label(metric.clone())
+                                                .child(metric)
+                                        },
+                                    )),
                             )
                             .when_some(r.reason(), |d, reason| {
+                                let reason = format!("Most frequent dismissal reason: {reason}");
                                 d.child(
                                     div()
+                                        .id("council.stats.reason")
+                                        .test_support()
+                                        .aria_label(reason.clone())
                                         .text_size(text::small())
-                                        .child(format!("Most frequent dismissal reason: {reason}")),
+                                        .child(reason),
                                 )
                             })
                         })
