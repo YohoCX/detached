@@ -51,9 +51,11 @@ impl Default for Windowing {
 
 type Transition = Shared<Task<std::result::Result<(), String>>>;
 
+type EnvApproval = Shared<Task<std::result::Result<(), &'static str>>>;
+
 struct Owner {
     /// Each tab's answer to `env run`, asked once and shared while it waits.
-    allowed: HashMap<u64, Shared<Task<std::result::Result<(), &'static str>>>>,
+    allowed: HashMap<(u64, String), EnvApproval>,
     /// Serializes windowing transitions (`Show` and returning to headless).
     transition: Option<Transition>,
     /// Coalesces concurrent `Show` asks into one window open.
@@ -409,16 +411,20 @@ pub fn socket(cx: &App) -> Option<PathBuf> {
 }
 
 fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
-    let Some(cwd) = kernel::pty::Ptys::get(cx).cwd(tab) else {
+    let ptys = kernel::pty::Ptys::get(cx);
+    let Some(cwd) = ptys.cwd(tab) else {
         return Task::ready(Err(Error::Other(owner::REFUSED.into())));
     };
-    let allowed = match cx.global::<Owner>().allowed.get(&tab) {
+    let key = (tab, profile.clone());
+    let owner = cx.global_mut::<Owner>();
+    owner.allowed.retain(|(tab, _), _| ptys.cwd(*tab).is_some());
+    let allowed = match owner.allowed.get(&key) {
         Some(allowed) => allowed.clone(),
         None => {
-            let allowed = ask(tab, &profile, cx).shared();
+            let allowed = ask(key.clone(), &cwd, cx).shared();
             cx.global_mut::<Owner>()
                 .allowed
-                .insert(tab, allowed.clone());
+                .insert(key, allowed.clone());
             allowed
         }
     };
@@ -435,13 +441,26 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
     })
 }
 
-/// Asks the owner to allow `env run` in `tab`; a refusal is forgotten, so the next run asks again.
-fn ask(tab: u64, profile: &str, cx: &mut App) -> Task<std::result::Result<(), &'static str>> {
+fn ask(
+    key: (u64, String),
+    cwd: &std::path::Path,
+    cx: &mut App,
+) -> Task<std::result::Result<(), &'static str>> {
     let window = crate::shell::main_window(cx);
-    let msg = format!("A terminal tab asks for the env profile \"{profile}\".");
-    let detail = Some("Allow `detached-cli env run` in this tab until it closes?");
+    let msg = format!("Allow env profile {:?} in this terminal?", key.1);
+    let detail = format!(
+        "This permission applies to this profile until the terminal closes.
+Working directory: {}",
+        cwd.display()
+    );
     let prompt = |_, w: &mut Window, cx: &mut App| {
-        w.prompt(PromptLevel::Warning, &msg, detail, &["Allow", "Deny"], cx)
+        w.prompt(
+            PromptLevel::Warning,
+            &msg,
+            Some(&detail),
+            &["Allow this profile", "Deny"],
+            cx,
+        )
     };
     let prompt = window.and_then(|w| w.update(cx, prompt).ok());
     cx.spawn(async move |cx| {
@@ -453,7 +472,7 @@ fn ask(tab: u64, profile: &str, cx: &mut App) -> Task<std::result::Result<(), &'
             },
         };
         if answer.is_err() {
-            cx.update_global::<Owner, _>(|o, _| o.allowed.remove(&tab));
+            cx.update_global::<Owner, _>(|o, _| o.allowed.remove(&key));
         }
         answer
     })

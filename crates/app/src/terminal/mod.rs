@@ -228,7 +228,7 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
     let scope = Workspace::get(cx).scope().clone();
     let cwd = cwd.or_else(|| dock::bound_repo(cx));
     if scope.id().is_local() {
-        if let Some(cwd) = cwd.or_else(home) {
+        if let Some(cwd) = local_shell_folder(cwd, false, cx) {
             open_local_tab(cwd, window, cx);
         }
     } else {
@@ -252,14 +252,51 @@ pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
     } else {
         None
     };
-    let cwd = repo
-        .into_iter()
-        .chain(workspace_folders(w.local_id(), cx).iter().cloned())
-        .find(|path| std::path::Path::new(path).is_dir())
-        .or_else(home);
-    if let Some(cwd) = cwd {
+    let remote = !w.scope().id().is_local();
+    if let Some(cwd) = local_shell_folder(repo, remote, cx) {
         open_local_tab(cwd, window, cx);
     }
+}
+
+pub(crate) fn local_shell_folder(
+    preferred: Option<String>,
+    remote: bool,
+    cx: &mut App,
+) -> Option<String> {
+    let valid = |folder: &str| std::path::Path::new(folder).is_dir();
+    if let Some(folder) = preferred.as_ref().filter(|folder| valid(folder)) {
+        return Some(folder.clone());
+    }
+    let workspace = Workspace::get(cx).local_id();
+    let folder = workspace_folders(workspace, cx)
+        .iter()
+        .find(|folder| valid(folder))
+        .cloned()
+        .map(|folder| (folder, "local workspace folder"))
+        .or_else(|| {
+            home()
+                .filter(|folder| valid(folder))
+                .map(|folder| (folder, "home folder"))
+        });
+    let Some((folder, source)) = folder else {
+        Activity::global(cx).update(cx, |a, cx| {
+            a.say("No available local terminal folder", true, cx)
+        });
+        return None;
+    };
+    let reason = match (preferred, remote) {
+        (Some(path), _) => format!("Checkout {path} is unavailable"),
+        (None, true) => "The selected workspace is remote".into(),
+        (None, false) => "No checkout is selected".into(),
+    };
+    Activity::global(cx).update(cx, |a, cx| {
+        a.say(
+            format!("{reason}. Terminal will use the {source} {folder}."),
+            false,
+            cx,
+        )
+    });
+    Some(folder)
 }
 
 fn workspace_folders<'a>(id: &ScopeId, cx: &'a App) -> &'a [String] {
