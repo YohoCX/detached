@@ -251,6 +251,15 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     assert!(app.find("session.explorer").is_none());
     assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
     assert_eq!(label(app, "rail.review.count").as_deref(), Some("1"));
+    assert_eq!(
+        label(app, "overview.ready").as_deref(),
+        Some("Ready for review · 1")
+    );
+    assert!(
+        label(app, "overview.summary")
+            .unwrap()
+            .contains("1 ready for review")
+    );
     assert_eq!(label(app, "overview.ready.0").as_deref(), Some("Renewal"));
     assert_eq!(
         label(app, "overview.working.0").as_deref(),

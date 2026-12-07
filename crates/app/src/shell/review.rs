@@ -17,7 +17,7 @@ use kernel::resource::Interest;
 use kernel::workset::acceptance::{self, Draft, Run};
 use kernel::workspace::Workspace;
 
-use super::data;
+use super::{data, readiness};
 use crate::files::{Compared, DiffOptions, DiffView, compared};
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{mono, review, room};
@@ -42,6 +42,32 @@ struct Current {
     files: Vec<(String, Interest<Compared>)>,
     diff: Option<(DiffDoc, Entity<DiffView>)>,
     _run: Subscription,
+}
+
+impl Current {
+    fn merge_rows<'a>(&self, cx: &'a App) -> Option<&'a [Row]> {
+        let w = Workspace::get(cx);
+        if w.scope().id() != self.scope.id() {
+            return None;
+        }
+        let set = w.sessions().iter().find(|set| set.id == self.id)?;
+        acceptance::loaded_preview(cx, set)
+    }
+
+    fn can_confirm(&self, action: &Action, selected: &[Selection], cx: &App) -> bool {
+        if *action != Action::Merge {
+            return true;
+        }
+        self.merge_rows(cx).is_some_and(|rows| {
+            selected.iter().all(|expected| {
+                rows.iter().any(|row| {
+                    row.checkout == expected.checkout
+                        && readiness::can_merge(row)
+                        && row.selection().as_ref() == Some(expected)
+                })
+            })
+        })
+    }
 }
 
 impl Review {
@@ -126,13 +152,17 @@ impl Review {
         if self.confirm.is_some() || current.run.read(cx).running {
             return;
         }
-        let Some(rows) = current.rows.loaded(cx).and_then(|r| r.value.as_deref()) else {
+        let rows = match action {
+            Action::Merge => current.merge_rows(cx),
+            _ => current.rows.loaded(cx).and_then(|r| r.value.as_deref()),
+        };
+        let Some(rows) = rows else {
             return;
         };
         let rows: Vec<_> = rows
             .iter()
             .filter(|r| match action {
-                Action::Merge => r.can_merge(),
+                Action::Merge => readiness::can_merge(r),
                 Action::Rebase => r.can_rebase(),
                 Action::Publish { .. } => r.can_publish(),
                 Action::Check => false,
@@ -151,10 +181,14 @@ impl Review {
     }
 
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
-        if let (Some(current), Some((action, rows))) = (&self.current, self.confirm.take()) {
+        let Some(current) = &self.current else { return };
+        if let Some((action, rows)) = self
+            .confirm
+            .take_if(|(action, rows)| current.can_confirm(action, rows, cx))
+        {
             Self::start(current, rows, action, cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
     fn start(current: &Current, rows: Vec<Selection>, action: Action, cx: &mut App) {
@@ -286,11 +320,34 @@ impl Review {
                 .child(head)
                 .child(ui::placeholder(message, cx));
         };
-        let merge = rows.iter().filter(|r| r.can_merge()).count();
+        let merge_rows = current.merge_rows(cx);
+        let merge = merge_rows.map_or(0, |rows| {
+            rows.iter().filter(|r| readiness::can_merge(r)).count()
+        });
+        let availability = if !online {
+            "Reconnect to check merge availability".into()
+        } else if running {
+            "Acceptance in progress".into()
+        } else if let Some(error) = loaded.and_then(|r| r.error.as_ref()) {
+            format!("Merge availability unknown · {error}")
+        } else if let Some(rows) = merge_rows {
+            readiness::summary(rows)
+        } else if current.rows.read(cx).loading() {
+            "Checking merge availability…".into()
+        } else {
+            "Merge availability unknown · Refresh to check again".into()
+        };
         let rebase = rows.iter().filter(|r| r.can_rebase()).count();
         let publish = rows.iter().filter(|r| r.can_publish()).count();
         let actions = match &self.confirm {
-            Some((action, rows)) => confirmation(action, rows, online, cx).into_any_element(),
+            Some((action, rows)) => confirmation(
+                action,
+                rows,
+                online,
+                current.can_confirm(action, rows, cx),
+                cx,
+            )
+            .into_any_element(),
             None => div()
                 .flex()
                 .items_center()
@@ -351,7 +408,7 @@ impl Review {
                         ),
                     )
                 })
-                .when(online && !running && merge > 0, |d| {
+                .when(merge > 0, |d| {
                     let chord = keymap::chord_for("review.merge", cx);
                     d.child(
                         ui::primary_button(
@@ -361,7 +418,14 @@ impl Review {
                         )
                         .test_support()
                         .gap(space::SM)
-                        .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
+                        .when(!chord.is_empty(), |b| {
+                            b.child(
+                                ui::kbd(chord.clone(), cx)
+                                    .id("review.merge.hint")
+                                    .test_support()
+                                    .aria_label(chord),
+                            )
+                        })
                         .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
                     )
                 })
@@ -393,11 +457,16 @@ impl Review {
                     .text_color(t.muted)
                     .children(header.map(|h| div().flex_1().min_w_0().truncate().child(h))),
             )
-            .children(
-                rows.iter()
-                    .enumerate()
-                    .map(|(i, row)| self.row(current, row, i, online, running, cx)),
-            );
+            .children(rows.iter().enumerate().map(|(i, row)| {
+                Self::row(
+                    current,
+                    row,
+                    i,
+                    online && !running && self.confirm.is_none(),
+                    merge_rows.is_some(),
+                    cx,
+                )
+            }));
 
         let diff = Self::diff(current, cx);
         div()
@@ -406,17 +475,24 @@ impl Review {
             .gap(space::LG)
             .child(head)
             .child(table)
+            .child(
+                div()
+                    .id("review.availability")
+                    .test_support()
+                    .aria_label(availability.clone())
+                    .text_size(text::small())
+                    .child(availability),
+            )
             .child(actions)
             .children(diff)
     }
 
     fn row(
-        &self,
         current: &Current,
         row: &Row,
         i: usize,
-        online: bool,
-        running: bool,
+        allow_check: bool,
+        merge_known: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
@@ -450,16 +526,18 @@ impl Review {
         let result = match &row.merge {
             Ok(Merge::NoCommits) => ("No commits ahead".into(), Signal::Neutral),
             Ok(Merge::AlreadyMerged) => ("Already merged".into(), Signal::Neutral),
+            Ok(Merge::FastForward { .. }) if !merge_known => {
+                ("Merge availability unknown".into(), Signal::Neutral)
+            }
+            Ok(Merge::FastForward { .. }) if !readiness::can_merge(row) => {
+                ("Merge blocked by check".into(), Signal::Wait)
+            }
             Ok(Merge::FastForward { .. }) => (
                 format!(
                     "Fast-forward to {}",
                     row.target.as_deref().unwrap_or_default()
                 ),
-                if row.can_merge() {
-                    Signal::Ready
-                } else {
-                    Signal::Neutral
-                },
+                Signal::Ready,
             ),
             Ok(Merge::Rebase { head, .. }) => (
                 format!(
@@ -473,6 +551,11 @@ impl Review {
             Err(e) if row.commit.is_ok() => (e.clone(), Signal::Fail),
             Err(_) => ("Unavailable".into(), Signal::Neutral),
         };
+        let steps = readiness::next_steps(row)
+            .into_iter()
+            .filter(|step| *step != result.0 && step != gate && *step != commit)
+            .collect::<Vec<_>>()
+            .join(" · ");
         let note = match &row.gate {
             Ok(Status::Failed(e)) if !e.is_empty() => Some(e.clone()),
             _ => None,
@@ -543,7 +626,7 @@ impl Review {
                 )
             })
             .collect();
-        let check = (online && !running && self.confirm.is_none() && row.can_check())
+        let check = (allow_check && row.can_check())
             .then(|| row.selection())
             .flatten()
             .map(|selection| {
@@ -556,7 +639,11 @@ impl Review {
                     }))
             });
         let extra = draft_controls(current, row, i, cx);
-        let more = note.is_some() || check.is_some() || extra.is_some() || !results.is_empty();
+        let more = !steps.is_empty()
+            || note.is_some()
+            || check.is_some()
+            || extra.is_some()
+            || !results.is_empty();
         div()
             .id(("review.repo", i))
             .test_support()
@@ -628,11 +715,36 @@ impl Review {
                         .flex()
                         .flex_col()
                         .gap(space::SM)
+                        .when(!steps.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .id(("review.nextSteps", i))
+                                    .test_support()
+                                    .aria_label(steps.clone())
+                                    .text_size(text::small())
+                                    .child(steps),
+                            )
+                        })
                         .when_some(note, |d, note| {
                             d.child(div().text_size(text::small()).child(note))
                         })
                         .children(extra)
                         .when_some(check, |d, check| d.child(div().child(check)))
+                        .when(allow_check && readiness::needs_sharing(row), |d| {
+                            let checkout = row.checkout.clone();
+                            d.child(
+                                div().child(
+                                    ui::quiet_button(("review.sharing", i), "Open Sharing", cx)
+                                        .test_support()
+                                        .on_hint_click(move |_, _, cx| {
+                                            Workspace::global(cx).update(cx, |w, cx| {
+                                                w.set_current(Some(checkout.clone()), cx)
+                                            });
+                                            crate::settings::open(cx, "sharing");
+                                        }),
+                                ),
+                            )
+                        })
                         .children(results),
                 )
             })
@@ -738,6 +850,7 @@ fn confirmation(
     action: &Action,
     rows: &[Selection],
     online: bool,
+    enabled: bool,
     cx: &Context<Review>,
 ) -> impl IntoElement + use<> {
     let verb = match action {
@@ -764,6 +877,9 @@ fn confirmation(
         .flex_wrap()
         .gap(space::SM)
         .child(format!("{verb} {names}?"))
+        .when(!enabled && *action == Action::Merge, |d| {
+            d.child("Cancel to review the current merge availability.")
+        })
         .when(*action == Action::Rebase, |d| {
             d.child("A configured check must pass again on the rebased commit.")
         })
@@ -776,15 +892,17 @@ fn confirmation(
                     cx.notify();
                 })),
         )
-        .child(
-            ui::primary_button("review.confirm", "Confirm", cx)
-                .test_support()
-                .gap(space::SM)
-                .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                .when(online, |b| {
-                    b.on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
-                }),
-        )
+        .when(enabled, |d| {
+            d.child(
+                ui::primary_button("review.confirm", "Confirm", cx)
+                    .test_support()
+                    .gap(space::SM)
+                    .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
+                    .when(online, |b| {
+                        b.on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
+                    }),
+            )
+        })
 }
 
 fn hinted(
@@ -1005,7 +1123,7 @@ impl Render for Review {
                 self.current = Some(Current {
                     scope,
                     id: set.id.clone(),
-                    rows: Interest::view(resource, cx),
+                    rows: Interest::shared_view(resource, cx),
                     files: vec![],
                     diff: None,
                     _run: cx.observe(&run, |_, _, cx| cx.notify()),
@@ -1053,6 +1171,7 @@ impl Render for Review {
                     .map(|path| format!("Overlap: {}", util::folder_name(path)));
                 let name = SharedString::from(set.name.clone());
                 let id = set.id.clone();
+                let merge_summary = acceptance::loaded_preview(cx, set).map(readiness::summary);
                 ui::row(("review.session", i), selected, cx)
                     .test_support()
                     .aria_label(name.clone())
@@ -1109,6 +1228,17 @@ impl Render for Review {
                                 )
                             }),
                     )
+                    .when_some(merge_summary, |d, summary| {
+                        d.child(
+                            div()
+                                .id(("review.availability", i))
+                                .test_support()
+                                .aria_label(summary.clone())
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .child(summary),
+                        )
+                    })
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)),
                     )
@@ -1116,7 +1246,6 @@ impl Render for Review {
             .collect();
 
         let hints = [
-            ("review.merge", "Accept & merge"),
             ("review.rework", "Rework notes"),
             ("review.skip", "Skip"),
             ("review.next", "Queue"),

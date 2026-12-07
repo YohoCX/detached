@@ -41,7 +41,7 @@ pub(super) fn render(
         .name(cx)
         .map_or_else(|| "Overview".into(), |name| format!("Overview · {name}"));
     let summary = format!(
-        "{} waiting for you · {} ready to accept · {} {} running",
+        "{} waiting for you · {} ready for review · {} {} running",
         waiting.len() + attention.len(),
         ready.len(),
         live_turns_count,
@@ -243,9 +243,11 @@ pub(super) fn render(
     let cols = if two_col { 2 } else { 1 };
     let focused_card = state.read(cx).focused_card.clone();
     let ready_section = (!ready.is_empty()).then(|| {
+        let heading = format!("Ready for review · {}", ready.len());
         div()
             .id("overview.ready")
             .test_support()
+            .aria_label(heading.clone())
             .flex()
             .flex_col()
             .gap(space::MD)
@@ -255,10 +257,7 @@ pub(super) fn render(
                     .items_center()
                     .gap(space::SM)
                     .child(ui::signal_dot(Signal::Ready, cx))
-                    .child(section_label(
-                        format!("Ready to accept · {}", ready.len()),
-                        cx,
-                    )),
+                    .child(section_label(heading, cx)),
             )
             .child(div().grid().grid_cols(cols).gap(space::MD).children(
                 ready.iter().enumerate().map(|(i, c)| {
@@ -801,11 +800,12 @@ fn mission_card(
 ) -> AnyElement {
     let t = theme(cx);
     let id = card.session_id.clone();
+    let detail = card.merge_summary.as_deref().unwrap_or(&card.foot_left);
     ui::card_button(SharedString::from(format!("overview.{group}.{i}")), cx)
         .test_support()
         .role(Role::Button)
         .aria_label(card.title.clone())
-        .aria_description(card.line2.clone())
+        .aria_description(format!("{} · {} · {detail}", card.pill_label, card.line2))
         .aria_selected(focused)
         .flex_col()
         .items_stretch()
@@ -852,7 +852,7 @@ fn mission_card(
                 .gap(space::MD)
                 .text_size(text::label())
                 .text_color(t.muted)
-                .child(div().min_w_0().truncate().child(card.foot_left.clone()))
+                .child(div().min_w_0().child(detail.to_owned()))
                 .when(!card.foot_right.is_empty(), |d| {
                     d.child(
                         div()

@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use detached_core::sessions;
+use detached_core::store::{Kind as ItemKind, RepoStore, Scope};
 use detached_forge_fake::{Kind, Project, Seed};
-use gpui_kit::{ClipboardItem, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{ClipboardItem, ElementId, TestAppContext, VisualTestContext, px, size};
 
 fn member(sb: &Sandbox, name: &str, commit: bool) -> (PathBuf, PathBuf) {
     let bare = sb.path(&format!("{name}.git"));
@@ -56,6 +57,83 @@ fn adopt_as(sb: &Sandbox, name: &str, trees: &[&Path]) {
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>();
     sessions::adopt(&sb.state, &ws, name, &paths).unwrap();
+}
+
+fn heads(sb: &Sandbox, reference: &str) -> [String; 2] {
+    ["api", "web"].map(|name| {
+        sb.git(
+            &sb.path(&format!("repos/{name}")),
+            &["rev-parse", reference],
+        )
+    })
+}
+
+fn label(app: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    app.find(id)
+        .and_then(|element| element.label().map(String::from))
+}
+
+fn assert_availability(app: &mut VisualTestContext, available: usize) -> String {
+    let count = format!("{available}/2 repos can merge");
+    wait_until(app, |app| {
+        label(app, "review.availability").is_some_and(|s| s.starts_with(&count))
+    });
+    let summary = label(app, "review.availability").unwrap();
+    assert_eq!(
+        label(app, ("review.availability", 0usize)),
+        Some(summary.clone())
+    );
+    if available == 0 {
+        assert!(app.find("review.merge").is_none());
+        assert!(app.find("review.merge.hint").is_none());
+    } else {
+        let noun = if available == 1 { "repo" } else { "repos" };
+        assert!(
+            label(app, "review.merge")
+                .unwrap()
+                .contains(&format!("Accept & merge ({available} {noun})"))
+        );
+        assert_eq!(label(app, "review.merge.hint").as_deref(), Some("A"));
+    }
+    summary
+}
+
+fn open_from_overview(app: &mut VisualTestContext, available: usize) -> String {
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let count = format!("{available}/2 repos can merge");
+    wait_until(app, |app| {
+        app.find("overview.ready.0")
+            .is_some_and(|e| e.description().is_some_and(|s| s.contains(&count)))
+    });
+    let card = app
+        .find("overview.ready.0")
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        label(app, "overview.summary")
+            .unwrap()
+            .contains("1 ready for review")
+    );
+    app.click("overview.ready.0");
+    wait_until(app, |app| {
+        label(app, "mission.peek.gate").is_some_and(|s| s.starts_with(&count))
+    });
+    let peek = label(app, "mission.peek.gate").unwrap();
+    assert!(card.contains(&peek));
+    assert!(
+        label(app, "mission.peek.accept")
+            .unwrap()
+            .contains("Open Review")
+    );
+    app.click("mission.peek.accept");
+    assert_eq!(assert_availability(app, available), peek);
+    assert_eq!(
+        label(app, ("review.status", 0usize)).as_deref(),
+        Some("Ready for review")
+    );
+    peek
 }
 
 #[gpui_kit::test]
@@ -131,11 +209,154 @@ fn a_clean_session_needs_commits_ahead_of_its_base_to_count_as_ready(cx: &mut Te
     app.update(|_, cx| kernel::invalidate::status(cx, tree.to_str().unwrap()).detach());
     wait_until(app, |app| {
         app.find(("review.status", 0usize))
-            .is_some_and(|e| e.label() == Some("ready"))
+            .is_some_and(|e| e.label() == Some("Ready for review"))
             && app
                 .find("rail.review.count")
                 .is_some_and(|e| e.label() == Some("1"))
     });
+}
+
+#[gpui_kit::test]
+fn review_explains_both_blockers_in_overview_and_keeps_a_from_merging(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let trees = ["api", "web"].map(|name| {
+            let (main, tree) = member(sb, name, true);
+            fs::write(main.join("owner-draft"), "keep").unwrap();
+            let check = RepoStore::open(&sb.state, &tree)
+                .unwrap()
+                .path(&sb.state, ItemKind::Processes, Scope::Local, "check.toml")
+                .unwrap();
+            fs::create_dir_all(check.parent().unwrap()).unwrap();
+            fs::write(check, "command = 'git status'").unwrap();
+            tree
+        });
+        adopt(sb, &trees.each_ref().map(PathBuf::as_path));
+    });
+    let before = heads(&app.sb, "main");
+    let peek = open_from_overview(app, 0);
+    assert!(peek.contains("Accept the check in Settings → Sharing"));
+    assert!(peek.contains("main checkout changed or moved"));
+    assert!(peek.contains("commit or stash changes"));
+    for i in 0..2usize {
+        assert_eq!(
+            label(app, ("review.gate", i)).as_deref(),
+            Some("Accept it on the Sharing page first.")
+        );
+        assert_eq!(
+            label(app, ("review.result", i)).as_deref(),
+            Some("main's checkout has changes or has moved.")
+        );
+        let steps = label(app, ("review.nextSteps", i)).unwrap();
+        assert!(steps.contains("Sharing") && steps.contains("main checkout"));
+    }
+    assert!(app.find("review.publish").is_some());
+    app.press("a");
+    assert!(app.find("review.confirmation").is_none());
+    assert_eq!(heads(&app.sb, "main"), before);
+    for name in ["api", "web"] {
+        let main = app.sb.path(&format!("repos/{name}"));
+        assert_eq!(
+            fs::read_to_string(main.join("owner-draft")).unwrap(),
+            "keep"
+        );
+        app.sb.git(&main, &["stash", "push", "-u"]);
+    }
+    app.click("review.refresh");
+    wait_until(app, |app| {
+        (0..2usize)
+            .all(|i| label(app, ("review.result", i)).as_deref() == Some("Merge blocked by check"))
+    });
+    assert_eq!(
+        assert_availability(app, 0),
+        "0/2 repos can merge · Accept the check in Settings → Sharing"
+    );
+    let checkout = app.workspace(|w, _| w.sessions()[0].members[0].path.clone());
+    app.click(("review.sharing", 0usize));
+    wait_until(app, |app| {
+        app.find("sharing.processes.check.toml.Local.accept")
+            .is_some()
+    });
+    assert!(app.workspace(|w, _| w.current() == Some(checkout.as_str())));
+}
+
+#[gpui_kit::test]
+fn click_and_a_each_merge_only_the_available_repository(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (_, api) = member(sb, "api", true);
+        let (main, web) = member(sb, "web", true);
+        fs::write(main.join("draft"), "keep").unwrap();
+        adopt(sb, &[&api, &web]);
+    });
+    let before = heads(&app.sb, "main");
+    let topic = heads(&app.sb, "topic");
+    let summary = open_from_overview(app, 1);
+    assert!(summary.contains("main checkout"));
+    app.click("review.merge");
+    assert_availability(app, 0);
+    assert_eq!(
+        heads(&app.sb, "main"),
+        [topic[0].clone(), before[1].clone()]
+    );
+    let web = app.sb.path("repos/web");
+    assert_eq!(
+        fs::read_to_string(app.sb.path("repos/api/work")).unwrap(),
+        "topic"
+    );
+    assert!(!web.join("work").exists());
+    assert_eq!(fs::read_to_string(web.join("draft")).unwrap(), "keep");
+    app.sb.git(&web, &["stash", "push", "-u"]);
+    app.click("review.refresh");
+    assert_availability(app, 1);
+    app.press("a");
+    assert_availability(app, 0);
+    assert_eq!(heads(&app.sb, "main"), topic);
+    assert_eq!(heads(&app.sb, "origin/main"), before);
+}
+
+#[gpui_kit::test]
+fn an_incomplete_preview_never_offers_the_loaded_repo_as_a_merge(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (_, api) = member(sb, "api", true);
+        let (_, web) = member(sb, "web", true);
+        adopt(sb, &[&api, &web]);
+    });
+    let before = heads(&app.sb, "main");
+    open_from_overview(app, 2);
+    app.press("a");
+    assert!(app.find("review.confirmation").is_some());
+    app.update(|_, cx| {
+        let w = kernel::workspace::Workspace::get(cx);
+        let (scope, set) = (w.scope().clone(), w.sessions()[0].clone());
+        kernel::workset::acceptance::preview(cx, scope, &set)
+            .update(cx, |preview, cx| preview.edit(|rows| rows.truncate(1), cx));
+    });
+    assert!(
+        label(app, "review.availability")
+            .unwrap()
+            .contains("unknown")
+    );
+    assert!(app.find(("review.availability", 0usize)).is_none());
+    assert!(app.find("review.merge").is_none());
+    assert!(app.find("review.merge.hint").is_none());
+    assert!(app.find("review.confirm").is_none());
+    app.press("enter");
+    assert!(app.find("review.confirmation").is_some());
+    app.click("review.cancel");
+    app.press("a");
+    assert!(app.find("review.confirmation").is_none());
+    assert_eq!(heads(&app.sb, "main"), before);
+
+    app.click("rail.overview");
+    let next = "Open Review to check merge availability";
+    assert!(
+        app.find("overview.ready.0")
+            .unwrap()
+            .description()
+            .unwrap()
+            .ends_with(next)
+    );
+    app.click("overview.ready.0");
+    assert_eq!(label(app, "mission.peek.gate").as_deref(), Some(next));
 }
 
 #[gpui_kit::test]
@@ -145,9 +366,9 @@ fn review_shows_each_repo_and_requires_a_second_key_to_merge_two(cx: &mut TestAp
         let (_, web) = member(sb, "web", true);
         adopt(sb, &[&api, &web]);
     });
-    app.simulate_resize(size(px(1400.), px(900.)));
-    app.click("rail.review");
-    wait_until(app, |app| app.find("review.merge").is_some());
+    open_from_overview(app, 2);
+    let before = heads(&app.sb, "main");
+    let topic = heads(&app.sb, "topic");
     for i in 0..2usize {
         for (id, text) in [
             ("review.base", "origin/HEAD"),
@@ -160,6 +381,11 @@ fn review_shows_each_repo_and_requires_a_second_key_to_merge_two(cx: &mut TestAp
         }
     }
 
+    app.click("review.merge");
+    assert!(app.find("review.confirmation").is_some());
+    assert!(app.find("review.merge.hint").is_none());
+    assert_eq!(heads(&app.sb, "main"), before);
+    app.click("review.cancel");
     app.press("a");
     wait_until(app, |app| app.find("review.confirmation").is_some());
     for name in ["api", "web"] {
@@ -184,6 +410,23 @@ fn review_shows_each_repo_and_requires_a_second_key_to_merge_two(cx: &mut TestAp
             "1"
         );
     }
+    assert_eq!(heads(&app.sb, "main"), topic);
+    let next = ["api", "web"].map(|name| {
+        app.sb.commit(
+            &app.sb.path(&format!("{name}-worktree")),
+            "work",
+            "updated",
+            "follow-up",
+        )
+    });
+    app.click("review.refresh");
+    assert_availability(app, 2);
+    app.click("review.merge");
+    assert_eq!(heads(&app.sb, "main"), topic);
+    app.click("review.confirm");
+    assert_availability(app, 0);
+    assert_eq!(heads(&app.sb, "main"), next);
+    assert_eq!(heads(&app.sb, "origin/main"), before);
 }
 
 #[gpui_kit::test]

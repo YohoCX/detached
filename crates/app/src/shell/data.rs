@@ -20,13 +20,15 @@ use kernel::session::resources::Usage;
 use kernel::session::{self, Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
 use kernel::waiting::{Entry, Kind, Waiting};
+use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 
+use super::readiness;
 use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::ui::Signal;
 use crate::{chat, dock, sessions, util, waiting};
 
-/// Fast count of ready-to-accept sessions without borrowing `Chat` entities.
+/// Counts sessions ready for review without borrowing `Chat` entities.
 pub(crate) fn ready_count(cx: &App) -> usize {
     let w = Workspace::get(cx);
     let waiting = Waiting::get(cx);
@@ -55,7 +57,7 @@ pub(crate) fn ready_count(cx: &App) -> usize {
         .count()
 }
 
-fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
+pub(super) fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
     set.members
         .iter()
         .any(|m| m.state.usable() && kernel::workset::has_commits_ahead(cx, m))
@@ -613,6 +615,7 @@ pub struct MissionCard {
     pub line2: String,
     pub foot_left: String,
     pub foot_right: String,
+    pub merge_summary: Option<String>,
 }
 
 fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
@@ -692,6 +695,7 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
             "clean".into()
         };
         let line2 = format!("{branch} · {repo_summary} · {status_part}");
+        let review_ahead = has_commits_ahead(set, cx);
         let foot_left = if ahead > 0 {
             format!("{ahead} commit{} ahead", if ahead == 1 { "" } else { "s" })
         } else if changed > 0 {
@@ -699,12 +703,15 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
                 "{changed} file{} touched",
                 if changed == 1 { "" } else { "s" }
             )
+        } else if review_ahead {
+            "Commits ahead of the review base".into()
         } else {
             "Up to date".into()
         };
         let foot_right = run_summary(cx, &set.id).unwrap_or_default();
+        let merge_summary = acceptance::loaded_preview(cx, set).map(readiness::summary);
 
-        if work.is_some() || problems || changed > 0 || !has_commits_ahead(set, cx) {
+        if work.is_some() || problems || changed > 0 || !review_ahead {
             let (signal, pill_signal, pill_label) = if problems {
                 (Signal::Fail, Signal::Fail, "Needs attention".into())
             } else if let Some((signal, label)) = work {
@@ -727,6 +734,7 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
                 line2,
                 foot_left,
                 foot_right,
+                merge_summary,
             });
         } else {
             ready.push(MissionCard {
@@ -734,10 +742,14 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
                 title: set.name.clone(),
                 signal: Signal::Ready,
                 pill_signal: Signal::Ready,
-                pill_label: "Review →".into(),
+                pill_label: "Ready for review".into(),
                 line2,
                 foot_left,
                 foot_right,
+                merge_summary: Some(
+                    merge_summary
+                        .unwrap_or_else(|| "Open Review to check merge availability".into()),
+                ),
             });
         }
     }
@@ -838,7 +850,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     } else if changed > 0 {
         (format!("●{changed}"), None)
     } else if set.is_some_and(|s| has_commits_ahead(s, cx)) {
-        ("ready".into(), Some(Signal::Ready))
+        ("Ready for review".into(), Some(Signal::Ready))
     } else {
         ("clean".into(), None)
     };
@@ -932,6 +944,7 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
     let mut council_runs = 0usize;
     let mut gate_result = None;
     if let Some(set) = set {
+        let rows = acceptance::loaded_preview(cx, set);
         for m in set.members.iter().filter(|m| m.state.usable()) {
             let name = w.name_of(&m.repo);
             let name = if name == m.repo {
@@ -949,7 +962,9 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
             let files: Vec<String> = st
                 .map(|s| s.changes.iter().map(|c| c.path.clone()).collect())
                 .unwrap_or_default();
-            let status = if st.is_some_and(|s| s.in_progress.is_some()) {
+            let mut status = if st.is_none() {
+                "Checkout status unavailable".into()
+            } else if st.is_some_and(|s| s.in_progress.is_some()) {
                 "Operation in progress".into()
             } else if !files.is_empty() {
                 format!(
@@ -963,10 +978,17 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
                     }
                 )
             } else if ahead > 0 {
-                format!("Clean · ↑{ahead} ahead")
+                format!("Session checkout clean · ↑{ahead} ahead")
             } else {
-                "Clean".into()
+                "Session checkout clean".into()
             };
+            if let Some(row) = rows.and_then(|rows| rows.iter().find(|row| row.checkout == m.path))
+            {
+                for step in readiness::next_steps(row) {
+                    status.push_str(" · ");
+                    status.push_str(&step);
+                }
+            }
             if let Some(rd) = rounds(cx, &m.path) {
                 council_runs += rd.runs.len();
                 let gates = rd.records.values().filter_map(|round| {
@@ -1055,13 +1077,8 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
             asks,
             if asks == 1 { "" } else { "s" }
         )
-    } else if card.signal == Signal::Ready {
-        format!(
-            "Ready to accept · {} across {} repo{}.",
-            card.foot_left,
-            repos.len(),
-            if repos.len() == 1 { "" } else { "s" }
-        )
+    } else if let Some(summary) = &card.merge_summary {
+        summary.clone()
     } else {
         format!("In progress · {}.", card.foot_left)
     };
@@ -1082,7 +1099,7 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
     let primary_label = if has_asks {
         "Answer waiting ask".into()
     } else {
-        "Review acceptance".into()
+        "Open Review".into()
     };
 
     MissionPeekData {

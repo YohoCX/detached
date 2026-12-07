@@ -5,6 +5,7 @@ mod data;
 mod overview;
 pub(crate) mod popups;
 mod rails;
+mod readiness;
 mod remote_state;
 mod review;
 
@@ -531,6 +532,7 @@ pub struct Shell {
     overview_state: Entity<overview::OverviewState>,
     review: Entity<review::Review>,
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
+    review_previews: HashMap<EntityId, Interest<Vec<detached_core::sessions::acceptance::Row>>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
     tasks: Interest<kernel::workset::tasks::Tasks>,
@@ -711,6 +713,7 @@ impl Shell {
             overview_state,
             review: cx.new(review::Review::new),
             review_bases: HashMap::new(),
+            review_previews: HashMap::new(),
             plugins: (plugin_scope, plugins_interest),
             quota,
             tasks,
@@ -779,6 +782,24 @@ impl Shell {
                 .or_insert_with(|| Interest::shared_view(base, cx));
         }
         self.review_bases.retain(|id, _| bases.contains(id));
+        let mut previews = HashSet::new();
+        if matches!(self.view, ShellView::Overview | ShellView::Review) && scope.is_connected() {
+            let sets: Vec<_> = Workspace::get(cx)
+                .sessions()
+                .iter()
+                .filter(|set| set.listed() && data::has_commits_ahead(set, cx))
+                .cloned()
+                .collect();
+            for set in sets {
+                let preview = kernel::workset::acceptance::preview(cx, scope.clone(), &set);
+                let id = preview.entity_id();
+                previews.insert(id);
+                self.review_previews
+                    .entry(id)
+                    .or_insert_with(|| Interest::shared_view(preview, cx));
+            }
+        }
+        self.review_previews.retain(|id, _| previews.contains(id));
         let repos = data::workspace_repos(cx);
         self.remote_rounds.retain(|(id, path), _| {
             id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)

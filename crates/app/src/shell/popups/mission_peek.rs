@@ -244,6 +244,9 @@ impl Render for MissionPeek {
             )
             .child(
                 ui::card_inset(div(), cx)
+                    .id("mission.peek.gate")
+                    .test_support()
+                    .aria_label(peek.gate.clone())
                     .px(space::MD)
                     .py(space::SM)
                     .font_family(mono(cx))
