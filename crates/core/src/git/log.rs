@@ -53,10 +53,19 @@ fn stream(
         "--date-order".into(),
         format!("--format={LOG_FORMAT}"),
     ];
-    match &q.refs {
-        LogRefs::All => args.extend(["--branches", "--remotes", "--tags", "HEAD"].map(Into::into)),
-        LogRefs::Head => args.push("HEAD".into()),
-        LogRefs::Branch { name } => args.push(arg(name)?.into()),
+    let head = match &q.refs {
+        LogRefs::All => {
+            args.extend(["--branches", "--remotes", "--tags"].map(Into::into));
+            Some(args.len())
+        }
+        LogRefs::Head => Some(args.len()),
+        LogRefs::Branch { name } => {
+            args.push(arg(name)?.into());
+            None
+        }
+    };
+    if head.is_some() {
+        args.push("HEAD".into());
     }
     let text = q.text.as_deref().filter(|t| !t.is_empty());
     let author = q.author.as_deref().filter(|a| !a.is_empty());
@@ -105,17 +114,45 @@ fn stream(
         emit(LogEvent::Rows { query_id, rows });
         true
     };
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let opts = Opts {
-        cancel: Some(cancel),
-        lines: Some(&on_line),
-        ..Default::default()
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run_log = |args: &[&str]| -> Result<()> {
+        let opts = Opts {
+            cancel: Some(cancel),
+            lines: Some(&on_line),
+            ..Default::default()
+        };
+        let output = run(env, repo, args, Kind::Read, opts)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
+        output.ok().map(drop)
     };
-    let o = run(env, repo, &args, Kind::Read, opts)?;
-    if cancel.load(Ordering::SeqCst) {
-        return Err(Error::Cancelled);
+    if let Err(error) = run_log(&args) {
+        let Some(head) = head.filter(|_| !cancel.load(Ordering::SeqCst)) else {
+            return Err(error);
+        };
+        let unborn = out(
+            env,
+            repo,
+            &[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--untracked-files=no",
+            ],
+            Kind::Read,
+        )
+        .is_ok_and(|status| status.lines().any(|line| line == "# branch.oid (initial)"));
+        if !unborn {
+            return Err(error);
+        }
+        if matches!(q.refs, LogRefs::Head) {
+            return Ok(false);
+        }
+        // An unborn checkout can still have other local or remote refs.
+        args.remove(head);
+        run_log(&args)?;
     }
-    o.ok()?;
     let (_, rows, _, truncated) = st.into_inner().unwrap();
     if !rows.is_empty() {
         emit(LogEvent::Rows { query_id, rows });
@@ -389,6 +426,24 @@ mod tests {
 
     fn shas(rows: &[LogRow]) -> Vec<String> {
         rows.iter().map(|r| r.sha.clone()).collect()
+    }
+
+    #[test]
+    fn an_unborn_head_leaves_other_revisions_visible_and_corruption_still_errors() {
+        let sb = Sandbox::new();
+        sb.git(sb.dir.path(), &["init", "-q", "r"]);
+        let path = sb.path("r");
+        let commit = sb.commit(&path, "x", "1\n", "add x");
+        sb.git(&path, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        assert!(rows(&sb, &path, &query(LogRefs::Head)).0.is_empty());
+        assert_eq!(shas(&rows(&sb, &path, &query(LogRefs::All)).0), [commit]);
+
+        std::fs::write(path.join(".git/HEAD"), "invalid\n").unwrap();
+        let env = sb.state.env();
+        let result = sb.state.op(7, |cancel| {
+            stream(&env, &path, &query(LogRefs::All), 7, cancel, &|_| {})
+        });
+        assert!(result.is_err());
     }
 
     #[test]
