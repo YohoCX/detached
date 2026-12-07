@@ -1,11 +1,11 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use detached_core::types::{Job, JobLogChunk, Project, Step};
+use detached_core::types::{Job, JobLogChunk, PipelineStatus, Project, Step};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
-    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Task,
+    ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, rgb, uniform_list,
 };
 
@@ -195,9 +195,6 @@ impl JobLog {
                     return;
                 };
                 replacing = false;
-                if cut {
-                    return;
-                }
                 if chunk.more {
                     continue;
                 }
@@ -215,7 +212,7 @@ impl JobLog {
                         this.update(cx, set).ok();
                     }
                 }
-                if chunk.complete {
+                if cut || chunk.complete {
                     return;
                 }
                 let github =
@@ -323,18 +320,25 @@ impl JobLog {
                 )
             })
             .when_some(url, |d, url| {
+                let live = self.cut
+                    && self.job.as_ref().is_some_and(|job| {
+                        job.live_log
+                            && matches!(
+                                job.status,
+                                PipelineStatus::Pending | PipelineStatus::Running
+                            )
+                    });
+                let label = if live {
+                    "Open live log"
+                } else {
+                    "Open in Browser"
+                };
                 d.child(
-                    ui::button(
-                        "job.open",
-                        if self.cut && self.job.as_ref().is_some_and(|job| job.live_log) {
-                            "Open live log"
-                        } else {
-                            "Open in Browser"
-                        },
-                        cx,
-                    )
-                    .test_support()
-                    .on_hint_click(move |_, _, cx| cx.open_url(&url)),
+                    ui::button("job.open", label, cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .on_hint_click(move |_, _, cx| cx.open_url(&url)),
                 )
             })
     }
