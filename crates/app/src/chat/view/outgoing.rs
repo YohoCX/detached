@@ -1,10 +1,12 @@
 use super::*;
-use crate::chat::{connected, route};
+use crate::chat::{connected, route, say};
 use kernel::calls::Scope as HostScope;
 
 struct Delivery {
     receipt: String,
     outcome: Option<WriteOutcome<()>>,
+    checked: Option<PromptState>,
+    checking: bool,
 }
 
 pub(super) struct Outgoing {
@@ -21,6 +23,7 @@ pub(super) enum Status {
     Sent,
     Refused,
     Unconfirmed,
+    Checking,
     SavedDraft,
 }
 
@@ -43,6 +46,7 @@ impl Status {
             Self::Sent => "Sent",
             Self::Refused => "Refused",
             Self::Unconfirmed => "Delivery unconfirmed",
+            Self::Checking => "Checking delivery…",
             Self::SavedDraft => "Saved draft",
         };
         div()
@@ -63,6 +67,15 @@ impl Outgoing {
         if let Some(state) = chat.prompt_state(&delivery.receipt, cx) {
             return state.into();
         }
+        if let Some(state) = delivery.checked {
+            return match state {
+                PromptState::Sent | PromptState::Queued => Status::Accepted,
+                PromptState::Returned => Status::Refused,
+            };
+        }
+        if delivery.checking {
+            return Status::Checking;
+        }
         match &delivery.outcome {
             None => Status::Sending,
             Some(WriteOutcome::Confirmed(())) => Status::Accepted,
@@ -73,10 +86,13 @@ impl Outgoing {
 
     fn can_retry(&self, chat: &Chat, cx: &App) -> bool {
         self.delivery.as_ref().is_some_and(|d| {
-            matches!(
-                &d.outcome,
-                Some(WriteOutcome::Refused(_) | WriteOutcome::Unknown)
-            ) && chat.prompt_state(&d.receipt, cx).is_none()
+            !d.checking
+                && d.checked.is_none()
+                && matches!(
+                    &d.outcome,
+                    Some(WriteOutcome::Refused(_) | WriteOutcome::Unknown)
+                )
+                && chat.prompt_state(&d.receipt, cx).is_none()
         })
     }
 }
@@ -148,7 +164,7 @@ impl ChatView {
             || self.outgoing.iter().any(|entry| {
                 matches!(
                     entry.read(cx).status(chat, cx),
-                    Status::Sending | Status::Accepted | Status::Queued
+                    Status::Sending | Status::Accepted | Status::Queued | Status::Checking
                 )
             })
     }
@@ -177,27 +193,30 @@ impl ChatView {
         let Some(scope) = route(chat.scope(), cx) else {
             return;
         };
+        let chat = chat.id().to_owned();
         let draft = self.take_draft(cx);
         let entry = cx.new(|_| Outgoing {
             draft,
             delivery: Some(Delivery {
                 receipt: detached_core::backend::random(),
                 outcome: None,
+                checked: None,
+                checking: false,
             }),
         });
         Self::observe_outgoing(&entry, cx);
         self.outgoing.push(entry.clone());
         self.transcript = None;
         self.clear_composer(window, cx);
-        self.write_prompt(scope, entry, prompt, cx);
+        Self::write_prompt(scope, chat, entry, prompt, cx);
     }
 
     fn write_prompt(
-        &self,
         scope: HostScope,
+        chat: String,
         entry: Entity<Outgoing>,
         prompt: Prompt,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
         let receipt = entry.update(cx, |p, cx| {
             let d = p.delivery.as_mut()?;
@@ -206,10 +225,9 @@ impl ChatView {
             Some(d.receipt.clone())
         });
         let Some(receipt) = receipt else { return };
-        let chat = self.session.read(cx).id().to_owned();
         let done = scope.chat_action(cx, chat, ChatAction::Prompt { receipt, prompt });
         let entry = entry.downgrade();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |cx| {
             let outcome = done.await;
             entry
                 .update(cx, |p, cx| {
@@ -239,7 +257,50 @@ impl ChatView {
             &draft.attached,
             self.takes_no_images(cx),
         ) {
-            Ok(Some(prompt)) => self.write_prompt(scope, entry, prompt, cx),
+            Ok(Some(prompt)) => {
+                let Some(delivery) = &p.delivery else { return };
+                let id = chat.id().to_owned();
+                if !matches!(delivery.outcome, Some(WriteOutcome::Unknown)) {
+                    return Self::write_prompt(scope, id, entry, prompt, cx);
+                }
+                let chat = self.session.clone();
+                let check = scope.prompt_receipt(cx, id.clone(), delivery.receipt.clone());
+                entry.update(cx, |p, cx| {
+                    if let Some(delivery) = &mut p.delivery {
+                        delivery.checking = true;
+                        cx.notify();
+                    }
+                });
+                cx.spawn(async move |_, cx| {
+                    let result = check.await;
+                    cx.update(|cx| {
+                        entry.update(cx, |p, cx| {
+                            if let Some(delivery) = &mut p.delivery {
+                                delivery.checking = false;
+                                if let Ok(state) = &result {
+                                    delivery.checked = *state;
+                                }
+                                cx.notify();
+                            }
+                        });
+                        let chat = chat.read(cx);
+                        match result {
+                            Ok(None)
+                                if !chat.terminal
+                                    && connected(chat, cx)
+                                    && entry.read(cx).can_retry(chat, cx) =>
+                            {
+                                Self::write_prompt(scope, id, entry, prompt, cx);
+                            }
+                            Ok(_) => {}
+                            Err(reason) => {
+                                say(format!("Could not check delivery: {reason}"), cx);
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
             Ok(None) => {}
             Err(note) => Activity::global(cx).update(cx, |a, cx| a.say(note, false, cx)),
         }
@@ -294,30 +355,31 @@ impl ChatView {
         }
         if p.can_retry(chat, cx) {
             let entry = entry.clone();
-            let button = ui::button(("chat.retry", i), "Retry", cx)
-                .role(Role::Button)
-                .aria_label("Retry")
-                .on_hint_click(cx.listener(move |this, _, window, cx| {
-                    this.retry(entry.clone(), cx);
-                    this.focus(window, cx);
-                }));
+            let enabled = !chat.terminal && !self.send_paused(cx);
+            let button = delivery_button(("chat.retry", i), "Retry", cx).disabled(!enabled);
             actions.push(
-                ui::disabled(button, chat.terminal || self.send_paused(cx))
-                    .test_support()
-                    .into_any_element(),
+                ui::key_hints::hint_button(
+                    button,
+                    "Retry",
+                    enabled,
+                    cx.listener(move |this, _, window, cx| {
+                        this.retry(entry.clone(), cx);
+                        this.focus(window, cx);
+                    }),
+                )
+                .into_any_element(),
             );
         }
         if matches!(status, Status::Refused | Status::SavedDraft) {
             let entry = entry.clone();
             actions.push(
-                ui::button(("chat.restoreDraft", i), "Restore draft", cx)
-                    .role(Role::Button)
-                    .aria_label("Restore draft")
-                    .test_support()
-                    .on_hint_click(
-                        cx.listener(move |this, _, window, cx| this.restore(&entry, window, cx)),
-                    )
-                    .into_any_element(),
+                ui::key_hints::hint_button(
+                    delivery_button(("chat.restoreDraft", i), "Restore draft", cx),
+                    "Restore draft",
+                    true,
+                    cx.listener(move |this, _, window, cx| this.restore(&entry, window, cx)),
+                )
+                .into_any_element(),
             );
         }
         let text = prompt_text(&p.draft.text, &p.draft.pasted);
@@ -370,4 +432,18 @@ impl ChatView {
             .child(bubble)
             .into_any_element()
     }
+}
+
+fn delivery_button(id: (&'static str, usize), label: &'static str, cx: &App) -> Button {
+    let t = theme(cx);
+    Button::new(id)
+        .role(Role::Button)
+        .accessibility_label(label)
+        .h(ui::theme::control::height())
+        .px(space::SM)
+        .text_size(text::small())
+        .text_color(t.fg)
+        .hover(|s| s.bg(t.hover))
+        .focus_visible(|s| s.bg(t.active_bg))
+        .child(label)
 }
