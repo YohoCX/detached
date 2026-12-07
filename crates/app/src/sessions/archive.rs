@@ -64,6 +64,20 @@ impl DocKind for ArchiveDocs {
     }
 }
 
+pub(super) fn open_session(id: &str, window: &mut Window, cx: &mut App) {
+    if let Some(view) = dock::open_doc_view(Doc::SessionArchive, window, cx)
+        && let Ok(view) = view.downcast::<Archive>()
+    {
+        view.update(cx, |archive, cx| {
+            archive.expanded.insert(id.to_owned());
+            archive
+                .filter
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            cx.notify();
+        });
+    }
+}
+
 struct Archive {
     scope: Scope,
     folders: Vec<String>,

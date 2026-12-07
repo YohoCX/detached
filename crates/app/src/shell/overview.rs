@@ -83,14 +83,33 @@ pub(super) fn render(
                 ),
         )
         .child(
-            ui::quiet_button("overview.jump", "Needs you", cx)
-                .test_support()
-                .h(segment::height())
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
                 .gap(space::SM)
-                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
-                .when(!jump_chord.is_empty(), |b| {
-                    b.child(ui::kbd(jump_chord.clone(), cx))
-                }),
+                .when(Workspace::get(cx).id().is_some(), |row| {
+                    row.child(
+                        ui::quiet_button("overview.finish", "Finish work…", cx)
+                            .test_support()
+                            .on_hint_click(|_, w, cx| sessions::finish::open(None, w, cx)),
+                    )
+                    .child(
+                        ui::quiet_button("overview.history", "Work history", cx)
+                            .test_support()
+                            .on_hint_click(|_, w, cx| sessions::finish::history(w, cx)),
+                    )
+                })
+                .child(
+                    ui::quiet_button("overview.jump", "Needs you", cx)
+                        .test_support()
+                        .h(segment::height())
+                        .gap(space::SM)
+                        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
+                        .when(!jump_chord.is_empty(), |b| {
+                            b.child(ui::kbd(jump_chord.clone(), cx))
+                        }),
+                ),
         );
 
     let show_machine = waiting::has_remote(cx);

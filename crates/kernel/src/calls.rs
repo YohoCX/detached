@@ -166,6 +166,7 @@ pub enum Call {
     ReadSharing {
         repo: String,
     },
+    WorkHistory,
     ReportManifest(detached_core::report::Source),
     ReportChunk {
         report: detached_core::report::Source,
@@ -192,6 +193,11 @@ pub enum Call {
         base: Option<[u8; 32]>,
     },
     EditFileSettings(FileSettingsEdit),
+    EditFinish(detached_core::sessions::finish::Edit),
+    StopFinishAgent {
+        session: String,
+        entry: String,
+    },
     EditSettings(SettingsEdit),
     EditSkills {
         agents: bool,
@@ -352,6 +358,7 @@ impl Call {
             | Self::ProcessLog { .. }
             | Self::ReadSharing { .. }
             | Self::PreviewSharing { .. }
+            | Self::WorkHistory
             | Self::ReportManifest(_)
             | Self::ReportChunk { .. }
             | Self::VerifyAccount(_)
@@ -368,6 +375,8 @@ impl Call {
             | Self::CouncilHistory { .. } => false,
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
+            | Self::EditFinish(_)
+            | Self::StopFinishAgent { .. }
             | Self::EditSettings(_)
             | Self::EditSkills { .. }
             | Self::EditPlugin(_)
@@ -798,6 +807,31 @@ impl Scope {
             Reply::Sharing(data) => Ok(data),
             _ => Err(invalid()),
         })
+    }
+
+    pub fn work_history(
+        &self,
+        cx: &App,
+    ) -> Task<Result<Vec<detached_core::sessions::finish::Record>>> {
+        self.query(cx, Call::WorkHistory, |reply| match reply {
+            Reply::WorkHistory(history) => Ok(history),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn edit_finish(
+        &self,
+        cx: &App,
+        edit: detached_core::sessions::finish::Edit,
+    ) -> Task<Result<detached_core::sessions::finish::Record>> {
+        self.edit(cx, Call::EditFinish(edit), |reply| match reply {
+            Reply::FinishRecord(record) => Ok(record),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn stop_finish_agent(&self, cx: &App, session: String, entry: String) -> Task<Result<()>> {
+        self.edit(cx, Call::StopFinishAgent { session, entry }, written)
     }
 
     pub fn report_manifest(
@@ -1274,6 +1308,8 @@ pub(crate) enum Reply {
     ProcessLog(Vec<String>),
     Sharing(Sharing),
     SharingPreview(detached_core::store::ItemPreview),
+    WorkHistory(Vec<detached_core::sessions::finish::Record>),
+    FinishRecord(detached_core::sessions::finish::Record),
     ReportManifest(detached_core::report::Manifest),
     ReportChunk(Vec<u8>),
     AccountSaved(detached_core::types::Account),
@@ -1589,6 +1625,35 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
                 crate::secrets::edit(&core, edit).map(|()| Reply::Written)
             })
         }
+        Call::EditFinish(edit) => {
+            let core = crate::core(cx).clone();
+            let workspace = scope.workspace.clone();
+            blocking::run(cx, move || {
+                detached_core::sessions::finish::edit(&core, &workspace, edit)
+                    .map(Reply::FinishRecord)
+            })
+        }
+        Call::StopFinishAgent {
+            session: workset,
+            entry,
+        } => {
+            let ready = crate::session::all(cx).find(|agent| {
+                let run = agent.read(cx);
+                run.workspace() == scope
+                    && run.entry_id() == entry
+                    && run
+                        .who
+                        .workset
+                        .as_ref()
+                        .map_or(workset == detached_core::sessions::MAIN, |(ws, id)| {
+                            ws == &scope.workspace && id == &workset
+                        })
+            });
+            if let Some(agent) = ready {
+                crate::inbox::stop_for_finish(cx, &agent);
+            }
+            Task::ready(Ok(Reply::Written))
+        }
         Call::EditProcess { repo, edit } => {
             let done = proc::edit(cx, scope, repo, edit);
             cx.spawn(async move |_| done.await.map(|()| Reply::Written))
@@ -1817,6 +1882,9 @@ fn dispatch(
                 Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
                 Call::ReadSharing { repo } => {
                     crate::sharing::read(&core, &repo).map(Reply::Sharing)
+                }
+                Call::WorkHistory => {
+                    detached_core::sessions::finish::list(&core, &workspace).map(Reply::WorkHistory)
                 }
                 Call::ReportManifest(report) => {
                     detached_core::report::manifest(&core, &workspace, &report)

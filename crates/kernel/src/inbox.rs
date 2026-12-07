@@ -916,6 +916,40 @@ pub fn stop_preview(cx: &App, session: &Session) -> Vec<String> {
     rows
 }
 
+pub(crate) fn stop_for_finish(cx: &mut App, entity: &Entity<Session>) {
+    let id = entity.read(cx).id.clone();
+    if let Some(id) = id {
+        let at = detached_core::os::now();
+        write(
+            cx,
+            {
+                let id = id.clone();
+                move |saved| {
+                    let Some(dispatch) = saved.dispatches.get_mut(&id) else {
+                        return Ok(false);
+                    };
+                    if dispatch.stop.is_some() {
+                        return Ok(false);
+                    }
+                    dispatch.stop = Some(ObservedStop {
+                        initiator: "Finish work".into(),
+                        at,
+                    });
+                    Ok(true)
+                }
+            },
+            None,
+        )
+        .detach();
+        for worker in session::plan_loop::stop(cx, &[id]) {
+            if worker != *entity {
+                worker.update(cx, |run, cx| run.cancel_and_end(cx));
+            }
+        }
+    }
+    entity.update(cx, |run, cx| run.cancel_and_end(cx));
+}
+
 pub fn stop(cx: &mut App, s: &Entity<Session>) {
     let mut all = vec![s.clone()];
     if let Some(id) = s.read(cx).id.clone() {

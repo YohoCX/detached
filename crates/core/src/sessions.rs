@@ -830,6 +830,7 @@ fn retitle(
 }
 
 pub mod acceptance;
+pub mod finish;
 pub mod mission;
 mod overlap;
 pub mod plan_loop;
