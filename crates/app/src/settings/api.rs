@@ -68,7 +68,17 @@ pub fn register_page_after(
 pub fn open(cx: &mut App, id: &'static str) {
     let window = crate::shell::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
-        o.0.clone().update(cx, |_, cx| cx.emit(Open(id, window)));
+        o.0.clone()
+            .update(cx, |_, cx| cx.emit(Open(id, window, None)));
+    }
+}
+
+pub(super) fn open_shared_skill(name: String, scope: detached_core::store::Scope, cx: &mut App) {
+    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    if let Some(o) = cx.try_global::<GlobalOpener>() {
+        let item = super::sharing::ItemFocus { name, scope };
+        o.0.clone()
+            .update(cx, |_, cx| cx.emit(Open("sharing", window, Some(item))));
     }
 }
 

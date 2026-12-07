@@ -151,6 +151,12 @@ pub struct Item {
     pub overridden: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ItemPreview {
+    pub text: Option<String>,
+    pub members: Vec<String>,
+}
+
 pub struct RepoStore {
     pub repo: PathBuf,
     pub local: PathBuf,
@@ -278,6 +284,36 @@ impl RepoStore {
             Some(_) => Ok(None),
             None => Ok(builtin),
         }
+    }
+
+    pub fn preview(&self, state: &AppState, item: &Item) -> Result<ItemPreview> {
+        let (files, links) = self.check(state, item)?;
+        let entry = files
+            .get(Path::new(""))
+            .or_else(|| files.get(Path::new("SKILL.md")));
+        let text = entry.and_then(|bytes| {
+            std::str::from_utf8(bytes).ok().map(|text| {
+                let mut sample: String = text.chars().take(12_000).collect();
+                if sample.len() < text.len() {
+                    sample.push_str("\n…");
+                }
+                sample
+            })
+        });
+        let members = files
+            .keys()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| path.display().to_string())
+            .chain(
+                links
+                    .iter()
+                    .map(|(path, to)| format!("{} → {}", path.display(), to.display())),
+            );
+        let mut members: Vec<_> = members.take(51).collect();
+        if members.len() > 50 {
+            members[50] = "…".into();
+        }
+        Ok(ItemPreview { text, members })
     }
 
     pub fn accept(&self, state: &AppState, item: &Item) -> Result<()> {

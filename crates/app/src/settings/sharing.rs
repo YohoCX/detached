@@ -1,5 +1,5 @@
 use detached_core::council::marks::{self, Council};
-use detached_core::store::{self, Kind, Scope};
+use detached_core::store::{self, Item, ItemPreview, Kind, Scope};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
@@ -33,6 +33,8 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
             busy: false,
             error: None,
             removing: None,
+            preview: None,
+            focus: None,
             _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
             _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
         };
@@ -42,7 +44,18 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
-struct Page {
+#[derive(Clone)]
+pub(super) struct ItemFocus {
+    pub(super) name: String,
+    pub(super) scope: Scope,
+}
+
+struct Preview {
+    item: Item,
+    result: Option<Result<ItemPreview, String>>,
+}
+
+pub(super) struct Page {
     email: Entity<InputState>,
     limits: [Entity<InputState>; 3],
     form_machine: Machine,
@@ -51,6 +64,8 @@ struct Page {
     busy: bool,
     error: Option<(&'static str, String)>,
     removing: Option<String>,
+    preview: Option<Preview>,
+    focus: Option<ItemFocus>,
     _workspace: Subscription,
     _settings: Subscription,
 }
@@ -77,8 +92,50 @@ impl Page {
                 .map(|repo| Interest::view(kernel::sharing::get(cx, scope, repo), cx));
             self.target = target;
             (self.error, self.removing) = (None, None);
+            self.preview = None;
+            self.focus = None;
         }
         cx.notify();
+    }
+
+    pub(super) fn focus_item(&mut self, focus: ItemFocus, cx: &mut Context<Self>) {
+        self.focus = Some(focus);
+        self.preview = None;
+        cx.notify();
+    }
+
+    fn review_item(&mut self, item: Item, cx: &mut Context<Self>) {
+        let workspace = Workspace::get(cx);
+        let scope = workspace.scope();
+        let Some(repo) = self.target.1.clone() else {
+            return;
+        };
+        if self.busy || scope.id() != &self.target.0 || Some(repo.as_str()) != workspace.current() {
+            return;
+        }
+        let task = scope.preview_sharing(cx, repo, item.clone());
+        self.error = None;
+        self.preview = Some(Preview {
+            item: item.clone(),
+            result: None,
+        });
+        cx.notify();
+        let target = self.target.clone();
+        cx.spawn(async move |this, cx| {
+            let result = task.await.map_err(|e| e.to_string());
+            this.update(cx, |this, cx| {
+                if this.target == target
+                    && let Some(preview) = &mut this.preview
+                    && preview.item.path == item.path
+                    && preview.item.hash == item.hash
+                {
+                    preview.result = Some(result);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn edit_repo(&mut self, at: &'static str, cx: &mut Context<Self>, edit: RepoEdit) {
@@ -133,6 +190,87 @@ impl Page {
 }
 
 impl Page {
+    fn item_review(&self, id: &str, entry: &Item, cx: &Context<Self>) -> Option<Div> {
+        let selected = self
+            .preview
+            .as_ref()
+            .filter(|p| p.item.path == entry.path && p.item.hash == entry.hash)?;
+        let t = theme(cx);
+        let mut review = div()
+            .flex()
+            .flex_col()
+            .gap(ui::space::SM)
+            .p(ui::space::MD)
+            .rounded(ui::radius::FIELD)
+            .bg(t.header_bg)
+            .child(
+                div()
+                    .text_size(text::small())
+                    .child(entry.path.display().to_string()),
+            )
+            .child(
+                div()
+                    .text_size(text::small())
+                    .child(format!("Version {}", entry.hash)),
+            );
+        match &selected.result {
+            None => review = review.child(muted("Loading the selected version…", cx)),
+            Some(Err(why)) => {
+                let item = entry.clone();
+                review = review
+                    .child(error("sharing.preview.error", why.clone(), cx))
+                    .child(button(
+                        "sharing.preview.retry",
+                        "Retry",
+                        !self.busy,
+                        cx,
+                        move |p, _, cx| p.review_item(item.clone(), cx),
+                    ));
+            }
+            Some(Ok(preview)) => {
+                let item = entry.clone();
+                review = review
+                    .when_some(preview.text.clone(), |d, text| {
+                        d.child(
+                            div()
+                                .id("sharing.preview.content")
+                                .max_h(px(240.))
+                                .overflow_y_scroll()
+                                .font_family(theme::mono(cx))
+                                .text_size(text::small())
+                                .child(text),
+                        )
+                    })
+                    .children(
+                        preview
+                            .members
+                            .iter()
+                            .map(|name| div().text_size(text::small()).child(name.clone())),
+                    )
+                    .when(preview.text.is_none() && preview.members.is_empty(), |d| {
+                        d.child(muted("No text preview is available for this item.", cx))
+                    })
+                    .child(primary(
+                        format!("{id}.confirm"),
+                        "Accept this version",
+                        !self.busy,
+                        cx,
+                        move |p, _, cx| p.edit_repo("items", cx, RepoEdit::Accept(item.clone())),
+                    ));
+            }
+        }
+        Some(review.child(button(
+            "sharing.preview.close",
+            "Close preview",
+            !self.busy,
+            cx,
+            |p, _, cx| {
+                p.preview = None;
+                cx.notify();
+            },
+        )))
+    }
+
     fn mark(
         &self,
         target: (&str, bool),
@@ -540,6 +678,43 @@ impl Render for Page {
             defaults.chain(self.error("defaults", cx)),
             cx,
         ));
+        if let Some(focus) = &self.focus {
+            let entry = items
+                .iter()
+                .find(|i| i.kind == Kind::Skills && i.name == focus.name && i.scope == focus.scope);
+            let back = button(
+                "sharing.backToSkills",
+                "Back to Skills",
+                true,
+                cx,
+                |p, _, cx| {
+                    p.focus = None;
+                    p.preview = None;
+                    super::open(cx, "skills");
+                },
+            );
+            let row = item(format!("Skill {}", focus.name), None, cx).child(back);
+            page = page.child(match entry {
+                Some(entry) if !entry.trusted => {
+                    let id = format!("sharing.focus.{}.{:?}", entry.name, entry.scope);
+                    let item = entry.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(row.child(button(
+                            "sharing.focus.review",
+                            "Review version",
+                            !self.busy,
+                            cx,
+                            move |p, _, cx| p.review_item(item.clone(), cx),
+                        )))
+                        .children(self.item_review(&id, entry, cx))
+                }
+                Some(_) => div().child(row.child(state("accepted", Tone::Good, cx))),
+                None => div()
+                    .child(row.child(muted("Skill is no longer listed for this repository.", cx))),
+            });
+        }
         let items = items.iter().map(|entry| {
             let id = format!(
                 "sharing.{}.{}.{:?}",
@@ -577,11 +752,11 @@ impl Render for Page {
                     )
                     .child(primary(
                         SharedString::from(format!("{id}.accept")),
-                        "Accept",
+                        "Review version",
                         !self.busy,
                         cx,
                         move |this, _, cx| {
-                            this.edit_repo("items", cx, RepoEdit::Accept(accept.clone()));
+                            this.review_item(accept.clone(), cx);
                         },
                     ));
             }
@@ -601,7 +776,16 @@ impl Render for Page {
                     },
                 ));
             }
-            line
+            let focused = self.focus.as_ref().is_some_and(|focus| {
+                entry.kind == Kind::Skills && entry.name == focus.name && entry.scope == focus.scope
+            });
+            div()
+                .flex()
+                .flex_col()
+                .child(line)
+                .when(!focused && !entry.trusted, |d| {
+                    d.children(self.item_review(&id, entry, cx))
+                })
         });
         let items: Vec<_> = items.map(IntoElement::into_any_element).collect();
         if !items.is_empty() {

@@ -12,7 +12,9 @@ use kernel::calls::{Machine, Scope};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
-use crate::ui::page::{Tone, card, item, labeled, layout, muted, refresh, state, tag, toggle};
+use crate::ui::page::{
+    Tone, button, card, item, labeled, layout, muted, refresh, state, tag, toggle,
+};
 use crate::ui::{self, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -100,13 +102,24 @@ impl Render for Page {
             return page;
         };
         let resource = data.read(cx);
-        let (error, value) = (resource.error.clone(), resource.value.clone());
-        if let Some(error) = error {
-            page = page.child(labeled("skills.error", error).text_color(theme(cx).error));
+        if let Some(error) = &resource.error {
+            page = page.child(labeled("skills.error", error.clone()).text_color(theme(cx).error));
+            return page.child(button(
+                "skills.retry",
+                "Retry",
+                !resource.loading(),
+                cx,
+                |this, _, cx| {
+                    if let Some(data) = &this.data {
+                        data.refresh(cx);
+                    }
+                },
+            ));
         }
-        let Some(value) = &value else {
+        let Some(value) = &resource.value else {
             return page.child(muted("Loading…", cx).id("skills.loading").test_support());
         };
+        let value = value.clone();
         let skills = value.all.iter().map(|s| {
             let state = match (&s.error, s.overridden, s.trusted, s.source) {
                 (Some(e), ..) => Some(("not passed", format!("not passed: {e}"), Tone::Bad)),
@@ -162,6 +175,24 @@ impl Render for Page {
                 r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)))
+            .when(
+                !s.trusted && s.error.is_none() && s.overridden.is_none(),
+                |row| {
+                    let scope = match s.source {
+                        Source::Local => detached_core::store::Scope::Local,
+                        Source::Shared => detached_core::store::Scope::Shared,
+                        _ => return row,
+                    };
+                    let name = s.name.clone();
+                    row.child(button(
+                        format!("skills.review.{:?}.{name}", s.source),
+                        "Review in Sharing",
+                        true,
+                        cx,
+                        move |_, _, cx| super::open_shared_skill(name.clone(), scope, cx),
+                    ))
+                },
+            )
         });
         let none = value
             .all

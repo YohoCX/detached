@@ -166,6 +166,10 @@ pub enum Call {
     ReadSharing {
         repo: String,
     },
+    PreviewSharing {
+        repo: String,
+        item: detached_core::store::Item,
+    },
     VerifyAccount(String),
     Folders {
         path: Option<String>,
@@ -341,6 +345,7 @@ impl Call {
             | Self::CheckScripts { .. }
             | Self::ProcessLog { .. }
             | Self::ReadSharing { .. }
+            | Self::PreviewSharing { .. }
             | Self::VerifyAccount(_)
             | Self::Folders { .. }
             | Self::Branches { .. }
@@ -787,6 +792,22 @@ impl Scope {
         })
     }
 
+    pub fn preview_sharing(
+        &self,
+        cx: &App,
+        repo: String,
+        item: detached_core::store::Item,
+    ) -> Task<Result<detached_core::store::ItemPreview>> {
+        self.query(
+            cx,
+            Call::PreviewSharing { repo, item },
+            |reply| match reply {
+                Reply::SharingPreview(preview) => Ok(preview),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
     pub fn edit_sharing(&self, cx: &App, edit: SharingEdit) -> Task<Result<()>> {
         self.edit(cx, Call::EditSharing(edit), written)
     }
@@ -1212,6 +1233,7 @@ pub(crate) enum Reply {
     CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
     ProcessLog(Vec<String>),
     Sharing(Sharing),
+    SharingPreview(detached_core::store::ItemPreview),
     AccountSaved(detached_core::types::Account),
     AccountVerified(detached_core::types::VerifyResult),
     FileSaved(TextWrite),
@@ -1393,7 +1415,8 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         Some("host protocol or build version differs".into())
     } else if (peer.is_some() || ticket.is_some() || call.is_write()) && connection.is_none() {
         Some("host workspace subscription expired".into())
-    } else if let Call::CouncilHistory { repo, .. } = call.as_ref()
+    } else if let Call::CouncilHistory { repo, .. } | Call::PreviewSharing { repo, .. } =
+        call.as_ref()
         && !cx.update(|cx| council::repo_in(&scope, repo, cx))
     {
         Some("Repository is outside this workspace".into())
@@ -1744,6 +1767,15 @@ fn dispatch(
                 Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
                 Call::ReadSharing { repo } => {
                     crate::sharing::read(&core, &repo).map(Reply::Sharing)
+                }
+                Call::PreviewSharing { repo, item } => {
+                    if item.scope == detached_core::store::Scope::Personal {
+                        Err(Error::Other("This item does not need acceptance.".into()))
+                    } else {
+                        detached_core::store::RepoStore::open(&core, repo.as_ref())
+                            .and_then(|store| store.preview(&core, &item))
+                            .map(Reply::SharingPreview)
+                    }
                 }
                 Call::VerifyAccount(id) => {
                     api::verify_account(&core, &id).map(Reply::AccountVerified)

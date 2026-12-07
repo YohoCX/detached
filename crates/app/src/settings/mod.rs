@@ -21,9 +21,9 @@ pub use remote::open_network_check as open_remote_network_check;
 use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
     AnyView, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, WindowId, anchored,
-    deferred, div, point, prelude::FluentBuilder, px,
+    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
+    Point, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowId, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use crate::actions::Registration;
@@ -45,7 +45,7 @@ struct Pages(Vec<Page>);
 impl Global for Pages {}
 
 /// Asks for the layer at a page, opening it if needed.
-struct Open(&'static str, Option<WindowId>);
+struct Open(&'static str, Option<WindowId>, Option<sharing::ItemFocus>);
 
 struct Close(Option<WindowId>);
 
@@ -95,7 +95,12 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                     return;
                 }
                 if let Some((dialog, _)) = &host.dialog {
-                    return dialog.update(cx, |d, cx| d.show(e.0, cx));
+                    return dialog.update(cx, |d, cx| {
+                        d.show(e.0, cx);
+                        if let Some(entry) = e.2.clone() {
+                            d.focus_sharing(entry, cx);
+                        }
+                    });
                 }
                 let key = (
                     Workspace::get(cx).scope().id().clone(),
@@ -103,6 +108,9 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                 );
                 let drafts = host.drafts.remove(&key).unwrap_or_default();
                 let dialog = cx.new(|cx| Dialog::new(e.0, key, drafts, window, cx));
+                if let Some(entry) = e.2.clone() {
+                    dialog.update(cx, |d, cx| d.focus_sharing(entry, cx));
+                }
                 let closed = cx.subscribe(&dialog, |host: &mut Host, _, _: &DismissEvent, cx| {
                     host.close(cx);
                 });
@@ -168,6 +176,7 @@ struct Dialog {
     context: DraftContext,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    offsets: HashMap<&'static str, Point<Pixels>>,
     page: &'static str,
     /// By group, each page's view made when the dialog opened.
     pages: Vec<(Page, AnyView)>,
@@ -199,17 +208,29 @@ impl Dialog {
             context,
             focus,
             scroll: ScrollHandle::new(),
+            offsets: HashMap::new(),
             page: known.or(pages.first()).map_or(id, |p| p.0.id),
             pages,
         }
     }
 
     fn show(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if self.pages.iter().any(|p| p.0.id == id) {
+        if id != self.page && self.pages.iter().any(|p| p.0.id == id) {
+            self.offsets.insert(self.page, self.scroll.offset());
             self.page = id;
+            self.scroll
+                .set_offset(self.offsets.get(id).copied().unwrap_or_default());
+            cx.notify();
         }
-        self.scroll.set_offset(point(px(0.), px(0.)));
-        cx.notify();
+    }
+
+    fn focus_sharing(&mut self, entry: sharing::ItemFocus, cx: &mut Context<Self>) {
+        if let Some((_, view)) = self.pages.iter().find(|p| p.0.id == "sharing")
+            && let Ok(page) = view.clone().downcast::<sharing::Page>()
+        {
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            page.update(cx, |p, cx| p.focus_item(entry, cx));
+        }
     }
 
     fn nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

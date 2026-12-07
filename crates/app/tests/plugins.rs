@@ -133,6 +133,8 @@ fn a_plugin_tui_takes_keys_and_ends_on_disable(cx: &mut TestAppContext) {
         cx.find("plugins.disable.local-postgres").is_some()
     });
     app.click("plugins.disable.local-postgres");
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Turn off");
     wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
     app.update(|_, cx| detached_app::settings::close(cx));
     wait_until(app, |cx| {
@@ -278,6 +280,8 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
         cx.find("plugins.disable.local-postgres").is_some()
     });
     app.click("plugins.disable.local-postgres");
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Turn off");
     wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
     app.update(|_, cx| detached_app::settings::close(cx));
     wait_until(app, |cx| {

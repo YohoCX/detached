@@ -93,6 +93,11 @@ fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and
             .is_some()
     });
     cx.click("sharing.processes.check.toml.Shared.accept");
+    wait_until(cx, |cx| {
+        cx.find("sharing.processes.check.toml.Shared.confirm")
+            .is_some()
+    });
+    cx.click("sharing.processes.check.toml.Shared.confirm");
     wait_until(cx, |cx| processes::get(&core(cx), &repo, "check").is_ok());
     assert_eq!(fs::read(&path).unwrap(), written);
     let def = processes::get(&core(cx), &repo, "check").unwrap();
@@ -480,6 +485,7 @@ fn the_env_profiles_page_keeps_values_in_the_store_and_names_in_settings(cx: &mu
     let settings = std::fs::read_to_string(cx.sb.state.config_dir.join("settings.json")).unwrap();
     assert!(!settings.contains("not-a-real-secret"), "{settings}");
     cx.click("env.remove.dev");
+    cx.click("env.remove.confirm.dev");
     wait_until(cx, |cx| cx.find("env.profile.dev").is_none());
 }
 
