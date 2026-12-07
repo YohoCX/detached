@@ -37,6 +37,8 @@ on:
       - crates/kernel/src/session/**
       - adapters/adapters.json
       - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
       - scripts/agent-ci.sh
       - .github/workflows/agent.yml
   workflow_dispatch:
