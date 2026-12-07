@@ -687,13 +687,24 @@ impl Processes {
                 cx,
                 move |this, w, cx| this.edit(Some(edit.clone()), w, cx),
             ))
-            .child(button(
-                "processes.delete",
-                if running { format!("Stop and delete {name}…") } else { format!("Delete {name}…") },
-                !self.busy,
-                cx,
-                move |this, window, cx| this.confirm_delete(delete.clone(), window, cx),
-            ));
+            .child(
+                ui::button(
+                    "processes.delete",
+                    if running {
+                        format!("Stop and delete {name}…")
+                    } else {
+                        format!("Delete {name}…")
+                    },
+                    cx,
+                )
+                .test_support()
+                .when(self.busy, |b| b.opacity(0.5))
+                .when(!self.busy, |b| {
+                    b.tab_index(0).on_hint_click(cx.listener(move |this, _, window, cx| {
+                        this.confirm_delete(delete.clone(), window, cx);
+                    }))
+                }),
+            );
         let (level, command) = (def.agents, def.command.clone());
         let this = cx.weak_entity();
         let agents = ui::segmented(
