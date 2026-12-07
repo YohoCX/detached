@@ -3,6 +3,7 @@ schema { query: Query }
 type Query {
   schema: String!
   workspace: Workspace!
+  mission: Mission
   repo(path: String!): Repo
   availableSearch(path: String!, pattern: String!, source: ReadSource!, rev: String, limit: Int): [Match!]
   playbook(name: String!, repo: String): String # work, brainstorm, plan-review, loop or cookbook; omit repo for the built-in
@@ -12,6 +13,12 @@ type Query {
   inboxPage(after: String, limit: Int, all: Boolean): [Message!]! # up to 32 KiB of text, default 50 rows (1-100). Pass the last cursor to continue.
   group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group
 }
+type Mission {
+  revision: Int!  stage: MissionStage!  goal: String!  limits: String!  acceptance: String!
+  verification: String!  missing: [String!]!  decisions: [String!]!  playbook: String!
+  nextStep: String!  approvedBy: String  approvedAt: String
+}
+enum MissionStage { NEW DRAFT AGREED }
 type Workspace {
   repos: [Repo!]! # attached checkouts visible to this session
   current: Repo

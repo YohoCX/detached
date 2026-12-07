@@ -47,6 +47,7 @@ use crate::waiting;
 use crate::workspace::Workspace;
 
 pub mod limits;
+mod mission;
 pub mod plan_loop;
 mod prompt_rows;
 use prompt_rows::PromptRows;
@@ -607,6 +608,20 @@ fn host_tools(
                     _ = said.send(result);
                 })
             }
+            Call::Act(Act::Mission(proposal)) => {
+                who.may(&Act::Mission(proposal.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        let _ = said.send(Err("The mission conversation is gone.".into()));
+                        return;
+                    };
+                    let done = mission::propose(cx, me, proposal);
+                    cx.spawn(async move |_| {
+                        let _ = said.send(done.await);
+                    })
+                    .detach();
+                })
+            }
             Call::Act(act @ (Act::Track(_) | Act::Name(_))) => {
                 who.may(&act)?;
                 let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
@@ -1035,6 +1050,7 @@ impl Session {
                         "resume_loop",
                         "track",
                         "name",
+                        "mission",
                     ],
                     false => &[
                         "proc",

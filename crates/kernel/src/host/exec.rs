@@ -35,6 +35,7 @@ static SCHEMA: LazyLock<schema::Document<'static, &'static str>> =
 pub struct Snap {
     pub repos: Vec<RepoSnap>,
     pub catalog: Option<String>,
+    pub mission: Option<(String, String)>,
     pub awaiting_repos: Vec<detached_core::sessions::Member>,
     pub session_needs_repos: bool,
     pub current: Option<String>,
@@ -123,6 +124,7 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
         shadowed,
         needs: RefCell::default(),
         available: OnceCell::new(),
+        mission: OnceCell::new(),
         errors: RefCell::default(),
         read: RefCell::default(),
         size: Cell::new(r#"{"data":}"#.len()),
@@ -145,6 +147,9 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
             },
         });
     }
+    if let Ok(Some(mission)) = c.mission() {
+        out["extensions"]["mission"] = mission.clone();
+    }
     let errors = c.errors.into_inner();
     if !errors.is_empty() {
         out["errors"] = errors.into();
@@ -156,6 +161,7 @@ struct Ctx<'a> {
     snap: &'a Snap,
     needs: RefCell<Vec<Need>>,
     available: OnceCell<Result<Vec<RepoInfo>, String>>,
+    mission: OnceCell<Result<Value, String>>,
     errors: RefCell<Vec<Value>>,
     read: RefCell<ReadOffsets>,
     shadowed: HashSet<Pos>,
@@ -205,6 +211,46 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Query", "repo", |c, _, a| {
         Ok(c.repo(text(a, "path"))
             .map_or(Out::Value(Value::Null), Out::Node))
+    }),
+    ("Query", "mission", |c, _, _| {
+        Ok(c.mission()?
+            .map_or(Out::Value(Value::Null), |row| Out::Row(row.clone())))
+    }),
+    ("Mission", "revision", |_, n, _| {
+        Ok(Out::Value(n.row()["revision"].clone()))
+    }),
+    ("Mission", "stage", |_, n, _| {
+        Ok(Out::Value(n.row()["stage"].clone()))
+    }),
+    ("Mission", "goal", |_, n, _| {
+        Ok(Out::Value(n.row()["goal"].clone()))
+    }),
+    ("Mission", "limits", |_, n, _| {
+        Ok(Out::Value(n.row()["limits"].clone()))
+    }),
+    ("Mission", "acceptance", |_, n, _| {
+        Ok(Out::Value(n.row()["acceptance"].clone()))
+    }),
+    ("Mission", "verification", |_, n, _| {
+        Ok(Out::Value(n.row()["verification"].clone()))
+    }),
+    ("Mission", "missing", |_, n, _| {
+        Ok(Out::Value(n.row()["missing"].clone()))
+    }),
+    ("Mission", "decisions", |_, n, _| {
+        Ok(Out::Value(n.row()["decisions"].clone()))
+    }),
+    ("Mission", "playbook", |_, n, _| {
+        Ok(Out::Value(n.row()["playbook"].clone()))
+    }),
+    ("Mission", "nextStep", |_, n, _| {
+        Ok(Out::Value(n.row()["nextStep"].clone()))
+    }),
+    ("Mission", "approvedBy", |_, n, _| {
+        Ok(Out::Value(n.row()["approvedBy"].clone()))
+    }),
+    ("Mission", "approvedAt", |_, n, _| {
+        Ok(Out::Value(n.row()["approvedAt"].clone()))
     }),
     ("Query", "availableSearch", |c, _, a| {
         let path = text(a, "path").unwrap_or_default();
@@ -663,6 +709,29 @@ impl<'a> Node<'a> {
 }
 
 impl<'a> Ctx<'a> {
+    fn mission(&self) -> Result<Option<&Value>, String> {
+        let Some(owner) = &self.snap.mission else {
+            return Ok(None);
+        };
+        self.mission.get_or_init(|| {
+            let core = self.snap.core.as_deref().ok_or("The mission store is unavailable.")?;
+            let mission = detached_core::sessions::mission::get(core, owner).map_err(|e| e.to_string())?;
+            let playbook = mission.brief.playbook.as_deref().unwrap_or_else(|| {
+                if !mission.brief.decisions.is_empty() { "brainstorm" }
+                else if !mission.brief.loops.is_empty() { "loop" }
+                else { "work" }
+            });
+            Ok(json!({
+                "revision": mission.revision, "stage": mission.stage(), "goal": mission.brief.goal,
+                "limits": mission.brief.limits, "acceptance": mission.brief.acceptance,
+                "verification": mission.brief.verification, "missing": mission.missing(),
+                "decisions": mission.brief.decisions, "playbook": playbook, "nextStep": mission.next_step(),
+                "approvedBy": mission.approval.as_ref().map(|_| "owner"),
+                "approvedAt": mission.approval.as_ref().map(|approval| approval.at.to_string()),
+            }))
+        }).as_ref().map(Some).map_err(String::clone)
+    }
+
     fn read_revision(
         &self,
         repo: &std::path::Path,

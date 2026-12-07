@@ -47,6 +47,7 @@ pub enum Act {
     ReportStep(StepReport),
     Track(Edit),
     Name(NameAct),
+    Mission(crate::sessions::mission::Proposal),
 }
 
 impl Act {
@@ -73,6 +74,7 @@ impl Act {
             Act::ReportStep(_) => "report_step",
             Act::Track(_) => "track",
             Act::Name(_) => "name",
+            Act::Mission(_) => "mission",
         }
     }
 }
@@ -654,7 +656,7 @@ fn tools(role: Role) -> Value {
         );
     }
     if role == Role::Mission {
-        actions.extend(["track", "name"]);
+        actions.extend(["track", "name", "mission"]);
         args.extend([
             object(
                 json!({"items": {"type": "array", "items": object(
@@ -665,10 +667,23 @@ fn tools(role: Role) -> Value {
                 &[],
             ),
             object(json!({"name": s("A few words, like a task title")}), &["name"]),
+            object(json!({
+                "brief": object(json!({
+                    "goal": s("What the owner wants"),
+                    "limits": s("What may change and what is excluded"),
+                    "acceptance": s("What counts as done"),
+                    "verification": s("How to check it"),
+                    "playbook": s("work, brainstorm, plan-review or loop"),
+                    "decisions": {"type": "array", "items": {"type": "string"}},
+                    "workers": {"type": "array", "items": {"type": "object"}, "description": "The exact work arguments for each assignment"},
+                    "loops": {"type": "array", "items": {"type": "object"}, "description": "The exact loop arguments for each plan"}
+                }), &[]),
+                "requestApproval": {"type": "boolean", "description": "Ask the owner to agree to the current brief"}
+            }), &["brief"]),
         ]);
         act_description.push_str(
             " As the mission conductor, start with the steps in detached_read's `{ playbook(name: \"cookbook\") }` \
-             and use the scope the owner agreed to. `track` keeps this \
+             and use the scope the owner agreed to. Use `mission` to record the brief and obtain the owner's approval for the exact work or loop arguments. `track` keeps this \
              session's task checklist: add items, tick them done, name who does one (`by`: a \
              worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
              moves. `name` names this mission once, while it is still \"New mission\"; the \

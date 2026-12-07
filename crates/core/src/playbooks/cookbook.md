@@ -11,7 +11,8 @@ In Auto or Full mode the actions the owner would confirm run at once: use them o
 2. Confirm only missing information about the goal, limits, acceptance and how to verify it.
 3. Read the matching playbook. Use `work` for one deliverable, `brainstorm` for options,
    `plan-review` for a written plan or `loop` for several independently checkable results.
-4. Record the agreed scope. Use `name` for a new mission and `track` to maintain an agreed checklist
+4. Record the goal, limits, acceptance, verification, open decisions and exact assignments with
+   `mission`. Request the owner's approval when the brief is ready. Use `name` for a new mission and `track` to maintain an agreed checklist
    when several steps need tracking.
 5. Read `workspace.repos` for attached checkouts and `workspace.available` for main repositories.
    Use `assemble` when agreed work needs an additional checkout.

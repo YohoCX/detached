@@ -354,6 +354,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
     Snap {
         repos: repos.collect(),
         catalog,
+        mission: who.workset.clone().filter(|_| who.can.contains(&"mission")),
         awaiting_repos,
         session_needs_repos,
         current: workspace

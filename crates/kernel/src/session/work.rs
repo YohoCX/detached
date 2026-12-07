@@ -157,6 +157,10 @@ pub(super) fn start(
     if act.brief.trim().is_empty() {
         return Task::ready(Err("Give the worker a brief.".into()));
     }
+    let mission_revision = match super::mission::authorize(s, &Act::Work(act.clone()), cx) {
+        Ok(revision) => revision,
+        Err(error) => return Task::ready(Err(error)),
+    };
     let asked = spec(s, &act.repo);
     let model = s
         .turn
@@ -228,6 +232,9 @@ pub(super) fn start(
         let mut worker = cx.update(|cx| {
             policy(&me, cx)?;
             check_plan(cx, &act.repo)?;
+            if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)? != mission_revision {
+                return Err("The mission scope changed before the worker opened.".into());
+            }
             let spec = spec(me.read(cx), &act.repo);
             Ok::<_, String>(Live::open(spec, None, checkout, owner, Worker::Brief, cx))
         })?;
