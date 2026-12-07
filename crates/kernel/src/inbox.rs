@@ -953,19 +953,19 @@ pub fn stop_preview(cx: &App, session: &Session) -> Vec<String> {
         })
         .collect();
     rows.extend(
-        session::plan_loop::plans(session.workspace(), cx).filter_map(|plan| {
-            (included(&plan.conductor) || plan.step.worker.as_deref().is_some_and(included)).then(
-                || {
-                    format!(
-                        "Plan step {} · {} · {} · {:?}",
-                        plan.step.index + 1,
-                        plan.step.item,
-                        plan.repo,
-                        plan.state
-                    )
-                },
-            )
-        }),
+        session::plan_loop::plans(session.workspace(), cx)
+            .filter(|plan| {
+                included(&plan.conductor) || plan.step.worker.as_deref().is_some_and(included)
+            })
+            .map(|plan| {
+                format!(
+                    "Plan step {} · {} · {} · {:?}",
+                    plan.step.index + 1,
+                    plan.step.item,
+                    plan.repo,
+                    plan.state
+                )
+            }),
     );
     rows.sort();
     rows.dedup();

@@ -716,7 +716,7 @@ impl<'a> Ctx<'a> {
         self.mission.get_or_init(|| {
             let core = self.snap.core.as_deref().ok_or("The mission store is unavailable.")?;
             let mission = detached_core::sessions::mission::get(core, owner).map_err(|e| e.to_string())?;
-            let playbook = mission.brief.playbook.as_deref().unwrap_or_else(|| {
+            let playbook = mission.brief.playbook.as_deref().unwrap_or({
                 if !mission.brief.decisions.is_empty() { "brainstorm" }
                 else if !mission.brief.loops.is_empty() { "loop" }
                 else { "work" }
