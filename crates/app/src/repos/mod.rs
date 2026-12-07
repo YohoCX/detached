@@ -120,10 +120,10 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.fetchAll",
             "Fetch All Repositories",
             Vcs,
-            |_, cx| sync::sync_repos(Kind::Fetch, cx),
+            |window, cx| sync::sync_repos(Kind::Fetch, window, cx),
         ),
-        register(cx, "vcs.pullAll", "Pull All Repositories", Vcs, |_, cx| {
-            sync::sync_repos(Kind::Pull, cx)
+        register(cx, "vcs.pullAll", "Pull All Repositories", Vcs, |window, cx| {
+            sync::sync_repos(Kind::Pull, window, cx)
         }),
         register(cx, "vcs.checkout", "Checkout Branch…", Vcs, |_, cx| {
             branches::open(Some(Intent::Checkout), cx)

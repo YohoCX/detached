@@ -367,33 +367,41 @@ impl Workspaces {
                 .child(label)
         };
         let id = w.id.clone();
+        let name = w.name.clone();
         div()
             .id(("workspaces.confirm", i))
             .test_support()
+            .aria_label(format!("Delete workspace {name}? Its folders stay."))
             .flex()
-            .items_center()
+            .items_start()
+            .flex_wrap()
             .gap(space::MD)
-            .h(theme::scale(px(32.)))
+            .min_h(theme::scale(px(32.)))
             .mx(space::MD)
-            .px(space::SM)
+            .p(space::SM)
             .rounded(radius::ITEM)
             .bg(t.hover)
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .child(format!("Delete {}? Its folders stay.", w.name)),
+                    .whitespace_normal()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Delete {name}?")))
+                    .child(div().text_color(t.muted).child("Its folders stay.")),
             )
             .child(
                 small("workspaces.delete.confirm", "Delete")
+                    .aria_label(format!("Delete {name}"))
+                    .tab_index(0)
                     .text_color(t.error)
                     .on_hint_click(cx.listener(move |this, _, window, cx| {
                         this.delete(scope.clone(), id.clone(), window, cx)
                     })),
             )
             .child(
-                small("workspaces.delete.cancel", "Cancel").on_hint_click(cx.listener(
+                small("workspaces.delete.cancel", "Cancel").tab_index(0).on_hint_click(cx.listener(
                     |this, _, _, cx| {
                         if let Some(o) = &mut this.open {
                             o.deleting = None;

@@ -474,7 +474,7 @@ impl Popup {
                 }
             }
             Sub::Track(branch) => {
-                let tracking = self.tracking(cx);
+                let (tracking, _) = self.tracking(cx);
                 if d != 0 {
                     self.menu_sel = clamp(self.menu_sel, tracking.len());
                 } else if key == "enter"
@@ -722,16 +722,16 @@ impl Popup {
     }
 
     /// The remote branches matching the track view's query, at most 200.
-    fn tracking(&self, cx: &App) -> Vec<(String, Vec<usize>)> {
+    fn tracking(&self, cx: &App) -> (Vec<(String, Vec<usize>)>, bool) {
         let Some((_, remote)) = &self.branches else {
-            return vec![];
+            return (vec![], false);
         };
         let query = self.text.read(cx).value();
-        let hits = fuzzy::filter(remote, &query, Branch::full)
-            .into_iter()
-            .take(200);
-        hits.map(|h| (h.item.full().to_string(), h.indices))
-            .collect()
+        let mut hits = fuzzy::filter(remote, &query, Branch::full).into_iter();
+        let rows = (&mut hits).take(200)
+            .map(|h| (h.item.full().to_string(), h.indices))
+            .collect();
+        (rows, hits.next().is_some())
     }
 
     /// A 28px row of the list, or with `menu` of the menu or track view; the pointer selects it
@@ -999,9 +999,8 @@ impl Popup {
     }
 
     fn track_view(&self, branch: &str, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self
-            .tracking(cx)
-            .into_iter()
+        let (tracks, limited) = self.tracking(cx);
+        let rows = tracks.into_iter()
             .enumerate()
             .map(|(i, (full, hits))| {
                 let (b, up) = (branch.to_string(), full.clone());
@@ -1020,11 +1019,34 @@ impl Popup {
                     )
             })
             .collect::<Vec<_>>();
+        let query = self.text.read(cx).value();
         div()
             .flex()
             .flex_col()
             .child(title(None, format!("Tracking branch for {branch}")))
             .child(search(&self.text, "branches.remote", cx))
+            .when(rows.is_empty(), |d| {
+                let message = if query.trim().is_empty() {
+                    "No remote branches available."
+                } else {
+                    "No remote branches match the filter."
+                };
+                d.child(pad(message, cx))
+                    .when(!query.trim().is_empty(), |d| {
+                        d.child(ui::quiet_button("branches.track.clear", "Clear filter", cx)
+                            .test_support()
+                            .tab_index(0)
+                            .on_hint_click(cx.listener(|this, _, window, cx| {
+                                this.text.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                    input.focus(window, cx);
+                                });
+                                this.menu_sel = 0;
+                                cx.notify();
+                            })))
+                    })
+            })
+            .when(limited, |d| d.child(pad("Showing the first 200 matches. Refine the filter for more.", cx)))
             .child(
                 div()
                     .id("branches.tracks")
