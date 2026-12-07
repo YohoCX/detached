@@ -8,7 +8,7 @@ use detached_core::types::{FileChange, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, ScopeId};
@@ -525,8 +525,10 @@ impl Review {
                 .when(online && !running && merge > 0, |d| {
                     let chord = keymap::chord_for("review.merge", cx);
                     d.child(
-                        ui::primary_button("review.merge", merge_label, cx)
+                        ui::primary_button("review.merge", merge_label.clone(), cx)
                             .test_support()
+                            .role(Role::Button)
+                            .aria_label(merge_label)
                             .gap(space::SM)
                             .when(!chord.is_empty(), |b| {
                                 b.child(

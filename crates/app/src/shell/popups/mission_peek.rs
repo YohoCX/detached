@@ -433,10 +433,12 @@ impl Render for MissionPeek {
                     .child(
                         ui::primary_button(
                             "mission.peek.accept",
-                            SharedString::from(peek.primary_label),
+                            SharedString::from(peek.primary_label.clone()),
                             cx,
                         )
                         .test_support()
+                        .role(Role::Button)
+                        .aria_label(peek.primary_label)
                         .h(segment::height())
                         .px(space::LG)
                         .gap(space::XS)
