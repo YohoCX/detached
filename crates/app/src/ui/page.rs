@@ -62,7 +62,7 @@ pub fn button<T: 'static>(
     enabled: bool,
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> ObservedElement<Stateful<Div>> {
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
     act(super::button(id, label, cx), label, enabled, cx, click)
 }
 
@@ -73,7 +73,7 @@ pub fn primary<T: 'static>(
     enabled: bool,
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> ObservedElement<Stateful<Div>> {
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
     act(
         super::primary_button(id, label, cx),
         label,
@@ -89,7 +89,7 @@ pub fn danger<T: 'static>(
     label: &'static str,
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> ObservedElement<Stateful<Div>> {
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
     act(super::danger_button(id, label, cx), label, true, cx, click)
 }
 
@@ -99,16 +99,16 @@ fn act<T: 'static>(
     enabled: bool,
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> ObservedElement<Stateful<Div>> {
-    b.test_support()
-        .role(Role::Button)
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
+    let b = b.role(Role::Button)
         .aria_label(label)
         .map(|b| match enabled {
             true => b.on_hint_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| click(this, window, cx)),
             ),
-            false => b.aria_disabled(true).opacity(0.5),
-        })
+            false => b.opacity(0.5),
+        });
+    super::disabled(b, !enabled).test_support()
 }
 
 /// Text that tests read by `id`.
@@ -205,15 +205,14 @@ pub fn refresh<T: 'static>(
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> AnyElement {
-    super::titled(super::icon_button(id, Icon::Refresh, cx), "Refresh")
-        .test_support()
+    let b = super::titled(super::icon_button(id, Icon::Refresh, cx), "Refresh")
         .map(|b| match enabled {
             true => {
                 b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
             }
-            false => b.aria_disabled(true).opacity(0.5),
-        })
-        .into_any_element()
+            false => b.opacity(0.5),
+        });
+    super::disabled(b, !enabled).test_support().into_any_element()
 }
 
 /// Rows in a rounded box with hairlines between them, under an optional title and muted line.
