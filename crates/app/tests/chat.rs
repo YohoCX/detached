@@ -5404,3 +5404,63 @@ fn toggling_earlier_messages_preserves_composer_focus_and_the_other_chat(cx: &mu
     wait_for_item(cx, "the first chat stays visible");
     assert!(cx.find("chat.earlier").is_none());
 }
+
+#[gpui_kit::test]
+fn neighboring_tool_groups_and_outputs_keep_composer_focus(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    cx.simulate_resize(size(px(1120.), px(1150.)));
+    say(cx, "tools");
+    wait_for_item(cx, "Run echo a ok");
+    idle(cx);
+    let first = index_of(cx, "Run echo a ok");
+    let solo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let run = chat.read(cx).current().unwrap().clone();
+        run.update(cx, |s, cx| {
+            s.items.push(Item::User("A second tool group".into()));
+            for (id, cmd, status, out) in [
+                ("fixture-b", "echo b", "completed", "b"),
+                ("fixture-b-next", "false", "failed", "exit 1"),
+                ("fixture-b-last", "echo done", "completed", "done"),
+            ] {
+                s.items.push(Item::Tool(Tool {
+                    id: id.to_owned(),
+                    title: Some(cmd.to_owned()),
+                    kind: Some("Bash".into()),
+                    status: Some(status.into()),
+                    input: Some(json!({"command":cmd})),
+                    output: Some(json!(out)),
+                    ..Tool::default()
+                }));
+            }
+            cx.notify();
+        });
+    });
+    let second = index_of(cx, "Run echo b ok");
+    assert_ne!(first, second);
+    let picked_group = ("chat.group", second);
+    assert_eq!(
+        label(cx, picked_group).as_deref(),
+        Some("3 actions · Run ×3")
+    );
+    focus_composer_field(cx);
+    cx.click(picked_group);
+    assert!(cx.find(("chat.item", second)).is_none());
+    assert!(cx.find(("chat.item", first)).is_some());
+    let group_focus = composer(cx).focused();
+    cx.click(picked_group);
+    assert!(cx.find(("chat.item", second)).is_some());
+    focus_composer_field(cx);
+    cx.click(("chat.item", second));
+    assert_eq!(label(cx, ("chat.output", second)).as_deref(), Some("b"));
+    assert!(cx.find(("chat.output", first)).is_none());
+    cx.click(("chat.item", second));
+    assert!(cx.find(("chat.output", second)).is_none());
+    let output_focus = composer(cx).focused();
+    println!(
+        "QA-07 tool group focus={group_focus:?}, output focus={output_focus:?}; neighboring call and group stayed independent"
+    );
+    assert_eq!(group_focus, Some(true));
+    assert_eq!(output_focus, Some(true));
+}

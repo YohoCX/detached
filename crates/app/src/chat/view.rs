@@ -1754,13 +1754,11 @@ impl ChatView {
             .collect::<Vec<_>>()
             .join(", ");
         let summary = format!("{n} actions · {names}");
-        let header = div()
-            .id(("chat.group", first))
+        let header = ui::pressable(("chat.group", first))
             .test_support()
+            .role(Role::Button)
             .aria_label(SharedString::from(summary.clone()))
             .aria_description(status.label())
-            .flex()
-            .items_center()
             .h(theme::scale(px(24.)))
             .gap(space::SM)
             .px(space::MD)
@@ -1944,7 +1942,11 @@ impl ChatView {
                         let me = self.me.clone();
                         let has_output = !output.is_empty();
                         d.cursor_pointer()
+                            .role(Role::Button)
                             .hover(|s| s.text_color(t.fg))
+                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_hint_click(move |_, _, cx| {
                                 if has_output {
                                     me.update(cx, |this, cx| {
