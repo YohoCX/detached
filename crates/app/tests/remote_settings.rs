@@ -216,20 +216,23 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     app.click("remote.setup.addOwn");
     wait_until(&mut app, |cx| cx.find("remote.setup.serverCode").is_some());
 
-    // Both install commands use the chosen hostname.
+    let copy = "remote.setup.install.copy";
+    let command = "remote.setup.install.cmd";
+    assert_eq!(app.find(copy).unwrap().disabled(), Some(true));
     app.click("remote.setup.install.domain");
     app.input("tashkent.example.dev");
-    assert!(
-        label(&mut app, "remote.setup.install.cmd")
-            .unwrap_or_default()
-            .contains("docker run")
-    );
-    app.click("remote.setup.install.deb");
-    assert!(
-        label(&mut app, "remote.setup.install.cmd")
-            .unwrap_or_default()
-            .contains("apt install")
-    );
+    for (format, tool) in [("docker", "docker run"), ("deb", "apt install")] {
+        app.click(format!("remote.setup.install.{format}"));
+        let shown = label(&mut app, command).unwrap();
+        assert!(shown.contains(tool) && shown.contains("tashkent.example.dev"));
+        assert_eq!(label(&mut app, copy).as_deref(), Some("Copy"));
+        app.click(copy);
+        assert_eq!(
+            app.read_from_clipboard().and_then(|c| c.text()),
+            Some(shown)
+        );
+        assert_eq!(label(&mut app, copy).as_deref(), Some("Copied"));
+    }
 
     // Paste one-time code, check fingerprint, enroll and add server.
     let code = enrollment_code("tashkent.example.dev", &[0x42; 32]);

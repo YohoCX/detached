@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use detached_core::error::{Error, Result};
 use detached_remote::{OwnedRelay, RelayUrl, Relays, parse_enrollment_code};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
@@ -179,7 +179,7 @@ struct SetupSheet {
     latencies: BTreeMap<String, Option<u32>>,
     own_added: bool,
     install_kind: InstallKind,
-    install_copied: bool,
+    copied_install_kind: Option<InstallKind>,
     relay_domain: Entity<InputState>,
     server_input: Entity<InputState>,
     server_check: ServerCheck,
@@ -209,7 +209,7 @@ impl SetupSheet {
             &relay_domain,
             |this: &mut SetupSheet, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
-                    this.install_copied = false;
+                    this.copied_install_kind = None;
                     this.server_check = ServerCheck::Idle;
                     cx.notify();
                 }
@@ -280,7 +280,7 @@ impl SetupSheet {
             latencies: BTreeMap::new(),
             own_added: false,
             install_kind: InstallKind::Docker,
-            install_copied: false,
+            copied_install_kind: None,
             relay_domain,
             server_input,
             server_check: ServerCheck::Idle,
@@ -642,15 +642,12 @@ impl SetupSheet {
 
     fn copy_text(&mut self, text: String, is_install: bool, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        if is_install {
-            self.install_copied = true;
-        } else {
-            self.invite_copied = true;
-        }
+        self.copied_install_kind = is_install.then_some(self.install_kind);
+        self.invite_copied = !is_install;
         self._copied_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             _ = this.update(cx, |this, cx| {
-                this.install_copied = false;
+                this.copied_install_kind = None;
                 this.invite_copied = false;
                 cx.notify();
             });
@@ -1229,11 +1226,12 @@ impl Render for SetupSheet {
                         "Download Detached-server-{ver}-linux-amd64.deb and run the command in the download folder."
                     ),
                 };
-                let copy_label = if self.install_copied {
+                let copy_label = if self.copied_install_kind == Some(self.install_kind) {
                     "Copied"
                 } else {
                     "Copy"
                 };
+                let next_step = "Point the domain to this server and open TCP 443. The server prints the one-time code you need below.";
                 let can_pair = matches!(self.server_check, ServerCheck::Checked { .. });
                 let status_el: Option<AnyElement> = match &self.server_check {
                     ServerCheck::Idle => None,
@@ -1348,20 +1346,19 @@ impl Render for SetupSheet {
                                                     })),
                                             )
                                             .child(
-                                                ui::quiet_button(
-                                                    "remote.setup.install.copy",
-                                                    copy_label,
-                                                    cx,
+                                                ui::disabled(
+                                                    ui::quiet_button("remote.setup.install.copy", copy_label, cx)
+                                                        .role(Role::Button)
+                                                        .aria_label(copy_label)
+                                                        .when(cmd.is_none(), |b| b.opacity(0.45))
+                                                        .when_some(copy_cmd, |b, cmd| {
+                                                            b.on_hint_click(cx.listener(move |this, _, _, cx| {
+                                                                this.copy_text(cmd.clone(), true, cx);
+                                                            }))
+                                                        }),
+                                                    cmd.is_none(),
                                                 )
                                                 .test_support()
-                                                .role(Role::Button)
-                                                .aria_label(copy_label)
-                                                .when(cmd.is_none(), |b| b.opacity(0.45))
-                                                .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(cmd) = &copy_cmd {
-                                                        this.copy_text(cmd.clone(), true, cx);
-                                                    }
-                                                })),
                                             ),
                                     ),
                             )
@@ -1370,7 +1367,7 @@ impl Render for SetupSheet {
                                 .aria_label("Relay domain"))
                             .child(ui::quiet_button("remote.setup.install.releases", "Open release downloads", cx)
                                 .on_hint_click(|_, _, cx| cx.open_url(detached_core::update::RELEASES)))
-                            .child(div().text_size(text::label()).child(package))
+                            .child(div().text_size(text::label()).child(package.clone().test_text(package)))
                             .when_some(cmd, |d, cmd| {
                                 d.child(ui::card_inset(div(), cx)
                                     .id("remote.setup.install.cmd")
@@ -1386,7 +1383,7 @@ impl Render for SetupSheet {
                                 div()
                                     .text_size(text::label())
                                     .text_color(t.muted)
-                                    .child("Point the domain to this server and open TCP 443. The server prints the one-time code you need below."),
+                                    .child(next_step.test_text(next_step)),
                             ),
                     )
                     .child(

@@ -1030,6 +1030,8 @@ fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut Test
     });
     cx.click("sync.pull");
     assert!(cx.has_pending_prompt());
+    let (_, preview) = cx.pending_prompt().unwrap();
+    assert!(preview.contains("1 commit behind"));
     std::fs::write(project.join("local"), "new since preview\n").unwrap();
     cx.simulate_prompt_answer("Pull");
     says(cx, "Pulled 0 of 1 repositories", true);

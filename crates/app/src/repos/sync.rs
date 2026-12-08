@@ -327,7 +327,8 @@ pub(super) fn preview_batch(
                 Some(s) if s.upstream.is_none() => "No upstream".into(),
                 Some(s) if s.upstream_gone => "Upstream is gone".into(),
                 Some(s) if s.ahead > 0 && s.behind > 0 => "Diverged".into(),
-                Some(s) if s.behind > 0 => format!("{} commits behind", s.behind),
+                Some(s) if s.behind == 1 => "1 commit behind".into(),
+                Some(s) if s.behind > 1 => format!("{} commits behind", s.behind),
                 _ => "Up to date".into(),
             };
             format!("{} · {detail}", w.name_of_in(scope.id(), repo))
