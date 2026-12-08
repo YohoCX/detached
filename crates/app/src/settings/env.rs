@@ -460,14 +460,17 @@ impl Render for Page {
             .map(|(name, vars)| {
                 let id = |what| SharedString::from(format!("env.{what}.{name}"));
                 let (edit, remove) = (name.clone(), name.clone());
-                let mut row = item(
+                let profile = div()
+                    .id(id("profile"))
+                    .test_support()
+                    .aria_label(format!("{name} · {}", vars.join(", ")))
+                    .flex()
+                    .flex_col();
+                let row = item(
                     div().font_weight(FontWeight::MEDIUM).child(name.clone()),
                     None,
                     cx,
                 )
-                .id(id("profile"))
-                .test_support()
-                .aria_label(format!("{name} · {}", vars.join(", ")))
                 .child(
                     muted(vars.join(", "), cx)
                         .font_family(ui::theme::mono(cx))
@@ -501,8 +504,11 @@ impl Render for Page {
                         }
                         Some(_) => format!("{name} will have no inherited profile."),
                     };
-                    row = row
-                        .child(muted(effect, cx))
+                    let actions = div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(ui::space::SM)
                         .child(button(
                             id("remove.cancel"),
                             "Cancel",
@@ -524,23 +530,40 @@ impl Render for Page {
                             cx,
                             move |p, _, cx| p.remove(remove.clone(), cx),
                         ));
+                    profile
+                        .child(row)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(ui::space::SM)
+                                .px(ui::space::LG)
+                                .pb(ui::space::MD)
+                                .child(
+                                    labeled(id("remove.effect"), effect)
+                                        .text_color(ui::theme::theme(cx).muted),
+                                )
+                                .child(actions),
+                        )
+                        .into_any_element()
                 } else {
-                    row = row.child(button(
-                        id("remove"),
-                        if reset {
-                            "Reset override…"
-                        } else {
-                            "Delete profile…"
-                        },
-                        !self.busy && self.form.is_none(),
-                        cx,
-                        move |p, _, cx| {
-                            p.removing = Some(remove.clone());
-                            cx.notify();
-                        },
-                    ));
+                    profile
+                        .child(row.child(button(
+                            id("remove"),
+                            if reset {
+                                "Reset override…"
+                            } else {
+                                "Delete profile…"
+                            },
+                            !self.busy && self.form.is_none(),
+                            cx,
+                            move |p, _, cx| {
+                                p.removing = Some(remove.clone());
+                                cx.notify();
+                            },
+                        )))
+                        .into_any_element()
                 }
-                row.into_any_element()
             })
             .collect();
         if rows.is_empty() {
