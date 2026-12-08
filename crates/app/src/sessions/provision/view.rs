@@ -962,11 +962,12 @@ impl Sheet {
                                 "Remove this worktree",
                                 Kind::Danger,
                                 true,
-                                move |_, cx| {
+                                move |window, cx| {
                                     manage(
                                         workspace.clone(),
                                         workset.clone(),
                                         Manage::Cleanup(Some(repo.clone())),
+                                        window,
                                         cx,
                                     );
                                 },
