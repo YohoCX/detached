@@ -232,7 +232,10 @@ impl Palette {
         let previous = self.mode;
         if mode != self.mode {
             if self.mode.is_none()
-                || matches!(mode, Some(Mode::Checkout(_) | Mode::Session | Mode::Tabs))
+                || matches!(
+                    mode,
+                    Some(Mode::Checkout(_) | Mode::Session | Mode::Tabs | Mode::Vcs)
+                )
             {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();

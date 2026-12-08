@@ -79,6 +79,7 @@ struct Open {
     scope: Scope,
     /// Takes Escape wherever focus sits inside the popup.
     focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
     new: Entity<InputState>,
     rename: Option<Rename>,
     deleting: Option<(Scope, String)>,
@@ -94,7 +95,10 @@ struct Rename {
 
 impl Workspaces {
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.take().is_none() {
+        if self.open.is_some() {
+            self.dismiss(window, cx);
+        } else {
+            let return_focus = window.focused(cx);
             let scope = Workspace::get(cx).scope().clone();
             let target = scope.clone();
             let new = cx.new(|cx| InputState::new(window, cx).placeholder("New workspace"));
@@ -126,6 +130,7 @@ impl Workspaces {
             self.open = Some(Open {
                 scope,
                 focus,
+                return_focus,
                 new,
                 rename: None,
                 deleting: None,
@@ -140,9 +145,15 @@ impl Workspaces {
         match (open.rename.take(), open.deleting.take()) {
             (Some(_), _) => window.focus(&open.focus, cx),
             (_, Some(_)) => {}
-            _ => self.open = None,
+            _ => self.dismiss(window, cx),
         }
         cx.notify();
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.open.take().and_then(|open| open.return_focus) {
+            window.focus(&focus, cx);
+        }
     }
 
     fn switch(&mut self, scope: &Scope, id: String, cx: &mut Context<Self>) {
