@@ -1,12 +1,18 @@
 use super::*;
 use futures::StreamExt;
-use futures::channel::oneshot;
-use gpui_kit::{Entity, Window};
+use futures::channel::{mpsc, oneshot};
+use gpui_kit::{Entity, Global, Task, Window};
 use kernel::calls::{Call, ChatAction, Pipe, WriteOutcome, serve_local};
 use kernel::chat::Chat;
 use kernel::remote::{LinkState, Remote};
 use kernel::workspace::Workspace;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+struct HostPipeServer {
+    _accept: Task<()>,
+}
+
+impl Global for HostPipeServer {}
 
 struct HostChat {
     app: TestApp,
@@ -31,12 +37,16 @@ impl HostChat {
         let workspace = sb.state.get_settings().workspaces[0].id.clone();
         let owner = detached_core::sessions::MAIN;
         let Sandbox { dir, state } = sb;
-        let (server, chat) = host.update(|cx| {
+        let (pipes, mut waiting) = mpsc::unbounded();
+        let chat = host.update(|cx| {
             kernel::init(Arc::new(state), cx);
-            (
-                cx.to_async(),
-                kernel::chat::local(workspace.clone(), owner.into(), repo.clone(), 0, vec![], cx),
-            )
+            let accept = cx.spawn(async move |cx| {
+                while let Some(pipe) = waiting.next().await {
+                    cx.update(|cx| serve_local(cx, pipe)).detach();
+                }
+            });
+            cx.set_global(HostPipeServer { _accept: accept });
+            kernel::chat::local(workspace.clone(), owner.into(), repo.clone(), 0, vec![], cx)
         });
         let mut app = open_app(cx);
         let next = Rc::new(RefCell::new(None::<oneshot::Sender<Pipe>>));
@@ -46,13 +56,13 @@ impl HostChat {
                 "Home".into(),
                 workspace,
                 move || {
-                    let (client, pipe) = Pipe::pair();
                     if let Some(hold) = intercept.borrow_mut().take() {
+                        let (client, pipe) = Pipe::pair();
                         assert!(hold.send(pipe).is_ok());
+                        std::future::ready(Ok(client))
                     } else {
-                        server.update(|cx| serve_local(cx, pipe)).detach();
+                        std::future::ready(open_test_pipe(&pipes))
                     }
-                    std::future::ready(Ok(client))
                 },
                 cx,
             )
@@ -389,4 +399,20 @@ fn lost_request_and_lost_reply_reconcile_one_receipt_on_reconnect(cx: &mut TestA
     );
     assert_eq!(composer(&mut f.app).value(), Some("next phrase"));
     f.host.update(|cx| kernel::chat::close(&f.chat, cx));
+}
+
+#[gpui_kit::test]
+fn a_client_request_after_the_fixture_host_closes_returns_an_error(cx: &mut TestAppContext) {
+    let HostChat {
+        mut app,
+        host,
+        remote,
+        _dir,
+        ..
+    } = HostChat::open(cx);
+    let scope = app.update(|_, cx| remote.read(cx).scope().clone());
+    assert!(scope.is_connected());
+    drop(host);
+    let request = app.update(|_, cx| scope.remote_info(cx));
+    assert!(app.foreground_executor().block_test(request).is_err());
 }
