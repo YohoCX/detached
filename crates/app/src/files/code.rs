@@ -346,6 +346,10 @@ impl Code {
         self.editor.read(cx).text().to_string()
     }
 
+    pub(super) fn input_focus(&self, cx: &App) -> gpui_kit::FocusHandle {
+        gpui_kit::Focusable::focus_handle(self.editor.read(cx), cx)
+    }
+
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
     }

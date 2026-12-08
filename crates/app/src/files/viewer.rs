@@ -267,6 +267,14 @@ impl DocKind for ViewerDocs {
         }
     }
 
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        let viewer = view.clone().downcast::<Viewer>().ok()?;
+        match &viewer.read(cx).shown {
+            Some(Shown::File(file)) => file.read(cx).input_focus(cx),
+            _ => None,
+        }
+    }
+
     fn unsaved(&self, view: &AnyView, cx: &App) -> bool {
         let Ok(v) = view.clone().downcast::<Viewer>() else {
             return false;

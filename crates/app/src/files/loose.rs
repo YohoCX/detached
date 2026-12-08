@@ -296,6 +296,13 @@ impl DocKind for LooseDocs {
         }
     }
 
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        let view = view.clone().downcast::<Loose>().ok()?;
+        let view = view.read(cx);
+        (view.editable && view.preview.is_none() && matches!(view.body, Body::Text))
+            .then(|| view.code.read(cx).input_focus(cx))
+    }
+
     fn unsaved(&self, view: &AnyView, cx: &App) -> bool {
         let unsaved = |v: Entity<Loose>| v.read(cx).code.read(cx).unsaved();
         view.clone().downcast::<Loose>().is_ok_and(unsaved)
