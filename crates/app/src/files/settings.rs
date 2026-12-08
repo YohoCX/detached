@@ -109,6 +109,9 @@ struct Page {
 impl Page {
     fn clear_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.original = None;
+        if matches!(self.error, Some((NESTING, _))) {
+            self.error = None;
+        }
         for field in [&self.pattern, &self.children] {
             field.update(cx, |input, cx| input.set_value("", window, cx));
         }
