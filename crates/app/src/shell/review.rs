@@ -1452,6 +1452,7 @@ impl Render for Review {
         ]
         .into_iter()
         .filter(|(id, _)| *id != "review.skip" || sets.len() > 1)
+        .filter(|(id, _)| *id != "review.rework" || !sets.is_empty())
         .map(|(id, label)| {
             let mut keys = vec![keymap::chord_for(id, cx)];
             if id == "review.next" {
