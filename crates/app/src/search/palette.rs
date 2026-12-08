@@ -231,7 +231,7 @@ impl Palette {
         self.history_selection = None;
         let previous = self.mode;
         if mode != self.mode {
-            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_))) {
+            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_) | Mode::Session)) {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();
                 self.branch_repo = None;
@@ -671,7 +671,7 @@ impl Palette {
             return;
         }
         let checkout = cx.global_mut::<Search>().checkout.take();
-        self.return_focus = None;
+        let return_focus = self.return_focus.take();
         close(cx);
         match item {
             Item::Checkout { path, .. } => {
@@ -712,7 +712,12 @@ impl Palette {
                 .detach();
             }
             Item::File(loc) => files::open(cx, loc),
-            Item::Action(a, _) => actions::dispatch(window, cx, a.id),
+            Item::Action(a, _) => {
+                actions::dispatch(window, cx, a.id);
+                if cx.global::<Search>().mode.is_some() {
+                    self.return_focus = return_focus;
+                }
+            }
             Item::Session(id, _) => crate::sessions::open_room(&id, window, cx),
             Item::Archived(id, _) => {
                 if let Some(set) = Workspace::get(cx)

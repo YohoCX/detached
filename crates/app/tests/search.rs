@@ -437,6 +437,34 @@ fn escaping_the_session_switcher_restores_editor_focus(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn find_action_opens_the_switcher_with_an_empty_query_and_preserves_escape_focus(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, _) = open(cx);
+    let app = &mut app;
+    app.press("secondary-shift-o");
+    search(app, "index.ts", "src/index.ts");
+    app.press("enter");
+    opened(app, "export {}");
+    let before = shown(app);
+
+    app.press("secondary-shift-a");
+    search(app, "Switch Session or Tab", "Switch Session or Tab");
+    app.press("enter");
+    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    assert_eq!(app.find("palette.query").unwrap().value(), Some(""));
+    assert!(
+        rows(app)
+            .iter()
+            .any(|(label, detail)| label == "Main checkouts" && detail == "Session")
+    );
+    app.press("escape");
+    assert_eq!(title(app), None);
+    assert_eq!(shown(app), before);
+    opened(app, "export {}");
+}
+
+#[gpui_kit::test]
 fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branch_checks_it_out(
     cx: &mut TestAppContext,
 ) {
