@@ -373,6 +373,68 @@ fn the_overview_opens_branches_for_its_repository_beside_a_status_message(cx: &m
 }
 
 #[gpui_kit::test]
+fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestAppContext) {
+    use detached_app::ui::space;
+    use gpui_kit::base::test_support::snapshots;
+    use gpui_kit::point;
+    use kernel::doc::Doc;
+
+    let app = &mut open_app_with(cx, layout);
+    app.simulate_resize(size(px(1440.), px(900.)));
+    app.click("sessions.row.main");
+    let target = app.sb.repo("group/api").display().to_string();
+    let solo = app.sb.solo().display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(solo), cx));
+    let ix = app.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .position(|repo| repo.path == target)
+            .unwrap()
+    });
+    let choose = |app: &mut VisualTestContext, id: &'static str, name: &'static str| {
+        app.update(|w, cx| w.hover("overview.repositories", cx));
+        let action = app.find((id, ix)).unwrap().bounds();
+        app.press("f");
+        let code = app
+            .update(|w, cx| {
+                w.render_frame(cx);
+                snapshots(w).into_iter().find_map(|label| {
+                    let point = label.bounds().origin + point(space::LG, space::MD);
+                    if label.visible()
+                        && label.description() == Some(name)
+                        && action.contains(&point)
+                    {
+                        label.label().map(String::from)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or_else(|| panic!("missing keyboard label for {name} on {target}"));
+        for key in code.chars() {
+            app.press(&key.to_string());
+        }
+    };
+    choose(app, "overview.log", "Open repository log");
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            w.shown()
+                == Some(&Doc::Log {
+                    repo: target.clone(),
+                })
+        })
+    });
+
+    app.click("sessions.row.main");
+    choose(app, "overview.switch", "Switch branch");
+    wait_until(app, |app| app.find("branches.query").is_some());
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(target)
+    );
+}
+
+#[gpui_kit::test]
 fn the_overview_keeps_checkout_problems_visible_and_folds_only_verified_clean_ones(
     cx: &mut TestAppContext,
 ) {

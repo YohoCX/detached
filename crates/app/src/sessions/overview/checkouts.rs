@@ -273,9 +273,10 @@ impl Overview {
                 title,
             )
             .test_support()
-            .invisible()
-            .group_hover(ui::HOVER, |s| s.visible())
-            .focus_visible(|s| s.visible().shadow(vec![ring.clone()]))
+            .tab_index(0)
+            .opacity(0.)
+            .group_hover(ui::HOVER, |s| s.opacity(1.))
+            .focus_visible(|s| s.opacity(1.).shadow(vec![ring.clone()]))
         };
         let actions = div()
             .flex()
