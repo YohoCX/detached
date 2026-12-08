@@ -409,6 +409,34 @@ fn keymap_opens_each_palette_and_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn escaping_the_session_switcher_restores_editor_focus(cx: &mut TestAppContext) {
+    let (mut app, repo) = open(cx);
+    let app = &mut app;
+    app.press("secondary-shift-o");
+    search(app, "index.ts", "src/index.ts");
+    app.press("enter");
+    opened(app, "export {}");
+    let before = file(&repo, None, "src/index.ts");
+    assert_eq!(shown(app), before);
+
+    app.press(if cfg!(target_os = "macos") {
+        "secondary-k"
+    } else {
+        "ctrl-shift-k"
+    });
+    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    app.input("main");
+    assert!(focused(app, "palette.query"));
+    app.press("escape");
+    assert_eq!(title(app), None);
+    assert_eq!(shown(app), before);
+    assert!(app.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("viewer.code").find("input-state").focused() == Some(true)
+    }));
+}
+
+#[gpui_kit::test]
 fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branch_checks_it_out(
     cx: &mut TestAppContext,
 ) {

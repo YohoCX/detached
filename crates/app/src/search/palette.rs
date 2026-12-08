@@ -119,7 +119,7 @@ pub struct Palette {
     sel: usize,
     history_selection: Option<history::Selection<history::ChatKey>>,
     history_page: Option<history::Page>,
-    history_trigger: Option<WeakFocusHandle>,
+    return_focus: Option<WeakFocusHandle>,
     history_action_focus: FocusHandle,
     files: Vec<Row>,
     asked: Ask,
@@ -197,7 +197,7 @@ impl Palette {
             sel: 0,
             history_selection: None,
             history_page: None,
-            history_trigger: None,
+            return_focus: None,
             history_action_focus: cx.focus_handle().tab_stop(true),
             files: vec![],
             asked: None,
@@ -220,13 +220,10 @@ impl Palette {
     /// takes focus.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = cx.global::<Search>().mode;
-        if self.in_chat_history(cx) {
-            self.history_trigger = window.focused(cx).map(|focus| focus.downgrade());
-        } else if let Some(trigger) = self
-            .history_trigger
-            .take()
-            .and_then(|focus| focus.upgrade())
-            && mode.is_none()
+        if self.in_chat_history(cx) || (self.mode.is_none() && mode.is_some()) {
+            self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
+        } else if mode.is_none()
+            && let Some(trigger) = self.return_focus.take().and_then(|focus| focus.upgrade())
         {
             window.focus(&trigger, cx);
         }
@@ -674,7 +671,7 @@ impl Palette {
             return;
         }
         let checkout = cx.global_mut::<Search>().checkout.take();
-        self.history_trigger = None;
+        self.return_focus = None;
         close(cx);
         match item {
             Item::Checkout { path, .. } => {
@@ -908,12 +905,15 @@ impl Palette {
             }
             Item::Chat(_, _, chat) => {
                 let chat = chat.clone();
-                base.on_aux_click(move |event, window, cx| {
-                    if event.is_secondary() {
-                        close(cx);
-                        chat.menu(cx).show(event.position(), window, cx);
-                    }
-                })
+                base.on_aux_click(cx.listener(
+                    move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        if event.is_secondary() {
+                            this.return_focus = None;
+                            close(cx);
+                            chat.menu(cx).show(event.position(), window, cx);
+                        }
+                    },
+                ))
             }
             _ => base,
         };
