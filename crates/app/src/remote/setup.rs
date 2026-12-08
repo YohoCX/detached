@@ -387,6 +387,27 @@ impl SetupSheet {
         .detach();
     }
 
+    fn test_relays(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let check = super::check_client_network(self.relays.clone(), cx);
+        self.busy = true;
+        self.error = None;
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let result = check.await;
+            _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(report) => this.latencies = report.relay_latencies,
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn save_relays_and_invite(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -731,13 +752,13 @@ impl SetupSheet {
                     (
                         None,
                         "Direct links only".into(),
-                        "No relays enabled — works on the same network or a public IP".into(),
+                        "Connections need a reachable direct path.".into(),
                     )
                 } else {
                     (
                         None,
-                        "Relays are on — the link works now".into(),
-                        "Starts on a relay at once and upgrades to direct in the background".into(),
+                        "Relays configured".into(),
+                        "A route is confirmed after a device connects.".into(),
                     )
                 }
             }
@@ -799,6 +820,9 @@ impl SetupSheet {
                             .children(signal.map(|s| ui::signal_dot(s, cx)))
                             .child(
                                 div()
+                                    .id("remote.setup.title")
+                                    .test_support()
+                                    .aria_label(title.clone())
                                     .truncate()
                                     .text_size(text::title())
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -1009,16 +1033,9 @@ impl Render for SetupSheet {
                 let pub_meta = if !self.relays.public {
                     "off".to_owned()
                 } else if let Some(ms) = pub_ms {
-                    let role = if self.relays.owned.is_empty() {
-                        "on"
-                    } else {
-                        "fallback"
-                    };
-                    format!("{ms} ms · {role}")
-                } else if self.relays.owned.is_empty() {
-                    "on".to_owned()
+                    format!("enabled · reachable · {ms} ms")
                 } else {
-                    "fallback".to_owned()
+                    "enabled · reachability unconfirmed".to_owned()
                 };
                 let all_off = !self.relays.public && self.relays.owned.is_empty();
                 let pub_switch = ui::page::toggle(
@@ -1040,8 +1057,8 @@ impl Render for SetupSheet {
                     .map(|(i, relay)| {
                         let host = relay_display_name(relay.url.as_str());
                         let meta = match self.latencies.get(relay.url.as_str()).and_then(|ms| *ms) {
-                            Some(ms) => format!("{host} · {ms} ms · in use"),
-                            None => format!("{host} · configured"),
+                            Some(ms) => format!("{host} · configured · reachable · {ms} ms"),
+                            None => format!("{host} · configured · reachability unconfirmed"),
                         };
                         ui::card_inset(div(), cx)
                             .id(("remote.setup.relay.owned", i))
@@ -1052,7 +1069,7 @@ impl Render for SetupSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .child(ui::signal_dot(Signal::Ready, cx))
+                            .child(ui::signal_dot(Signal::Neutral, cx))
                             .child(
                                 div()
                                     .font_family(mono(cx))
@@ -1092,7 +1109,7 @@ impl Render for SetupSheet {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
                                             .child(ui::signal_dot(
-                                                if all_off { Signal::Neutral } else { Signal::Ready },
+                                                Signal::Neutral,
                                                 cx,
                                             ))
                                             .child(if all_off {
@@ -1100,12 +1117,12 @@ impl Render for SetupSheet {
                                             } else if self.relays.public {
                                                 "Public relays are on"
                                             } else {
-                                                "Own relay server active"
+                                                "Own relays configured"
                                             }),
                                     )
                                     .child(ui::signal_pill(
-                                        if all_off { Signal::Neutral } else { Signal::Ready },
-                                        if all_off { "Direct only" } else { "Ready" },
+                                        Signal::Neutral,
+                                        if all_off { "Direct only" } else { "Configured" },
                                         cx,
                                     )),
                             )
@@ -1114,9 +1131,9 @@ impl Render for SetupSheet {
                                     .text_size(text::small())
                                     .text_color(t.muted)
                                     .child(if all_off {
-                                        "All relays are off. Connections work directly on the same network or a public IP."
+                                        "Connections need a reachable direct path."
                                     } else {
-                                        "Links start on the fastest reachable relay (encrypted end to end on TCP 443) and quietly upgrade to direct UDP whenever networks allow it."
+                                        "Connections can start through a reachable relay and switch to direct UDP when available."
                                     }),
                             )
                             .children(owned_rows)
@@ -1136,14 +1153,7 @@ impl Render for SetupSheet {
                                             .flex()
                                             .items_center()
                                             .gap(space::SM)
-                                            .child(ui::signal_dot(
-                                                if self.relays.public && self.relays.owned.is_empty() {
-                                                    Signal::Ready
-                                                } else {
-                                                    Signal::Neutral
-                                                },
-                                                cx,
-                                            ))
+                                            .child(ui::signal_dot(Signal::Neutral, cx))
                                             .child(
                                                 div()
                                                     .text_size(text::small())
@@ -1162,6 +1172,15 @@ impl Render for SetupSheet {
                                     .child(pub_switch),
                             ),
                     )
+                    .when(!all_off, |d| {
+                        d.child(
+                            ui::button("remote.setup.testNetwork", "Test network…", cx)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Test network")
+                                .on_hint_click(cx.listener(|this, _, _, cx| this.test_relays(cx))),
+                        )
+                    })
                     .child(
                         ui::card_button("remote.setup.addOwn", cx)
                             .test_support()
