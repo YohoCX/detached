@@ -754,7 +754,15 @@ pub(crate) fn remove_with_provider(
                 )));
             }
         }
-        hookless(&env, &preview.common, &args)
+        match hookless(&env, &preview.common, &args) {
+            Err(error) if matches!(preview.git_dir.try_exists(), Ok(false)) => {
+                Err(Error::PartialWorktreeRemoval(format!(
+                    "Git removed the worktree registration for {}; files may remain. Its branch was kept. {error}",
+                    canonical.display()
+                )))
+            }
+            result => result,
+        }
     })?;
     if let Err(e) = secrets::clear_worktree(state, &canonical) {
         progress(&format!("Could not clear worktree overrides: {e}"));

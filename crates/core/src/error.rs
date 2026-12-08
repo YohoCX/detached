@@ -10,6 +10,8 @@ pub enum Error {
     ProcessExists(String),
     #[error("{0}")]
     DirtyWorktree(String),
+    #[error("{0}")]
+    PartialWorktreeRemoval(String),
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]

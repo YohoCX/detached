@@ -1147,6 +1147,9 @@ impl Scope {
                 Ok(Ok(Reply::DirtyWorktree(error))) => {
                     WriteOutcome::Refused(Error::DirtyWorktree(error))
                 }
+                Ok(Ok(Reply::PartialWorktreeRemoval(error))) => {
+                    WriteOutcome::Refused(Error::PartialWorktreeRemoval(error))
+                }
                 Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
                 Ok(Ok(reply)) => {
                     result(reply).map_or(WriteOutcome::Unknown, WriteOutcome::Confirmed)
@@ -1346,6 +1349,7 @@ pub(crate) enum Reply {
     Cancelled,
     Refused(String),
     DirtyWorktree(String),
+    PartialWorktreeRemoval(String),
 }
 
 impl From<Error> for Reply {
@@ -1354,6 +1358,7 @@ impl From<Error> for Reply {
             Error::Cancelled => Self::Cancelled,
             Error::ProcessExists(name) => Self::ProcessExists(name),
             Error::DirtyWorktree(error) => Self::DirtyWorktree(error),
+            Error::PartialWorktreeRemoval(error) => Self::PartialWorktreeRemoval(error),
             error => Self::Refused(error.to_string()),
         }
     }

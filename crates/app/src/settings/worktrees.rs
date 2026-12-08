@@ -29,6 +29,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
             busy: false,
             error: None,
             error_path: None,
+            remove_retry: true,
             refused: None,
             confirm: None,
             _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
@@ -47,6 +48,8 @@ struct Page {
     /// What failed, by the op's label, and why.
     error: Option<(&'static str, String)>,
     error_path: Option<String>,
+    /// A known partial removal leaves an unregistered checkout and cannot be retried.
+    remove_retry: bool,
     /// The worktree a plain Remove refused because it has local changes.
     refused: Option<String>,
     /// The worktree whose Remove anyway waits for its confirm.
@@ -104,6 +107,7 @@ impl Page {
         self.busy = true;
         self.error = None;
         self.error_path = None;
+        self.remove_retry = true;
         (self.refused, self.confirm) = (None, None);
         cx.spawn(async move |this, cx| {
             let result = done.await;
@@ -117,6 +121,7 @@ impl Page {
                     WriteOutcome::Refused(e) if same && !matches!(e, Error::Cancelled) => {
                         this.error = Some((label, e.to_string()));
                         this.error_path = path.clone();
+                        this.remove_retry = !matches!(e, Error::PartialWorktreeRemoval(_));
                         if allow_force && matches!(e, Error::DirtyWorktree(_)) {
                             this.refused = path;
                         }
@@ -223,6 +228,11 @@ impl Render for Page {
             .iter()
             .filter(|r| main.is_some() && r.worktree_of.as_ref() == main);
         let trees: Vec<_> = trees.map(|r| (r.path.clone(), r.name.clone())).collect();
+        if let (Some(path), Some((REMOVE, detail))) = (&self.error_path, &self.error)
+            && !trees.iter().any(|(listed, _)| listed == path)
+        {
+            page = page.child(error("worktrees.error", format!("{path}: {detail}"), cx));
+        }
         let rows: Vec<_> = trees
             .into_iter()
             .enumerate()
@@ -276,18 +286,20 @@ impl Render for Page {
                             },
                         ));
                     }
-                    let p = path_.clone();
-                    line = line.child(button(
-                        id("remove"),
-                        if failed_here && self.refused.as_ref() != Some(&path_) {
-                            "Retry"
-                        } else {
-                            "Remove"
-                        },
-                        !self.busy,
-                        cx,
-                        move |this, _, cx| this.remove(p.clone(), false, cx),
-                    ));
+                    if !failed_here || self.remove_retry {
+                        let p = path_.clone();
+                        line = line.child(button(
+                            id("remove"),
+                            if failed_here && self.refused.as_ref() != Some(&path_) {
+                                "Retry"
+                            } else {
+                                "Remove"
+                            },
+                            !self.busy,
+                            cx,
+                            move |this, _, cx| this.remove(p.clone(), false, cx),
+                        ));
+                    }
                 }
                 line.into_any_element()
             })

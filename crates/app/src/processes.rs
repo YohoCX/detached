@@ -14,7 +14,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::SelectState;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, SharedString,
+    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::activity::Activity;
@@ -692,6 +692,21 @@ impl Processes {
             }
         };
         let delete = name.clone();
+        let delete_label = if running {
+            format!("Stop and delete {name}…")
+        } else {
+            format!("Delete {name}…")
+        };
+        let delete_button = ui::button("processes.delete", delete_label.clone(), cx)
+            .role(Role::Button)
+            .aria_label(delete_label)
+            .when(self.busy, |b| b.opacity(0.5))
+            .when(!self.busy, |b| {
+                b.tab_index(0)
+                    .on_hint_click(cx.listener(move |this, _, window, cx| {
+                        this.confirm_delete(delete.clone(), window, cx);
+                    }))
+            });
         let edit = def.clone();
         let buttons = row()
             .when(!running, |r| {
@@ -726,25 +741,7 @@ impl Processes {
                 cx,
                 move |this, w, cx| this.edit(Some(edit.clone()), w, cx),
             ))
-            .child(
-                ui::button(
-                    "processes.delete",
-                    if running {
-                        format!("Stop and delete {name}…")
-                    } else {
-                        format!("Delete {name}…")
-                    },
-                    cx,
-                )
-                .test_support()
-                .when(self.busy, |b| b.opacity(0.5))
-                .when(!self.busy, |b| {
-                    b.tab_index(0)
-                        .on_hint_click(cx.listener(move |this, _, window, cx| {
-                            this.confirm_delete(delete.clone(), window, cx);
-                        }))
-                }),
-            );
+            .child(ui::disabled(delete_button, self.busy).test_support());
         let (level, command) = (def.agents, def.command.clone());
         let this = cx.weak_entity();
         let agents = ui::segmented(
