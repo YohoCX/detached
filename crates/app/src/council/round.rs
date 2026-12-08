@@ -202,12 +202,12 @@ impl RunView {
             .is_some_and(|s| super::fix::fixable(&self.scope, ids, s, task, cx))
     }
 
-    fn open_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_fix(&mut self, from_row: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.selected.as_deref()
             && self.can_fix(id, cx)
             && let Some((c, _)) = self.fixes.get(id)
         {
-            c.update(cx, |c, cx| c.open(window, cx));
+            c.update(cx, |c, cx| c.open(from_row, window, cx));
         }
     }
 
@@ -251,7 +251,7 @@ impl RunView {
                 ui::primary_button("council.fix", "Fix…", cx)
                     .test_support()
                     .track_focus(&card.read(cx).trigger)
-                    .on_hint_click(cx.listener(|v, _, window, cx| v.open_fix(window, cx))),
+                    .on_hint_click(cx.listener(|v, _, window, cx| v.open_fix(false, window, cx))),
             );
         }
         match fate {
@@ -418,7 +418,7 @@ impl RunView {
         cx.notify();
     }
 
-    fn findings(&self, run: &Run, cx: &Context<Self>) -> AnyElement {
+    fn findings(&self, run: &Run, window: &Window, cx: &Context<Self>) -> AnyElement {
         let selected = self.selected_data.as_ref();
         let range_note = run.reviewed_range.as_ref().map_or_else(
             || "Archive has no pinned revisions. Diff: HEAD → working tree.".into(),
@@ -446,16 +446,22 @@ impl RunView {
                 b.h(theme::scale(px(20.))).px(space::MD).test_support()
             };
             let mut actions = div().flex().gap(space::XS);
+            let row_trigger = self
+                .fixes
+                .get(&f.id)
+                .map(|(card, _)| &card.read(cx).row_trigger);
             if self.can_fix(&f.id, cx) {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.fix.{}", f.id));
-                actions = actions.child(small(ui::button(id, "Fix…", cx)).on_hint_click(
-                    cx.listener(move |v, _, window, cx| {
-                        cx.stop_propagation();
-                        v.select(&finding, cx);
-                        v.open_fix(window, cx);
-                    }),
-                ));
+                actions = actions.child(
+                    small(ui::button(id, "Fix…", cx))
+                        .when_some(row_trigger, |b, trigger| b.track_focus(trigger))
+                        .on_hint_click(cx.listener(move |v, _, window, cx| {
+                            cx.stop_propagation();
+                            v.select(&finding, cx);
+                            v.open_fix(true, window, cx);
+                        })),
+                );
             }
             if !self.read_only && matches!(fate, Some(Fate::Open | Fate::FixReady)) {
                 let finding = f.clone();
@@ -538,7 +544,7 @@ impl RunView {
                     )
                     .when(running, |d| d.child(ui::spinner(t.accent)))
                     .child(div().flex_1())
-                    .child(ui::hover_slot(
+                    .child(ui::hover_slot_pinned(
                         div()
                             .id(SharedString::from(format!("council.mark.{}", f.id)))
                             .test_support()
@@ -548,6 +554,7 @@ impl RunView {
                             .child(said),
                         actions,
                         ground,
+                        row_trigger.is_some_and(|trigger| trigger.is_focused(window)),
                     )),
             )
             .on_hint_click(cx.listener(move |v, _, _, cx| v.select(&finding, cx)))
@@ -873,7 +880,7 @@ impl RunView {
 }
 
 impl Render for RunView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.read_only {
             let run = live::find_in(self.scope.id(), cx, &self.repo, &self.task, &self.round);
             if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
@@ -1047,7 +1054,7 @@ impl Render for RunView {
                     .min_w_0()
                     .gap(GAP)
                     .children(outcome)
-                    .child(self.findings(&run, cx))
+                    .child(self.findings(&run, window, cx))
                     .into_any_element(),
             });
         } else {

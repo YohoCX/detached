@@ -5,7 +5,7 @@ use detached_core::council::record::{self, State};
 use detached_core::council::run::Preview;
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::{AnyElement, ClickEvent, FocusHandle, Focusable, Task};
+use gpui_kit::{AnyElement, ClickEvent, FocusHandle, Focusable, KeyDownEvent, Task};
 use kernel::calls::{FixAction, Scope};
 use kernel::council::fixes::{self, Phase};
 use kernel::council::live;
@@ -71,6 +71,8 @@ pub(super) struct FixCard {
     error: Option<(Step, String)>,
     focus: FocusHandle,
     pub(super) trigger: FocusHandle,
+    pub(super) row_trigger: FocusHandle,
+    return_focus: Option<FocusHandle>,
     /// The action waiting for its confirm.
     confirm: Option<Sure>,
     pending: Option<Step>,
@@ -99,6 +101,8 @@ impl FixCard {
             error: None,
             focus: cx.focus_handle().tab_stop(true),
             trigger: cx.focus_handle().tab_stop(true),
+            row_trigger: cx.focus_handle().tab_stop(true),
+            return_focus: None,
             confirm: None,
             pending: None,
             watched: None,
@@ -125,7 +129,15 @@ impl FixCard {
         self.preview.is_none() && self.error.is_none() && self.pending.is_none()
     }
 
-    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, from_row: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.return_focus = Some(
+            if from_row {
+                &self.row_trigger
+            } else {
+                &self.trigger
+            }
+            .clone(),
+        );
         self.request(Step::Preview, window, cx);
     }
 
@@ -184,10 +196,11 @@ impl FixCard {
                         v.preview = Some(pv);
                     }
                     Ok(None) => match step {
-                        Step::Accept => v.open(window, cx),
+                        Step::Accept => v.request(Step::Preview, window, cx),
                         Step::Start => {
                             v.text = None;
                             v.preview = None;
+                            v.return_focus = None;
                         }
                         Step::Preview => {}
                     },
@@ -206,8 +219,9 @@ impl FixCard {
         self.preview = None;
         self.error = None;
         self.text = None;
-        let trigger = self.trigger.clone();
-        window.defer(cx, move |window, cx| window.focus(&trigger, cx));
+        if let Some(trigger) = self.return_focus.take() {
+            window.defer(cx, move |window, cx| window.focus(&trigger, cx));
+        }
         cx.notify();
     }
 
@@ -289,6 +303,12 @@ impl FixCard {
             .track_focus(&self.focus)
             .capture_action(cx.listener(|v, _: &Escape, window, cx| {
                 if v.pending.is_none() {
+                    v.close(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(|v, key: &KeyDownEvent, window, cx| {
+                if key.keystroke.key == "escape" && v.pending.is_none() {
                     v.close(window, cx);
                     cx.stop_propagation();
                 }
