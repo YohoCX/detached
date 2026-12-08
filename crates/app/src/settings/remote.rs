@@ -119,7 +119,7 @@ impl RemotePage {
             restarting: RestartPhase::Idle,
             was_online: false,
             relay_changed: false,
-            start_at_login: (!cfg!(target_os = "macos") || cx.is_test()).then_some(false),
+            start_at_login: cx.is_test().then_some(false),
             feedback: None,
             _info_task: None,
             _update_task: None,
@@ -128,8 +128,11 @@ impl RemotePage {
             _scope_subs: Vec::new(),
             _global_subs: global_subs,
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if page.start_at_login.is_none() {
+            #[cfg(target_os = "linux")]
+            let login = blocking::run(cx, crate::owner::service::starts_at_login);
+            #[cfg(target_os = "macos")]
             let login = blocking::run(cx, crate::owner::launchd::starts_at_login);
             cx.spawn(async move |this, cx| {
                 let result = login.await;

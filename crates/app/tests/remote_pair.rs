@@ -224,6 +224,45 @@ fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
 }
 
 #[gpui_kit::test]
+fn cancelling_a_pending_pairing_withdraws_it_from_the_issuing_host(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let mut home = open_app(&mut host);
+    enable_local(&mut home);
+    let mut client = open_app(cx);
+    let host_key = SecretKey::generate().public().to_string();
+    let peer = SecretKey::generate().public().to_string();
+    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let (_accept, pipe) = host_device_pipe(&host, &peer);
+    client.update(|_, cx| {
+        remote::set_client_id(peer.clone(), cx);
+        pair::set_pipe_opener(move |_| pipe(), cx);
+    });
+
+    client.press("secondary-shift-c");
+    client.click("remote.connect.code");
+    client.input(&make_invite(&host, &host_key, &workspace));
+    client.click("remote.connect.continue");
+    client.click("remote.connect.knock");
+    let pending = || host.read(|cx| devices::snapshot(cx).unwrap().pending);
+    wait_until(&mut client, |_| {
+        pending().iter().any(|request| request.endpoint == peer)
+    });
+    let cancelled = pending()[0].id.clone();
+    client.click("remote.connect.cancel");
+    wait_until(&mut client, |v| {
+        v.find("remote.connect.knock").is_some() && pending().is_empty()
+    });
+    assert!(host.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
+
+    client.click("remote.connect.knock");
+    wait_until(&mut client, |_| {
+        pending()
+            .iter()
+            .any(|request| request.endpoint == peer && request.id != cancelled)
+    });
+}
+
+#[gpui_kit::test]
 fn re_pair_skips_approval_until_the_device_is_revoked(cx: &mut TestAppContext) {
     let mut host = cx.new_app();
     let mut home = open_app(&mut host);

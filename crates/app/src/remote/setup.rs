@@ -948,6 +948,8 @@ impl Render for SetupSheet {
                                         div()
                                             .flex()
                                             .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
                                             .gap(space::XXS)
                                             .child(
                                                 div()
@@ -963,7 +965,7 @@ impl Render for SetupSheet {
                                                     .child("Enables detached.service and loginctl enable-linger so the host runs after reboot without a graphical login."),
                                             ),
                                     )
-                                    .child(toggle),
+                                    .child(toggle.flex_none()),
                             ),
                     ))
                     .child(

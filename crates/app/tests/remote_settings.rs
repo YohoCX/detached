@@ -182,6 +182,12 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
 
     app.click("settings.remote.setup");
     assert!(app.find("remote.setup.sheet").is_some());
+    #[cfg(target_os = "linux")]
+    {
+        let switch = app.find("remote.setup.startAtLogin").unwrap();
+        assert!(switch.visible());
+        assert_eq!(switch.checked(), Some(true));
+    }
     app.click("remote.setup.next");
     wait_until(&mut app, |cx| {
         cx.find("remote.setup.relay.public").is_some()
