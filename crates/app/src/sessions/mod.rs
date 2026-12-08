@@ -25,6 +25,20 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "session-overview", overview::OverviewDoc);
     dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
     dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
+    let add_repository = actions::register_when(
+        cx,
+        "session.addRepo",
+        "Add Repository…",
+        Group::View,
+        |cx| {
+            let workspace = Workspace::get(cx);
+            workspace
+                .sessions()
+                .iter()
+                .any(|set| set.id == workspace.session_id())
+        },
+        provision::add,
+    );
     [
         (
             "mission.new",
@@ -33,7 +47,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ),
         ("session.new", "New Session…", provision::new),
         ("session.adopt", "Adopt Worktrees…", sheet::adopt),
-        ("session.addRepo", "Add Repository…", provision::add),
         (
             "session.archiveCurrent",
             "Archive Session…",
@@ -50,6 +63,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     ]
     .into_iter()
     .map(|(id, title, f)| actions::register(cx, id, title, Group::View, f))
+    .chain([add_repository])
     .collect()
 }
 
