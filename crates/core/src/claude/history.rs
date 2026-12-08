@@ -304,7 +304,16 @@ pub(crate) fn history(bytes: &[u8], read_only: bool) -> Option<Vec<Update>> {
     let message = |l: &&Value| {
         matches!(l["type"].as_str(), Some("user" | "assistant")) && l["isSidechain"] != true
     };
-    let leaf = lines.iter().rev().find(message)?;
+    let Some(leaf) = lines.iter().rev().find(message) else {
+        // A renamed conversation can have no message rows yet.
+        return (read_only
+            && lines.iter().any(|line| {
+                line["type"] == "custom-title"
+                    && line["sessionId"].is_string()
+                    && line["customTitle"].is_string()
+            }))
+        .then(Vec::new);
+    };
     // A compaction boundary has no parent; the bound keeps a cycle from looping.
     let chain = std::iter::successors(Some(leaf), |l| {
         by_id.get(l["parentUuid"].as_str()?).copied()

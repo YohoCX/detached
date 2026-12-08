@@ -336,6 +336,8 @@ fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
         rows = rows.child(
             ui::row(("archive.pastChat", *index), false, cx)
                 .test_support()
+                .role(gpui_kit::Role::Button)
+                .tab_index(0)
                 .aria_label(past.title.clone())
                 .gap(GAP)
                 .p(GAP)
@@ -838,6 +840,7 @@ impl Render for Transcript {
                 ui::quiet_button("archive.transcript.back", "Back to archive", cx)
                     .test_support()
                     .role(gpui_kit::Role::Button)
+                    .aria_label("Back to archive")
                     .tab_index(0)
                     .on_hint_click(|_, _, cx| {
                         Workspace::global(cx).update(cx, |w, cx| w.show(Doc::SessionArchive, cx));
@@ -850,19 +853,30 @@ impl Render for Transcript {
                     .child(self.title.clone()),
             );
         match &self.result {
-            None => page.child(div().text_color(t.muted).child("Loading transcript…")),
+            None => page.child(
+                ui::page::labeled("archive.transcript.loading", "Loading transcript…")
+                    .role(gpui_kit::Role::Status)
+                    .text_color(t.muted),
+            ),
             Some(Err(e)) => page
-                .child(div().text_color(t.error).child(e.clone()))
+                .child(
+                    ui::page::labeled("archive.transcript.error", e.clone())
+                        .role(gpui_kit::Role::Alert)
+                        .text_color(t.error),
+                )
                 .child(
                     ui::button("archive.transcript.retry", "Retry reading transcript", cx)
                         .test_support()
                         .role(gpui_kit::Role::Button)
+                        .aria_label("Retry reading transcript")
                         .tab_index(0)
                         .on_hint_click(cx.listener(|this, _, _, cx| this.load(cx))),
                 ),
-            Some(Ok(messages)) if messages.is_empty() => {
-                page.child(div().text_color(t.muted).child("No saved messages"))
-            }
+            Some(Ok(messages)) if messages.is_empty() => page.child(
+                ui::page::labeled("archive.transcript.empty", "No saved messages")
+                    .role(gpui_kit::Role::Status)
+                    .text_color(t.muted),
+            ),
             Some(Ok(messages)) => {
                 page.children(messages.iter().enumerate().filter_map(|(i, item)| {
                     let (label, body) = match item {
