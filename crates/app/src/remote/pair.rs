@@ -1217,7 +1217,7 @@ enum InviteState {
     Ready {
         code: String,
         encoded: String,
-        qr: QrMatrix,
+        qr: Option<QrMatrix>,
         host_id: String,
         deadline: Instant,
     },
@@ -1581,24 +1581,7 @@ impl Render for InviteSheet {
                                             ),
                                     ),
                             )
-                            .child(
-                                ui::card(div(), cx)
-                                    .w(px(152.))
-                                    .flex_none()
-                                    .p(space::LG)
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(space::SM)
-                                    .child(qr::render("remote.invite.qr", qr.clone(), px(116.), cx))
-                                    .child(
-                                        div()
-                                            .text_size(text::label())
-                                            .text_color(t.muted)
-                                            .child("Scan on phone"),
-                                    ),
-                            ),
+                            .child(invite_qr_card("remote.invite.qr", qr.as_ref(), cx)),
                     )
                     .child(host_fingerprint_card(fp, cx))
                     .into_any_element()
@@ -2188,7 +2171,7 @@ pub(crate) async fn local_invitation(
 pub(crate) async fn build_invitation(
     target: &InviteTarget,
     cx: &AsyncApp,
-) -> Result<(Invite, String, QrMatrix, String)> {
+) -> Result<(Invite, String, Option<QrMatrix>, String)> {
     let (invite, invitation) = match target {
         InviteTarget::Local {
             name,
@@ -2242,7 +2225,7 @@ pub(crate) async fn build_invitation(
         }
     };
     let encoded = invitation.encode()?;
-    let qr = qr::encode(encoded.as_bytes())?;
+    let qr = qr::encode(encoded.as_bytes()).ok();
     Ok((invite, encoded, qr, invitation.host))
 }
 
@@ -2530,13 +2513,33 @@ pub fn qr_matrix(data: &[u8]) -> Result<QrMatrix> {
     qr::encode(data)
 }
 
-pub(crate) fn render_qr(
-    id: &'static str,
-    qr: QrMatrix,
-    side: gpui_kit::Pixels,
-    cx: &App,
-) -> AnyElement {
-    qr::render(id, qr, side, cx)
+pub(crate) fn invite_qr_card(id: &'static str, qr: Option<&QrMatrix>, cx: &App) -> AnyElement {
+    let card = ui::card(div(), cx)
+        .w(px(152.))
+        .flex_none()
+        .p(space::LG)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(space::SM)
+        .text_size(text::label())
+        .text_color(theme(cx).muted);
+    match qr {
+        Some(matrix) => card
+            .child(qr::render(id, matrix.clone(), px(116.), cx))
+            .child("Scan on phone")
+            .into_any_element(),
+        None => {
+            let hint = "This invitation is too long for a QR code. Use Copy code to share it.";
+            card.id(SharedString::from(format!("{id}Unavailable")))
+                .test_support()
+                .role(Role::Label)
+                .aria_label(hint)
+                .child(hint)
+                .into_any_element()
+        }
+    }
 }
 
 /// ISO/IEC 18004 QR Code Model 2 (Byte mode, ECC Level L, Versions 1..=25) and quad renderer.

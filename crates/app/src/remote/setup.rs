@@ -21,7 +21,7 @@ use kernel::{blocking, core};
 
 use super::pair::{
     InviteTarget, QrMatrix, build_invitation, deadline_from, default_host_name, error_line,
-    fingerprint_pills, format_countdown, render_qr, section_label, short_id, show_single,
+    fingerprint_pills, format_countdown, invite_qr_card, section_label, short_id, show_single,
     truncate_middle,
 };
 use super::{
@@ -154,7 +154,7 @@ enum SetupInvite {
     Ready {
         code: String,
         encoded: String,
-        qr: QrMatrix,
+        qr: Option<QrMatrix>,
         host_id: String,
         deadline: Instant,
     },
@@ -1578,27 +1578,7 @@ impl Render for SetupSheet {
                                             ),
                                     )
                                     .child(
-                                        ui::card(div(), cx)
-                                            .w(px(152.))
-                                            .flex_none()
-                                            .p(space::LG)
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(space::SM)
-                                            .child(render_qr(
-                                                "remote.setup.qr",
-                                                qr.clone(),
-                                                px(116.),
-                                                cx,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(text::label())
-                                                    .text_color(t.muted)
-                                                    .child("Scan on phone"),
-                                            ),
+                                        invite_qr_card("remote.setup.qr", qr.as_ref(), cx),
                                     ),
                             )
                             .child(

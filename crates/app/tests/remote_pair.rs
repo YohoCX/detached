@@ -942,3 +942,40 @@ fn escape_closes_pairing_sheets_with_one_sheet_even_when_inputs_are_focused(
     assert!(app.find("remote.confirm.sheet").is_none());
     assert!(app.find("remote.invite.sheet").is_none());
 }
+
+#[gpui_kit::test]
+fn a_large_invitation_keeps_the_complete_copyable_code(cx: &mut TestAppContext) {
+    let mut app = open_app(cx);
+    enable_local(&mut app);
+    let host_key = SecretKey::generate().public().to_string();
+    let name = "Long-test-device-".repeat(140);
+    app.update(|w, cx| {
+        let workspace = Workspace::get(cx).local_id().workspace.clone();
+        pair::open_invite_for(
+            InviteTarget::Local {
+                name: name.clone(),
+                host_id: Some(host_key.clone()),
+                workspace,
+            },
+            w,
+            cx,
+        );
+    });
+    wait_until(&mut app, |cx| {
+        cx.find("remote.invite.code").is_some() || cx.find("remote.invite.error").is_some()
+    });
+    assert!(
+        app.find("remote.invite.error").is_none(),
+        "a QR capacity error hid the valid invitation"
+    );
+    let code = label(&mut app, "remote.invite.code").unwrap();
+    let decoded = Invitation::decode(&code).unwrap();
+    assert_eq!(decoded.name, name);
+    assert_eq!(decoded.host, host_key);
+    assert!(app.find("remote.invite.qr").is_none());
+    assert!(
+        label(&mut app, "remote.invite.qrUnavailable").is_some_and(|s| s.contains("Copy code"))
+    );
+    app.click("remote.invite.copy");
+    assert_eq!(app.read_from_clipboard().and_then(|c| c.text()), Some(code));
+}
