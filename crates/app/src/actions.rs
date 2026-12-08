@@ -172,7 +172,7 @@ pub struct Run(pub &'static str);
 pub(crate) struct JumpRecent(pub usize);
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
-type Available = fn(&App) -> bool;
+type Available = Rc<dyn Fn(&App) -> bool>;
 
 #[derive(Default)]
 struct Handlers {
@@ -217,7 +217,7 @@ pub(crate) fn register_when(
     id: &'static str,
     title: &'static str,
     group: Group,
-    available: Available,
+    available: impl Fn(&App) -> bool + 'static,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
     assert!(
@@ -232,7 +232,7 @@ pub(crate) fn register_when(
         Action { id, title, group },
         key,
         Rc::new(handler),
-        available,
+        Rc::new(available),
     ));
     Registration {
         key,
@@ -257,7 +257,7 @@ pub fn raise(regs: &[Registration], cx: &App) {
 fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available)> {
     let h = cx.try_global::<Registry>()?.0.borrow();
     let (a, _, f, available) = h.stack.iter().rev().find(|(a, ..)| a.id == id)?;
-    Some((*a, f.clone(), *available))
+    Some((*a, f.clone(), available.clone()))
 }
 
 /// Every action in list order, as its latest registration titles it, and whether one is registered.

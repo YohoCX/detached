@@ -69,6 +69,7 @@ impl FileView {
         let goto = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.open_goto(window, cx)).ok();
         };
+        let markdown_target = cx.weak_entity();
         let this = cx.weak_entity();
         let preview = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| {
@@ -85,11 +86,16 @@ impl FileView {
         let actions = vec![
             actions::register(cx, "file.save", "Save", Group::View, save),
             actions::register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, goto),
-            actions::register(
+            actions::register_when(
                 cx,
                 "markdown.preview",
                 "Toggle Markdown Preview",
                 Group::View,
+                move |cx| {
+                    markdown_target
+                        .upgrade()
+                        .is_some_and(|view| view.read(cx).is_markdown())
+                },
                 preview,
             ),
         ];

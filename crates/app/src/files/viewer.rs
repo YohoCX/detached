@@ -46,11 +46,12 @@ impl Viewer {
             register(cx, "diff.next", "Next Change", Group::Diff, none),
             register(cx, "diff.prev", "Previous Change", Group::Diff, none),
             register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, none),
-            register(
+            crate::actions::register_when(
                 cx,
                 "markdown.preview",
                 "Toggle Markdown Preview",
                 Group::View,
+                |_| false,
                 none,
             ),
             register(cx, "file.save", "Save", Group::View, none),
