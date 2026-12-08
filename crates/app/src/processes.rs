@@ -795,13 +795,15 @@ impl Processes {
                     cx,
                 ))
             })
-            .when(level == Agents::Start, |d| {
-                d.child(
-                    labeled("processes.warning", warning(e, &self.profiles(cx)))
-                        .text_size(text::small())
-                        .text_color(theme(cx).warning),
-                )
-            })
+            .child(
+                labeled("processes.warning", warning(e, &self.profiles(cx)))
+                    .text_size(text::small())
+                    .text_color(if level == Agents::Start {
+                        theme(cx).warning
+                    } else {
+                        theme(cx).muted
+                    }),
+            )
             .child(self.process_log(run, cx))
             .into_any_element()
     }
@@ -1077,8 +1079,8 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
         None => "with no env profile".into(),
     };
     format!(
-        "This lets agents run code as you: `{}` runs repo files an agent can edit, outside its \
-            sandbox, {with}. Each start by an agent shows in its chat and in Events.",
+        "Start access lets agents run code as you: `{}` runs repo files an agent can edit, \
+            outside its sandbox, {with}. Each start by an agent shows in its chat and in Events.",
         def.command
     )
 }

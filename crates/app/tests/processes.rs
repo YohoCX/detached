@@ -449,9 +449,21 @@ fn letting_agents_start_a_process_says_it_runs_code_as_the_owner_with_the_profil
     });
     wait_until(cx, |cx| cx.find("processes.row.web").is_some());
     cx.click("processes.row.web");
-    assert!(cx.find("processes.warning").is_none());
+    let before = label(cx, "processes.warning");
+    assert!(
+        before.contains("Start access") && before.contains("outside its sandbox"),
+        "{before}"
+    );
+    let main = cx.sb.path("repos/main");
+    let state = core(cx);
+    assert_eq!(
+        processes::get(&state, &main, "web").unwrap().agents,
+        Agents::Off
+    );
     cx.update(|w, cx| w.within("processes.agents").click(2usize, cx));
-    wait_until(cx, |cx| cx.find("processes.warning").is_some());
+    wait_until(cx, |_| {
+        processes::get(&state, &main, "web").unwrap().agents == Agents::Start
+    });
     let said = label(cx, "processes.warning");
     assert!(
         said.contains("`npm run dev`")
@@ -460,9 +472,6 @@ fn letting_agents_start_a_process_says_it_runs_code_as_the_owner_with_the_profil
             && !said.contains("not-a-real-secret"),
         "{said}"
     );
-    let main = cx.sb.path("repos/main");
-    let def = processes::get(&core(cx), &main, "web").unwrap();
-    assert_eq!(def.agents, Agents::Start);
 }
 
 #[gpui_kit::test]
