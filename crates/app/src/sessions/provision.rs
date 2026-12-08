@@ -9,7 +9,7 @@ use gpui_kit::{
     WeakEntity, Window,
 };
 use kernel::activity::Activity;
-use kernel::calls::{EditSession, InspectWorktrees, RunWorkset, Scope, WorksetRun};
+use kernel::calls::{EditSession, InspectWorktrees, RunWorkset, Scope, ScopeId, WorksetRun};
 use kernel::workset::{self, Change};
 use kernel::workspace::Workspace;
 
@@ -155,6 +155,18 @@ pub(super) fn focus_new(window: &mut Window, cx: &mut App) {
     {
         let name = sheet.read(cx).name.clone();
         name.update(cx, |input, cx| input.focus(window, cx));
+    }
+}
+
+pub(crate) fn recipe_accepted(scope: &ScopeId, repo: &str, cx: &mut App) {
+    if let Some(sheet) = sheet(cx) {
+        sheet.update(cx, |s, cx| {
+            if matches!(&s.dialog, Some(Dialog::Form(form))
+                if form.scope.id() == scope && form.rows.iter().any(|row| row.checked && row.repo.path == repo))
+            {
+                s.preview(cx);
+            }
+        });
     }
 }
 

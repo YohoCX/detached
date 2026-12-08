@@ -181,6 +181,11 @@ impl Page {
         if self.busy || scope.id() != &self.target.0 || work.current() != self.target.1.as_deref() {
             return;
         }
+        let accepted_recipe = matches!(
+            &edit,
+            SharingEdit::Repo { edit: RepoEdit::Accept(item), .. }
+                if item.kind == Kind::Recipes && item.name == detached_core::git::worktree::RECIPE
+        );
         let done = scope.edit_sharing(cx, edit);
         let target = self.target.clone();
         let data = self.data.as_ref().map(|i| i.resource().clone());
@@ -193,6 +198,12 @@ impl Page {
             }
             this.update(cx, |this, cx| {
                 this.busy = false;
+                if result.is_ok()
+                    && accepted_recipe
+                    && let Some(repo) = target.1.as_deref()
+                {
+                    crate::sessions::provision::recipe_accepted(&target.0, repo, cx);
+                }
                 if this.target == target {
                     this.error = result.err().map(|e| (at, e.to_string()));
                 }
