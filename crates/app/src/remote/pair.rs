@@ -12,7 +12,7 @@ use detached_remote::{
     EndpointAddr, EndpointId, Link, OwnedRelay, PathKind, RelayGrant, RelayUrl, Relays,
     TransportAddr,
 };
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity,
@@ -643,6 +643,14 @@ impl ConnectSheet {
                 None,
                 "Connect to a host".into(),
                 "Step 1 of 3 · Paste or type an invitation from any paired client".into(),
+            ),
+            ConnectStep::Verify {
+                deadline: Some(deadline),
+                ..
+            } if *deadline <= cx.background_executor().now() => (
+                Some(Signal::Fail),
+                "Invitation expired".into(),
+                "Enter a new invitation to continue with the same device name.".into(),
             ),
             ConnectStep::Verify { invitation, .. } => (
                 None,
@@ -2271,7 +2279,7 @@ pub(crate) fn sheet_header(
                         .text_size(text::title())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
-                        .child(title),
+                        .child(title.clone().test_text(title)),
                 ),
         )
         .child(sub_el)
