@@ -589,7 +589,9 @@ pub fn install(
     let dir = folder(data, name);
     fs::create_dir_all(&dir)?;
     let to = dir.join(entry.version.to_string());
-    if !to.is_dir() {
+    let staged = if to.is_dir() {
+        None
+    } else {
         let mut file = tempfile::tempfile_in(&dir)?;
         download(artifact, &mut file, cancel, progress)?;
         file.rewind()?;
@@ -601,7 +603,13 @@ pub fn install(
         if !unpacked.path().join(&exe).is_file() {
             return Err(Error::Other(format!("The archive has no {exe}")));
         }
-        fs::rename(unpacked.path(), &to)?;
+        Some(unpacked)
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    if let Some(staged) = staged {
+        fs::rename(staged.path(), &to)?;
     }
     let mut kept = installed(data, name);
     if kept.current.as_ref() != Some(&entry.version) {
@@ -1284,6 +1292,26 @@ mod tests {
         let done = install(d.path(), &entry, &cancel, &|_| {});
         assert!(matches!(done, Err(Error::Cancelled)));
         assert!(left(d.path(), adapter).is_empty());
+    }
+
+    #[test]
+    fn qa20_cancelling_at_verification_keeps_the_installed_adapter() {
+        let f = Fixture::new();
+        let d = data();
+        let name = CODEX.adapter().unwrap();
+        let current = f.entry(name, "0.1.0");
+        let update = f.entry(name, "0.2.0");
+        let kept = put(d.path(), &current).unwrap();
+        let cancel = Cancel::default();
+        let result = install(d.path(), &update, &cancel, &|progress| {
+            if matches!(progress, Progress::Verifying) {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        });
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        assert_eq!(installed(d.path(), name), kept);
+        assert!(!exe(d.path(), name, &v("0.2.0")).exists());
+        assert_eq!(left(d.path(), name), ["0.1.0", "installed.json"]);
     }
 
     #[test]

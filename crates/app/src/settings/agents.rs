@@ -31,10 +31,18 @@ pub(super) fn provider_page(
     cx: &mut App,
 ) -> AnyView {
     let agents = Agents::in_scope(cx, scope.id());
+    let config: Config = Settings::in_scope(cx, scope.id())
+        .and_then(|settings| settings.block(adapters::BLOCK))
+        .unwrap_or_default();
     cx.new(|cx| {
         let paths = PROVIDERS.map(|p| {
             let hint = format!("Path to {}, empty for the one on PATH", p.cli);
-            cx.new(|cx| InputState::new(window, cx).placeholder(hint))
+            let saved = config.cli.get(p.id).cloned().unwrap_or_default();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(hint)
+                    .default_value(saved)
+            })
         });
         let settings = Settings::entity_in(cx, scope.id())
             .map(|settings| cx.observe(&settings, |_, _, cx| cx.notify()));
@@ -76,6 +84,12 @@ fn send(scope: &Scope, edit: Edit, cx: &App) {
 impl Page {
     fn run(&self, id: &'static str, install: bool, line: &str, w: &mut Window, cx: &mut App) {
         if Workspace::get(cx).scope().id() != self.scope.id() {
+            return;
+        }
+        if !self.scope.is_connected() {
+            Activity::global(cx).update(cx, |a, cx| {
+                a.say("Host workspace is disconnected", true, cx);
+            });
             return;
         }
         if self.scope.id().is_local() {
