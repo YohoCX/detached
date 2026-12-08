@@ -60,15 +60,19 @@ impl MissionPeek {
     }
 
     fn open_room(&self, window: &mut Window, cx: &mut App) {
-        let sid = self.session_id.clone();
+        let Some((_, _, peek)) = self.snapshot(window, cx) else {
+            return;
+        };
         crate::shell::close_overlay(window, cx);
-        sessions::open_room(&sid, window, cx);
+        sessions::open_room(&peek.card.session_id, window, cx);
     }
 
     fn rework(&self, window: &mut Window, cx: &mut App) {
-        let sid = self.session_id.clone();
+        let Some((_, _, peek)) = self.snapshot(window, cx) else {
+            return;
+        };
         crate::shell::close_overlay(window, cx);
-        data::rework_mission(&sid, window, cx);
+        data::rework_mission(&peek.card.session_id, window, cx);
     }
 
     fn accept(&self, window: &mut Window, cx: &mut App) {
