@@ -2028,19 +2028,20 @@ impl ChatView {
                 let mut at = 0;
                 let links = chips.iter().enumerate().flat_map(|(j, c)| {
                     let sep = (j > 0).then(|| ", ".into_any_element());
-                    let name = div().child(c.name.clone());
                     let name = match c.saved {
-                        None => name.into_any_element(),
+                        None => div().child(c.name.clone()).into_any_element(),
                         Some(_) => {
                             let (k, looks) = (at, looks.clone());
                             at += 1;
-                            name.id(SharedString::from(format!("chat.attachment.{}", c.name)))
+                            ui::pressable(SharedString::from(format!("chat.attachment.{}", c.name)))
                                 .test_support()
+                                .role(Role::Button)
                                 .aria_label(c.name.clone())
                                 .cursor_pointer()
                                 .text_color(t.accent)
                                 .hover(|s| s.underline())
-                                .on_click(move |_, window, cx| {
+                                .child(c.name.clone())
+                                .on_hint_click(move |_, window, cx| {
                                     open_quick_look(looks.to_vec(), k, None, window, cx)
                                 })
                                 .into_any_element()

@@ -4555,6 +4555,8 @@ fn a_click_on_an_attachment_shows_its_saved_copy_in_quick_look(cx: &mut TestAppC
     });
     wait_until(cx, |_| saved.exists());
     std::fs::remove_file(&file).unwrap();
+    cx.click("chat.input");
+    assert_eq!(composer(cx).focused(), Some(true));
     cx.click("chat.attachment.File 2 · notes.txt");
     wait_until(cx, |cx| cx.find("ql.code").is_some());
     assert_eq!(label(cx, "ql.path").as_deref(), Some("File 2 · notes.txt"));
@@ -4562,6 +4564,35 @@ fn a_click_on_an_attachment_shows_its_saved_copy_in_quick_look(cx: &mut TestAppC
     wait_until(cx, |cx| {
         label(cx, "ql.path").as_deref() == Some("Image 1") && cx.find("ql.image").is_some()
     });
+    cx.press("escape");
+    assert!(cx.find("ql.peek").is_none());
+    assert_eq!(composer(cx).focused(), Some(true));
+
+    cx.update(|w, cx| w.blur(cx));
+    cx.press("f");
+    let chord = cx.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::snapshots(w)
+            .iter()
+            .find(|node| {
+                node.visible()
+                    && node.description() == Some("File 2 · notes.txt")
+                    && node
+                        .path()
+                        .last()
+                        .is_some_and(|id| id.to_string().starts_with("key-hint.label."))
+            })
+            .and_then(|node| node.label().map(str::to_owned))
+            .expect("saved attachment is a keyboard target")
+    });
+    for key in chord.chars() {
+        cx.press(&key.to_string());
+    }
+    wait_until(cx, |cx| {
+        label(cx, "ql.path").as_deref() == Some("File 2 · notes.txt")
+    });
+    cx.press("escape");
+    assert!(cx.find("ql.peek").is_none());
 }
 
 #[gpui_kit::test]
