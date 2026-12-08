@@ -606,7 +606,9 @@ fn closing_second_editor_returns_keyboard_to_first_editor(cx: &mut TestAppContex
     std::fs::write(&first, "first local test file").unwrap();
     std::fs::write(&second, "second local test file").unwrap();
     open(cx, &first);
-    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("first local test file"));
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("first local test file")
+    });
     let doc = loose_id(&first);
     cx.update(|w, cx| w.double_click(doc, cx));
     let e = editor(cx).unwrap();
@@ -614,14 +616,26 @@ fn closing_second_editor_returns_keyboard_to_first_editor(cx: &mut TestAppContex
     cx.update(|w, cx| w.click_at("shell.center", e.bounds().center() - editor_origin, cx));
     assert_eq!(editor(cx).unwrap().focused(), Some(true));
     open(cx, &second);
-    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("second local test file"));
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("second local test file")
+    });
     assert_eq!(editor(cx).unwrap().focused(), Some(true));
     cx.press("secondary-w");
-    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("first local test file"));
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("first local test file")
+    });
     cx.input("typed after closing the neighboring editor");
     let first_editor = editor(cx).unwrap();
-    println!("QA-07 ordinary editor return focus={:?}, value={:?}", first_editor.focused(), first_editor.value());
-    assert!(first_editor.value().is_some_and(|value| value.contains("typed after closing the neighboring editor")));
+    println!(
+        "QA-07 ordinary editor return focus={:?}, value={:?}",
+        first_editor.focused(),
+        first_editor.value()
+    );
+    assert!(
+        first_editor
+            .value()
+            .is_some_and(|value| value.contains("typed after closing the neighboring editor"))
+    );
 }
 
 #[gpui_kit::test]
@@ -629,10 +643,14 @@ fn closing_repository_file_tab_returns_keyboard_to_previous_editor(cx: &mut Test
     let mut root = PathBuf::new();
     let cx = &mut open_app_with(cx, |sb| {
         root = repo(sb, "editor-fixture");
-        sb.commit_files(&root, "editor fixtures", [
-            ("alpha.txt", "alpha contents"),
-            ("beta.txt", "beta contents"),
-        ]);
+        sb.commit_files(
+            &root,
+            "editor fixtures",
+            [
+                ("alpha.txt", "alpha contents"),
+                ("beta.txt", "beta contents"),
+            ],
+        );
     });
     let open = |cx: &mut VisualTestContext, file: &str| {
         let loc = kernel::doc::Location {
@@ -645,14 +663,23 @@ fn closing_repository_file_tab_returns_keyboard_to_previous_editor(cx: &mut Test
         cx.update(|_, cx| files::open(cx, loc));
     };
     open(cx, "alpha.txt");
-    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("alpha contents"));
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("alpha contents")
+    });
     cx.update(|w, cx| w.double_click("doc.file.alpha.txt", cx));
     open(cx, "beta.txt");
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some("beta contents"));
     assert_eq!(editor(cx).unwrap().focused(), Some(true));
     cx.press("secondary-w");
-    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("alpha contents"));
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("alpha contents")
+    });
     cx.input("editing the previous repository file");
-    assert!(editor_text(cx).is_some_and(|value| value.contains("editing the previous repository file")));
-    assert_eq!(std::fs::read_to_string(root.join("alpha.txt")).unwrap(), "alpha contents");
+    assert!(
+        editor_text(cx).is_some_and(|value| value.contains("editing the previous repository file"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("alpha.txt")).unwrap(),
+        "alpha contents"
+    );
 }
