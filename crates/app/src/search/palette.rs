@@ -231,7 +231,9 @@ impl Palette {
         self.history_selection = None;
         let previous = self.mode;
         if mode != self.mode {
-            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_) | Mode::Session)) {
+            if self.mode.is_none()
+                || matches!(mode, Some(Mode::Checkout(_) | Mode::Session | Mode::Tabs))
+            {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();
                 self.branch_repo = None;
