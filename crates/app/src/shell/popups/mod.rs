@@ -42,9 +42,33 @@ pub(crate) fn open_event_popover(
     event_popover::open(event, at, rail_strip, window, cx);
 }
 
+pub(super) fn can_peek(window: &Window, cx: &App) -> bool {
+    if crate::shell::overlay_active(window, cx)
+        .is_some_and(|id| id == mission_peek::ID || id == quick_look::ID)
+    {
+        return true;
+    }
+    let workspace = Workspace::get(cx);
+    match crate::shell::current_view(window, cx) {
+        Some(ShellView::Overview) => workspace.sessions().iter().any(|session| session.visible()),
+        Some(ShellView::Session) => matches!(workspace.shown(), Some(Doc::File(_) | Doc::Diff(_))),
+        _ => false,
+    }
+}
+
 /// Handler for the `peek.toggle` action: toggles Mission peek on Overview or Quick Look on the
 /// currently shown file/diff.
 pub(crate) fn peek_toggle(window: &mut Window, cx: &mut App) {
+    if !can_peek(window, cx) {
+        kernel::activity::Activity::global(cx).update(cx, |activity, cx| {
+            activity.say(
+                "Select a mission on Overview or open a file or diff to preview it",
+                false,
+                cx,
+            );
+        });
+        return;
+    }
     if let Some(active) = crate::shell::overlay_active(window, cx)
         && (active == mission_peek::ID || active == quick_look::ID)
     {

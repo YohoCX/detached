@@ -601,6 +601,17 @@ fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn quick_look_without_a_preview_target_keeps_find_action_open(cx: &mut TestAppContext) {
+    let mut app = open_app(cx);
+    app.press("secondary-shift-a");
+    search(&mut app, "Quick Look / Peek", "Quick Look / Peek");
+    assert_eq!(app.find(row(0)).unwrap().disabled(), Some(true));
+    app.press("enter");
+    assert!(focused(&mut app, "palette.query"));
+    assert!(app.find("mission.peek").is_none() && app.find("ql.peek").is_none());
+}
+
+#[gpui_kit::test]
 fn find_action_stays_inside_the_window_and_scrolls_its_list(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;

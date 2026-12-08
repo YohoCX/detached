@@ -95,7 +95,7 @@ impl Palette {
             return;
         }
         let keys: Vec<_> = self
-            .rows(cx)
+            .rows(window, cx)
             .iter()
             .filter_map(|r| r.item.chat_key(cx))
             .collect();
@@ -173,7 +173,7 @@ impl Palette {
             return;
         }
         let Some(item) = self
-            .rows(cx)
+            .rows(window, cx)
             .into_iter()
             .map(|r| r.item)
             .find(|item| item.chat_key(cx).as_ref() == Some(key))

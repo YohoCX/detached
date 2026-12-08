@@ -140,11 +140,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             Group::View,
             toggle_chat_only,
         ),
-        actions::register(
+        actions::register_with_context(
             cx,
             "peek.toggle",
             "Quick Look / Peek",
             Group::View,
+            |window, cx| window.is_none_or(|window| popups::can_peek(window, cx)),
             popups::peek_toggle,
         ),
         actions::register(

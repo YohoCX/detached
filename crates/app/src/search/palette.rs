@@ -251,7 +251,7 @@ impl Palette {
                 self.sel = crate::dock::focused_tabs(cx).1;
             }
             let by = cx.global::<Search>().tab_step.take();
-            self.step(by, cx);
+            self.step(by, window, cx);
         }
         self.sync(window, cx);
     }
@@ -457,10 +457,10 @@ impl Palette {
         });
     }
 
-    fn rows(&self, cx: &App) -> Vec<Row> {
+    fn rows(&self, window: &Window, cx: &App) -> Vec<Row> {
         let query = self.input.read(cx).value();
         let actions = |vcs: bool| {
-            let all: Vec<Item> = actions::all(cx)
+            let all: Vec<Item> = actions::all_in(Some(window), cx)
                 .into_iter()
                 .filter(|(a, _)| !vcs || a.group == Group::Vcs && a.id != "vcs.popup")
                 .map(|(a, on)| Item::Action(a, on))
@@ -647,8 +647,8 @@ impl Palette {
         }
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.rows(cx).len().max(1) as isize;
+    fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
+        let n = self.rows(window, cx).len().max(1) as isize;
         self.sel = (self.sel as isize + by).rem_euclid(n) as usize;
         self.history_selection = None;
         self.scroll
@@ -657,7 +657,7 @@ impl Palette {
     }
 
     fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows(cx).into_iter().nth(i) else {
+        let Some(row) = self.rows(window, cx).into_iter().nth(i) else {
             return;
         };
         self.choose_item(row.item, window, cx);
@@ -1174,7 +1174,7 @@ impl Render for Palette {
         };
         let t = theme(cx);
         let all = cx.global::<Search>().all;
-        let rows = self.rows(cx);
+        let rows = self.rows(window, cx);
         let scoped = self.in_chat_history(cx);
         if scoped {
             self.restore_history_selection(&rows, window, cx);
@@ -1283,7 +1283,7 @@ impl Render for Palette {
                 d.key_context(keymap::SWITCHER)
             })
             .capture_action(cx.listener(|this, jump: &actions::JumpRecent, w, cx| {
-                if let Some(row) = this.rows(cx).into_iter().nth(jump.0)
+                if let Some(row) = this.rows(w, cx).into_iter().nth(jump.0)
                     && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
                 {
                     this.choose_item(row.item, w, cx);
@@ -1339,12 +1339,12 @@ impl Render for Palette {
                 this.choose(this.sel, window, cx);
                 cx.stop_propagation();
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.step(-1, cx);
+            .capture_action(cx.listener(|this, _: &MoveUp, w, cx| {
+                this.step(-1, w, cx);
                 cx.stop_propagation();
             }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.step(1, cx);
+            .capture_action(cx.listener(|this, _: &MoveDown, w, cx| {
+                this.step(1, w, cx);
                 cx.stop_propagation();
             }))
             .child(head)

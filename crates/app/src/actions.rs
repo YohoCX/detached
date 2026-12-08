@@ -172,7 +172,7 @@ pub struct Run(pub &'static str);
 pub(crate) struct JumpRecent(pub usize);
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
-type Available = Rc<dyn Fn(&App) -> bool>;
+type Available = Rc<dyn Fn(Option<&Window>, &App) -> bool>;
 
 #[derive(Default)]
 struct Handlers {
@@ -220,6 +220,17 @@ pub(crate) fn register_when(
     available: impl Fn(&App) -> bool + 'static,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
+    register_with_context(cx, id, title, group, move |_, cx| available(cx), handler)
+}
+
+pub(crate) fn register_with_context(
+    cx: &mut App,
+    id: &'static str,
+    title: &'static str,
+    group: Group,
+    available: impl Fn(Option<&Window>, &App) -> bool + 'static,
+    handler: impl Fn(&mut Window, &mut App) + 'static,
+) -> Registration {
     assert!(
         find(id).is_some() || group == Group::Plugins && plugin_id(id).is_some(),
         "unknown action {id}"
@@ -262,8 +273,12 @@ fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available)> {
 
 /// Every action in list order, as its latest registration titles it, and whether one is registered.
 pub fn all(cx: &App) -> Vec<(Action, bool)> {
+    all_in(None, cx)
+}
+
+pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, bool)> {
     let shown = |a: &Action| {
-        registered(cx, a.id).map_or((*a, false), |(r, _, available)| (r, available(cx)))
+        registered(cx, a.id).map_or((*a, false), |(r, _, available)| (r, available(window, cx)))
     };
     let mut all: Vec<_> = ACTIONS.iter().map(shown).collect();
     if let Some(r) = cx.try_global::<Registry>() {
@@ -274,7 +289,7 @@ pub fn all(cx: &App) -> Vec<(Action, bool)> {
                 .iter()
                 .rev()
                 .filter(|(a, ..)| a.group == Group::Plugins && seen.insert(a.id))
-                .map(|(a, _, _, available)| (*a, available(cx))),
+                .map(|(a, _, _, available)| (*a, available(window, cx))),
         );
     }
     all
