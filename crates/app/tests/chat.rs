@@ -5353,3 +5353,54 @@ fn a_trusted_subject_with_unaccepted_settings_offers_no_start_even_when_free(
     );
     assert!(!council_shown(cx));
 }
+
+fn focus_composer_field(cx: &mut VisualTestContext) {
+    let b = composer(cx).bounds();
+    let origin = cx.find("chat.composer").unwrap().bounds().origin;
+    let p = point(b.left() + px(8.), b.top() + px(8.)) - origin;
+    cx.update(|w, cx| w.click_at("chat.composer", p, cx));
+    assert_eq!(
+        composer(cx).focused(),
+        Some(true),
+        "the composer must have focus before clicking the action"
+    );
+}
+
+#[gpui_kit::test]
+fn toggling_earlier_messages_preserves_composer_focus_and_the_other_chat(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| fake(sb, json!({"commands": ["clear"]})));
+    cx.simulate_resize(size(px(1100.), px(1020.)));
+    say(cx, "say the first chat stays visible");
+    wait_for_item(cx, "the first chat stays visible");
+    idle(cx);
+    new_chat(cx);
+    say(cx, "say the second chat hides this line");
+    wait_for_item(cx, "the second chat hides this line");
+    idle(cx);
+    say(cx, "/clear");
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("chat.earlier").is_some());
+    idle(cx);
+    let earlier = |cx: &mut VisualTestContext| {
+        items(cx)
+            .iter()
+            .any(|i| *i == "the second chat hides this line")
+    };
+    assert!(!earlier(cx));
+    focus_composer_field(cx);
+    cx.click("chat.earlier");
+    assert!(earlier(cx));
+    assert_eq!(composer(cx).focused(), Some(true));
+    cx.click("chat.earlier");
+    assert!(!earlier(cx));
+    assert_eq!(composer(cx).focused(), Some(true));
+    cx.press("ctrl-shift-k");
+    cx.input("the first chat stays visible");
+    wait_until(cx, |cx| {
+        label(cx, ("palette.row", 0usize))
+            .is_some_and(|row| row.contains("the first chat stays visible"))
+    });
+    cx.press("enter");
+    wait_for_item(cx, "the first chat stays visible");
+    assert!(cx.find("chat.earlier").is_none());
+}

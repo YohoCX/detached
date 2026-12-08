@@ -1694,8 +1694,7 @@ impl ChatView {
         let me = self.me.clone();
         let action = if open { "Hide earlier" } else { "Show earlier" };
         let rule = || div().flex_1().h(px(1.)).bg(t.line);
-        div()
-            .id("chat.earlier")
+        ui::pressable("chat.earlier")
             .test_support()
             .role(Role::Button)
             .aria_label(action)
