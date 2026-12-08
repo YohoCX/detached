@@ -418,6 +418,8 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     });
     assert!(app.workspace(|w, _| w.scope().id().is_local()));
     app.click(("workspaces.host.remove", 0usize));
+    assert!(has_saved_host(&mut app, &host_id));
+    app.click("workspaces.host.remove.confirm");
     wait_until(&mut app, |cx| !has_saved_host(cx, &host_id));
     assert!(app.find(("workspaces.host", 0usize)).is_none());
     drop(app);
