@@ -5464,3 +5464,36 @@ fn neighboring_tool_groups_and_outputs_keep_composer_focus(cx: &mut TestAppConte
     assert_eq!(group_focus, Some(true));
     assert_eq!(output_focus, Some(true));
 }
+
+#[gpui_kit::test]
+fn closing_a_chat_change_diff_restores_composer_typing(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let repo = cx.sb.solo();
+    say(cx, "write first-turn.txt first change");
+    wait_for_item(cx, "1 file changed");
+    idle(cx);
+    say(cx, EDIT);
+    let target = index_of(cx, "2 files changed");
+    idle(cx);
+    cx.click(("chat.files", target));
+    let file = SharedString::from(format!("chat.file.{target}.0"));
+    assert_eq!(label(cx, file.clone()).as_deref(), Some("README.md"));
+    let input = composer(cx).bounds();
+    let origin = cx.find("chat.composer").unwrap().bounds().origin;
+    let at = point(input.left() + px(8.), input.top() + px(8.)) - origin;
+    cx.update(|w, cx| w.click_at("chat.composer", at, cx));
+    assert_eq!(composer(cx).focused(), Some(true));
+    cx.click(file);
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Diff(d)) if d.path == "README.md"))
+    });
+    cx.press("secondary-w");
+    wait_until(cx, |cx| cx.find("chat.composer").is_some());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("first-turn.txt")).unwrap(),
+        "first change"
+    );
+    cx.input("typed immediately after closing diff");
+    let editor = composer(cx);
+    assert_eq!(editor.value(), Some("typed immediately after closing diff"));
+}

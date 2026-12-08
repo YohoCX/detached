@@ -465,6 +465,10 @@ impl ChatView {
         super::session::continue_in_terminal(&chat, window, cx);
     }
 
+    pub(super) fn input_focus(&self, cx: &App) -> FocusHandle {
+        gpui_kit::Focusable::focus_handle(self.input.read(cx), cx)
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
@@ -2971,6 +2975,12 @@ impl ChatView {
                                 && Workspace::get(cx).session_id() == workset
                             {
                                 crate::dock::open_beside(doc.clone(), false, false, w, cx);
+                                if Workspace::get(cx).shown() == Some(&doc) {
+                                    let (tabs, active) = crate::dock::focused_tabs(cx);
+                                    if let Some((tab, _)) = tabs.get(active) {
+                                        crate::dock::select_tab(*tab, w, cx);
+                                    }
+                                }
                             }
                         }
                     })

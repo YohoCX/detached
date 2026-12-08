@@ -1903,6 +1903,11 @@ impl DocKind for ChatDocs {
         }
     }
 
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        let view = view.clone().downcast::<view::ChatView>().ok()?;
+        Some(view.read(cx).input_focus(cx))
+    }
+
     /// Shown again, it keeps its view and takes the cursor.
     fn replace(
         &self,
