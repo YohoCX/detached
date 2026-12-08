@@ -194,10 +194,15 @@ impl Render for Page {
                 },
             )
         });
-        let none = value
-            .all
-            .is_empty()
-            .then(|| item(muted("No skills found.", cx), None, cx));
+        let none = value.all.is_empty().then(|| {
+            item(
+                labeled("skills.empty", "No skills found.")
+                    .role(gpui_kit::Role::Status)
+                    .text_color(theme(cx).muted),
+                None,
+                cx,
+            )
+        });
         let skills: Vec<_> = skills.map(IntoElement::into_any_element).collect();
         page = page.child(card(
             Some("Skills"),

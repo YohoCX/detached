@@ -2412,3 +2412,94 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
             && draft.load(&sb.state.data_dir).is_none()
     });
 }
+
+#[gpui_kit::test]
+fn renaming_a_nesting_rule_moves_its_children_and_cancel_dismisses_a_conflict(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        let root = sb.repo("lib");
+        sb.commit_files(
+            &root,
+            "nest",
+            [
+                ("widget.css", "a"),
+                ("next.scss", "b"),
+                ("next.map", "d"),
+                ("widget.map", "c"),
+            ],
+        );
+    });
+    let dir = app.sb.state.config_dir.clone();
+    let rules = || detached_core::settings::Settings::load(&dir).file_nesting;
+    let edit = |cx: &mut TestApp, id: &'static str, s: &str| {
+        cx.click(id);
+        cx.press("secondary-a");
+        cx.input(s);
+    };
+    let settings =
+        |app: &mut TestApp| app.update(|_, cx| detached_app::settings::open(cx, "files"));
+    open_tree(app, "lib");
+    settings(app);
+    edit(app, "files.nesting.pattern", ".css");
+    edit(app, "files.nesting.children", ".map");
+    app.click("files.nesting.save");
+    wait_until(app, |app| {
+        rules().len() == 1 && app.find(("files.nesting.edit", 0usize)).is_some()
+    });
+    app.click("settings.close");
+    wait_until(app, |app| {
+        tree_rows(app)
+            .iter()
+            .any(|r| r.label() == Some("widget.css") && r.expanded() == Some(false))
+    });
+    let click_arrow = |app: &mut TestApp, name: &str| {
+        let i = tree_row(app, name).0;
+        app.click(("tree.chevron", i));
+    };
+    click_arrow(app, "widget.css");
+    assert!(
+        tree(app)
+            .windows(2)
+            .any(|w| w == ["widget.css", "widget.map"])
+    );
+    settings(app);
+    app.click(("files.nesting.edit", 0usize));
+    edit(app, "files.nesting.pattern", ".scss");
+    app.click("files.nesting.save");
+    wait_until(app, |app| {
+        rules().contains_key(".scss") && app.find("files.nesting.new").is_none()
+    });
+    assert!(!rules().contains_key(".css"));
+    assert!(app.find(("files.nesting.edit", 1usize)).is_none());
+    app.click("settings.close");
+    wait_until(app, |app| {
+        tree_rows(app)
+            .iter()
+            .any(|r| r.label() == Some("next.scss") && r.expanded() == Some(false))
+    });
+    click_arrow(app, "next.scss");
+    assert!(tree(app).windows(2).any(|w| w == ["next.scss", "next.map"]));
+    assert_ne!(tree_row(app, "widget.css").1.expanded(), Some(true));
+    settings(app);
+    edit(app, "files.nesting.pattern", ".css");
+    edit(app, "files.nesting.children", ".other");
+    app.click("files.nesting.save");
+    wait_until(app, |app| {
+        rules().len() == 2 && app.find(("files.nesting.edit", 1usize)).is_some()
+    });
+    let expected = rules();
+    app.click(("files.nesting.edit", 0usize));
+    edit(app, "files.nesting.pattern", ".scss");
+    app.click("files.nesting.save");
+    wait_until(app, |app| app.find("files.nesting.error").is_some());
+    assert_eq!(rules(), expected);
+    app.click("files.nesting.new");
+    assert!(app.find("files.nesting.new").is_none());
+    assert!(
+        app.find("files.nesting.error").is_none(),
+        "Cancel left the rename conflict on the new form"
+    );
+    assert_eq!(rules(), expected);
+}

@@ -108,6 +108,10 @@ impl Page {
     }
 
     pub(super) fn focus_item(&mut self, focus: ItemFocus, cx: &mut Context<Self>) {
+        self.follow(cx);
+        if let Some(data) = &self.data {
+            data.refresh(cx);
+        }
         self.check = None;
         self.focus = Some(focus);
         self.preview = None;
@@ -671,12 +675,68 @@ impl Render for Page {
         let value = resource.and_then(|r| r.value.as_ref());
         let remotes = value.map(|v| v.remotes.clone()).unwrap_or_default();
         let value = value.map(|v| (v.local.clone(), v.defaults.clone(), v.items.clone()));
+        if let Some(focus) = &self.focus {
+            let entry = value.as_ref().and_then(|(_, _, items)| {
+                items.iter().find(|i| {
+                    i.kind == Kind::Skills && i.name == focus.name && i.scope == focus.scope
+                })
+            });
+            let back = button(
+                "sharing.backToSkills",
+                "Back to Skills",
+                true,
+                cx,
+                |p, _, cx| {
+                    p.focus = None;
+                    p.preview = None;
+                    super::open(cx, "skills");
+                },
+            );
+            let row = item(format!("Skill {}", focus.name), None, cx).child(back);
+            page = page.child(match entry {
+                Some(entry) if !entry.trusted => {
+                    let id = format!("sharing.focus.{}.{:?}", entry.name, entry.scope);
+                    let item = entry.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(row.child(button(
+                            "sharing.focus.review",
+                            "Review version",
+                            !self.busy,
+                            cx,
+                            move |p, _, cx| p.review_item(item.clone(), cx),
+                        )))
+                        .children(self.item_review(&id, entry, cx))
+                }
+                Some(_) => div().child(row.child(state("accepted", Tone::Good, cx))),
+                None if value.is_none() => div().child(row),
+                None => div()
+                    .child(row.child(muted("Skill is no longer listed for this repository.", cx))),
+            });
+        }
         let global = [
             self.identities(&p, cx).into_any_element(),
             self.limits(cx).into_any_element(),
             self.accepted(cx).into_any_element(),
         ];
         let Some((local, defaults, items)) = value else {
+            if resource.is_some_and(|r| r.error.is_some()) {
+                return page
+                    .child(button(
+                        "sharing.retry",
+                        "Retry",
+                        !resource.is_some_and(|r| r.loading()),
+                        cx,
+                        |this, _, cx| {
+                            if let Some(data) = &this.data {
+                                data.refresh(cx);
+                            }
+                        },
+                    ))
+                    .children(self.marks(&p, &remotes, window, cx))
+                    .children(global);
+            }
             let (id, message) = if self.data.is_some() {
                 ("sharing.loading", "Loading repository sharing…")
             } else {
@@ -817,43 +877,6 @@ impl Render for Page {
             defaults.chain(self.error("defaults", cx)),
             cx,
         ));
-        if let Some(focus) = &self.focus {
-            let entry = items
-                .iter()
-                .find(|i| i.kind == Kind::Skills && i.name == focus.name && i.scope == focus.scope);
-            let back = button(
-                "sharing.backToSkills",
-                "Back to Skills",
-                true,
-                cx,
-                |p, _, cx| {
-                    p.focus = None;
-                    p.preview = None;
-                    super::open(cx, "skills");
-                },
-            );
-            let row = item(format!("Skill {}", focus.name), None, cx).child(back);
-            page = page.child(match entry {
-                Some(entry) if !entry.trusted => {
-                    let id = format!("sharing.focus.{}.{:?}", entry.name, entry.scope);
-                    let item = entry.clone();
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(row.child(button(
-                            "sharing.focus.review",
-                            "Review version",
-                            !self.busy,
-                            cx,
-                            move |p, _, cx| p.review_item(item.clone(), cx),
-                        )))
-                        .children(self.item_review(&id, entry, cx))
-                }
-                Some(_) => div().child(row.child(state("accepted", Tone::Good, cx))),
-                None => div()
-                    .child(row.child(muted("Skill is no longer listed for this repository.", cx))),
-            });
-        }
         let items: Vec<_> = items
             .iter()
             .filter(|entry| !is_linked_check(entry))

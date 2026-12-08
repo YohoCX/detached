@@ -116,3 +116,52 @@ fn the_skills_page_reads_and_edits_the_selected_host(cx: &mut TestAppContext) {
             .agents
     );
 }
+
+#[gpui_kit::test]
+fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let root = repo(sb, "main");
+        skill(&root.join(".detached/skills/team"), "team skill");
+    });
+    let root = app.sb.path("repos/main");
+    let store = root.join(".git");
+    let saved = app.sb.path("parked-git");
+    let name = root.display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(name), cx));
+    std::fs::rename(&store, &saved).unwrap();
+    app.update(|_, cx| settings::open(cx, "skills"));
+    wait_until(app, |cx| cx.find("skills.error").is_some());
+    assert!(app.find("skills.loading").is_none());
+    assert!(app.find("skills.retry").is_some());
+    assert!(app.find("skills.Shared.team").is_none());
+    std::fs::rename(&saved, &store).unwrap();
+    app.click("skills.retry");
+    wait_until(app, |cx| cx.find("skills.Shared.team").is_some());
+    assert!(app.find("skills.error").is_none());
+    assert_eq!(
+        label(app, "skills.Shared.team"),
+        "team · shared · needs acceptance on the Sharing page"
+    );
+    reveal_setting(app, "skills.review.Shared.team");
+    app.click("skills.review.Shared.team");
+    wait_until(app, |cx| cx.find("settings.sharing").is_some());
+    reveal_setting(app, "sharing.focus.review");
+    app.click("sharing.focus.review");
+    wait_until(app, |cx| {
+        cx.find("sharing.focus.team.Shared.confirm").is_some()
+    });
+    reveal_setting(app, "sharing.backToSkills");
+    app.click("sharing.backToSkills");
+    wait_until(app, |cx| cx.find("skills.Shared.team").is_some());
+    std::fs::rename(
+        root.join(".detached/skills/team"),
+        app.sb.path("parked-team"),
+    )
+    .unwrap();
+    app.click("skills.refresh");
+    wait_until(app, |cx| cx.find("skills.empty").is_some());
+    assert_eq!(label(app, "skills.empty"), "No skills found.");
+    for stale in ["skills.error", "skills.loading", "skills.Shared.team"] {
+        assert!(app.find(stale).is_none());
+    }
+}

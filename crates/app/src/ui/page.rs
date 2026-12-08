@@ -100,7 +100,8 @@ fn act<T: 'static>(
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
-    let b = b.role(Role::Button)
+    let b = b
+        .role(Role::Button)
         .aria_label(label)
         .map(|b| match enabled {
             true => b.on_hint_click(
@@ -205,14 +206,18 @@ pub fn refresh<T: 'static>(
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> AnyElement {
-    let b = super::titled(super::icon_button(id, Icon::Refresh, cx), "Refresh")
-        .map(|b| match enabled {
-            true => {
-                b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
-            }
-            false => b.opacity(0.5),
-        });
-    super::disabled(b, !enabled).test_support().into_any_element()
+    let b =
+        super::titled(super::icon_button(id, Icon::Refresh, cx), "Refresh").map(
+            |b| match enabled {
+                true => {
+                    b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
+                }
+                false => b.opacity(0.5),
+            },
+        );
+    super::disabled(b, !enabled)
+        .test_support()
+        .into_any_element()
 }
 
 /// Rows in a rounded box with hairlines between them, under an optional title and muted line.
