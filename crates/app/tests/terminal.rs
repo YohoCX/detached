@@ -752,7 +752,15 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
 
     cx.update(|_, cx| {
         reattached.update(cx, |s, _| {
-            s.write(b"printf '\\033[?1049l\\033]2;primary-again\\007'\n".to_vec());
+            // Block before the shell can emit the next prompt's modes.
+            s.write(
+                concat!(
+                    r"printf '\033[?1049l\033[?2004l\033]2;primary-again\007'; ",
+                    "IFS= read -r hold\n",
+                )
+                .as_bytes()
+                .to_vec(),
+            );
         });
     });
     wait_until(cx, |cx| {
@@ -764,6 +772,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     });
     let primary = snapshot(cx, &live);
     assert!(!primary.1.alt_screen);
+    assert!(!primary.1.bracketed_paste);
     assert_eq!(primary, snapshot(cx, &reattached));
     assert_eq!(primary, snapshot(cx, &fresh));
     let history = scrollback(cx, &live);
