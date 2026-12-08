@@ -523,7 +523,7 @@ impl Form {
                             })),
                     );
                 }
-                if p.trust.trusted {
+                if p.trust.trusted || self.untrusted {
                     let label = if self.untrusted {
                         "Read-only for this run"
                     } else {
