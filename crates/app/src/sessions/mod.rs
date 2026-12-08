@@ -25,34 +25,44 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "session-overview", overview::OverviewDoc);
     dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
     dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
-    let add_repository = actions::register_when(
+    let has_session = |cx: &App| {
+        let workspace = Workspace::get(cx);
+        workspace
+            .sessions()
+            .iter()
+            .any(|set| set.id == workspace.session_id())
+    };
+    let new_session = actions::register_when(
         cx,
-        "session.addRepo",
-        "Add Repository…",
+        "session.new",
+        "New Session…",
         Group::View,
-        |cx| {
-            let workspace = Workspace::get(cx);
-            workspace
-                .sessions()
-                .iter()
-                .any(|set| set.id == workspace.session_id())
-        },
-        provision::add,
+        |cx| Workspace::get(cx).id().is_some(),
+        provision::new,
     );
-    [
+    let session_actions = [
         (
-            "mission.new",
-            "New mission",
-            crate::chat::new_mission as fn(&mut Window, &mut App),
+            "session.addRepo",
+            "Add Repository…",
+            provision::add as fn(&mut Window, &mut App),
         ),
-        ("session.new", "New Session…", provision::new),
-        ("session.adopt", "Adopt Worktrees…", sheet::adopt),
         (
             "session.archiveCurrent",
             "Archive Session…",
             provision::archive,
         ),
         ("session.rename", "Rename Session…", sheet::rename),
+    ]
+    .map(|(id, title, handler)| {
+        actions::register_when(cx, id, title, Group::View, has_session, handler)
+    });
+    [
+        (
+            "mission.new",
+            "New mission",
+            crate::chat::new_mission as fn(&mut Window, &mut App),
+        ),
+        ("session.adopt", "Adopt Worktrees…", sheet::adopt),
         ("session.archive", "Session Archive", |w, cx| {
             provision::dismiss_new(cx);
             open_archive(w, cx);
@@ -63,7 +73,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     ]
     .into_iter()
     .map(|(id, title, f)| actions::register(cx, id, title, Group::View, f))
-    .chain([add_repository])
+    .chain([new_session])
+    .chain(session_actions)
     .collect()
 }
 

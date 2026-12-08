@@ -2197,3 +2197,59 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     );
     host.read(|cx| assert_eq!(Workspace::get(cx).session_id(), keeper.id));
 }
+
+fn session_palette_action(
+    app: &mut VisualTestContext,
+    text: &str,
+) -> gpui_kit::base::test_support::ElementSnapshot {
+    app.press("secondary-shift-a");
+    assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+    app.input(text);
+    let row = ("palette.row", 0usize);
+    wait_until(app, |app| label(app, row).as_deref() == Some(text));
+    app.find(row).unwrap()
+}
+
+#[gpui_kit::test]
+fn archive_and_rename_are_unavailable_in_main_checkouts(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+    });
+    app.click("sessions.row.main");
+    for title in ["Archive Session…", "Rename Session…"] {
+        let row = session_palette_action(app, title);
+        assert_eq!(
+            row.disabled(),
+            Some(true),
+            "{title} must show as unavailable for Main"
+        );
+        assert_eq!(
+            row.description(),
+            Some("Unavailable in this view. Open the area where this command applies.")
+        );
+        app.press("enter");
+        assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+        assert!(app.find("sessions.provision").is_none() && app.find("sessions.sheet").is_none());
+        app.press("escape");
+        assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    }
+}
+
+#[gpui_kit::test]
+fn creating_a_session_is_unavailable_without_a_workspace(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        detached_core::api::remove_workspace(&sb.state, workspace(sb)).unwrap();
+    });
+    assert!(app.workspace(|w, _| w.id().is_none()));
+    let row = session_palette_action(app, "New Session…");
+    assert_eq!(row.disabled(), Some(true));
+    assert_eq!(
+        row.description(),
+        Some("Unavailable in this view. Open the area where this command applies.")
+    );
+    app.press("enter");
+    assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+    assert!(app.find("sessions.provision").is_none());
+    app.press("escape");
+    assert!(app.workspace(|w, _| w.id().is_none()));
+}
