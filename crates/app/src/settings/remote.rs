@@ -640,11 +640,15 @@ impl Render for RemotePage {
                     .aria_label(chip_text)
                     .into_any_element(),
             )
-        } else if !enabled {
+        } else {
             Some(
                 primary(
                     "settings.remote.setup",
-                    "Set up remote…",
+                    if enabled {
+                        "Review remote setup…"
+                    } else {
+                        "Set up remote…"
+                    },
                     true,
                     cx,
                     |_, w, cx| {
@@ -653,8 +657,6 @@ impl Render for RemotePage {
                 )
                 .into_any_element(),
             )
-        } else {
-            None
         };
 
         let about = if is_remote {

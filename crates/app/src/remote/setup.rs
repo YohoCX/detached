@@ -199,6 +199,7 @@ struct SetupSheet {
 impl SetupSheet {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let handle = window.window_handle();
+        let enabled = devices::snapshot(cx).is_some_and(|state| state.enabled);
         let relays = Settings::global(cx)
             .read(cx)
             .block::<Relays>(RELAY_BLOCK)
@@ -224,10 +225,10 @@ impl SetupSheet {
             cx.spawn(async move |this, cx| {
                 if let Ok(saved) = login.await {
                     let _ = this.update(cx, |this: &mut SetupSheet, cx| {
-                        if this.step == SetupStep::Enable && !this.busy {
+                        if this.login_saved.is_none() && this.login_note.is_none() && !this.busy {
                             this.login_saved = Some(saved);
-                            if saved && !this.login_changed {
-                                this.start_at_login = true;
+                            if !this.login_changed && (enabled || saved) {
+                                this.start_at_login = saved;
                             }
                             cx.notify();
                         }
@@ -268,8 +269,12 @@ impl SetupSheet {
         })
         .detach();
 
-        Self {
-            step: SetupStep::Enable,
+        let mut sheet = Self {
+            step: if enabled {
+                SetupStep::Relays
+            } else {
+                SetupStep::Enable
+            },
             host_name: default_host_name(),
             host_id: None,
             start_at_login: cfg!(target_os = "linux"),
@@ -295,7 +300,11 @@ impl SetupSheet {
             _watch: watch,
             _input_sub: input_sub,
             _domain_sub: domain_sub,
+        };
+        if enabled {
+            sheet.measure_relays(cx);
         }
+        sheet
     }
 
     fn local_scope(&self, cx: &App) -> Scope {
@@ -306,15 +315,24 @@ impl SetupSheet {
         if self.busy {
             return;
         }
+        let enabled = devices::snapshot(cx).is_some_and(|state| state.enabled);
+        if enabled && !self.login_changed {
+            self.step = SetupStep::Relays;
+            self.measure_relays(cx);
+            cx.notify();
+            return;
+        }
         self.busy = true;
         self.error = None;
         self.login_note = None;
-        let enable = devices::local(cx, Command::SetEnabled(true));
+        let enable = (!enabled).then(|| devices::local(cx, Command::SetEnabled(true)));
         let start_login = self.start_at_login;
         let apply_login = cfg!(target_os = "linux")
             && (self.login_changed || start_login && self.login_saved != Some(true));
         self._task = Some(cx.spawn(async move |this, cx| {
-            if let Err(err) = enable.await {
+            if let Some(enable) = enable
+                && let Err(err) = enable.await
+            {
                 _ = this.update(cx, |this, cx| {
                     this.busy = false;
                     this.error = Some(err.to_string());
@@ -331,7 +349,10 @@ impl SetupSheet {
                 this.busy = false;
                 if let Some(login) = login {
                     match login {
-                        Ok(()) => this.login_saved = Some(start_login),
+                        Ok(()) => {
+                            this.login_saved = Some(start_login);
+                            this.login_changed = false;
+                        }
                         Err(e) => this.login_note = Some(e.to_string()),
                     }
                 }
@@ -697,7 +718,12 @@ impl SetupSheet {
         let (signal, title, sub): (Option<Signal>, String, String) = match self.step {
             SetupStep::Enable => (
                 None,
-                "Enable remote access".into(),
+                if devices::snapshot(cx).is_some_and(|state| state.enabled) {
+                    "Remote access is on"
+                } else {
+                    "Enable remote access"
+                }
+                .into(),
                 format!("Let your other devices connect to {name}"),
             ),
             SetupStep::Relays => {
@@ -825,6 +851,12 @@ impl Render for SetupSheet {
         let t = theme(cx);
         let (body, footer): (AnyElement, AnyElement) = match self.step {
             SetupStep::Enable => {
+                let enabled = devices::snapshot(cx).is_some_and(|state| state.enabled);
+                let enable_label = if enabled {
+                    "Continue"
+                } else {
+                    "Enable remote access"
+                };
                 let fp = self
                     .host_id
                     .as_deref()
@@ -962,10 +994,10 @@ impl Render for SetupSheet {
                             .child("cancel"),
                     )
                     .child(
-                        ui::primary_button("remote.setup.next", "Enable remote access", cx)
+                        ui::primary_button("remote.setup.next", enable_label, cx)
                             .test_support()
                             .role(Role::Button)
-                            .aria_label("Enable remote access")
+                            .aria_label(enable_label)
                             .when(self.busy, |b| b.opacity(0.5))
                             .on_hint_click(cx.listener(|this, _, _, cx| this.finish_enable(cx))),
                     )
@@ -1780,6 +1812,12 @@ impl Render for SetupSheet {
                 (body, footer)
             }
             SetupStep::Done => {
+                let (access_signal, access_label) =
+                    match devices::snapshot(cx).map(|state| state.enabled) {
+                        Some(true) => (Signal::Ready, "remote on"),
+                        Some(false) => (Signal::Neutral, "remote off"),
+                        None => (Signal::Neutral, "access status unavailable"),
+                    };
                 let relay_summary = self.relay_summary();
                 let login_summary = match (self.login_saved, &self.login_note) {
                     (Some(true), None) => "On".to_string(),
@@ -1819,8 +1857,8 @@ impl Render for SetupSheet {
                                     .justify_between()
                                     .gap(space::MD)
                                     .child(ui::signal_pill(
-                                        Signal::Ready,
-                                        format!("{} · remote on", self.host_name),
+                                        access_signal,
+                                        format!("{} · {access_label}", self.host_name),
                                         cx,
                                     ))
                                     .child(
