@@ -7,20 +7,23 @@ use detached_app::{actions, dock, files, shell};
 use detached_core::os::canonical;
 use detached_core::sessions;
 use gpui_kit::base::test_support::texts;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
 use kernel::doc::Doc;
 use kernel::invalidate;
 
-/// The text of the file view's editor.
-fn editor_text(cx: &mut VisualTestContext) -> Option<String> {
+fn editor(cx: &mut VisualTestContext) -> Option<ElementSnapshot> {
     let code = ElementId::from("viewer.code");
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let all = w.find_all("input-state").into_iter();
-        let mut editors = all.filter(|e| e.path().contains(&code));
-        editors.next()?.value().map(Into::into)
+        w.find_all("input-state")
+            .into_iter()
+            .find(|e| e.visible() && e.path().contains(&code))
     })
+}
+
+fn editor_text(cx: &mut VisualTestContext) -> Option<String> {
+    editor(cx)?.value().map(String::from)
 }
 
 fn open(cx: &mut VisualTestContext, file: &Path) {
@@ -373,8 +376,11 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
     assert_eq!(std::fs::read_to_string(&web).unwrap(), "external");
 
     open(app, &api);
-    wait_until(app, |cx| editor_text(cx).as_deref() == Some("Xapi"));
+    wait_until(app, |cx| {
+        editor(cx).is_some_and(|e| e.focused() == Some(true) && e.value() == Some("Xapi"))
+    });
     app.input("Y");
+    wait_until(app, |cx| editor_text(cx).as_deref() == Some("YXapi"));
     confirm(app);
     app.simulate_prompt_answer("Discard 2 files");
     wait_until(app, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
