@@ -773,6 +773,14 @@ fn confirm_and_discard(
 pub(crate) fn running(cx: &App) -> Vec<String> {
     let mut live = crate::chat::live(cx);
     live.extend(kernel::workset::running_work(cx));
+    let local = Workspace::get(cx).local_id();
+    live.extend(
+        kernel::proc::all_in(cx, local)
+            .iter()
+            .map(|process| process.read(cx))
+            .filter(|process| process.running())
+            .map(|process| format!("{} · Process: {}", process.repo, process.name)),
+    );
     live
 }
 
