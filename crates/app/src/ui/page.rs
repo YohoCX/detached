@@ -107,7 +107,7 @@ fn act<T: 'static>(
             true => b.on_hint_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| click(this, window, cx)),
             ),
-            false => b.opacity(0.5),
+            false => b.aria_disabled(true).opacity(0.5),
         })
 }
 
@@ -211,7 +211,7 @@ pub fn refresh<T: 'static>(
             true => {
                 b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
             }
-            false => b.opacity(0.5),
+            false => b.aria_disabled(true).opacity(0.5),
         })
         .into_any_element()
 }

@@ -294,7 +294,7 @@ fn ends(path: &Path) -> Option<Vec<u8>> {
 
 /// A session's history as a resume's first updates, each message ended by a `Break`: the chain of
 /// messages from the last one back to the start or the last compaction, sidechains and lines of
-/// unknown types aside. None when the transcript holds no message.
+/// unknown types aside. A read-only archive can hold just a saved title before its first message.
 pub(crate) fn history(bytes: &[u8], read_only: bool) -> Option<Vec<Update>> {
     let lines: Vec<Value> = lines(bytes).collect();
     let by_id: HashMap<&str, &Value> = lines
