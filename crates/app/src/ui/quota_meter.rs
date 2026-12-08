@@ -46,7 +46,7 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
             format!("Resets in {}", span(seconds))
         }
     });
-    let mut tip = format!("{label}, {left:.0}% left");
+    let mut tip = format!("{label}, {left:.0}% left · {used:.0}% used");
     if let Some(reset) = &resets {
         tip += &format!(" · {reset}");
     }
