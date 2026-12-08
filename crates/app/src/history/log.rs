@@ -266,7 +266,7 @@ impl Log {
             sel: HashSet::new(),
             jump: None,
             anchor: 0,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             worktree: false,
             details: None,
             branch: None,
