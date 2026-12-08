@@ -265,7 +265,7 @@ fn cards(
                 .flex()
                 .flex_col()
                 .justify_center()
-                .pl(space::XL)
+                .pl(GAP)
                 .pr(GAP)
                 .rounded(theme::radius::ITEM)
                 .bg(theme(cx).header_bg)
@@ -273,17 +273,6 @@ fn cards(
                 .border_color(gpui_kit::transparent_black())
                 .text_size(text::small())
                 .overflow_hidden();
-            // The lane or severity as a short bar inside the card, clear of its rounded corners.
-            let stripe = |color| {
-                div()
-                    .absolute()
-                    .left(px(6.))
-                    .top(px(10.))
-                    .bottom(px(10.))
-                    .w(px(3.))
-                    .rounded_full()
-                    .bg(color)
-            };
             if let Some(f) = n.finding {
                 let status = n.status.as_deref();
                 let muted =
@@ -325,13 +314,20 @@ fn cards(
                 )))
                 .test_support()
                 .aria_label(label)
+                .aria_selected(selected)
                 .track_focus(&focus)
                 .when(selected, |d| d.border_color(ring))
                 .focus_visible(move |d| d.border_color(ring))
                 .bg(tone.opacity(0.10))
-                .child(stripe(tone))
                 .text_color(if muted { theme(cx).muted } else { theme(cx).fg })
-                .child(div().w_full().truncate().child(f.title))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(ui::dot(tone))
+                        .child(div().min_w_0().truncate().child(f.title)),
+                )
                 .child(
                     div().w_full().truncate().text_color(tone).child(
                         status.map_or(importance.clone(), |s| format!("{importance} · {s}")),
@@ -355,13 +351,20 @@ fn cards(
                 card.id(("council.flow.agent", i))
                     .test_support()
                     .aria_label(tip.clone())
-                    .child(stripe(theme(cx).lane(i as u32)))
+                    .bg(theme(cx).lane(i as u32).opacity(0.10))
                     .child(
                         div()
-                            .w_full()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(p.name.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(ui::dot(theme(cx).lane(i as u32)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(p.name.clone()),
+                            ),
                     )
                     .child(
                         div()

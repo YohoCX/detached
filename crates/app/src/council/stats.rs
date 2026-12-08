@@ -1,10 +1,10 @@
 //! The Stats page: the one change the numbers suggest and the dispositions by role, lens, model,
 //! mode and verifier.
 
-use std::time::Instant;
+use std::{cell::RefCell, collections::HashMap, time::Instant};
 
 use detached_core::council::stats::{self, By, Stats};
-use gpui_kit::Div;
+use gpui_kit::{Div, FocusHandle, Role};
 
 use super::live::tokens;
 use super::*;
@@ -23,6 +23,7 @@ impl DocKind for StatsDocs {
             at: None,
             stats: None,
             expanded: None,
+            detail_focus: RefCell::new(HashMap::new()),
         })
         .into()
     }
@@ -48,6 +49,7 @@ struct StatsView {
     at: Option<Instant>,
     stats: Option<Stats>,
     expanded: Option<(By, String)>,
+    detail_focus: RefCell<HashMap<SharedString, FocusHandle>>,
 }
 
 fn pct(a: usize, n: usize) -> String {
@@ -99,6 +101,37 @@ impl StatsView {
                     let selection = (by, key.clone());
                     let id = SharedString::from(format!("council.stats.{slug}.{key}"));
                     let button_id = SharedString::from(format!("{id}.details"));
+                    let focus = self
+                        .detail_focus
+                        .borrow_mut()
+                        .entry(id.clone())
+                        .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                        .clone();
+                    let metrics = [
+                        format!("{} deferred", r.deferred),
+                        format!("{} open", r.open()),
+                        format!("{} set aside", r.aside),
+                        format!(
+                            "{} tokens per fix",
+                            r.per_fixed().map_or("–".into(), tokens)
+                        ),
+                        format!(
+                            "{} confirmed by verify and then dismissed",
+                            r.false_confirms
+                        ),
+                    ];
+                    let reason = r
+                        .reason()
+                        .map(|reason| format!("Most frequent dismissal reason: {reason}"));
+                    let description = if expanded {
+                        std::iter::once(summary.as_str())
+                            .chain(metrics.iter().map(String::as_str))
+                            .chain(reason.as_deref())
+                            .collect::<Vec<_>>()
+                            .join(". ")
+                    } else {
+                        summary.clone()
+                    };
                     div()
                         .id(id)
                         .test_support()
@@ -131,6 +164,10 @@ impl StatsView {
                                         cx,
                                     )
                                     .test_support()
+                                    .role(Role::Button)
+                                    .track_focus(&focus)
+                                    .focus_visible(|s| s.border_color(t.selected_ring))
+                                    .aria_description(description)
                                     .aria_label(format!(
                                         "{} details for {key}",
                                         if expanded { "Hide" } else { "Show" }
@@ -145,19 +182,6 @@ impl StatsView {
                                 ),
                         )
                         .when(expanded, |d| {
-                            let metrics = [
-                                format!("{} deferred", r.deferred),
-                                format!("{} open", r.open()),
-                                format!("{} set aside", r.aside),
-                                format!(
-                                    "{} tokens per fix",
-                                    r.per_fixed().map_or("–".into(), tokens)
-                                ),
-                                format!(
-                                    "{} confirmed by verify and then dismissed",
-                                    r.false_confirms
-                                ),
-                            ];
                             d.child(
                                 div()
                                     .flex()
@@ -174,8 +198,7 @@ impl StatsView {
                                         },
                                     )),
                             )
-                            .when_some(r.reason(), |d, reason| {
-                                let reason = format!("Most frequent dismissal reason: {reason}");
+                            .when_some(reason, |d, reason| {
                                 d.child(
                                     div()
                                         .id("council.stats.reason")
@@ -249,6 +272,9 @@ impl Render for StatsView {
                 );
                 page = page.child(
                     div()
+                        .id("council.stats.age")
+                        .test_support()
+                        .aria_label(label.clone())
                         .text_size(text::small())
                         .text_color(t.muted)
                         .child(label),
@@ -273,7 +299,12 @@ impl Render for StatsView {
             return page;
         };
         if stats.is_empty() {
-            return page.child(ui::placeholder("No dispositions yet", cx));
+            return page.child(
+                ui::placeholder("No dispositions yet", cx)
+                    .id("council.stats.empty")
+                    .test_support()
+                    .aria_label("No dispositions yet"),
+            );
         }
         let say = stats::suggest(stats).unwrap_or_else(|| {
             "No change to suggest: none has five findings or more behind it.".into()

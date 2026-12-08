@@ -1,7 +1,8 @@
 use super::*;
 use detached_core::council::{Event, Run};
 use gpui_kit::{
-    AnyElement, AvailableSpace, TextRun, canvas, component::tooltip::Tooltip, font, px, size,
+    AnyElement, AvailableSpace, FocusHandle, Role, TextRun, canvas, component::tooltip::Tooltip,
+    font, px, size,
 };
 use theme::graph::{TIMELINE_NAME, TIMELINE_TICK, row, timeline_line, timeline_mark};
 
@@ -426,7 +427,12 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn render(run: &Run, expanded: bool, cx: &Context<round::RunView>) -> AnyElement {
+pub(super) fn render(
+    run: &Run,
+    expanded: bool,
+    toggle: &FocusHandle,
+    cx: &Context<round::RunView>,
+) -> AnyElement {
     let view = cx.entity();
     let data = run.clone();
     let initial = layout(run, TIMELINE_NAME + TIMELINE_TICK * 3., |_| 0.);
@@ -498,6 +504,11 @@ pub(super) fn render(run: &Run, expanded: bool, cx: &Context<round::RunView>) ->
                     },
                     cx,
                 )
+                .test_support()
+                .role(Role::Button)
+                .track_focus(toggle)
+                .aria_expanded(expanded)
+                .focus_visible(|s| s.border_color(theme(cx).selected_ring))
                 .on_hint_click(cx.listener(|view, _, _, cx| {
                     view.timeline_events = !view.timeline_events;
                     cx.notify();
@@ -511,7 +522,7 @@ pub(super) fn render(run: &Run, expanded: bool, cx: &Context<round::RunView>) ->
                     .collect();
                 events.sort_by_key(|(time, _)| *time);
                 let mut previous = std::collections::HashMap::new();
-                d.children(events.into_iter().map(|(time, e)| {
+                d.children(events.into_iter().enumerate().map(|(i, (time, e))| {
                     let agent = lane(e);
                     let quiet = previous
                         .insert(agent, time)
@@ -520,11 +531,21 @@ pub(super) fn render(run: &Run, expanded: bool, cx: &Context<round::RunView>) ->
                             (time > after).then(|| format!(" · quiet {}s", (time - after) / 1000))
                         })
                         .unwrap_or_default();
-                    div().text_size(text::small()).child(format!(
+                    let label = format!(
                         "{} · {agent}{quiet} · {}",
                         elapsed_text(time - initial.start),
                         e.text,
-                    ))
+                    );
+                    div()
+                        .id(("council.timeline.event", i))
+                        .test_support()
+                        .aria_label(label.clone())
+                        .tab_index(0)
+                        .border_1()
+                        .border_color(gpui_kit::transparent_black())
+                        .focus_visible(|s| s.border_color(theme(cx).selected_ring))
+                        .text_size(text::small())
+                        .child(label)
                 }))
             })
         })

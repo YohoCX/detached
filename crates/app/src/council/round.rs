@@ -34,6 +34,7 @@ impl DocKind for CouncilDocs {
             reason: None,
             fixes: HashMap::new(),
             timeline_events: false,
+            timeline_toggle: cx.focus_handle().tab_stop(true),
             flow_focus: HashMap::new(),
             flow_selection: None,
             rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
@@ -93,6 +94,7 @@ pub(super) struct RunView {
     /// Drafts are retained per finding when the selected card changes.
     fixes: HashMap<String, (Entity<super::fix::FixCard>, Subscription)>,
     pub(super) timeline_events: bool,
+    timeline_toggle: gpui_kit::FocusHandle,
     flow_focus: HashMap<usize, gpui_kit::FocusHandle>,
     pub(super) flow_selection: Option<usize>,
     pub repo: String,
@@ -1043,7 +1045,12 @@ impl Render for RunView {
                     .child(if self.mode == 0 {
                         super::flow::render(&run, cx)
                     } else {
-                        super::timeline::render(&run, self.timeline_events, cx)
+                        super::timeline::render(
+                            &run,
+                            self.timeline_events,
+                            &self.timeline_toggle,
+                            cx,
+                        )
                     })
                     .into_any_element(),
                 _ => div()
