@@ -1360,10 +1360,12 @@ fn session_row(
                             .item("Archive…", move |window, cx| {
                                 sessions::select(&archive, window, cx);
                                 sessions::provision::archive(window, cx);
-                            })
-                            .item("Remove worktrees…", move |_, cx| {
+                            });
+                        if set.members.iter().any(|member| member.claims_path()) {
+                            menu = menu.item("Remove worktrees…", move |_, cx| {
                                 sessions::provision::cleanup(cleanup.clone(), cx)
                             });
+                        }
                         if set
                             .members
                             .iter()
