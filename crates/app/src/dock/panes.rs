@@ -823,7 +823,13 @@ fn node_bounds(n: &PaneNode, cx: &App) -> Option<Bounds<Pixels>> {
     }
 }
 
-pub(super) fn equalize(axis: Axis, at: Point<Pixels>, w: &mut Window, cx: &mut App) -> bool {
+pub(super) fn adjust_split(
+    axis: Axis,
+    at: Point<Pixels>,
+    delta: Option<Pixels>,
+    w: &mut Window,
+    cx: &mut App,
+) -> bool {
     let mut handled = false;
     super::with(cx, |a, cx| {
         let mut chosen = None;
@@ -870,7 +876,8 @@ pub(super) fn equalize(axis: Axis, at: Point<Pixels>, w: &mut Window, cx: &mut A
                 if min > max {
                     continue;
                 }
-                sizes[i] = (sum / 2.).clamp(min, max);
+                let requested = delta.map_or(sum / 2., |step| sizes[i] + step);
+                sizes[i] = requested.clamp(min, max);
                 sizes[i + 1] = sum - sizes[i];
                 chosen = Some((n.id(), sizes));
                 break;
