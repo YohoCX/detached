@@ -76,9 +76,9 @@ fn a_terminal_tab_runs_what_is_typed(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui_kit::test]
 fn a_local_terminal_uses_and_names_the_account_shell(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
     let shell = detached_core::os::login_shell();
     let name = std::path::Path::new(&shell).file_name().unwrap();
-    let cx = &mut open(cx);
     run(cx, "printenv SHELL");
     wait_for_line(cx, &shell);
     enter_posix_shell(cx);
