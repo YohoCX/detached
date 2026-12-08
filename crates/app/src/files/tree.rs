@@ -187,6 +187,35 @@ impl TreeRow {
         }
     }
 
+    fn context_menu(
+        &self,
+        cx: &App,
+    ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + use<> {
+        let path = checkout_path(&self.repo, self.path());
+        let hidden = match &self.kind {
+            TreeRowKind::File(row) => {
+                Some(base_name(&row.path)).filter(|name| name.starts_with('.'))
+            }
+            _ => None,
+        }
+        .map(|name| (name.to_owned(), Workspace::get(cx).scope().clone()));
+
+        move |event, window, cx| {
+            let mut menu =
+                ui::Menu::default().item("Copy Absolute Path", ui::menu::copy_path(&path));
+            if let Some((name, scope)) = &hidden {
+                let (name, scope) = (name.clone(), scope.clone());
+                menu = menu.item(
+                    format!("Hide '{name}' in every repository"),
+                    move |_, cx| {
+                        super::settings::hide(&scope, name.clone(), cx);
+                    },
+                );
+            }
+            menu.show(event.position(), window, cx);
+        }
+    }
+
     fn expandable(&self) -> Option<bool> {
         match &self.kind {
             TreeRowKind::Root {
@@ -197,6 +226,22 @@ impl TreeRow {
             TreeRowKind::File(r) if r.dir || r.kids => Some(r.open),
             _ => None,
         }
+    }
+}
+
+/// Git entries use slash-separated names. Keep the checkout owner's path syntax in Remote.
+fn checkout_path(repo: &str, path: &str) -> String {
+    if path.is_empty() {
+        return repo.to_owned();
+    }
+    if repo.starts_with('\\') || repo.as_bytes().get(1..3) == Some(b":\\") {
+        format!(
+            "{}\\{}",
+            repo.trim_end_matches('\\'),
+            path.replace('/', "\\")
+        )
+    } else {
+        format!("{}/{}", repo.trim_end_matches('/'), path)
     }
 }
 
@@ -942,6 +987,7 @@ impl Tree {
                             .text_color(color),
                     )
                     .child(div().truncate().child(change.path.clone()))
+                    .on_aux_click(entry.context_menu(cx))
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.open_change(&repo, &change, cx)),
                     )
@@ -971,6 +1017,7 @@ impl Tree {
                     .min_w_0()
                     .aria_selected(on)
                     .when(available, |el| el.aria_expanded(open))
+                    .on_aux_click(entry.context_menu(cx))
                     .h(theme::scale(px(26.)))
                     .px(space::MD)
                     .gap(space::SM)
@@ -1078,24 +1125,7 @@ impl Tree {
                     d.on_drag(file, |file, _, _, cx| cx.new(|_| file.clone()))
                 },
             )
-            .on_aux_click({
-                let name = name.clone();
-                let scope = Workspace::get(cx).scope().clone();
-                move |e, window, cx| {
-                    if name.starts_with('.') {
-                        let hidden = name.clone();
-                        let scope = scope.clone();
-                        ui::Menu::default()
-                            .item(
-                                format!("Hide '{name}' in every repository"),
-                                move |_, cx| {
-                                    super::settings::hide(&scope, hidden.clone(), cx);
-                                },
-                            )
-                            .show(e.position(), window, cx);
-                    }
-                }
-            })
+            .on_aux_click(entry.context_menu(cx))
             .aria_selected(on)
             .when(r.dir || r.kids, |d| d.aria_expanded(r.open))
             .relative()
@@ -1547,6 +1577,18 @@ mod tests {
 
     fn open(paths: &[&str]) -> HashSet<String> {
         paths.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn copied_paths_keep_the_checkout_owners_separators() {
+        assert_eq!(checkout_path("/", "a/b.txt"), "/a/b.txt");
+        assert_eq!(checkout_path(r"/work/a\b", "c/d"), r"/work/a\b/c/d");
+        assert_eq!(checkout_path(r"C:\", "a/b.txt"), r"C:\a\b.txt");
+        assert_eq!(
+            checkout_path(r"\\host\share", "a/b.txt"),
+            r"\\host\share\a\b.txt"
+        );
+        assert_eq!(checkout_path(r"C:\repo", ""), r"C:\repo");
     }
 
     #[test]

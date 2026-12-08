@@ -4,7 +4,18 @@
 use std::rc::Rc;
 
 use gpui_kit::component::native_menu::NativeMenu;
-use gpui_kit::{App, Global, Pixels, Point, SharedString, Window};
+use gpui_kit::{App, ClipboardItem, Global, Pixels, Point, SharedString, Window};
+
+use kernel::activity::Activity;
+
+pub(crate) fn copy_path(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
+    let path = path.to_string();
+    move |_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+        let said = format!("Copied {path}");
+        Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
+    }
+}
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
