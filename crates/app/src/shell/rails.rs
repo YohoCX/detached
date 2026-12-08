@@ -1362,8 +1362,8 @@ fn session_row(
                                 sessions::provision::archive(window, cx);
                             });
                         if set.members.iter().any(|member| member.claims_path()) {
-                            menu = menu.item("Remove worktrees…", move |_, cx| {
-                                sessions::provision::cleanup(cleanup.clone(), cx)
+                            menu = menu.item("Remove worktrees…", move |window, cx| {
+                                sessions::provision::cleanup(cleanup.clone(), window, cx)
                             });
                         }
                         if set
@@ -1527,7 +1527,7 @@ fn member_row(
                 ui::Menu::default()
                     .item("Remove from session…", move |window, cx| {
                         sessions::select(&session, window, cx);
-                        sessions::provision::remove_member(repo.clone(), cx);
+                        sessions::provision::remove_member(repo.clone(), window, cx);
                     })
                     .show(event.position(), window, cx);
             })

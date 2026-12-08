@@ -1154,6 +1154,14 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         cx.find("sessions.archive.confirm")
             .is_some_and(|e| e.visible())
     });
+    assert_eq!(
+        app.find("sessions.provision").unwrap().focused(),
+        Some(true)
+    );
+    app.press("escape");
+    assert!(app.find("sessions.provision").is_none());
+    open_archive_menu(&mut app);
+    wait_until(&mut app, |cx| cx.find("sessions.archive.confirm").is_some());
     app.click("sessions.archive.confirm");
     wait_until(&mut app, |cx| {
         cx.find("sessions.provision").is_none()
@@ -1208,6 +1216,10 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         cx.find("sessions.remove.clean")
             .is_some_and(|e| e.disabled().is_none())
     });
+    assert_eq!(
+        app.find("sessions.provision").unwrap().focused(),
+        Some(true)
+    );
     app.click("sessions.remove.clean");
     let web = PathBuf::from(&set.members[1].path);
     wait_until(&mut app, |cx| {

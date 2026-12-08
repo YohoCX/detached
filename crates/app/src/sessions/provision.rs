@@ -299,7 +299,7 @@ fn form(
     }
 }
 
-fn manage(scope: Scope, set: Workset, mode: Manage, cx: &mut App) {
+fn manage(scope: Scope, set: Workset, mode: Manage, window: &mut Window, cx: &mut App) {
     if let Some(sheet) = sheet(cx) {
         sheet.update(cx, |s, cx| {
             if s.busy {
@@ -309,6 +309,7 @@ fn manage(scope: Scope, set: Workset, mode: Manage, cx: &mut App) {
             s.candidates = None;
             s.error = None;
             s.chat_repo = None;
+            window.focus(&s.focus, cx);
             s.dialog = Some(Dialog::Manage(Management {
                 scope,
                 set,
@@ -322,27 +323,35 @@ fn manage(scope: Scope, set: Workset, mode: Manage, cx: &mut App) {
     }
 }
 
-pub fn archive(_: &mut Window, cx: &mut App) {
+pub fn archive(window: &mut Window, cx: &mut App) {
     if let Some(set) = selected(cx) {
-        manage(Workspace::get(cx).scope().clone(), set, Manage::Archive, cx);
+        manage(
+            Workspace::get(cx).scope().clone(),
+            set,
+            Manage::Archive,
+            window,
+            cx,
+        );
     }
 }
 
-pub fn cleanup(set: Workset, cx: &mut App) {
+pub fn cleanup(set: Workset, window: &mut Window, cx: &mut App) {
     manage(
         Workspace::get(cx).scope().clone(),
         set,
         Manage::Cleanup(None),
+        window,
         cx,
     );
 }
 
-pub fn remove_member(repo: String, cx: &mut App) {
+pub fn remove_member(repo: String, window: &mut Window, cx: &mut App) {
     if let Some(set) = selected(cx) {
         manage(
             Workspace::get(cx).scope().clone(),
             set,
             Manage::Cleanup(Some(repo)),
+            window,
             cx,
         );
     }
@@ -357,6 +366,7 @@ pub fn resume(set: Workset, window: &mut Window, cx: &mut App) {
         Workspace::get(cx).scope().clone(),
         set,
         Manage::Resume(recreate),
+        window,
         cx,
     );
     if !recreate && let Some(sheet) = sheet(cx) {

@@ -568,8 +568,8 @@ impl Render for Archive {
                         row.child(
                             ui::quiet_button(("sessions.archive.remove", i), label, cx)
                                 .test_support()
-                                .on_hint_click(move |_, _, cx| {
-                                    super::provision::cleanup(cleanup.clone(), cx)
+                                .on_hint_click(move |_, window, cx| {
+                                    super::provision::cleanup(cleanup.clone(), window, cx)
                                 }),
                         )
                     }),
