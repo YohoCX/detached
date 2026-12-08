@@ -20,7 +20,7 @@ use gpui_kit::base::dock::{
 };
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Task, WeakEntity, Window, WindowId, div,
     prelude::FluentBuilder, px,
 };
@@ -230,6 +230,8 @@ impl Render for ToolStub {
             .when_some(self.live_tool(cx), |d, name| {
                 d.child(
                     ui::button("dock.tool.openLive", "Open in live session", cx)
+                        .role(Role::Button)
+                        .aria_label("Open in live session")
                         .test_support()
                         .tab_index(0)
                         .on_hint_click(cx.listener(move |this, _, w, cx| {
@@ -241,6 +243,8 @@ impl Render for ToolStub {
             })
             .child(
                 ui::quiet_button("dock.tool.close", "Close saved tab", cx)
+                    .role(Role::Button)
+                    .aria_label("Close saved tab")
                     .test_support()
                     .tab_index(0)
                     .on_hint_click(cx.listener(|this, _, w, cx| {
@@ -302,6 +306,7 @@ impl Focusable for Missing {
 impl Render for Missing {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text = SharedString::from(format!("“{}” is not in this build", self.title()));
+        let missing = cx.weak_entity();
         div()
             .id("dock.missing")
             .test_support()
@@ -318,20 +323,18 @@ impl Render for Missing {
             .child(text)
             .child(
                 ui::quiet_button("dock.missing.close", "Close saved tab", cx)
+                    .role(Role::Button)
+                    .aria_label("Close saved tab")
                     .test_support()
                     .tab_index(0)
-                    .on_hint_click(cx.listener(|_, _, window, cx| {
-                        if let Some(area) = current_area(cx) {
-                            let missing = cx.entity();
-                            panes::confirm_close(
-                                area,
-                                vec![missing.panel_id(cx)],
-                                None,
-                                window,
-                                cx,
-                            );
+                    .on_hint_click(move |_, window, cx| {
+                        if let Some(area) = current_area(cx)
+                            && let Some(missing) = missing.upgrade()
+                        {
+                            let id = missing.panel_id(cx);
+                            panes::confirm_close(area, vec![id], None, window, cx);
                         }
-                    })),
+                    }),
             )
     }
 }
