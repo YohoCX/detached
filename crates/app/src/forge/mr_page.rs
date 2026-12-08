@@ -404,9 +404,11 @@ impl MrPage {
             return cx.notify();
         };
         let links = links(m);
+        let moved = matches!(&self.refs, Refs::Ready(r) if r.moved);
         let on: Vec<_> = self
             .threads
             .iter()
+            .filter(|_| !moved)
             .filter_map(|v| v.read(cx).thread().filter(|t| on_file(t, f)).cloned())
             .collect();
         let at: Vec<_> = on.iter().filter_map(|t| t.position.clone()).collect();
@@ -421,11 +423,13 @@ impl MrPage {
                 view: v.clone().into(),
             })
             .collect();
-        notes.extend(self.draft.as_ref().map(|(side, line, v)| Annotation {
-            side: *side,
-            line: *line,
-            view: v.clone().into(),
-        }));
+        if !moved {
+            notes.extend(self.draft.as_ref().map(|(side, line, v)| Annotation {
+                side: *side,
+                line: *line,
+                view: v.clone().into(),
+            }));
+        }
         diff.update(cx, |d, cx| d.set_annotations(notes, cx));
         cx.notify();
     }
@@ -880,6 +884,9 @@ impl MrPage {
     fn changes(&self, r: &MrComparison, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let count = |f: &FileChange| {
+            if r.moved {
+                return 0;
+            }
             let on = |v: &Entity<Thread>| v.read(cx).thread().is_some_and(|t| on_file(t, f));
             self.threads.iter().filter(|v| on(v)).count()
         };
