@@ -75,11 +75,14 @@ hands a local Claude or Codex conversation to a terminal tab.
   and a mirror reuses its entities when ids recur.
 - Remote drafts are kept per machine, workspace and chat id. An offline composer pauses sending
   and clears once the mirror reports the prompt sent; reconnect never resends a draft.
+  For the 0.9.0 candidate, see the [outgoing row and receipt](../../../decisions/2026-12-07-remote-reconnect.md#remote-send-in-the-desktop-090-candidate).
 - While the CLI is open Detached holds the conversation; the CLI uses its own permissions. If it
   rewrites earlier history, reopen the chat from Chats to reload it.
 - Overview, Working now and the Chats list show the active workspace only; Needs you and
   notifications reach every workspace.
 - Stop stays enabled while a worker or plan in the chat's group runs, even if the conductor is idle.
+  The [0.9.0 session navigation decision](../../../decisions/2026-12-09-session-navigation.md)
+  describes where to find workers and saved reports in the candidate.
 
 ## Tests
 

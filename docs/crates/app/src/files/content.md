@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-09
 covers:
   - crates/app/src/files
 ---
@@ -24,6 +24,10 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
    its source workspace and session.
 2. `tree.rs` loads the root, and ignored folders lazily, from the scoped kernel; Changes compares
    against the merge base there, and Quick Look reads file and diff data there too.
+   **Copy Absolute Path** uses the row under the pointer, even if a file in another checkout is
+   selected. It works for files, folders and checkout roots. The client writes the full path
+   to its clipboard using the host's path separators (`crates/app/src/files/tree.rs:233`,
+   `crates/app/src/ui/menu.rs:11`).
 3. Tabs capture their scope when created. Working-tree files reload on status and file watches,
    diffs on status and refs, loose tabs on file watches and window activation, revisions on refs.
    Held views reload after reconnect.
@@ -53,8 +57,9 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
 
 ## Tests
 
-- `crates/app/tests/files.rs`: host tree and images, watched reloads, Markdown navigation,
-  diffs, save conflicts and retry, offline draft recovery.
+- `crates/app/tests/files.rs`: host tree and images, copying paths across checkouts and from a
+  remote host, watched reloads, Markdown navigation, diffs, save conflicts and retry, offline
+  draft recovery.
 - `crates/app/tests/open_files.rs`: loose Markdown edit and save, loose, working-tree and historical images.
 - `crates/app/tests/settings.rs` (host vs. client file rules), `crates/app/tests/remote.rs`
   (room previews, Quick Look over a host).

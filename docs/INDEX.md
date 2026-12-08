@@ -7,7 +7,7 @@ docs/decisions/2026-11-12-docs-mechanism.md and 2026-12-07-repo-layout.md decide
 - docs/crates/acp/src/history.md — crates/acp/src/history.rs — read when changing the parser for Antigravity's transcript files.
 - docs/crates/acp/src/lib.md — crates/acp/src/lib.rs, crates/acp/src/testutil.rs — read when changing how ACP adapters (Antigravity, Codex over codex-acp) start, are shared or exit, queue settings and prompts, auto-allow host tools, or answer permission requests.
 - docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/chat.rs, crates/kernel/src/session.rs, crates/core/src/chat_index.rs — read when changing chat ownership, restored chat tabs, a session's chat list, mirrored feeds, mission tabs, worker approval cards, restart, hibernation, composer quota or terminal handoff.
-- docs/crates/app/src/files/content.md — crates/app/src/files — read when changing file views, saves, drafts, file settings or Markdown navigation.
+- docs/crates/app/src/files/content.md — crates/app/src/files — read when changing file views, copying checkout paths, saves, drafts, file settings or Markdown navigation.
 - docs/crates/app/src/history.md — crates/app/src/history, crates/kernel/src/calls/history.rs — read when changing filters, commit selection, preview or actions on a commit.
 - docs/crates/app/src/keymap.md — crates/app/src/keymap.rs, crates/app/src/ui/key_hints.rs — read when changing default chords, leader sequences, binding contexts, navigation labels or keymap overrides.
 - docs/crates/app/src/plugins.md — crates/app/src/plugins, crates/kernel/src/plugins.rs, crates/app/src/terminal/session.rs — read when opening a plugin tab, confirming an action, or managing an install.
