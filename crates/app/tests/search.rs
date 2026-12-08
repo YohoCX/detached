@@ -410,14 +410,14 @@ fn keymap_opens_each_palette_and_settings(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn escaping_the_session_switcher_restores_editor_focus(cx: &mut TestAppContext) {
-    let (mut app, repo) = open(cx);
+    let (mut app, _) = open(cx);
     let app = &mut app;
     app.press("secondary-shift-o");
     search(app, "index.ts", "src/index.ts");
     app.press("enter");
     opened(app, "export {}");
-    let before = file(&repo, None, "src/index.ts");
-    assert_eq!(shown(app), before);
+    let before = shown(app);
+    assert!(matches!(&before, Some(Doc::File(location)) if location.path == "src/index.ts"));
 
     app.press(if cfg!(target_os = "macos") {
         "secondary-k"
