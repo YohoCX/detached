@@ -1387,6 +1387,62 @@ fn click_row(cx: &mut VisualTestContext, name: &str) {
     cx.click(("tree.row", i));
 }
 
+fn copy_tree_path(cx: &mut VisualTestContext, row: (&'static str, usize)) -> String {
+    cx.update(|w, cx| {
+        w.right_click(row, cx);
+        assert!(detached_app::ui::menu::pick("Copy Absolute Path", w, cx));
+        cx.read_from_clipboard().unwrap().text().unwrap()
+    })
+}
+
+#[gpui_kit::test]
+fn copying_a_tree_path_uses_the_clicked_checkout_and_keeps_selection(cx: &mut TestAppContext) {
+    let mut roots = Vec::new();
+    let app = &mut open_app_with(cx, |sb| {
+        for name in ["alpha", "beta"] {
+            let root = repo(sb, name);
+            sb.commit_files(&root, "files", [("заметки 1.md", "shared name")]);
+            roots.push(detached_core::os::canonical(&root).unwrap());
+        }
+    });
+    make_current(app, &roots[0]);
+    app.click("sessions.row.main");
+    app.click("tree.files");
+    wait_until(app, |app| app.find(("tree.root", 1usize)).is_some());
+    // Leave both roots explicitly expanded, with beta current.
+    for i in 0..2usize {
+        let root = ("tree.root", i);
+        if app.find(root).unwrap().expanded() == Some(true) {
+            app.click(root);
+        }
+        app.click(root);
+    }
+    let filename = "заметки 1.md";
+    wait_until(app, |app| {
+        tree(app).iter().filter(|n| *n == filename).count() == 2
+    });
+    let rows: Vec<_> = tree_rows(app)
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.label() == Some(filename))
+        .map(|(i, _)| i)
+        .collect();
+    let current = app.workspace(|w, _| w.session_current().map(String::from));
+    let selected = selected_row(app);
+    for (i, root) in rows.into_iter().zip(&roots) {
+        let expected = root.join(filename);
+        assert_eq!(
+            copy_tree_path(app, ("tree.row", i)),
+            expected.to_string_lossy()
+        );
+    }
+    assert_eq!(
+        app.workspace(|w, _| w.session_current().map(String::from)),
+        current
+    );
+    assert_eq!(selected_row(app), selected);
+}
+
 fn selected_row(cx: &mut VisualTestContext) -> Option<String> {
     let rows = tree_rows(cx).into_iter();
     rows.filter(|e| e.selected() == Some(true))
@@ -2001,6 +2057,11 @@ fn host_files_follow_links_and_reload_in_the_host_workspace(cx: &mut TestAppCont
     cx.click("tree.files");
     wait_until(cx, |cx| tree(cx).iter().any(|name| name == "logo.svg"));
     assert!(!tree(cx).iter().any(|name| name == "local.txt"));
+    let note = tree_row(cx, "notes.txt").0;
+    assert_eq!(
+        copy_tree_path(cx, ("tree.row", note)),
+        path.join("notes.txt").to_string_lossy()
+    );
     click_row(cx, "logo.svg");
     wait_until(cx, |cx| cx.find("file.image").is_some());
 

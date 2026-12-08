@@ -12,10 +12,10 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, ClickEvent, ClipboardItem, Context, Div, Entity,
-    FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
-    Window, div, prelude::FluentBuilder, px, uniform_list,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder, px, uniform_list,
 };
 
 use super::branches::{self, Intent};
@@ -23,10 +23,10 @@ use super::sync::{Kind, sync_one_in, sync_repos_in};
 use super::{State, add_folders, say, workspace_then};
 use crate::dock;
 use crate::ui::key_hints::HintClick;
+use crate::ui::menu::copy_path;
 use crate::ui::tree::{chevron, nest, slot};
 use crate::ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
 use crate::util::{folder_name, in_folder};
-use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::repo::Repo;
@@ -748,15 +748,6 @@ fn open_folder(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
             }
         })
         .detach();
-    }
-}
-
-fn copy_path(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
-    let path = path.to_string();
-    move |_, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-        let said = format!("Copied {path}");
-        Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
     }
 }
 
