@@ -779,7 +779,7 @@ pub(crate) fn running(cx: &App) -> Vec<String> {
             .iter()
             .map(|process| process.read(cx))
             .filter(|process| process.running())
-            .map(|process| format!("{} · Process: {}", process.repo, process.name)),
+            .map(|process| format!("Process: {} · {}", process.name, process.repo)),
     );
     live
 }
