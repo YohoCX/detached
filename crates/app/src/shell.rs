@@ -165,6 +165,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
+pub(crate) fn show_labels_after_palette(window: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        shell.update(cx, |shell, cx| {
+            window.focus(&shell.focus, cx);
+            shell.labels_after_palette = true;
+            cx.notify();
+        });
+    }
+}
+
 /// Adds a view to the title bar's `slot`, placed by `order` in it.
 pub fn top_bar(cx: &mut App, slot: TopBar, order: i32, view: View) {
     cx.default_global::<Slots>()
@@ -534,6 +544,7 @@ pub(crate) fn toggle_side(side: Side, window: &mut Window, cx: &mut App) {
 
 pub struct Shell {
     labels: Labels,
+    labels_after_palette: bool,
     which_pending: bool,
     view: ShellView,
     chat_only: Option<((String, u32), Entity<chat::ChatView>)>,
@@ -715,6 +726,7 @@ impl Shell {
         let (center, right) = (bar(TopBar::Center), bar(TopBar::Right));
         Shell {
             labels: Labels::default(),
+            labels_after_palette: false,
             which_pending: false,
             view: ShellView::Overview,
             chat_only: None,
@@ -1483,6 +1495,10 @@ impl Render for Shell {
                 })
         });
 
+        if std::mem::take(&mut self.labels_after_palette) {
+            // Wait for the underlying controls to paint after the palette closes.
+            window.on_next_frame(|window, cx| actions::dispatch(window, cx, "hints.open"));
+        }
         let label_scroll = cx.listener(|this, _, w, cx| {
             if this.labels.clear(cx) {
                 w.refresh();

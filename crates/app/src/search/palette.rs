@@ -712,6 +712,9 @@ impl Palette {
                 .detach();
             }
             Item::File(loc) => files::open(cx, loc),
+            Item::Action(a, _) if a.id == "hints.open" => {
+                crate::shell::show_labels_after_palette(window, cx);
+            }
             Item::Action(a, _) => {
                 actions::dispatch(window, cx, a.id);
                 if cx.global::<Search>().mode.is_some() {
