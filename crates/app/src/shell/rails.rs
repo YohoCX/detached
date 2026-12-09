@@ -11,6 +11,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
+    transparent_black,
 };
 use kernel::doc::Doc;
 use kernel::proc::{self, State as ProcState};
@@ -1236,6 +1237,13 @@ fn session_row(
         .flex()
         .flex_col()
         .flex_none()
+        .rounded(radius::ITEM)
+        .border_1()
+        .border_color(if selected {
+            t.selected_ring
+        } else {
+            transparent_black()
+        })
         .child(
             ui::pressable(SharedString::from(format!("sessions.row.{id}")))
                 .test_support()
@@ -1248,7 +1256,7 @@ fn session_row(
                 .px(space::MD)
                 .py(space::SM)
                 .rounded(radius::ITEM)
-                .when(selected, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+                .when(selected, |d| d.bg(t.active_bg))
                 .when(!selected, |d| d.hover(|d| d.bg(t.hover)))
                 .on_hint_click(move |_, window, cx| sessions::open_room(&id, window, cx))
                 .when(editable, |d| {
@@ -1322,6 +1330,24 @@ fn session_row(
                         )
                         .children(progress)
                         .children(badge_el)
+                        .child(
+                            ui::titled(
+                                ui::icon_button(
+                                    SharedString::from(format!("sessions.newChat.{new_id}")),
+                                    Icon::Chat.size(theme::control::SMALL_ICON),
+                                    cx,
+                                )
+                                .on_hint_click(
+                                    move |_, window, cx| {
+                                        sessions::select(&new_id, window, cx);
+                                        chat::choose_chat(window, cx);
+                                        cx.stop_propagation();
+                                    },
+                                ),
+                                "New chat",
+                            )
+                            .test_support(),
+                        )
                         .when(editable && selected, |d| {
                             d.child(
                                 ui::titled(
@@ -1378,19 +1404,7 @@ fn session_row(
                                 crate::search::session_chats(&history_id, cx)
                             }),
                         )
-                    })
-                    .child(
-                        ui::quiet_button(
-                            SharedString::from(format!("sessions.newChat.{new_id}")),
-                            "New chat",
-                            cx,
-                        )
-                        .test_support()
-                        .on_hint_click(move |_, window, cx| {
-                            sessions::select(&new_id, window, cx);
-                            chat::choose_chat(window, cx);
-                        }),
-                    ),
+                    }),
             )
         })
         .into_any_element()
