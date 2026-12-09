@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::backend::{Answer, Exit, Mode, Setting, SettingAck};
+use crate::backend::{Answer, Exit, Mode, Setting, SettingAck, SteerAck, SteerOutcome};
 use crate::error::{Error, Result};
 use crate::proc::{self, GRACE, Proc};
 
@@ -15,11 +15,49 @@ pub(super) enum Input {
     Frame(Value),
     Eof,
     Prompt(Value, Option<Mode>),
+    Steer(Value, SteerReply),
     Set(Setting, Option<SettingAck>),
     Cancel,
     StopTask(String),
     Answer(Value, Answer),
     Close,
+}
+
+/// Retains delivery ownership if the input queue or connection closes.
+pub(super) struct SteerReply {
+    ack: Option<SteerAck>,
+    fallback: SteerOutcome,
+}
+
+impl SteerReply {
+    pub fn new(ack: SteerAck) -> Self {
+        Self {
+            ack: Some(ack),
+            fallback: SteerOutcome::Rejected,
+        }
+    }
+
+    pub fn sent(&mut self) {
+        self.fallback = SteerOutcome::Unknown;
+    }
+
+    pub fn disarm(&mut self) {
+        self.ack.take();
+    }
+
+    pub fn resolve(mut self, result: SteerOutcome) {
+        if let Some(ack) = self.ack.take() {
+            ack(result);
+        }
+    }
+}
+
+impl Drop for SteerReply {
+    fn drop(&mut self) {
+        if let Some(ack) = self.ack.take() {
+            ack(self.fallback);
+        }
+    }
 }
 
 pub(super) struct Transport {

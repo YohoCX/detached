@@ -58,6 +58,7 @@ struct Fake {
     server: Option<String>,
     ephemeral: bool,
     tokens: u64,
+    steer_reply: Option<(Value, bool)>,
 }
 
 impl Fake {
@@ -110,6 +111,10 @@ impl Fake {
                 self.prompt(id, &p["input"]);
                 return;
             }
+            Some("turn/steer") => {
+                self.steer(id, p);
+                return;
+            }
             Some("turn/interrupt") => {
                 assert_eq!(p["turnId"], self.turn);
                 reply(id, json!({}));
@@ -153,6 +158,15 @@ impl Fake {
             _ => return error(id, "unknown method"),
         };
         reply(id, result);
+        if f["method"] == "account/rateLimits/read"
+            && let Some((id, accepted)) = self.steer_reply.take()
+        {
+            if accepted {
+                reply(&id, json!({"turnId": self.turn}));
+            } else {
+                error(&id, "no matching active turn");
+            }
+        }
     }
 
     fn config(&self, p: &Value) -> Value {
@@ -232,7 +246,7 @@ impl Fake {
             json!({"turn": {"id": self.turn, "status": "inProgress"}}),
         );
         match text(&input[0]["text"]) {
-            "stall" => {}
+            "stall" | "steer stall" => {}
             "run hi" => {
                 let mut tool = json!({
                     "type":"commandExecution", "id":run, "status":"inProgress",
@@ -352,6 +366,39 @@ impl Fake {
             }
             s => self.end("completed", s.strip_prefix("say ").unwrap_or(s)),
         }
+    }
+
+    fn steer(&mut self, id: &Value, p: &Value) {
+        assert_eq!(p["threadId"], self.id);
+        if self.items.is_empty() || p["expectedTurnId"] != self.turn {
+            return error(id, "no matching active turn");
+        }
+        let text = text(&p["input"][0]["text"]);
+        if text == "refuse steer" {
+            return error(id, "steering refused");
+        }
+        if text == "finish then reject steer" {
+            self.steer_reply = Some((id.clone(), false));
+            self.end("completed", "first turn finished");
+            return;
+        }
+        let item = json!({
+            "type": "userMessage",
+            "id": format!("steer-{}", self.items.len()),
+            "content": p["input"]
+        });
+        self.items.push(item.clone());
+        self.notify("item/started", json!({"item": item}));
+        self.notify("item/completed", json!({"item": item}));
+        if text == "disconnect steer" {
+            std::process::exit(9);
+        }
+        if text == "finish with steer" {
+            self.steer_reply = Some((id.clone(), true));
+            self.end("completed", text);
+            return;
+        }
+        reply(id, json!({"turnId": self.turn}));
     }
 
     fn end(&mut self, status: &str, text: &str) {

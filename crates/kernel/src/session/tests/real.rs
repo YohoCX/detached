@@ -266,6 +266,38 @@ fn a_load_comes_back_on_the_model_it_had(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+#[ignore = "make agent-test"]
+fn a_message_typed_mid_command_reaches_the_next_request_of_the_same_turn(cx: &mut TestAppContext) {
+    let (f, api) = boot(
+        cx,
+        json!([
+            [bash("while [ ! -e go ]; do sleep 0.1; done")],
+            text("done")
+        ]),
+    );
+    let s = open(&f, Kind::Chat, cx);
+    s.update(cx, |s, cx| s.prompt("go".into(), cx));
+    wait_for(cx, START, |cx| tool(&s, "toolu_0_0", cx).is_some());
+    s.update(cx, |s, cx| {
+        s.submit(
+            Submission::new("steered in".into(), Some("steer".into())),
+            cx,
+        );
+        assert!(s.is_steering());
+    });
+    std::fs::write(Path::new(&f.repo).join("go"), "").unwrap();
+    wait_for(cx, START, |cx| s.read(cx).state == State::Idle);
+    s.read_with(cx, |s, _| {
+        assert_eq!(s.prompt_state("steer"), Some(PromptState::Sent));
+        let ends = s.items.iter().filter(|i| matches!(i, Item::End { .. }));
+        assert_eq!(ends.count(), 1);
+    });
+    let requests = api.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].to_string().contains("steered in"));
+}
+
 /// Settings whose hook touches `file` in the repo on every prompt.
 fn hook(file: &str) -> String {
     let command = json!({"type": "command", "command": format!("touch {file}")});

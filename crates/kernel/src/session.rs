@@ -223,6 +223,7 @@ pub enum PromptState {
     Queued,
     Sent,
     Returned,
+    Unconfirmed,
 }
 
 pub struct Submission {
@@ -247,6 +248,13 @@ impl From<Prompt> for Submission {
     fn from(prompt: Prompt) -> Self {
         Self::new(prompt, None)
     }
+}
+
+struct Steering {
+    submission: Submission,
+    at: usize,
+    return_on_rejection: bool,
+    returned: VecDeque<Submission>,
 }
 
 struct PreparedTurn {
@@ -303,6 +311,7 @@ pub struct Session {
     pub history: usize,
     /// Prompts given while the session starts or a turn runs, one turn each once it has ended well.
     pub queue: VecDeque<Submission>,
+    steering: Option<Steering>,
     prompt_states: BTreeMap<String, PromptState>,
     /// The last transcript item of each remote prompt carries its delivery status.
     prompt_rows: PromptRows,
@@ -1014,7 +1023,9 @@ impl Session {
                 .map(|(text, _)| text.as_str())
                 .collect()
         } else {
-            self.queue.iter().map(|p| p.prompt.text.as_str()).collect()
+            self.pending_prompts()
+                .map(|p| p.prompt.text.as_str())
+                .collect()
         }
     }
 
@@ -1022,11 +1033,21 @@ impl Session {
         if self.is_mirror() {
             self.mirrored_queue.clone()
         } else {
-            self.queue
-                .iter()
+            self.pending_prompts()
                 .map(|p| (p.prompt.text.clone(), p.prompt.chips()))
                 .collect()
         }
+    }
+
+    pub fn is_steering(&self) -> bool {
+        self.steering.is_some()
+    }
+
+    fn pending_prompts(&self) -> impl Iterator<Item = &Submission> {
+        self.steering
+            .iter()
+            .map(|pending| &pending.submission)
+            .chain(&self.queue)
     }
 
     pub fn is_passive(&self) -> bool {
@@ -1054,7 +1075,11 @@ impl Session {
             .drain(..history)
             .filter(|i| matches!(i, Item::Note(_) | Item::Error(_)))
             .collect::<Vec<_>>();
-        self.whole = self.whole.saturating_sub(history - notes.len());
+        let removed = history - notes.len();
+        self.whole = self.whole.saturating_sub(removed);
+        if let Some(pending) = &mut self.steering {
+            pending.at = pending.at.saturating_sub(removed);
+        }
         prompt_rows::splice(&mut self.prompt_rows, 0, history, notes.len());
         self.items.splice(0..0, notes);
         self.tools.clear();
@@ -1227,6 +1252,7 @@ impl Session {
             lacks: vec![],
             history: 0,
             queue: VecDeque::new(),
+            steering: None,
             prompt_states: BTreeMap::new(),
             prompt_rows: BTreeMap::new(),
             kept: vec![],
@@ -1539,6 +1565,7 @@ impl Session {
     /// A turn runs, waits for the session to start, or comes after a crash's restart.
     pub fn busy(&self) -> bool {
         self.state == State::Running
+            || self.steering.is_some()
             || !self.queue.is_empty()
             || !self.mirrored_queue.is_empty()
             || self.recovering()
@@ -1741,31 +1768,129 @@ impl Session {
         if let Some(id) = &submission.receipt {
             self.prompt_states.insert(id.clone(), PromptState::Queued);
         }
-        if matches!(self.state, State::Starting | State::Running) || self.resume_at.is_some() {
+        if self.can_reinsert() {
+            let steer_now = self.queue.is_empty();
             self.queue.push_back(submission);
+            if steer_now {
+                self.steer_next(cx);
+            }
             return cx.notify();
         }
         if self.open.is_none() || self.state != State::Idle {
             let _ = self.return_prompt(submission);
             return cx.notify();
         }
-        let prompt = &submission.prompt;
         if let Some(id) = &self.id {
             inbox::user_turn(cx, id);
         }
-        let first = self.items.len();
+        self.record_prompt(&submission, self.items.len());
+        self.begin(submission, cx);
+    }
+
+    fn record_prompt(&mut self, submission: &Submission, at: usize) {
+        let prompt = &submission.prompt;
+        let mut rows = Vec::new();
         if !prompt.text.is_empty() {
-            self.items.push(Item::User(prompt.text.clone()));
+            rows.push(Item::User(prompt.text.clone()));
         }
         if !prompt.parts.is_empty() {
-            self.items.push(Item::Attached(prompt.chips()));
+            rows.push(Item::Attached(prompt.chips()));
         }
-        if let Some(id) = &submission.receipt
-            && self.items.len() > first
+        if rows.is_empty() {
+            return;
+        }
+        let count = rows.len();
+        prompt_rows::splice(&mut self.prompt_rows, at, 0, count);
+        if let Some(id) = &submission.receipt {
+            self.prompt_rows.insert(at + count - 1, id.clone());
+        }
+        self.items.splice(at..at, rows);
+        if at <= self.whole {
+            self.whole += count;
+        }
+        self.reindex_tools(at);
+    }
+
+    fn steer_next(&mut self, cx: &mut Context<Self>) {
+        if !self.step_active()
+            || self.steering.is_some()
+            || !self.backend.caps().steer
+            || self.assembly.is_some()
+            // An answer can end or move the session: what is typed meanwhile waits for the next turn.
+            || !self.replies.is_empty()
         {
-            self.prompt_rows.insert(self.items.len() - 1, id.clone());
+            return;
         }
-        self.begin(submission, cx);
+        let (Some(open), Some(submission)) = (&self.open, self.queue.front()) else {
+            return;
+        };
+        let (tx, rx) = oneshot::channel();
+        if !matches!(
+            open.steer(
+                &submission.prompt,
+                Box::new(move |outcome| {
+                    let _ = tx.send(outcome);
+                })
+            ),
+            Ok(true)
+        ) {
+            return;
+        }
+        let at = self.items.len();
+        // Later stream chunks belong after this prompt, even if they arrive before its receipt.
+        self.whole = at;
+        self.steering = self.queue.pop_front().map(|submission| Steering {
+            submission,
+            at,
+            return_on_rejection: false,
+            returned: VecDeque::new(),
+        });
+        self.task(cx, async move |this, cx| {
+            let outcome = rx.await.unwrap_or(backend::SteerOutcome::Unknown);
+            this.update(cx, |s, cx| s.steered(outcome, cx)).ok();
+        });
+    }
+
+    fn steered(&mut self, outcome: backend::SteerOutcome, cx: &mut Context<Self>) {
+        use backend::SteerOutcome::*;
+
+        let Some(mut pending) = self.steering.take() else {
+            return;
+        };
+        let submission = pending.submission;
+        match outcome {
+            Accepted | Unknown => {
+                self.record_prompt(&submission, pending.at.min(self.items.len()));
+                if let Some(id) = submission.receipt {
+                    let state = if matches!(outcome, Accepted) {
+                        PromptState::Sent
+                    } else {
+                        PromptState::Unconfirmed
+                    };
+                    self.prompt_states.insert(id, state);
+                }
+                if matches!(outcome, Unknown) {
+                    self.note(
+                        "Delivery of the message to the active turn could not be confirmed.".into(),
+                    );
+                } else {
+                    if let Some(id) = self.id.as_deref().filter(|_| !self.cancelled) {
+                        inbox::user_turn(cx, id);
+                    }
+                    self.steer_next(cx);
+                }
+            }
+            Rejected if pending.return_on_rejection => {
+                pending.returned.push_front(submission);
+            }
+            Rejected => self.queue.push_front(submission),
+        }
+        self.return_submissions(pending.returned);
+        if self.state == State::Idle && self.resume_at.is_none() {
+            self.next_turn(cx);
+            self.arm_hibernation(cx);
+        }
+        cx.notify();
     }
 
     pub fn worker_outcome(&self) -> detached_core::inbox::WorkerOutcome {
@@ -1803,7 +1928,10 @@ impl Session {
             self.wake_due = self.wake_due.max(Some(why));
             return cx.notify();
         }
-        if self.state != State::Idle || !self.queue.is_empty() || self.resume_at.is_some() {
+        if self.state != State::Idle
+            || self.pending_prompts().next().is_some()
+            || self.resume_at.is_some()
+        {
             if !matches!(self.state, State::Ended(_)) {
                 self.wake_due = self.wake_due.max(Some(why));
             }
@@ -2113,7 +2241,8 @@ impl Session {
         if self.is_mirror() {
             return None;
         }
-        let p = self.queue.remove(i)?;
+        let queue_index = i.checked_sub(usize::from(self.is_steering()))?;
+        let p = self.queue.remove(queue_index)?;
         cx.notify();
         self.return_prompt(p)
     }
@@ -2138,7 +2267,9 @@ impl Session {
     }
 
     pub(crate) fn can_reinsert(&self) -> bool {
-        matches!(self.state, State::Starting | State::Running) || self.resume_at.is_some()
+        matches!(self.state, State::Starting | State::Running)
+            || self.resume_at.is_some()
+            || self.steering.is_some()
     }
 
     pub(crate) fn reinsert_queued(&mut self, submission: Submission, cx: &mut Context<Self>) {
@@ -2152,11 +2283,22 @@ impl Session {
             .position(|p| p.queue_key > submission.queue_key)
             .unwrap_or(self.queue.len());
         self.queue.insert(index, submission);
+        self.steer_next(cx);
         cx.notify();
     }
 
     fn return_queue(&mut self) {
-        let all: Vec<_> = std::mem::take(&mut self.queue)
+        let queued = std::mem::take(&mut self.queue);
+        if let Some(pending) = &mut self.steering {
+            pending.return_on_rejection = true;
+            pending.returned.extend(queued);
+        } else {
+            self.return_submissions(queued);
+        }
+    }
+
+    fn return_submissions(&mut self, queued: VecDeque<Submission>) {
+        let all: Vec<_> = queued
             .into_iter()
             .filter_map(|p| self.return_prompt(p))
             .collect();
@@ -2493,6 +2635,9 @@ impl Session {
                 TRUST_CHANGED
             };
             self.note(note.into());
+        }
+        if let Some(pending) = &mut self.steering {
+            pending.return_on_rejection = true;
         }
         self.drop_replies(cx);
         self.assembly = None;
@@ -2982,6 +3127,9 @@ impl Session {
     }
 
     fn next_turn(&mut self, cx: &mut Context<Self>) {
+        if self.steering.is_some() {
+            return;
+        }
         if let Some(p) = self.queue.pop_front() {
             self.unwake();
             self.submit(p, cx);

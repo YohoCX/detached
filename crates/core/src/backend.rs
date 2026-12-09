@@ -208,6 +208,11 @@ pub trait Session: Send {
     fn prompt_in_mode(&self, prompt: &Prompt, _mode: Mode) -> Result<()> {
         self.prompt(prompt)
     }
+    /// Offers another user message to the active turn. A true result transfers
+    /// ownership of the acknowledgment. False or an error leaves delivery to the caller.
+    fn steer(&self, _prompt: &Prompt, _ack: SteerAck) -> Result<bool> {
+        Ok(false)
+    }
     /// Ends the running turn and its foreground command.
     fn cancel(&self);
     /// Switches the model, effort or mode; a model the agent does not offer is refused.
@@ -221,6 +226,16 @@ pub trait Session: Send {
     /// Stops a running task.
     fn stop_task(&self, id: &str);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteerOutcome {
+    Accepted,
+    Rejected,
+    /// The connection could not confirm the outcome of a sent message.
+    Unknown,
+}
+
+pub type SteerAck = Box<dyn FnOnce(SteerOutcome) + Send>;
 
 pub type SettingAck = Box<dyn FnOnce(std::result::Result<(), String>) + Send>;
 
@@ -444,6 +459,7 @@ pub type Events = Box<dyn FnMut(Event) + Send>;
 pub struct Caps {
     pub limits: bool,
     pub stop_task: bool,
+    pub steer: bool,
     pub blocks: &'static [&'static str],
 }
 

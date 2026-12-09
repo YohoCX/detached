@@ -291,6 +291,10 @@ impl Overview {
                                 }
                                 chat::show_chat(&chat, cx);
                             }
+                            Ok((_, PromptState::Unconfirmed)) => {
+                                named.quick_prompt = None;
+                                chat::say("The host could not confirm prompt delivery", cx);
+                            }
                             Ok(_) => {
                                 named.quick_prompt = None;
                                 chat::say("The host returned the prompt", cx);

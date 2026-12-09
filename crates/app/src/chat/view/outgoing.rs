@@ -33,6 +33,7 @@ impl From<PromptState> for Status {
             PromptState::Queued => Self::Queued,
             PromptState::Sent => Self::Sent,
             PromptState::Returned => Self::Refused,
+            PromptState::Unconfirmed => Self::Unconfirmed,
         }
     }
 }
@@ -71,6 +72,7 @@ impl Outgoing {
             return match state {
                 PromptState::Sent | PromptState::Queued => Status::Accepted,
                 PromptState::Returned => Status::Refused,
+                PromptState::Unconfirmed => Status::Unconfirmed,
             };
         }
         if delivery.checking {
@@ -82,6 +84,15 @@ impl Outgoing {
             Some(WriteOutcome::Refused(_)) => Status::Refused,
             Some(WriteOutcome::Unknown) => Status::Unconfirmed,
         }
+    }
+
+    pub(super) fn in_transcript(&self, chat: &Chat, cx: &App) -> bool {
+        self.delivery.as_ref().is_some_and(|d| {
+            matches!(
+                chat.prompt_state(&d.receipt, cx),
+                Some(PromptState::Sent | PromptState::Unconfirmed)
+            )
+        })
     }
 
     fn can_retry(&self, chat: &Chat, cx: &App) -> bool {

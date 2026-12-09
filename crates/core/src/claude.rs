@@ -19,7 +19,7 @@ use crate::adapters::{self, BLOCK, Cli, Provider, Version};
 use crate::backend::{
     self, Account, Answer, Ask, Backend, Caps, Cause, Choice, Config, ContextPart, Event, Events,
     Exit, Failure, Kind, Limit, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
-    SlashCommand, Spec, StopReason, Task, Tool, Turn, TurnConfig, Update,
+    SlashCommand, Spec, SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::os;
@@ -110,6 +110,8 @@ for remaining in 5 4 3 2 1 0; do
 done
 wait "$pid""#;
 const WAIT: Duration = Duration::from_secs(60);
+/// The vetted floor, which replays a stdin message's `uuid` once the model has it.
+const REPLAY: Version = Version::new(2, 1, 322);
 const LIMITS_WAIT: Duration = Duration::from_secs(2);
 /// The manifest's names that hold a Windows path, which `WSLENV` translates for the distro.
 const PATHS: &[&str] = &[
@@ -129,6 +131,7 @@ impl Backend for Direct {
         Caps {
             limits: true,
             stop_task: true,
+            steer: true,
             blocks: &[
                 ".claude/settings.json",
                 ".claude/settings.local.json",
@@ -367,6 +370,10 @@ fn start_in(
     let (pass, off) = skills(spec, &env);
     let plugin = plugin(core, &id, &pass)?;
     let mut flags = flags(spec, &id, resume.is_some(), off)?;
+    let replay = has >= REPLAY;
+    if replay {
+        flags.insert(BASE.len(), "--replay-user-messages".into());
+    }
     if let Some(dir) = &plugin {
         flags.extend(["--plugin-dir".into(), mounted(spec, dir.path())]);
     }
@@ -393,7 +400,7 @@ fn start_in(
         spec.exit_guard.clone(),
         temp,
     )?;
-    let live = Live::run(proc, spec, plugin)?;
+    let live = Live::run(proc, spec, plugin, replay)?;
     let mut init = json!({"subtype": "initialize"});
     if spec.kind == Kind::Chat && spec.trusted {
         init["hooks"] = json!({"ConfigChange": [{"hookCallbackIds": ["config"]}]});
@@ -709,6 +716,7 @@ struct Client {
     stray: AtomicBool,
     tools: Option<backend::Tools>,
     full: bool,
+    replay: bool,
     /// Removed once the CLI is gone and the session dropped.
     _plugin: Option<TempDir>,
 }
@@ -736,10 +744,15 @@ struct State {
     before_limits: Option<String>,
     limit_reset: Option<u64>,
     lacks: Vec<Piece>,
+    /// Steered messages the CLI has not replayed yet, by uuid.
+    steers: Vec<(String, SteerAck)>,
+    /// A result held for an unreplayed steer, and its hold's number.
+    held: Option<(u64, Value)>,
+    holds: u64,
 }
 
 impl Live {
-    fn run(mut proc: Proc, spec: &Spec, plugin: Option<TempDir>) -> Result<Live> {
+    fn run(mut proc: Proc, spec: &Spec, plugin: Option<TempDir>, replay: bool) -> Result<Live> {
         let (Some(mut stdin), Some(stdout)) = (proc.stdin.take(), proc.stdout.take()) else {
             return Err(Error::Other("claude has no pipes".into()));
         };
@@ -762,6 +775,7 @@ impl Live {
             stray: AtomicBool::new(false),
             tools: spec.tools.clone(),
             full: may_run_full(spec),
+            replay,
             _plugin: plugin,
         });
         let reader = c.clone();
@@ -839,6 +853,23 @@ impl backend::Session for Live {
             .send(json!({"type": "user", "message": message, "parent_tool_use_id": null}));
         sent.then_some(())
             .ok_or(Error::Other("The session is closing".into()))
+    }
+
+    fn steer(&self, prompt: &Prompt, ack: SteerAck) -> Result<bool> {
+        let mut st = self.0.state.lock().unwrap();
+        // A slash command runs on its own and is not replayed.
+        if !self.0.replay || !st.busy || st.cancelled || prompt.text.starts_with('/') {
+            return Ok(false);
+        }
+        let id = uuid();
+        let message = json!({"role": "user", "content": content(prompt)});
+        let frame =
+            json!({"type": "user", "uuid": id, "message": message, "parent_tool_use_id": null});
+        if !self.0.send(frame) {
+            return Err(Error::Other("The session is closing".into()));
+        }
+        st.steers.push((id, ack));
+        Ok(true)
     }
 
     fn cancel(&self) {
@@ -1086,6 +1117,10 @@ impl Client {
             }
         }
         self.pending.lock().unwrap().clear();
+        let steers = std::mem::take(&mut self.state.lock().unwrap().steers);
+        steers
+            .into_iter()
+            .for_each(|(_, ack)| ack(SteerOutcome::Unknown));
         let status = loop {
             if let Some(s) = self.proc.wait(Duration::from_secs(60)) {
                 break s;
@@ -1148,6 +1183,7 @@ impl Client {
                 }
                 self.update(Update::Break);
             }
+            "user" if v["isReplay"] == true => self.replayed(v),
             "user" => {
                 for b in blocks.filter(|b| b["type"] == "tool_result") {
                     let id = text(&b["tool_use_id"]);
@@ -1245,8 +1281,55 @@ impl Client {
         }
     }
 
+    fn replayed(&self, v: &Value) {
+        let mut st = self.state.lock().unwrap();
+        let Some(i) = st
+            .steers
+            .iter()
+            .position(|(id, _)| v["uuid"] == id.as_str())
+        else {
+            return;
+        };
+        let (_, ack) = st.steers.remove(i);
+        st.held = None;
+        let cancelled = st.cancelled;
+        drop(st);
+        ack(SteerOutcome::Accepted);
+        // A message carried past a stopped turn starts a turn of its own.
+        if cancelled {
+            self.request(json!({"subtype": "interrupt"}), |_, _| {});
+        }
+    }
+
+    /// Ends the held result once `WAIT` passed without the replay that would continue it.
+    fn release(self: &Arc<Self>, hold: u64) {
+        let mut st = self.state.lock().unwrap();
+        let Some((_, v)) = st.held.take_if(|(h, _)| *h == hold) else {
+            return;
+        };
+        let steers = std::mem::take(&mut st.steers);
+        drop(st);
+        steers
+            .into_iter()
+            .for_each(|(_, ack)| ack(SteerOutcome::Unknown));
+        self.ended(&v);
+    }
+
     fn ended(self: &Arc<Self>, v: &Value) {
         let mut st = self.state.lock().unwrap();
+        // The CLI runs a message it has not replayed as a turn of its own after this result.
+        if !st.steers.is_empty() {
+            st.holds += 1;
+            st.held = Some((st.holds, v.clone()));
+            let (hold, me) = (st.holds, Arc::downgrade(self));
+            thread::spawn(move || {
+                thread::sleep(WAIT);
+                if let Some(c) = me.upgrade() {
+                    c.release(hold);
+                }
+            });
+            return;
+        }
         st.busy = false;
         let cancelled = std::mem::take(&mut st.cancelled);
         let mut config = std::mem::take(&mut st.turn_config);

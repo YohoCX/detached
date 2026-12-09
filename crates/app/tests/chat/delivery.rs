@@ -204,6 +204,9 @@ fn a_returned_queued_prompt_and_the_next_draft_keep_their_own_files(cx: &mut Tes
     f.host
         .update(|cx| f.chat.update(cx, |c, cx| assert!(c.send(HANG, cx))));
     working(&mut f.app);
+    // The turn never takes this one, so the next stays queued behind it.
+    f.host
+        .update(|cx| f.chat.update(cx, |c, cx| assert!(c.send("in flight", cx))));
     let first = f.app.sb.path("first.txt");
     let next = f.app.sb.path("next.txt");
     std::fs::write(&first, "one").unwrap();
@@ -216,15 +219,13 @@ fn a_returned_queued_prompt_and_the_next_draft_keep_their_own_files(cx: &mut Tes
     f.app.click("chat.send");
     f.app.input("next draft");
     paste_files(&mut f.app, &[&next]);
-    let queued = wait_status(&mut f.app, "Queued");
-    assert!(
-        label(&mut f.app, ("chat.item", queued))
-            .unwrap()
-            .contains("first.txt")
-    );
+    let queued = wait_status(&mut f.app, "Queued") + 1;
+    wait_until(&mut f.app, |app| {
+        label(app, ("chat.item", queued)).is_some_and(|l| l.contains("first.txt"))
+    });
     assert_eq!(f.app.find("chat.send").unwrap().disabled(), Some(true));
     f.host
-        .update(|cx| f.chat.update(cx, |c, cx| c.unqueue(0, false, cx)));
+        .update(|cx| f.chat.update(cx, |c, cx| c.unqueue(1, false, cx)));
     let refused = wait_status(&mut f.app, "Refused");
     assert_eq!(composer(&mut f.app).value(), Some("next draft"));
     f.app.click(("chat.restoreDraft", refused));

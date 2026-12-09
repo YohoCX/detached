@@ -900,3 +900,97 @@ fn always_rule_names_what_it_allows_for_each_tool() {
         (None, None)
     );
 }
+
+/// Steers `text` into the running turn: whether the session took it, and where its outcome goes.
+fn steer(s: &Open, text: &str) -> (bool, Receiver<b::SteerOutcome>) {
+    let (tx, rx) = mpsc::channel();
+    let took = s.0.steer(&text.into(), Box::new(move |o| _ = tx.send(o)));
+    (took.unwrap(), rx)
+}
+
+fn ended(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, Event::Ended(..)))
+        .count()
+}
+
+#[test]
+fn a_steer_between_steps_joins_the_running_turn() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"queued; say done".into()).unwrap();
+    let (took, outcome) = steer(&s, "say steered");
+    assert!(took);
+    let (said, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(outcome.try_recv(), Ok(b::SteerOutcome::Accepted));
+    assert_eq!((said.as_str(), ended(&events)), ("donesteered", 1));
+    assert_eq!(turn(&s, "say again").0, "again");
+}
+
+#[test]
+fn a_steer_the_turn_ended_before_taking_runs_on_in_the_same_turn_once() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"queued".into()).unwrap();
+    let (_, outcome) = steer(&s, "say carried");
+    let (said, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(outcome.try_recv(), Ok(b::SteerOutcome::Accepted));
+    assert!(matches!(events.last(), Some(Event::Ended(Ok(t), _)) if t.stop == StopReason::EndTurn));
+    assert_eq!((said.as_str(), ended(&events)), ("carried", 1));
+    let (said, events) = turn(&s, "say again");
+    assert_eq!((said.as_str(), ended(&events)), ("again", 1));
+}
+
+#[test]
+fn stop_with_a_steer_in_flight_stops_the_turn_it_starts() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"queued stall".into()).unwrap();
+    let (_, outcome) = steer(&s, "stall");
+    until(
+        &s.1,
+        |_, e| matches!(e, Event::Update(Update::Tool(t)) if t.id == "t-stall"),
+    );
+    s.0.cancel();
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(outcome.try_recv(), Ok(b::SteerOutcome::Accepted));
+    assert!(
+        matches!(events.last(), Some(Event::Ended(Ok(t), _)) if t.stop == StopReason::Cancelled)
+    );
+    assert_eq!(ended(&events), 1);
+    assert_eq!(turn(&s, "say again").0, "again");
+}
+
+#[test]
+fn a_steer_unconfirmed_when_the_cli_exits_is_unknown() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"queued die".into()).unwrap();
+    let (_, outcome) = steer(&s, "say lost");
+    let (said, events) = until(&s.1, |_, e| matches!(e, Event::Exited(_)));
+    assert_eq!(outcome.try_recv(), Ok(b::SteerOutcome::Unknown));
+    assert_eq!((said.as_str(), ended(&events)), ("", 0));
+}
+
+#[test]
+fn an_idle_session_a_slash_command_or_a_claude_without_replay_leaves_a_steer_to_the_queue() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    assert!(!steer(&s, "say idle").0);
+    s.0.prompt(&"queued; say done".into()).unwrap();
+    assert!(!steer(&s, "/compact").0);
+    assert!(steer(&s, "say steered").0);
+    until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake-version"),
+        "2.1.300",
+    )
+    .unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"argv".into()).unwrap();
+    assert!(!steer(&s, "say steered").0);
+    let (said, _) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert!(!said.contains("--replay-user-messages"), "{said}");
+}

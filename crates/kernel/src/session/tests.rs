@@ -3435,6 +3435,260 @@ fn codex_uses_same_account_windows_for_turn_share_and_the_quota_resource(cx: &mu
 }
 
 #[gpui::test]
+fn codex_steering_records_the_message_once_even_when_the_turn_ends_first(cx: &mut TestAppContext) {
+    let f = boot_codex(cx);
+    let chat = open(&f, Kind::Chat, cx);
+    chat.update(cx, |s, cx| s.prompt("steer stall".into(), cx));
+    wait_until(cx, |cx| chat.read(cx).turn.is_some());
+    chat.update(cx, |s, cx| {
+        s.submit(
+            Submission::new("finish with steer".into(), Some("follow-up".into())),
+            cx,
+        );
+    });
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && s.prompt_state("follow-up") == Some(PromptState::Sent)
+    });
+    chat.read_with(cx, |s, _| {
+        let conversation: Vec<_> = s
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::User(text) => Some(("user", text.as_str())),
+                Item::Text(text) => Some(("assistant", text.as_str())),
+                Item::End { .. } => Some(("end", "")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            conversation,
+            [
+                ("user", "steer stall"),
+                ("user", "finish with steer"),
+                ("assistant", "finish with steer"),
+                ("end", "")
+            ]
+        );
+        let at = s
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::User(text) if text == "finish with steer"))
+            .unwrap();
+        assert_eq!(s.prompt_state_at(at), Some(PromptState::Sent));
+    });
+    let log = std::fs::read_to_string(f.core.data_dir.join("codex-home/frames.jsonl")).unwrap();
+    assert_eq!(log.matches(r#""turn/start""#).count(), 1);
+    assert_eq!(log.matches(r#""turn/steer""#).count(), 1);
+    assert!(!log.contains(r#""turn/interrupt""#));
+}
+
+#[gpui::test]
+fn codex_steering_falls_back_in_order_after_confirmed_rejection(cx: &mut TestAppContext) {
+    let f = boot_codex(cx);
+    let chat = open(&f, Kind::Chat, cx);
+    chat.update(cx, |s, cx| s.prompt("steer stall".into(), cx));
+    wait_until(cx, |cx| chat.read(cx).turn.is_some());
+    chat.update(cx, |s, cx| {
+        s.submit(
+            Submission::new("finish then reject steer".into(), Some("first".into())),
+            cx,
+        );
+        s.submit(Submission::new("say last".into(), Some("last".into())), cx);
+    });
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && s.prompt_state("last") == Some(PromptState::Sent)
+    });
+    chat.read_with(cx, |s, _| {
+        assert_eq!(s.prompt_state("first"), Some(PromptState::Sent));
+        let user: Vec<_> = s
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::User(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            user,
+            ["steer stall", "finish then reject steer", "say last"]
+        );
+        assert_eq!(
+            s.items
+                .iter()
+                .filter(|item| matches!(item, Item::End { .. }))
+                .count(),
+            3
+        );
+    });
+    let log = std::fs::read_to_string(f.core.data_dir.join("codex-home/frames.jsonl")).unwrap();
+    assert_eq!(log.matches(r#""turn/start""#).count(), 3);
+    assert_eq!(log.matches(r#""turn/steer""#).count(), 1);
+    assert!(!log.contains(r#""turn/interrupt""#));
+}
+
+fn users(s: &Session) -> Vec<&str> {
+    s.items
+        .iter()
+        .filter_map(|item| match item {
+            Item::User(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ends(s: &Session) -> usize {
+    s.items
+        .iter()
+        .filter(|item| matches!(item, Item::End { .. }))
+        .count()
+}
+
+/// The user messages the fake `claude` read from its stdin.
+fn claude_reads(f: &Fixture) -> usize {
+    let log = std::fs::read_to_string(f.dir.path().join("claude-config/fake.log")).unwrap();
+    log.lines().filter(|l| *l == "user").count()
+}
+
+#[gpui::test]
+fn claude_steering_sends_one_message_at_a_time_and_skips_edited_and_removed_ones(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = open(&f, Kind::Chat, cx);
+    chat.update(cx, |s, cx| s.prompt("wait go; queued; say done".into(), cx));
+    wait_until(cx, |cx| chat.read(cx).turn.is_some());
+    let keys = chat.update(cx, |s, cx| {
+        ["a", "b", "c"].map(|id| {
+            let submission = Submission::new(format!("say {id}").into(), Some(id.into()));
+            let key = submission.queue_key;
+            s.submit(submission, cx);
+            key
+        })
+    });
+    chat.update(cx, |s, cx| {
+        assert!(s.is_steering());
+        assert_eq!(s.queued_text(), ["say a", "say b", "say c"]);
+        assert!(s.unqueue(0, cx).is_none());
+        assert!(s.take_queued(keys[1], true, cx).is_some());
+        let mut edited = s.take_queued(keys[2], false, cx).unwrap();
+        edited.prompt.text = "say edited".into();
+        s.reinsert_queued(edited, cx);
+        assert_eq!(s.queued_text(), ["say a", "say edited"]);
+    });
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && s.prompt_state("c") == Some(PromptState::Sent)
+    });
+    chat.read_with(cx, |s, _| {
+        assert_eq!(s.prompt_state("a"), Some(PromptState::Sent));
+        assert_eq!(s.prompt_state("b"), Some(PromptState::Returned));
+        assert_eq!(
+            users(s),
+            ["wait go; queued; say done", "say a", "say edited"]
+        );
+        assert_eq!(ends(s), 1);
+        assert!(s.queue.is_empty() && !s.is_steering());
+    });
+    assert_eq!(claude_reads(&f), 3);
+}
+
+#[gpui::test]
+fn claude_stop_with_a_message_in_flight_records_it_once_and_returns_the_queue(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = open(&f, Kind::Chat, cx);
+    chat.update(cx, |s, cx| s.prompt("queued stall".into(), cx));
+    wait_until(cx, |cx| chat.read(cx).turn.is_some());
+    chat.update(cx, |s, cx| {
+        s.submit(Submission::new("stall".into(), Some("flight".into())), cx);
+        s.submit(
+            Submission::new("say queued".into(), Some("queued".into())),
+            cx,
+        );
+    });
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.items
+            .iter()
+            .any(|i| matches!(i, Item::Tool(t) if t.id == "t-stall"))
+    });
+    chat.update(cx, |s, cx| s.cancel(cx));
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && !s.is_steering()
+    });
+    chat.read_with(cx, |s, _| {
+        assert_eq!(s.prompt_state("flight"), Some(PromptState::Sent));
+        assert_eq!(s.prompt_state("queued"), Some(PromptState::Returned));
+        assert_eq!(users(s), ["queued stall", "stall"]);
+        assert_eq!(ends(s), 1);
+        assert!(s.queue.is_empty());
+    });
+    assert_eq!(claude_reads(&f), 2);
+}
+
+#[gpui::test]
+fn claude_steering_leaves_an_unconfirmed_message_unsent_after_the_cli_exits(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = open(&f, Kind::Chat, cx);
+    chat.update(cx, |s, cx| s.prompt("queued die".into(), cx));
+    wait_until(cx, |cx| chat.read(cx).turn.is_some());
+    chat.update(cx, |s, cx| {
+        s.submit(Submission::new("say lost".into(), Some("lost".into())), cx);
+    });
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        matches!(s.state, State::Ended(_)) && !s.is_steering()
+    });
+    chat.read_with(cx, |s, _| {
+        assert_eq!(s.prompt_state("lost"), Some(PromptState::Unconfirmed));
+        assert_eq!(users(s), ["queued die", "say lost"]);
+        assert!(s.queue.is_empty() && s.returned.is_none());
+    });
+    assert_eq!(claude_reads(&f), 2);
+}
+
+#[gpui::test]
+fn codex_steering_keeps_uncertain_delivery_in_history_without_replaying_it(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_codex(cx);
+    let chat = open(&f, Kind::Chat, cx);
+    chat.update(cx, |s, cx| s.prompt("steer stall".into(), cx));
+    wait_until(cx, |cx| chat.read(cx).turn.is_some());
+    chat.update(cx, |s, cx| {
+        s.submit(
+            Submission::new("disconnect steer".into(), Some("uncertain".into())),
+            cx,
+        );
+    });
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        matches!(s.state, State::Ended(_))
+            && s.prompt_state("uncertain") == Some(PromptState::Unconfirmed)
+    });
+    chat.read_with(cx, |s, _| {
+        let at = s
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::User(text) if text == "disconnect steer"))
+            .unwrap();
+        assert_eq!(s.prompt_state_at(at), Some(PromptState::Unconfirmed));
+        assert!(s.queue.is_empty());
+        assert!(s.returned.is_none());
+    });
+    let log = std::fs::read_to_string(f.core.data_dir.join("codex-home/frames.jsonl")).unwrap();
+    assert_eq!(log.matches(r#""turn/start""#).count(), 1);
+    assert_eq!(log.matches(r#""turn/steer""#).count(), 1);
+}
+
+#[gpui::test]
 fn stop_keeps_a_direct_codex_chat_open_and_clears_its_background_tasks(cx: &mut TestAppContext) {
     let f = boot_codex(cx);
     let mut spec = f.spec(Kind::Chat);

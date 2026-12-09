@@ -110,8 +110,11 @@ impl ChatView {
         if chat.is_mirror() {
             return None;
         }
-        let queue = chat.current().map(|run| &run.read(cx).queue);
-        if queue.is_none_or(|queue| queue.is_empty())
+        let run = chat.current().map(|run| run.read(cx));
+        let steering = run.is_some_and(|run| run.is_steering());
+        let queue = run.map(|run| &run.queue);
+        if !steering
+            && queue.is_none_or(|queue| queue.is_empty())
             && self.queue_edit.is_none()
             && self.queue_removed.is_empty()
         {
@@ -148,6 +151,16 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .gap(size::GAP)
+                .when(steering, |queue| {
+                    queue.child(
+                        div()
+                            .id("chat.queue.steering")
+                            .test_support()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child("Sending to the active turn…"),
+                    )
+                })
                 .children(chips)
                 .children(self.queue_edit.as_ref().map(|edit| {
                     let files = edit

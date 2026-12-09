@@ -7,12 +7,12 @@ use serde_json::{Value, json};
 use crate::adapters::CODEX;
 use crate::backend::{
     Answer, Cause, Config, Event, Events, Failure, Kind, Mode, Opened, Piece, Reply, Setting,
-    SettingAck, StopReason, Task, Tool, Turn, TurnConfig, Update,
+    SettingAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::host::http::Route;
 
-use super::transport::{Input, Transport, WAIT, response};
+use super::transport::{Input, SteerReply, Transport, WAIT, response};
 use super::wire::{self, array, policy, text};
 
 type Outcome = std::result::Result<Turn, Failure>;
@@ -121,6 +121,7 @@ impl Settings {
 
 enum Request {
     Start,
+    Steer(String, SteerReply),
     Interrupt,
     Clean(Option<Outcome>),
     Set(Settings, Option<SettingAck>),
@@ -133,6 +134,7 @@ struct Run {
     id: Option<String>,
     cancel_by: Option<Instant>,
     interrupt_sent: bool,
+    steers: VecDeque<(Value, SteerReply)>,
     config: TurnConfig,
     tokens: Option<(u64, u64)>,
 }
@@ -202,6 +204,12 @@ impl Live {
             self.update(update);
         }
         let result = self.run(probe);
+        self.waiting.clear();
+        if let Some(turn) = &mut self.turn {
+            turn.steers.clear();
+        }
+        self.pending
+            .retain(|_, (_, r)| !matches!(r, Request::Steer(..)));
         drop(route);
         let mut exit = self.rpc.shutdown();
         match result {
@@ -248,6 +256,16 @@ impl Live {
                 Ok(Input::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(false),
                 Ok(Input::Frame(frame)) => self.frame(&frame)?,
                 Ok(Input::Cancel) => self.cancel()?,
+                Ok(Input::Steer(input, ack)) if self.turn.is_some() => self.steer(input, ack)?,
+                Ok(Input::Steer(input, ack)) => {
+                    if self
+                        .waiting
+                        .iter()
+                        .any(|input| matches!(input, Input::Prompt(..)))
+                    {
+                        self.waiting.push_back(Input::Steer(input, ack));
+                    }
+                }
                 Ok(Input::StopTask(id)) => {
                     self.request(
                         "thread/backgroundTerminals/terminate",
@@ -276,7 +294,7 @@ impl Live {
             .collect();
         for id in expired {
             if let Some((_, request)) = self.pending.remove(&id)
-                && !matches!(request, Request::Set(_, Some(_)))
+                && !matches!(request, Request::Set(_, Some(_)) | Request::Steer(..))
             {
                 self.answered(request, Err("Codex did not answer in time.".into()))?;
             }
@@ -308,6 +326,7 @@ impl Live {
             }
             match self.waiting.pop_front() {
                 Some(Input::Prompt(input, need)) => self.prompt(input, need)?,
+                Some(Input::Steer(input, ack)) => self.steer(input, ack)?,
                 Some(Input::Set(setting, ack)) => {
                     let mut next = self.settings.clone();
                     match next.change(setting, self.kind, &self.models) {
@@ -355,9 +374,37 @@ impl Live {
             id: None,
             cancel_by: None,
             interrupt_sent: false,
+            steers: VecDeque::new(),
             config,
             tokens: None,
         });
+        Ok(())
+    }
+
+    fn steer(&mut self, input: Value, mut reply: SteerReply) -> Result<()> {
+        let Some(turn) = &mut self.turn else {
+            return Ok(());
+        };
+        if turn.cancel_by.is_some()
+            || turn.interrupt_sent
+            || self
+                .pending
+                .values()
+                .any(|(_, r)| matches!(r, Request::Clean(_)))
+            || (!self.settings.images(&self.models)
+                && array(&input).iter().any(|v| v["type"] == "image"))
+        {
+            return Ok(());
+        }
+        let Some(id) = turn.id.clone() else {
+            turn.steers.push_back((input, reply));
+            return Ok(());
+        };
+        let params = json!({"threadId": self.id, "expectedTurnId": id, "input": input});
+        let request = self.rpc.request("turn/steer", params)?;
+        reply.sent();
+        self.pending
+            .insert(request, (Instant::now() + WAIT, Request::Steer(id, reply)));
         Ok(())
     }
 
@@ -387,6 +434,7 @@ impl Live {
             return self.clean(None);
         };
         turn.cancel_by.get_or_insert_with(|| Instant::now() + WAIT);
+        turn.steers.clear();
         let asks: Vec<_> = self.asks.keys().cloned().collect();
         for id in asks {
             self.answer(&id, Answer::Cancel)?;
@@ -460,7 +508,18 @@ impl Live {
         } else if let Some((_, request)) =
             frame["id"].as_u64().and_then(|id| self.pending.remove(&id))
         {
-            self.answered(request, response(frame))?;
+            if let Request::Steer(id, reply) = request {
+                let outcome = if frame["result"]["turnId"] == id {
+                    SteerOutcome::Accepted
+                } else if frame["error"]["code"].is_i64() {
+                    SteerOutcome::Rejected
+                } else {
+                    SteerOutcome::Unknown
+                };
+                reply.resolve(outcome);
+            } else {
+                self.answered(request, response(frame))?;
+            }
         }
         Ok(())
     }
@@ -479,6 +538,7 @@ impl Live {
                 }
                 Err(text) => self.finish(Err(Failure { text, cause: None })),
             },
+            Request::Steer(..) => unreachable!("Steer replies use their response frame."),
             Request::Interrupt => {
                 // The turn can complete before its interrupt reaches Codex.
             }
@@ -571,7 +631,11 @@ impl Live {
     fn turn_id(&mut self, v: &Value) -> Result<()> {
         if let Some((turn, id)) = self.turn.as_mut().zip(v["id"].as_str()) {
             turn.id.get_or_insert_with(|| id.into());
+            let steers = std::mem::take(&mut turn.steers);
             self.interrupt()?;
+            for (input, reply) in steers {
+                self.steer(input, reply)?;
+            }
         }
         Ok(())
     }
@@ -738,7 +802,8 @@ impl Live {
     }
 
     fn finish(&mut self, outcome: Outcome) {
-        if let Some(turn) = self.turn.take() {
+        if let Some(mut turn) = self.turn.take() {
+            turn.steers.clear();
             self.asks.clear();
             self.tools.clear();
             self.streamed.clear();

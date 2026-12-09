@@ -116,6 +116,10 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     wait_for_item(app, "waiting");
     let i = index_of(app, "waiting");
     assert_eq!(
+        label(app, "chat.working").as_deref(),
+        Some("Waiting for your response")
+    );
+    assert_eq!(
         label(app, ("chat.ask.input", i)),
         Some(format!("{command}\ndescription: Run on the host"))
     );
@@ -2824,10 +2828,12 @@ fn stopping_a_chat_during_start_puts_its_message_before_new_text(cx: &mut TestAp
     );
 }
 
-/// A turn held open, with "two" and "three" queued behind it.
+/// A turn held open with "zero" sent to it, and "two" and "three" queued behind.
 fn queued_two(cx: &mut VisualTestContext) {
     say(cx, "one; wait g1");
     wait_for_item(cx, "said one");
+    say(cx, "zero");
+    assert!(cx.find("chat.queue.steering").is_some());
     say(cx, "two");
     say(cx, "three");
     wait_until(cx, |cx| cx.find("chat.queue.1").is_some());
@@ -2844,7 +2850,8 @@ fn queued_messages_go_one_per_turn_in_order(cx: &mut TestAppContext) {
     wait_for_item(cx, "said three");
     let all = items(cx);
     let at = |t: &str| all.iter().position(|i| i.contains(t)).unwrap();
-    assert!(at("said one") < at("said two") && at("said two") < at("said three"));
+    assert!(at("said one") < at("said zero") && at("said zero") < at("said two"));
+    assert!(at("said two") < at("said three"));
     assert!(cx.find("chat.queue.0").is_none());
 }
 
@@ -4703,6 +4710,7 @@ fn a_queued_prompt_of_attachments_is_named_by_its_first_chip(cx: &mut TestAppCon
     let cx = &mut open(cx);
     say(cx, "one; wait g1");
     wait_for_item(cx, "said one");
+    say(cx, "zero");
     let image = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
     paste_item(cx, ClipboardEntry::Image(image.clone()));
     paste_item(cx, ClipboardEntry::Image(image));

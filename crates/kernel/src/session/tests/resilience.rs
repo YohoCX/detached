@@ -91,11 +91,12 @@ fn an_auto_chat_restarts_after_a_crash_keeps_its_queue_and_stops_after_three(
     let f = boot_fake(cx, Fake::Claude);
     let chat = chat_in(&f, Mode::Auto, cx);
     send(&chat, "wait go; die", cx);
+    // Queued while the session starts, so it is not steered into the turn.
+    send(&chat, "say queued", cx);
     wait_until(cx, |cx| {
         let c = chat.read(cx);
         c.current().is_some_and(|s| s.read(cx).turn_at().is_some())
     });
-    send(&chat, "say queued", cx);
     std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
     let s = restarted(&chat, 5, cx);
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);

@@ -475,6 +475,103 @@ fn a_direct_turn_streams_resumes_and_archives() {
 }
 
 #[test]
+fn steering_adds_user_input_to_the_running_turn_without_interrupting_it() {
+    let (sb, home, spec) = setup();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    let (ack, outcomes) = mpsc::channel();
+    let send_steer = |prompt: seam::Prompt| {
+        let ack = ack.clone();
+        assert!(
+            session
+                .steer(
+                    &prompt,
+                    Box::new(move |outcome| {
+                        ack.send(outcome).unwrap();
+                    })
+                )
+                .unwrap()
+        );
+    };
+    let outcome = || outcomes.recv_timeout(wait()).unwrap();
+    session.prompt(&"steer stall".into()).unwrap();
+    send_steer("refuse steer".into());
+    assert_eq!(outcome(), seam::SteerOutcome::Rejected);
+    send_steer(seam::Prompt {
+        text: "keep going".into(),
+        parts: vec![seam::Part::Image {
+            mime: "image/png".into(),
+            data: vec![1, 2, 3],
+        }],
+        chips: vec![],
+    });
+    assert_eq!(outcome(), seam::SteerOutcome::Accepted);
+    send_steer("finish with steer".into());
+    let mut echoed = Vec::new();
+    let stop = until(&rx, |event| match event {
+        Event::Update(Update::User(text)) => {
+            echoed.push(text);
+            None
+        }
+        Event::Ended(outcome, _) => Some(outcome.unwrap().stop),
+        _ => None,
+    });
+    assert_eq!(stop, StopReason::EndTurn);
+    assert!(echoed.is_empty());
+    assert_eq!(outcome(), seam::SteerOutcome::Accepted);
+    send_steer("arrived late".into());
+    assert_eq!(outcome(), seam::SteerOutcome::Rejected);
+    close(session, &rx);
+
+    let frames = frames(&home);
+    let turns: Vec<_> = frames
+        .iter()
+        .filter(|frame| {
+            frame["method"]
+                .as_str()
+                .is_some_and(|method| method.starts_with("turn/"))
+        })
+        .collect();
+    assert_eq!(turns.len(), 4);
+    assert_eq!(turns[0]["method"], "turn/start");
+    for (frame, text) in turns[1..]
+        .iter()
+        .zip(["refuse steer", "keep going", "finish with steer"])
+    {
+        assert_eq!(frame["method"], "turn/steer");
+        assert_eq!(frame["params"]["threadId"], opened.id);
+        assert_eq!(frame["params"]["expectedTurnId"], "turn-1");
+        assert_eq!(frame["params"]["input"][0]["text"], text);
+    }
+    assert_eq!(
+        turns[2]["params"]["input"][1]["url"],
+        "data:image/png;base64,AQID"
+    );
+}
+
+#[test]
+fn a_disconnect_after_sending_steer_leaves_delivery_unknown() {
+    let (sb, _, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    let (ack, outcomes) = mpsc::channel();
+    session.prompt(&"steer stall".into()).unwrap();
+    assert!(
+        session
+            .steer(
+                &"disconnect steer".into(),
+                Box::new(move |outcome| {
+                    ack.send(outcome).unwrap();
+                })
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        outcomes.recv_timeout(wait()).unwrap(),
+        seam::SteerOutcome::Unknown
+    );
+    until(&rx, |e| matches!(e, Event::Exited(_)).then_some(()));
+}
+
+#[test]
 fn interrupt_cleans_background_commands_and_keeps_the_thread_open() {
     let (sb, home, spec) = setup();
     let (session, rx, _) = open(&sb, &spec, None);

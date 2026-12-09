@@ -36,6 +36,7 @@
 //!   returns, and sends the result back; sandboxed by `--settings`, the call writes elsewhere,
 //!   unless `fake.json`'s `sandbox` is `off`, or is not run when it is `unavailable`;
 //! - `fail <text>` fails the turn with the text;
+//! - `queued [<step>]` waits until a message is queued, then runs the step;
 //! - `first <name> <step>` runs the step once, while `$CLAUDE_CONFIG_DIR/<name>` does not exist;
 //! - any other step says `said <step>`.
 //!
@@ -47,11 +48,15 @@
 //! and `context` of `get_usage` and `get_context_usage`, and the requests it `lacks` from the start.
 //! During initialization it waits for the `init_wait` file and exits early if `init_exit` is true.
 //!
+//! With `--replay-user-messages` it echoes each user message with its `uuid` once taken: a message
+//! sent mid-turn is queued, taken between steps with its own steps run after the rest, or else run
+//! as the next turn after the result.
+//!
 //! It exits 1 on a flag it does not know or a line that is not JSON. A resume without `--model`
 //! runs on `fallback-opus`, and one of a session still open exits 1. Each turn goes to a transcript
 //! in the CLI's shape.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -86,6 +91,7 @@ const BARE: &[&str] = &[
     "--include-partial-messages",
     "--strict-mcp-config",
     "--permission-prompt-tool=stdio",
+    "--replay-user-messages",
 ];
 
 #[derive(Default)]
@@ -107,6 +113,9 @@ struct Shared {
     /// The transcript's last line.
     leaf: Option<String>,
     lines: u64,
+    /// A turn runs; messages sent meanwhile wait in `inbox`.
+    running: bool,
+    inbox: VecDeque<Value>,
 }
 
 impl Shared {
@@ -225,40 +234,35 @@ fn main() {
                 if let Some(ack) = effort_ack.take() {
                     send(&out, ack);
                 }
-                let content = v["message"]["content"].clone();
-                let blocks = content.as_array().cloned().unwrap_or_default();
-                let text = match content.as_str() {
-                    Some(t) => t.to_string(),
-                    // The first text block is the typed prompt; the rest are attached files.
-                    None => (blocks.iter())
-                        .find_map(|b| b["text"].as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                };
-                let kinds: Vec<String> = blocks
-                    .iter()
-                    .map(|b| match b["type"].as_str().unwrap_or_default() {
-                        "image" => format!(
-                            "image:{}",
-                            b["source"]["media_type"].as_str().unwrap_or_default()
-                        ),
-                        kind => kind.into(),
-                    })
-                    .collect();
+                let mut s = shared.lock().unwrap();
+                if s.running && s.flags.contains_key("--replay-user-messages") {
+                    s.inbox.push_back(v.clone());
+                    continue;
+                }
+                s.running = true;
+                drop(s);
                 let (cancel, cancelled) = mpsc::channel();
                 let (answer, answers) = mpsc::channel();
-                let (out, shared) = (out.clone(), shared.clone());
+                let (out, shared, v) = (out.clone(), shared.clone(), v.clone());
                 let handle = std::thread::spawn(move || {
-                    let t = Turn {
+                    let mut t = Turn {
                         out: &out,
                         shared: &shared,
                         cancelled,
                         answers,
                         said: Mutex::new(String::new()),
-                        content,
-                        kinds: kinds.join(","),
+                        content: Value::Null,
+                        kinds: String::new(),
                     };
-                    t.run(&text);
+                    let mut next = Some(v);
+                    while let Some(v) = next {
+                        t.replay(&v);
+                        let text = t.take(&v);
+                        t.run(&text);
+                        let mut s = shared.lock().unwrap();
+                        next = s.inbox.pop_front();
+                        s.running = next.is_some();
+                    }
                 });
                 turn = Some((cancel, answer, handle));
             }
@@ -549,6 +553,45 @@ impl Turn<'_> {
         send(self.out, v);
     }
 
+    /// Takes a user message's content: its text, the typed prompt or the first text block.
+    fn take(&mut self, v: &Value) -> String {
+        self.content = v["message"]["content"].clone();
+        self.said.lock().unwrap().clear();
+        let blocks = self.content.as_array().cloned().unwrap_or_default();
+        let kinds: Vec<String> = blocks
+            .iter()
+            .map(|b| match b["type"].as_str().unwrap_or_default() {
+                "image" => format!(
+                    "image:{}",
+                    b["source"]["media_type"].as_str().unwrap_or_default()
+                ),
+                kind => kind.into(),
+            })
+            .collect();
+        self.kinds = kinds.join(",");
+        match self.content.as_str() {
+            Some(t) => t.into(),
+            None => (blocks.iter())
+                .find_map(|b| b["text"].as_str())
+                .unwrap_or_default()
+                .into(),
+        }
+    }
+
+    fn replay(&self, v: &Value) {
+        let s = self.shared.lock().unwrap();
+        if !s.flags.contains_key("--replay-user-messages") {
+            return;
+        }
+        let uuid = v["uuid"]
+            .as_str()
+            .map_or_else(|| format!("{}-in-{}", s.id, s.lines), String::from);
+        let frame = json!({"type": "user", "message": v["message"], "uuid": uuid,
+            "isReplay": true, "parent_tool_use_id": null, "session_id": s.id});
+        drop(s);
+        self.send(frame);
+    }
+
     fn run(&self, text: &str) {
         let script = |prefix: &str, t: &str| {
             t.lines()
@@ -575,7 +618,30 @@ impl Turn<'_> {
             "model": s.actual_model(), "permissionMode": s.mode});
         drop(s);
         self.send(init);
-        let result = steps.split(';').try_for_each(|step| self.step(step.trim()));
+        let split = |steps: &str| {
+            steps
+                .split(';')
+                .map(|s| s.trim().to_string())
+                .collect::<Vec<_>>()
+        };
+        let mut steps: VecDeque<String> = split(&steps).into();
+        let mut result = Ok(());
+        while let Some(step) = steps.pop_front() {
+            if let Err(e) = self.step(&step) {
+                result = Err(e);
+                break;
+            }
+            if steps.is_empty() {
+                continue;
+            }
+            let taken = std::mem::take(&mut self.shared.lock().unwrap().inbox);
+            for v in taken {
+                self.replay(&v);
+                self.transcript("user", &v["message"]);
+                let text = v["message"]["content"].as_str().unwrap_or_default();
+                steps.extend(split(text));
+            }
+        }
         let said = self.said.lock().unwrap().clone();
         let mut s = self.shared.lock().unwrap();
         s.turned = true;
@@ -899,6 +965,17 @@ impl Turn<'_> {
             "max-turns" => return Err(Stop::MaxTurns),
             "refusal" => return Err(Stop::Refusal),
             "fail" => return Err(Stop::Error(rest.into())),
+            "queued" => {
+                while self.shared.lock().unwrap().inbox.is_empty() {
+                    match self.cancelled.recv_timeout(Duration::from_millis(10)) {
+                        Err(RecvTimeoutError::Timeout) => {}
+                        _ => return Err(Stop::Cancelled),
+                    }
+                }
+                if !rest.is_empty() {
+                    return self.step(rest);
+                }
+            }
             "limited-until" => {
                 let resets = rest.parse::<u64>().map_err(err)?;
                 self.send(json!({

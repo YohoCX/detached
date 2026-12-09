@@ -1571,7 +1571,7 @@ impl ChatView {
                 }
             }
             self.outgoing
-                .retain(|entry| entry.read(cx).status(chat, cx) != Status::Sent);
+                .retain(|entry| !entry.read(cx).in_transcript(chat, cx));
             for entry in &self.outgoing {
                 if entry.read(cx).status(chat, cx) != Status::Queued {
                     out.push(Row::Outgoing(index, entry.clone()));
@@ -3391,15 +3391,42 @@ impl ChatView {
                 })
         });
         let working = s.busy().then(|| {
+            let status = if s.is_waiting() {
+                "Waiting for your response".into()
+            } else if s.state == State::Starting {
+                "Starting agent".into()
+            } else {
+                s.items
+                    .iter()
+                    .skip(s.history)
+                    .rev()
+                    .take_while(|item| !matches!(item, Item::End { .. }))
+                    .find_map(|item| match item {
+                        Item::Tool(tool)
+                            if matches!(
+                                tool.status.as_deref(),
+                                Some("pending" | "in_progress")
+                            ) =>
+                        {
+                            let summary = tool_summary(tool);
+                            (!summary.is_empty()).then(|| crate::util::clip(&summary, 96))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "Working".into())
+            };
             div()
+                .id("chat.working")
+                .test_support()
+                .aria_label(SharedString::from(status.clone()))
                 .flex()
                 .items_center()
                 .gap(space::MD)
                 .h(theme::scale(px(24.)))
                 .text_size(text::small())
                 .text_color(t.muted)
-                .child(ui::spinner(t.accent))
-                .child("Working")
+                .when(!s.is_waiting(), |d| d.child(ui::spinner(t.accent)))
+                .child(div().min_w_0().truncate().child(status))
         });
         (s.busy() || !s.tasks.is_empty()).then(|| {
             div()

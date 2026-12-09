@@ -40,6 +40,7 @@ impl Backend for Codex {
         Caps {
             limits: true,
             stop_task: true,
+            steer: true,
             blocks: &[],
         }
     }
@@ -472,6 +473,17 @@ impl backend::Session for Open {
 
     fn prompt_in_mode(&self, prompt: &Prompt, mode: Mode) -> Result<()> {
         self.send(Input::Prompt(wire::prompt(prompt), Some(mode)))
+    }
+
+    fn steer(&self, prompt: &Prompt, ack: backend::SteerAck) -> Result<bool> {
+        let reply = transport::SteerReply::new(ack);
+        if let Err(mpsc::SendError(Input::Steer(_, mut reply))) =
+            self.send.send(Input::Steer(wire::prompt(prompt), reply))
+        {
+            reply.disarm();
+            return Err(disconnected());
+        }
+        Ok(true)
     }
 
     fn cancel(&self) {
