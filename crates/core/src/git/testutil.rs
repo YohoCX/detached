@@ -20,7 +20,8 @@ pub struct Sandbox {
 impl Sandbox {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Sandbox {
-        let dir = tempfile::tempdir().unwrap();
+        let temp = crate::os::canonical(&std::env::temp_dir()).unwrap();
+        let dir = tempfile::tempdir_in(temp).unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
         let global = home.join(".gitconfig");

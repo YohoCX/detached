@@ -3015,7 +3015,8 @@ fn a_load_of_a_closing_session_waits_for_its_close(fake: Fake, cx: &mut TestAppC
 #[gpui::test]
 fn an_adapter_crash_ends_every_session_on_it_with_its_cause(cx: &mut TestAppContext) {
     let f = boot(cx, &[]);
-    let (a, b) = (open(&f, Kind::Chat, cx), open(&f, Kind::Verifier, cx));
+    let chat = open(&f, Kind::Chat, cx);
+    let (a, b) = (open(&f, Kind::Verifier, cx), open(&f, Kind::Verifier, cx));
     let id = a.read_with(cx, |s, _| s.id.clone());
     a.update(cx, |s, cx| s.prompt("die".into(), cx));
     wait_until(cx, |cx| {
@@ -3032,8 +3033,9 @@ fn an_adapter_crash_ends_every_session_on_it_with_its_cause(cx: &mut TestAppCont
             "{why}"
         );
     }
+    assert_eq!(turn(&chat, "say still open", cx), "still open");
     // A dead adapter answers no close, so the load must not wait for one.
-    let loaded = open_spec(f.spec(Kind::Chat), id, cx);
+    let loaded = open_spec(f.spec(Kind::Verifier), id, cx);
     assert_eq!(turn(&loaded, "say back", cx), "back");
 }
 
@@ -3199,6 +3201,13 @@ fn api() -> (String, std::sync::mpsc::Receiver<String>) {
     (url, rx)
 }
 
+const TOOLCHAIN_ENV: [&str; 4] = [
+    "GRADLE_USER_HOME",
+    "GRADLE_RO_DEP_CACHE",
+    "ANDROID_HOME",
+    "JAVA_HOME",
+];
+
 #[gpui::test]
 fn the_adapter_gets_only_allowed_names(cx: &mut TestAppContext) {
     let f = boot(
@@ -3212,6 +3221,7 @@ fn the_adapter_gets_only_allowed_names(cx: &mut TestAppContext) {
     let cli_var = CODEX.cli_var().unwrap();
     let allowed: Vec<&str> = (proc::ALLOWED.iter().chain(CODEX.env))
         .copied()
+        .chain(TOOLCHAIN_ENV)
         .chain([cli_var])
         .collect();
     let names: Vec<&str> = names.split(',').collect();
