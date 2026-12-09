@@ -558,11 +558,13 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
         .filter(|a| a.group == Group::Vcs && a.id != "vcs.popup")
         .map(|a| a.title.into())
         .collect();
-    let rows = rows(cx);
-    let titles: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
-    assert_eq!(titles, vcs);
     let pull = cx.update(|_, cx| keymap::chord_for("vcs.update", cx));
-    assert_eq!(rows[0], ("Update Project (Pull)".into(), pull));
+    assert_eq!(rows(cx)[0], ("Update Project (Pull)".into(), pull));
+    for (i, title) in vcs.into_iter().enumerate() {
+        assert_eq!(selected(cx), Some((i, title)));
+        cx.press("down");
+    }
+    assert_eq!(selected(cx).unwrap().0, 0);
 }
 
 #[gpui_kit::test]

@@ -1761,7 +1761,7 @@ fn the_settings_nav_shows_one_page_and_keymap_lists_each_action_with_its_chord(
     );
     assert_eq!(cx.find("keymap.vcs.fetch").unwrap().description(), Some(""));
     let file = path(cx.sb.state.config_dir.join("keymap.json"));
-    assert!(label(cx, "settings.keymapNote").contains(&file));
+    assert_eq!(label(cx, "settings.keymapFile"), file);
     cx.update(|_, cx| settings::open(cx, "git"));
     assert_eq!(on(cx, "settings.nav.git"), Some(true));
 }
