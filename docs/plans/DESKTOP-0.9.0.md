@@ -51,5 +51,10 @@ For regressions in adjacent screens, keep these checks with the feature that own
 - [Finish work and workspace history](../decisions/2026-12-09-finish-work.md)
 - [Feature-by-feature UI acceptance](../decisions/2026-12-09-desktop-ui-acceptance.md)
 
+0.8.7 (main, 2026-12-09) already changed what this branch touches: the session row's frame and
+New chat button (`crates/app/src/shell/rails.rs`), no End item for a turn the agent ran on its own
+(`crates/kernel/src/session.rs`), and `agent` on `work` and `loop` (`crates/kernel/src/session/work.rs`,
+`plan_loop.rs`). Keep one version of each when rebasing.
+
 At merge, reconcile the version-specific notes in the module docs with the code. Close QA-01
 and OPS-06 after the native checks pass and retire this plan when its remaining work is complete.
