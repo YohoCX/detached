@@ -899,6 +899,7 @@ pub fn login_status(provider: &Provider, cli: &Path, env: &Env) -> LoginStatus {
     let args: &[&str] = match provider.id {
         "claude" => &["auth", "status", "--json"],
         "codex" => &["login", "status"],
+        "antigravity" => &["usage", "--json"],
         _ => return LoginStatus::Unknown,
     };
     match cli_probe(
@@ -918,6 +919,11 @@ fn parse_login_status(
 ) -> LoginStatus {
     use LoginStatus::{LoggedIn, LoggedOut, Unknown};
 
+    let says = |text: &str| {
+        [stdout, stderr]
+            .iter()
+            .any(|bytes| String::from_utf8_lossy(bytes).contains(text))
+    };
     match (provider.id, code) {
         ("claude", Some(_)) => match serde_json::from_slice::<serde_json::Value>(stdout)
             .ok()
@@ -927,14 +933,9 @@ fn parse_login_status(
             Some(false) => LoggedOut,
             None => Unknown,
         },
-        ("codex", Some(0)) => LoggedIn,
-        ("codex", _)
-            if [stdout, stderr]
-                .iter()
-                .any(|bytes| String::from_utf8_lossy(bytes).contains("Not logged in")) =>
-        {
-            LoggedOut
-        }
+        ("codex" | "antigravity", Some(0)) => LoggedIn,
+        ("codex", _) if says("Not logged in") => LoggedOut,
+        ("antigravity", _) if says("Please sign in") => LoggedOut,
         _ => Unknown,
     }
 }
@@ -1341,6 +1342,19 @@ mod tests {
         );
         assert_eq!(
             parse_login_status(&CODEX, Some(1), b"", b"Error loading configuration"),
+            Unknown
+        );
+        assert_eq!(
+            parse_login_status(&ANTIGRAVITY, Some(0), br#"{"status":"SUCCESS"}"#, b""),
+            LoggedIn
+        );
+        let out = b"Error: Please sign in to view account usage.\n";
+        assert_eq!(
+            parse_login_status(&ANTIGRAVITY, Some(1), b"", out),
+            LoggedOut
+        );
+        assert_eq!(
+            parse_login_status(&ANTIGRAVITY, Some(1), b"", b"timeout"),
             Unknown
         );
         assert_eq!(parse_login_status(&CODEX, None, b"", b""), Unknown);
