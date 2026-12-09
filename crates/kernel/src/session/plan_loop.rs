@@ -216,7 +216,10 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
     if let Err(e) = allowed(cx, &me, &plan.repo) {
         return Task::ready(Err(e));
     }
-    let spec = work::spec(s, &plan.repo);
+    let spec = match work::spec(s, &plan.repo, &plan.agent, cx) {
+        Ok(spec) => spec,
+        Err(e) => return Task::ready(Err(e)),
+    };
     let prepared = {
         let (core, owner, plan) = (crate::core(cx).clone(), owner.clone(), plan.clone());
         let provider = spec.provider;
@@ -236,6 +239,9 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 "head": base, "steps": plan.steps});
             if let Some(budget) = plan.budget {
                 input["budget"] = json!(budget);
+            }
+            if !plan.agent.is_empty() {
+                input["agent"] = json!(plan.agent);
             }
             let tool = Tool {
                 id: KIND.into(),
@@ -1812,6 +1818,7 @@ mod tests {
         });
         let launch = Launch {
             plan: Plan {
+                agent: Default::default(),
                 repo: repo.clone(),
                 branch: "loop-tree".into(),
                 steps: vec![Step {

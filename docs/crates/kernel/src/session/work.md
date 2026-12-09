@@ -13,7 +13,8 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
 
 ## Public API
 
-- `work` host action: `repo` (absolute checkout), nonempty `brief` and optional `scope`. Returns
+- `work` host action: `repo` (absolute checkout), nonempty `brief`, optional `scope` and optional
+  `agent` (`provider`, `model`, `effort`). Returns
   `worker` (conversation id), `repo` and, with a scope, the historical `estimate`.
 - The report reaches the conductor through `detached_read` as an inbox message with `report: true`.
 
@@ -24,8 +25,10 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
 2. The Council launch setting (`CouncilStart`) decides: Never refuses, Without asking goes on, Ask
    shows a card with checkout, brief, scope and estimate through `Session::ask_action` (allowed at
    once in the chat's Auto or Full mode, where the card stays as a record).
-3. The worker opens with the conductor's provider, model and effort, and its Auto or Full mode
-   when the conductor runs in one, else asking mode.
+3. The worker opens with `agent`'s provider, model and effort; what it leaves out comes from the
+   conductor, except that another provider starts on its own default model and effort. A provider
+   off in Settings › Agents is refused. The mode is the conductor's Auto or Full when it runs in
+   one, else asking mode.
 4. `inbox::dispatch` saves worker, conductor, checkout and brief, groups the worker with the
    conductor (creating a group if needed) and turns the conductor's wake on, all before the brief.
 5. The brief's turn carries the scope into its run record. When the worker settles,
@@ -51,7 +54,7 @@ worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
 
 - `crates/core/src/host.rs`: `work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief`.
 - `crates/core/src/sessions/tests.rs`: `work_requires_an_active_member_with_a_trusted_branch`.
-- `crates/kernel/src/session/tests.rs`: `a_worker_takes_the_conductor_s_permission_mode`,
+- `crates/kernel/src/session/tests.rs`: `a_worker_takes_the_conductor_s_mode_and_the_asked_provider_model_and_effort`,
   `a_worker_uses_its_worktree_and_group_and_keeps_its_final_report`,
   `auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits`.
 - `crates/kernel/src/inbox/tests.rs`: `a_worker_report_survives_a_failed_write_and_wakes_off_the_cap`,

@@ -31,8 +31,8 @@ checkout's defined check and recorded in the repository's run-record store.
    their ids in its progress; a passing step ticks its own task, so a replay ticks nothing new.
 4. Before each dispatch it waits for busy chats on the same provider, except the conductor and
    chats waiting for the owner.
-5. Each step opens a fresh worker in orchestrator (Full) mode with the conductor's provider, model
-   and effort, joins it to the conductor's group (only the first worker turns wake on) and saves
+5. Each step opens a fresh worker in orchestrator (Full) mode with the plan's `agent` choices,
+   the rest from the conductor as for `work`, fixed at the plan's start; joins it to the conductor's group (only the first worker turns wake on) and saves
    the dispatch and its HEAD before sending the brief (`Plan::brief`).
 6. The brief carries the item, check, HEAD, STATE, the previous verified report and
    `Docs::may_need` for the step's `paths`.

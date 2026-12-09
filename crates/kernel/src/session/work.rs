@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use detached_core::adapters::{self, CouncilStart};
-use detached_core::backend::{Answer, Kind, Model, Reply, Spec, StopReason, Tool};
+use detached_core::backend::{AgentChoice, Answer, Kind, Model, Reply, Spec, StopReason, Tool};
 use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
 use detached_core::inbox::Dispatch;
@@ -32,15 +32,29 @@ pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
     }
 }
 
-pub(super) fn spec(s: &Session, repo: &str) -> Spec {
-    let mut spec = Spec::new(s.spec.provider, repo, Kind::Chat);
-    spec.model = s.option("model").map(String::from);
+/// The worker's spec: `agent`'s choices, the rest from the conductor's chat. Another provider
+/// starts on its own default model and effort.
+pub(super) fn spec(s: &Session, repo: &str, agent: &AgentChoice, cx: &App) -> Result<Spec, String> {
+    let provider = match agent.provider.as_deref() {
+        None => s.spec.provider,
+        Some(id) => *adapters::PROVIDERS
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("No provider {id}."))?,
+    };
+    let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
+    if !config.shows(provider) {
+        return Err(format!("{} is off in Settings › Agents.", provider.name));
+    }
+    let own = |id| (provider.id == s.spec.provider.id).then(|| s.option(id).map(String::from));
+    let mut spec = Spec::new(provider, repo, Kind::Chat);
+    spec.model = agent.model.clone().or_else(|| own("model").flatten());
     if let Some(mode) = s.option("mode").filter(|_| s.free()) {
         spec.mode = mode.into();
     }
-    spec.effort = s.option("effort").map(String::from);
+    spec.effort = agent.effort.clone().or_else(|| own("effort").flatten());
     spec.validate_choices = true;
-    spec
+    Ok(spec)
 }
 
 pub(super) struct Live {
@@ -157,7 +171,10 @@ pub(super) fn start(
     if act.brief.trim().is_empty() {
         return Task::ready(Err("Give the worker a brief.".into()));
     }
-    let asked = spec(s, &act.repo);
+    let asked = match spec(s, &act.repo, &act.agent, cx) {
+        Ok(spec) => spec,
+        Err(e) => return Task::ready(Err(e)),
+    };
     let model = s
         .turn
         .as_ref()
@@ -202,6 +219,9 @@ pub(super) fn start(
                 return Ok::<_, String>(None);
             }
             let mut input = json!({"checkout": act.repo, "brief": act.brief});
+            if !act.agent.is_empty() {
+                input["agent"] = json!(act.agent);
+            }
             if let Some(scope) = act.scope {
                 input["scope"] = json!(scope);
                 input["estimate"] = json!(estimate);
@@ -228,7 +248,7 @@ pub(super) fn start(
         let mut worker = cx.update(|cx| {
             policy(&me, cx)?;
             check_plan(cx, &act.repo)?;
-            let spec = spec(me.read(cx), &act.repo);
+            let spec = spec(me.read(cx), &act.repo, &act.agent, cx)?;
             Ok::<_, String>(Live::open(spec, None, checkout, owner, Worker::Brief, cx))
         })?;
         let id = worker.ready(cx).await?;

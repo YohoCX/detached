@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use detached_acp::testutil::install;
 use detached_core::adapters::{self, BLOCK, CLAUDE, CODEX, Config};
-use detached_core::backend::Kind;
+use detached_core::backend::{AgentChoice, Kind};
 use detached_core::git::testutil::Sandbox;
 use detached_core::os::KeepAwake;
 use detached_core::proc;
@@ -1022,14 +1022,39 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
 }
 
 #[gpui::test]
-fn a_worker_takes_the_conductor_s_permission_mode(cx: &mut TestAppContext) {
+fn a_worker_takes_the_conductor_s_mode_and_the_asked_provider_model_and_effort(
+    cx: &mut TestAppContext,
+) {
     let f = boot_fake(cx, Fake::Claude);
     let mut spec = f.spec(Kind::Chat);
     spec.mode = Mode::Auto.as_str().into();
     let s = open_spec(spec, None, cx);
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
-    s.read_with(cx, |s, _| {
-        assert_eq!(super::work::spec(s, &f.repo).mode, Mode::Auto.as_str());
+    s.read_with(cx, |s, cx| {
+        let spec = |agent| super::work::spec(s, &f.repo, &agent, cx);
+        assert_eq!(spec(Default::default()).unwrap().mode, Mode::Auto.as_str());
+        let agent = |provider: &str, model: &str| AgentChoice {
+            provider: Some(provider.into()),
+            model: Some(model.into()),
+            effort: Some("low".into()),
+        };
+        let chosen = spec(agent("claude", "opus")).unwrap();
+        assert_eq!(
+            (chosen.model, chosen.effort),
+            (Some("opus".into()), Some("low".into()))
+        );
+        assert!(
+            spec(agent("gemini", "pro"))
+                .err()
+                .unwrap()
+                .contains("No provider gemini")
+        );
+        assert!(
+            spec(agent("antigravity", "pro"))
+                .err()
+                .unwrap()
+                .contains("is off")
+        );
     });
 }
 

@@ -472,6 +472,25 @@ pub struct Sandbox {
     pub tmp: Option<PathBuf>,
 }
 
+/// The provider, model and effort an agent asks for a worker or plan; what it leaves out comes
+/// from its own chat.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl AgentChoice {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// What a session wants, never how a protocol says it.
 #[derive(Clone)]
 pub struct Spec {

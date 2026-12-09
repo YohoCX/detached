@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::backend::Tools;
+use crate::backend::{AgentChoice, Tools};
 use crate::run_record::Scope;
 use crate::sessions::plan_loop::{Plan, StepReport};
 use crate::sessions::tasks::Edit;
@@ -279,6 +279,8 @@ pub struct WorkAct {
     pub brief: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
+    #[serde(default, skip_serializing_if = "AgentChoice::is_empty")]
+    pub agent: AgentChoice,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -617,6 +619,12 @@ fn tools(role: Role) -> Value {
     );
     if role != Role::Chat {
         actions.extend(["work", "loop", "resume_loop"]);
+        let agent = object(
+            json!({"provider": one_of(&crate::adapters::PROVIDERS.map(|p| p.id)),
+                "model": s("A model id of that provider"),
+                "effort": s("A reasoning effort of that model")}),
+            &[],
+        );
         let step = object(
             json!({"item": s("The change to make"), "check": s("The step's acceptance check"),
                 "paths": {"type": "array", "items": {"type": "string"},
@@ -626,14 +634,16 @@ fn tools(role: Role) -> Value {
         args.extend([
             object(
                 json!({"repo": s("The session worktree's absolute path"),
-                    "brief": s("Goal, allowed changes, expected result and check"), "scope": scope}),
+                    "brief": s("Goal, allowed changes, expected result and check"), "scope": scope,
+                    "agent": agent}),
                 &["repo", "brief"],
             ),
             object(
                 json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
                     "steps": {"type": "array", "items": step, "minItems": 1},
                     "budget": {"type": "integer", "minimum": 1,
-                        "description": "Reported input plus output tokens after which the plan pauses for approval"}}),
+                        "description": "Reported input plus output tokens after which the plan pauses for approval"},
+                    "agent": agent}),
                 &["repo", "branch", "steps"],
             ),
             object(
@@ -646,6 +656,8 @@ fn tools(role: Role) -> Value {
              launch policy (Settings › Agents). Include the brief's `scope` to show Detached's \
              estimate from comparable runs. The action returns the worker's conversation id and \
              any estimate on dispatch. Read its final report through `detached_read`'s `inbox`. \
+             `agent` picks the provider, model and effort of a worker or of every plan step; what \
+             it leaves out comes from this chat, and another provider starts on its defaults. \
              `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
              progress and any pause arrive as inbox reports. Use `resume_loop` to retry a paused \
              step with the same worker conversation. The user confirms `work`, `loop` and \

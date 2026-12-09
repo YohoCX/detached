@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{acceptance::ancestor, worker_checkout};
 use crate::adapters::Provider;
+use crate::backend::AgentChoice;
 use crate::docs::Docs;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, out};
@@ -22,6 +23,8 @@ pub struct Plan {
     pub steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "AgentChoice::is_empty")]
+    pub agent: AgentChoice,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -363,6 +366,7 @@ mod tests {
         let set = sessions::adopt(&sb.state, &ws, "Stage", &[tree.display().to_string()]).unwrap();
         let owner = (ws, set.id);
         let plan = Plan {
+            agent: Default::default(),
             repo: set.members[0].path.clone(),
             branch: "stage".into(),
             steps: vec![Step {
@@ -551,6 +555,7 @@ mod tests {
         .unwrap();
         std::fs::write(docs.join("status.md"), "## Purpose\nStatus documentation\n").unwrap();
         let plan = Plan {
+            agent: Default::default(),
             repo: path.display().to_string(),
             branch: "stage".into(),
             steps: vec![

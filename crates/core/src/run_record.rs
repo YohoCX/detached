@@ -436,6 +436,7 @@ mod tests {
             &["worktree", "add", "-qb", "stage", linked.to_str().unwrap()],
         );
         let plan = Plan {
+            agent: Default::default(),
             repo: linked.display().to_string(),
             branch: "stage".into(),
             budget: Some(500),
