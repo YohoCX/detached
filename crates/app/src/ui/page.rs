@@ -1,14 +1,16 @@
 //! The parts a Settings page is made of.
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::Theme as Kit;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, ClickEvent, ClipboardItem, Context, Div,
-    ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div,
-    ease_out_quint, font, prelude::FluentBuilder, px,
+    ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    TextRun, Window, div, ease_out_quint, font, prelude::FluentBuilder, px,
 };
 
 use super::theme::{control, space};
@@ -60,7 +62,7 @@ pub fn button<T: 'static>(
     enabled: bool,
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> ObservedElement<Stateful<Div>> {
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
     act(super::button(id, label, cx), label, enabled, cx, click)
 }
 
@@ -71,7 +73,7 @@ pub fn primary<T: 'static>(
     enabled: bool,
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> ObservedElement<Stateful<Div>> {
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
     act(
         super::primary_button(id, label, cx),
         label,
@@ -87,7 +89,7 @@ pub fn danger<T: 'static>(
     label: &'static str,
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> ObservedElement<Stateful<Div>> {
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
     act(super::danger_button(id, label, cx), label, true, cx, click)
 }
 
@@ -97,8 +99,8 @@ fn act<T: 'static>(
     enabled: bool,
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) -> ObservedElement<Stateful<Div>> {
-    b.test_support()
+) -> ObservedElement<super::disabled::Disabled<Stateful<Div>>> {
+    let b = b
         .role(Role::Button)
         .aria_label(label)
         .map(|b| match enabled {
@@ -106,7 +108,8 @@ fn act<T: 'static>(
                 cx.listener(move |this, _: &ClickEvent, window, cx| click(this, window, cx)),
             ),
             false => b.opacity(0.5),
-        })
+        });
+    super::disabled(b, !enabled).test_support()
 }
 
 /// Text that tests read by `id`.
@@ -203,14 +206,17 @@ pub fn refresh<T: 'static>(
     cx: &Context<T>,
     click: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> AnyElement {
-    super::titled(super::icon_button(id, Icon::Refresh, cx), "Refresh")
+    let b =
+        super::titled(super::icon_button(id, Icon::Refresh, cx), "Refresh").map(
+            |b| match enabled {
+                true => {
+                    b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
+                }
+                false => b.opacity(0.5),
+            },
+        );
+    super::disabled(b, !enabled)
         .test_support()
-        .map(|b| match enabled {
-            true => {
-                b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
-            }
-            false => b.opacity(0.5),
-        })
         .into_any_element()
 }
 
@@ -327,46 +333,95 @@ pub fn tag(label: impl Into<SharedString>, cx: &App) -> Div {
         .child(label.into())
 }
 
-/// `path` cut in the middle to fit a row, whole in its tooltip; a click copies it.
-pub fn path(
-    id: impl Into<ElementId>,
-    path: impl Into<SharedString>,
-    cx: &App,
-) -> ObservedElement<Stateful<Div>> {
-    const MAX: usize = 40;
-    let full = path.into();
-    let chars: Vec<char> = full.chars().collect();
-    let shown: String = match chars.len() > MAX {
-        true => {
+/// A path with its full text in the tooltip and a separate copy control.
+pub fn path(id: impl Into<ElementId>, path: impl Into<SharedString>, _: &App) -> Path {
+    Path {
+        id: id.into(),
+        full: path.into(),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Path {
+    id: ElementId,
+    full: SharedString,
+}
+
+impl RenderOnce for Path {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const MAX: usize = 40;
+        let Self { id, full } = self;
+        let chars: Vec<char> = full.chars().collect();
+        let shown = if chars.len() > MAX {
             let tail = MAX * 2 / 3;
             let head = MAX - tail - 1;
             let (a, b) = (&chars[..head], &chars[chars.len() - tail..]);
-            a.iter().chain(&['…']).chain(b).collect()
-        }
-        false => full.to_string(),
-    };
-    let (tip, copied) = (
-        SharedString::from(format!("{full}\nClick to copy")),
-        full.clone(),
-    );
-    let t = theme(cx);
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(full)
-        .flex_none()
-        .max_w(px(300.))
-        .truncate()
-        .font_family(theme::mono(cx))
-        .text_size(text::small())
-        .text_color(t.muted)
-        .cursor_pointer()
-        .hover(|s| s.text_color(t.fg))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .on_hint_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
-        })
-        .child(shown)
+            a.iter().chain(&['…']).chain(b).collect::<String>()
+        } else {
+            full.to_string()
+        };
+        let tip = full.clone();
+        let copied_path = full.clone();
+        let status = window.use_keyed_state(
+            SharedString::from(format!("settings.copy-path.{full}")),
+            cx,
+            |_, cx| (None::<Instant>, cx.focus_handle().tab_stop(true)),
+        );
+        let (stamp, focus) = status.read(cx);
+        let (copied, focus) = (stamp.is_some(), focus.clone());
+        let label = if copied { "Copied" } else { "Copy path" };
+        let t = theme(cx);
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(full)
+            .flex()
+            .items_center()
+            .min_w_0()
+            .child(
+                div()
+                    .id("full")
+                    .min_w_0()
+                    .max_w(px(300.))
+                    .truncate()
+                    .font_family(theme::mono(cx))
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(shown),
+            )
+            .child(
+                super::titled(
+                    super::icon_button("copy", if copied { Icon::Check } else { Icon::Copy }, cx),
+                    label,
+                )
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label)
+                .track_focus(&focus)
+                .on_hint_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied_path.to_string()));
+                    let now = cx.background_executor().now();
+                    status.update(cx, |(stamp, _), _| *stamp = Some(now));
+                    window.refresh();
+                    let status = status.downgrade();
+                    let timer = cx.background_executor().timer(Duration::from_secs(2));
+                    window
+                        .spawn(cx, async move |cx| {
+                            timer.await;
+                            let _ = cx.update(|window, cx| {
+                                if let Some(status) = status.upgrade()
+                                    && status.read(cx).0 == Some(now)
+                                {
+                                    status.update(cx, |(stamp, _), _| *stamp = None);
+                                    window.refresh();
+                                }
+                            });
+                        })
+                        .detach();
+                }),
+            )
+    }
 }
 
 /// An on/off switch whose knob slides when it flips; the caller adds its `on_click`.

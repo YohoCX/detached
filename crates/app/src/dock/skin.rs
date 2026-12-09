@@ -18,9 +18,9 @@ use gpui_kit::base::{ElementExt, ResizeHandleContext, ResizeHandleState, TestSup
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AnyView, App, AppContext, BoxShadow, Context, Div, Empty,
-    Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    div, prelude::FluentBuilder, px,
+    Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity,
+    Window, div, prelude::FluentBuilder, px,
 };
 
 pub struct Skin {
@@ -134,17 +134,57 @@ impl DockAreaRenderer for Skin {
         let lit = handle.state() != ResizeHandleState::Idle;
         let color = if lit { t.selected_ring } else { t.line };
         let axis = handle.axis();
+        let label = if axis == gpui_kit::Axis::Horizontal {
+            "Workspace column divider"
+        } else {
+            "Workspace row divider"
+        };
+        let position = Rc::new(Cell::new(None));
+        let measured = position.clone();
+        let focus_color = t.accent;
         Some(
             div()
                 .id("pane.splitter")
+                .test_support()
+                .role(Role::Splitter)
+                .aria_label(label)
+                .aria_description("Use arrow keys to resize. Press Home to reset the sizes.")
+                .aria_orientation(if axis == gpui_kit::Axis::Horizontal {
+                    gpui_kit::accesskit::Orientation::Vertical
+                } else {
+                    gpui_kit::accesskit::Orientation::Horizontal
+                })
+                .tab_index(0)
                 .flex_none()
                 .size_full()
                 .bg(color)
+                .focus_visible(move |style| style.bg(focus_color))
                 .on_mouse_down(MouseButton::Left, move |e, w, cx| {
-                    if e.click_count == 2 && panes::equalize(axis, e.position, w, cx) {
+                    if e.click_count == 2 && panes::adjust_split(axis, e.position, None, w, cx) {
                         cx.stop_propagation();
                     }
                 })
+                .on_key_down(move |e: &KeyDownEvent, w, cx| {
+                    if e.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let Some(at) = position.get() else {
+                        return;
+                    };
+                    let delta = match (axis, e.keystroke.key.as_str()) {
+                        (gpui_kit::Axis::Horizontal, "left") | (gpui_kit::Axis::Vertical, "up") => {
+                            Some(px(-8.))
+                        }
+                        (gpui_kit::Axis::Horizontal, "right")
+                        | (gpui_kit::Axis::Vertical, "down") => Some(px(8.)),
+                        (_, "home" | "enter") => None,
+                        _ => return,
+                    };
+                    if panes::adjust_split(axis, at, delta, w, cx) {
+                        cx.stop_propagation();
+                    }
+                })
+                .on_prepaint(move |bounds, _, _| measured.set(Some(bounds.center())))
                 .into_any_element(),
         )
     }

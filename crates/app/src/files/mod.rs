@@ -10,7 +10,9 @@ mod goto;
 mod loose;
 mod markdown;
 mod open;
+mod report;
 mod settings;
+pub(crate) use settings::restore_hidden;
 mod tree;
 mod viewer;
 

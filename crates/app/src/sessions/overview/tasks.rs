@@ -22,7 +22,14 @@ pub(super) struct TaskList {
     session: String,
     tasks: Interest<Tasks>,
     input: Entity<InputState>,
+    pending: Vec<PendingTask>,
     _enter: Subscription,
+}
+
+struct PendingTask {
+    receipt: String,
+    title: String,
+    saving: bool,
 }
 
 impl TaskList {
@@ -36,32 +43,53 @@ impl TaskList {
                 return;
             }
             input.update(cx, |i, cx| i.set_value("", w, cx));
-            let add = Item {
-                title: Some(title.clone()),
-                ..Item::default()
-            };
-            let saved = this.edit(vec![add], vec![], cx);
-            let input = input.clone();
-            cx.spawn_in(w, async move |_, cx| {
-                if !saved.await {
-                    _ = cx.update(|w, cx| {
-                        input.update(cx, |i, cx| {
-                            if i.value().is_empty() {
-                                i.set_value(title, w, cx);
-                            }
-                        })
-                    });
-                }
-            })
-            .detach();
+            let receipt = detached_core::backend::random();
+            this.pending.push(PendingTask {
+                receipt: receipt.clone(),
+                title,
+                saving: false,
+            });
+            this.add(receipt, cx);
         });
         Self {
             tasks: Interest::view(tasks::get(cx, scope.clone()), cx),
             scope,
             session,
             input,
+            pending: Vec::new(),
             _enter,
         }
+    }
+
+    fn add(&mut self, receipt: String, cx: &mut Context<Self>) {
+        let Some(row) = self
+            .pending
+            .iter_mut()
+            .find(|row| row.receipt == receipt && !row.saving)
+        else {
+            return;
+        };
+        row.saving = true;
+        let add = Item {
+            title: Some(row.title.clone()),
+            receipt: Some(receipt.clone()),
+            ..Item::default()
+        };
+        let saved = self.edit(vec![add], vec![], cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let saved = saved.await;
+            _ = this.update(cx, |this, cx| {
+                if saved {
+                    this.pending.retain(|row| row.receipt != receipt);
+                } else if let Some(row) = this.pending.iter_mut().find(|row| row.receipt == receipt)
+                {
+                    row.saving = false;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Whether it saved; a failure is said.
@@ -186,6 +214,64 @@ impl Render for TaskList {
                     .children(progress),
             )
             .children(rows)
+            .children(self.pending.iter().map(|row| {
+                let retry = row.receipt.clone();
+                let remove = row.receipt.clone();
+                div()
+                    .id(SharedString::from(format!("tasks.pending.{}", row.receipt)))
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .text_size(text::small())
+                    .child(row.title.clone())
+                    .when(row.saving, |d| d.child("Saving task…"))
+                    .when(!row.saving, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(space::XS)
+                                .child(
+                                    div()
+                                        .text_color(theme(cx).error)
+                                        .child("Task could not be added"),
+                                )
+                                .child(
+                                    ui::quiet_button(
+                                        SharedString::from(format!("tasks.retry.{retry}")),
+                                        "Retry",
+                                        cx,
+                                    )
+                                    .test_support()
+                                    .role(gpui_kit::Role::Button)
+                                    .tab_index(0)
+                                    .on_hint_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.add(retry.clone(), cx)
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    ui::quiet_button(
+                                        SharedString::from(format!("tasks.dismiss.{remove}")),
+                                        "Dismiss",
+                                        cx,
+                                    )
+                                    .test_support()
+                                    .role(gpui_kit::Role::Button)
+                                    .tab_index(0)
+                                    .on_hint_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.pending.retain(|row| row.receipt != remove);
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                        )
+                    })
+            }))
             .child(ui::input(&self.input, cx).id("tasks.add"))
     }
 }

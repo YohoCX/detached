@@ -606,7 +606,7 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
     app.update(|w, cx| w.hover(ready_el.clone(), cx));
     settle(app);
     assert!(app.activity(|a, _| a.is_paused(ready_id)));
-    assert_eq!(
+    assert!(
         app.update(|w, cx| {
             w.render_frame(cx);
             w.within(ready_el.clone())
@@ -614,8 +614,7 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
                 .label()
                 .map(String::from)
         })
-        .as_deref(),
-        Some("Paused on hover")
+        .is_some_and(|status| status.ends_with(" · Paused")),
     );
 
     // Failures stay sticky (no auto-dismiss timer).

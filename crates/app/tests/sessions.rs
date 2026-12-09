@@ -7,7 +7,7 @@ use gpui_kit::{ElementId, Modifiers, SharedString, TestAppContext, VisualTestCon
 use kernel::doc::{Doc, Location};
 use kernel::ui_state;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
@@ -424,17 +424,19 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     new_session_form(cx);
     cx.click("sessions.mode.adopt");
     wait_until(cx, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
+    let mut candidate = |name: &str| {
+        (0usize..2)
+            .map(|i| ("sessions.candidate", i))
+            .find(|&id| label(cx, id).as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("missing worktree candidate {name}"))
+    };
+    let topic = candidate("api · topic");
+    let other = candidate("api · other");
     cx.input("Release");
-    cx.click(("sessions.candidate", 0usize));
-    cx.click(("sessions.candidate", 1usize));
-    assert_eq!(
-        cx.find(("sessions.candidate", 0usize)).unwrap().checked(),
-        Some(false)
-    );
-    assert_eq!(
-        cx.find(("sessions.candidate", 1usize)).unwrap().checked(),
-        Some(true)
-    );
+    cx.click(topic);
+    cx.click(other);
+    assert_eq!(cx.find(topic).unwrap().checked(), Some(false));
+    assert_eq!(cx.find(other).unwrap().checked(), Some(true));
     cx.click("sessions.submit");
     wait_until(cx, |cx| cx.workspace(|w, _| w.session_name() == "Release"));
     assert!(cx.find("sessions.provision").is_none());
@@ -443,12 +445,21 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     let list = sessions::list(&cx.sb.state, &ws).unwrap().sets;
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].members.len(), 1);
-    cx.click("sessions.rename");
+    assert_eq!(
+        Path::new(&list[0].members[0].path).canonicalize().unwrap(),
+        cx.sb.path("api-other").canonicalize().unwrap()
+    );
+    session_menu(cx, "Rename session…");
     cx.input("Next release");
     cx.click("sessions.submit");
     wait_until(cx, |cx| {
         cx.workspace(|w, _| w.session_name() == "Next release")
     });
+    let renamed = sessions::list(&cx.sb.state, &ws).unwrap().sets;
+    assert_eq!(renamed.len(), 1);
+    assert_eq!(renamed[0].name, "Next release");
+    assert_eq!(renamed[0].id, list[0].id);
+    assert_eq!(renamed[0].members[0].path, list[0].members[0].path);
 }
 
 #[gpui_kit::test]
@@ -1143,6 +1154,14 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         cx.find("sessions.archive.confirm")
             .is_some_and(|e| e.visible())
     });
+    assert_eq!(
+        app.find("sessions.provision").unwrap().focused(),
+        Some(true)
+    );
+    app.press("escape");
+    assert!(app.find("sessions.provision").is_none());
+    open_archive_menu(&mut app);
+    wait_until(&mut app, |cx| cx.find("sessions.archive.confirm").is_some());
     app.click("sessions.archive.confirm");
     wait_until(&mut app, |cx| {
         cx.find("sessions.provision").is_none()
@@ -1197,6 +1216,10 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         cx.find("sessions.remove.clean")
             .is_some_and(|e| e.disabled().is_none())
     });
+    assert_eq!(
+        app.find("sessions.provision").unwrap().focused(),
+        Some(true)
+    );
     app.click("sessions.remove.clean");
     let web = PathBuf::from(&set.members[1].path);
     wait_until(&mut app, |cx| {
@@ -2150,6 +2173,10 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     });
     assert!(app.find("sessions.archive.clear").is_none());
 
+    wait_until(app, |app| {
+        app.find(("sessions.archive.remove", 0usize))
+            .is_some_and(|button| button.visible())
+    });
     app.click(("sessions.archive.remove", 0usize));
     wait_until(app, |app| {
         app.find("sessions.remove.clean")
@@ -2181,4 +2208,60 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
             .is_empty()
     );
     host.read(|cx| assert_eq!(Workspace::get(cx).session_id(), keeper.id));
+}
+
+fn session_palette_action(
+    app: &mut VisualTestContext,
+    text: &str,
+) -> gpui_kit::base::test_support::ElementSnapshot {
+    app.press("secondary-shift-a");
+    assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+    app.input(text);
+    let row = ("palette.row", 0usize);
+    wait_until(app, |app| label(app, row).as_deref() == Some(text));
+    app.find(row).unwrap()
+}
+
+#[gpui_kit::test]
+fn archive_and_rename_are_unavailable_in_main_checkouts(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+    });
+    app.click("sessions.row.main");
+    for title in ["Archive Session…", "Rename Session…"] {
+        let row = session_palette_action(app, title);
+        assert_eq!(
+            row.disabled(),
+            Some(true),
+            "{title} must show as unavailable for Main"
+        );
+        assert_eq!(
+            row.description(),
+            Some("Unavailable in this view. Open the area where this command applies.")
+        );
+        app.press("enter");
+        assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+        assert!(app.find("sessions.provision").is_none() && app.find("sessions.sheet").is_none());
+        app.press("escape");
+        assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    }
+}
+
+#[gpui_kit::test]
+fn creating_a_session_is_unavailable_without_a_workspace(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        detached_core::api::remove_workspace(&sb.state, workspace(sb)).unwrap();
+    });
+    assert!(app.workspace(|w, _| w.id().is_none()));
+    let row = session_palette_action(app, "New Session…");
+    assert_eq!(row.disabled(), Some(true));
+    assert_eq!(
+        row.description(),
+        Some("Unavailable in this view. Open the area where this command applies.")
+    );
+    app.press("enter");
+    assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+    assert!(app.find("sessions.provision").is_none());
+    app.press("escape");
+    assert!(app.workspace(|w, _| w.id().is_none()));
 }

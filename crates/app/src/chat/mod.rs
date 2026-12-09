@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled, Subscription,
     SystemNotification, Task, Window, div, px,
 };
 
@@ -728,11 +728,51 @@ pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &
     .detach();
 }
 
-pub(crate) fn stop(chat: &Entity<Chat>, cx: &mut App) {
-    if let Some(s) = chat.read(cx).current() {
-        let entry = s.read(cx).entry_id().into();
-        command(chat, ChatAction::Stop { entry }, cx);
+pub(crate) fn stop(chat: &Entity<Chat>, window: &mut Window, cx: &mut App) {
+    let Some(session) = chat.read(cx).current().cloned() else {
+        return;
+    };
+    let entry = session.read(cx).entry_id().to_string();
+    let chat = chat.clone();
+    confirm_stop(session, window, cx, move |cx| {
+        command(&chat, ChatAction::Stop { entry }, cx);
+    });
+}
+
+pub(crate) fn confirm_stop(
+    session: Entity<Session>,
+    window: &mut Window,
+    cx: &mut App,
+    stop: impl FnOnce(&mut App) + 'static,
+) {
+    let affected = kernel::inbox::stop_preview(cx, session.read(cx));
+    if affected.is_empty() {
+        stop(cx);
+        return;
     }
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        "Stop this group?",
+        Some(&affected.join("\n")),
+        &["Cancel", "Stop group"],
+        cx,
+    );
+    window
+        .spawn(cx, async move |cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = cx.update(|_, cx| {
+                    if kernel::inbox::stop_preview(cx, session.read(cx)) == affected {
+                        stop(cx);
+                    } else {
+                        say(
+                            "The group changed. Open Stop to review its current workers and steps.",
+                            cx,
+                        );
+                    }
+                });
+            }
+        })
+        .detach();
 }
 
 fn can_start(cx: &mut App) -> bool {
@@ -906,7 +946,6 @@ pub(crate) struct SessionChat {
     pub past: Option<(&'static Provider, String, Option<String>)>,
     pub worker: Option<Entity<Session>>,
     pub conductor: bool,
-    pub nested: bool,
 }
 
 impl SessionChat {
@@ -988,36 +1027,68 @@ impl SessionChat {
         State::Idle
     }
 
-    pub fn menu(&self, cx: &App) -> ui::Menu {
+    pub fn history(&self, cx: &App) -> Option<ConversationHistory> {
         let scope = Workspace::get(cx).scope().clone();
         let live = self.tab.chat.as_ref().map(|c| c.read(cx));
-        let conversation = self
+        let (provider, id) = self
             .past
             .as_ref()
             .map(|(p, id, _)| (p.id, id.as_str()))
-            .or_else(|| live.and_then(|c| Some((c.provider.id, c.conversation(cx)?))));
-        let mut menu = ui::Menu::default();
-        if let Some((provider, id)) = conversation {
-            let edit = HistoryEdit {
+            .or_else(|| live.and_then(|c| Some((c.provider.id, c.conversation(cx)?))))?;
+        let indexed = if scope.id().is_local() {
+            model::history_owned(id, provider, cx)
+        } else {
+            None
+        };
+        let owned = indexed.or_else(|| {
+            let key = format!("sidebar.history.{provider}");
+            kernel::resource::find_named::<ArchiveHistory>(cx, scope.id(), &key).and_then(|r| {
+                r.read(cx)
+                    .value
+                    .as_ref()?
+                    .history
+                    .chats
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.owned)
+            })
+        });
+        Some(ConversationHistory {
+            edit: HistoryEdit {
                 provider: provider.into(),
                 repo: self.tab.repo.clone(),
                 id: id.into(),
                 archived: Some(true),
-            };
-            let available =
-                self.worker.is_none() && live.is_none_or(|c| !c.busy(cx) && !c.terminal);
-            let tab = (!self.past_only && scope.id().is_local()).then(|| self.tab.clone());
-            menu = history_menu(edit, tab, available, cx);
+            },
+            tab: (!self.past_only && scope.id().is_local()).then(|| self.tab.clone()),
+            enabled: scope.is_connected()
+                && owned == Some(true)
+                && self.worker.is_none()
+                && live.is_none_or(|c| !c.busy(cx) && !c.terminal),
+            scope,
+        })
+    }
+
+    pub fn can_end(&self) -> bool {
+        !self.past_only && self.worker.is_none()
+    }
+
+    pub fn end(&self, window: &mut Window, cx: &mut App) {
+        let tab = &self.tab;
+        if let Some(chat) = tab.chat.as_ref().filter(|c| c.read(cx).is_mirror()) {
+            command(chat, ChatAction::End, cx);
+        } else {
+            end(&tab.repo, tab.n, tab.owner.as_ref(), window, cx);
         }
-        if !self.past_only && self.worker.is_none() {
-            let tab = self.tab.clone();
-            menu = menu.item("End chat", move |window, cx| {
-                if let Some(chat) = tab.chat.as_ref().filter(|c| c.read(cx).is_mirror()) {
-                    command(chat, ChatAction::End, cx);
-                } else {
-                    end(&tab.repo, tab.n, tab.owner.as_ref(), window, cx);
-                }
-            });
+    }
+
+    pub fn menu(&self, cx: &App) -> ui::Menu {
+        let mut menu = self
+            .history(cx)
+            .map_or_else(ui::Menu::default, ConversationHistory::menu);
+        if self.can_end() {
+            let chat = self.clone();
+            menu = menu.item("End chat", move |window, cx| chat.end(window, cx));
         }
         let chat = self.clone();
         menu.item("Open conversation", move |window, cx| {
@@ -1076,43 +1147,67 @@ pub(crate) fn history_menu(
     cx: &App,
 ) -> ui::Menu {
     let scope = Workspace::get(cx).scope().clone();
-    let enabled = enabled && scope.is_connected();
-    let label = if edit.archived == Some(true) {
-        "Archive conversation"
-    } else {
-        "Unarchive conversation"
-    };
-    let change = move |edit, window: &mut Window, cx: &mut App| {
-        edit_history(scope.clone(), edit, tab.clone(), window, cx);
-    };
-    let archive = change.clone();
-    let deletion = HistoryEdit {
-        archived: None,
-        ..edit.clone()
-    };
-    ui::Menu::default()
-        .item_if(enabled, label, move |w, cx| archive(edit.clone(), w, cx))
-        .item_if(enabled, "Delete conversation…", move |window, cx| {
-            let change = change.clone();
-            let edit = deletion.clone();
-            let p = provider(&edit.provider);
-            let detail = (p.delete == detached_core::adapters::DeletePolicy::KeepExternal)
-                .then(|| format!("{} keeps its copy.", p.name));
-            let prompt = window.prompt(
-                gpui_kit::PromptLevel::Warning,
-                "Delete this conversation?",
-                detail.as_deref(),
-                &["Delete", "Cancel"],
-                cx,
-            );
-            window
-                .spawn(cx, async move |cx| {
-                    if matches!(prompt.await, Ok(0)) {
-                        _ = cx.update(|window, cx| change(edit, window, cx));
-                    }
-                })
-                .detach();
-        })
+    ConversationHistory {
+        enabled: enabled && scope.is_connected(),
+        scope,
+        edit,
+        tab,
+    }
+    .menu()
+}
+
+#[derive(Clone)]
+pub(crate) struct ConversationHistory {
+    scope: Scope,
+    edit: HistoryEdit,
+    tab: Option<Tab>,
+    pub enabled: bool,
+}
+
+impl ConversationHistory {
+    pub fn delete_note(&self) -> Option<String> {
+        let p = provider(&self.edit.provider);
+        (p.delete == detached_core::adapters::DeletePolicy::KeepExternal)
+            .then(|| format!("{} keeps its copy.", p.name))
+    }
+
+    pub fn apply(mut self, archived: Option<bool>, window: &mut Window, cx: &mut App) {
+        if self.enabled {
+            self.edit.archived = archived;
+            edit_history(self.scope, self.edit, self.tab, window, cx);
+        }
+    }
+
+    fn menu(self) -> ui::Menu {
+        let archived = self.edit.archived;
+        let label = if archived == Some(true) {
+            "Archive conversation"
+        } else {
+            "Unarchive conversation"
+        };
+        let archive = self.clone();
+        ui::Menu::default()
+            .item_if(self.enabled, label, move |w, cx| {
+                archive.clone().apply(archived, w, cx)
+            })
+            .item_if(self.enabled, "Delete conversation…", move |window, cx| {
+                let target = self.clone();
+                let prompt = window.prompt(
+                    gpui_kit::PromptLevel::Warning,
+                    "Delete this conversation?",
+                    target.delete_note().as_deref(),
+                    &["Delete", "Cancel"],
+                    cx,
+                );
+                window
+                    .spawn(cx, async move |cx| {
+                        if matches!(prompt.await, Ok(0)) {
+                            _ = cx.update(|window, cx| target.apply(None, window, cx));
+                        }
+                    })
+                    .detach();
+            })
+    }
 }
 
 fn edit_history(
@@ -1261,7 +1356,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
             past: None,
             past_only: false,
             conductor: false,
-            nested: false,
             worker: None,
         })
         .collect();
@@ -1295,7 +1389,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                     past_only: true,
                     worker: None,
                     conductor: false,
-                    nested: false,
                     past,
                 });
             }
@@ -1340,7 +1433,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                 },
                 worker: None,
                 conductor: false,
-                nested: false,
                 past_only: true,
                 past: Some((p, past.id.clone(), Some(past.title.clone()))),
             });
@@ -1376,7 +1468,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                 past_only: false,
                 past: None,
                 conductor: false,
-                nested: false,
             });
         }
     }
@@ -1393,8 +1484,12 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
         let key = row.key(cx);
         row.conductor = row.worker.is_none()
             && (plans.iter().any(|p| p.conductor == key)
-                || messages
-                    .is_some_and(|m| m.saved.dispatches.values().any(|d| d.conductor == key))
+                || messages.is_some_and(|m| {
+                    m.saved.dispatches.values().any(|d| d.conductor == key)
+                        || m.saved.inboxes.get(&key).is_some_and(|inbox| {
+                            inbox.messages.iter().any(|m| m.report && m.from != key)
+                        })
+                })
                 || session != MAIN
                     && (sessions::chat_owner(kernel::core(cx), &row.tab.repo)
                         == Some((ws, session))
@@ -1421,9 +1516,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
             });
         conductors.iter().position(|c| owner == Some(c))
     };
-    for row in &mut all {
-        row.nested = row.worker.is_some() && parent(row).is_some();
-    }
     all.sort_by_cached_key(|r| {
         if r.conductor {
             let key = r.key(cx);
@@ -1440,6 +1532,28 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
         (if r.past_only { 3 } else { 2 }, None, String::new())
     });
     all
+}
+
+pub(crate) fn worker_reports<'a>(
+    scope: &ScopeId,
+    chats: &[SessionChat],
+    cx: &'a App,
+) -> std::collections::BTreeMap<String, &'a kernel::inbox::Message> {
+    let mut reports = std::collections::BTreeMap::new();
+    let Some(messages) = kernel::inbox::Messages::in_scope(scope, cx) else {
+        return reports;
+    };
+    for chat in chats {
+        let id = chat.key(cx);
+        if let Some(inbox) = messages.saved.inboxes.get(&id) {
+            for message in inbox.messages.iter().rev() {
+                if message.report && message.from != id {
+                    reports.entry(message.from.clone()).or_insert(message);
+                }
+            }
+        }
+    }
+    reports
 }
 
 /// The current session's active or primary chat: the shown chat, else waiting/working, else first.
@@ -1787,6 +1901,11 @@ impl DocKind for ChatDocs {
         if let Ok(v) = view.clone().downcast::<view::ChatView>() {
             v.update(cx, |v, cx| v.focus(window, cx));
         }
+    }
+
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        let view = view.clone().downcast::<view::ChatView>().ok()?;
+        Some(view.read(cx).input_focus(cx))
     }
 
     /// Shown again, it keeps its view and takes the cursor.

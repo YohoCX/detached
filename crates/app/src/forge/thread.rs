@@ -14,6 +14,17 @@ use crate::ui::page::button;
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::ago;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum DraftKey {
+    Reply(String),
+    Line {
+        path: String,
+        head: String,
+        original: bool,
+        line: u32,
+    },
+}
+
 /// An MR thread: its notes, Reply and Resolve. Without a thread, the box for a new comment.
 pub struct Thread {
     page: WeakEntity<MrPage>,
@@ -27,6 +38,7 @@ pub struct Thread {
     /// A line comment's draft: what its text becomes.
     start: Option<Box<dyn Fn(String) -> MrAction>>,
     queueable: bool,
+    line_draft: Option<DraftKey>,
 }
 
 impl Thread {
@@ -54,13 +66,16 @@ impl Thread {
         page: WeakEntity<MrPage>,
         start: impl Fn(String) -> MrAction + 'static,
         queueable: bool,
+        key: DraftKey,
+        saved: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::empty(page, true);
         this.start = Some(Box::new(start));
         this.queueable = queueable;
-        this.open(true, window, cx);
+        this.line_draft = Some(key);
+        this.open_with(saved, true, window, cx);
         this
     }
 
@@ -74,6 +89,7 @@ impl Thread {
             zone,
             start: None,
             queueable: false,
+            line_draft: None,
         }
     }
 
@@ -99,13 +115,47 @@ impl Thread {
         cx.notify();
     }
 
+    fn draft_key(&self) -> Option<DraftKey> {
+        self.line_draft.clone().or_else(|| {
+            self.thread
+                .as_ref()
+                .map(|thread| DraftKey::Reply(thread.id.clone()))
+        })
+    }
+
+    fn saved_draft(&self, cx: &gpui_kit::App) -> Option<String> {
+        let key = self.draft_key()?;
+        self.page
+            .upgrade()?
+            .read(cx)
+            .discussion_drafts
+            .get(&key)
+            .cloned()
+    }
+
     fn open(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.saved_draft(cx);
+        self.open_with(saved, focus, window, cx);
+    }
+
+    fn open_with(
+        &mut self,
+        saved: Option<String>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let hint = if self.thread.is_some() {
             "Reply"
         } else {
             "Write a comment"
         };
-        let text = cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder(hint));
+        let text = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(3)
+                .placeholder(hint)
+                .default_value(saved.unwrap_or_default())
+        });
         if focus {
             text.update(cx, |s, cx| s.focus(window, cx));
         }
@@ -114,8 +164,44 @@ impl Thread {
         cx.notify();
     }
 
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let draft = self.draft_key().zip(
+            self.text
+                .as_ref()
+                .map(|(text, _)| text.read(cx).value().to_string()),
+        );
+        if let Some((key, text)) = draft.filter(|(_, text)| !text.trim().is_empty()) {
+            self.text = None;
+            self.page
+                .update(cx, |page, cx| {
+                    page.discussion_drafts.insert(key, text);
+                    if self.start.is_some() {
+                        page.drop_draft(cx);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            kernel::activity::Activity::global(cx)
+                .update(cx, |a, cx| a.say("Discussion draft saved", false, cx));
+            cx.notify();
+        } else {
+            self.cancel(window, cx);
+        }
+    }
+
     /// Closes a reply or a draft; the general box only empties.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.draft_key() {
+            self.page
+                .update(cx, |page, cx| {
+                    page.discussion_drafts.remove(&key);
+                    cx.notify();
+                })
+                .ok();
+        }
         match &self.text {
             Some((text, _)) if !self.closes() => {
                 text.update(cx, |s, cx| s.set_value("", window, cx))
@@ -230,8 +316,8 @@ impl Thread {
                     .when(closes, |d| {
                         d.child(button(
                             "thread.cancel",
-                            "Cancel",
-                            true,
+                            if blank { "Cancel" } else { "Discard draft" },
+                            !self.busy,
                             cx,
                             |this, window, cx| this.cancel(window, cx),
                         ))
@@ -284,7 +370,11 @@ impl Thread {
             .when(th.replyable, |d| {
                 d.child(button(
                     "thread.reply",
-                    "Reply",
+                    if self.saved_draft(cx).is_some() {
+                        "Resume reply"
+                    } else {
+                        "Reply"
+                    },
                     true,
                     cx,
                     |this, window, cx| this.open(true, window, cx),
@@ -367,10 +457,10 @@ impl Render for Thread {
                     this.send(window, cx);
                 }
             }))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" && this.closes() && this.text.is_some() {
                     cx.stop_propagation();
-                    this.cancel(window, cx);
+                    this.hide(window, cx);
                 }
             }))
             .children(at)

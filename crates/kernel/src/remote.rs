@@ -717,13 +717,21 @@ pub(crate) async fn serve_knock(
             .await;
         }
     };
-    within(cx, DIAL, pipe.send(&Ok::<_, String>(knock))).await?;
-    match select(resolution, pipe.rx.next()).await {
-        Either::Left((result, _)) => {
-            within(cx, DIAL, pipe.send(&result.map_err(|_| closed())?)).await
+    let knock_id = knock.id.clone();
+    let result = async {
+        within(cx, DIAL, pipe.send(&Ok::<_, String>(knock))).await?;
+        match select(resolution, pipe.rx.next()).await {
+            Either::Left((result, _)) => {
+                within(cx, DIAL, pipe.send(&result.map_err(|_| closed())?)).await
+            }
+            Either::Right(_) => Err(closed()),
         }
-        Either::Right(_) => Err(closed()),
     }
+    .await;
+    if result.is_err() {
+        devices::withdraw_knock(&knock_id, cx).await;
+    }
+    result
 }
 
 pub(crate) async fn within<T>(

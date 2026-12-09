@@ -2,7 +2,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Folders, Scope, WorkspaceEdit};
 
@@ -13,19 +13,22 @@ use crate::util::folder_name;
 pub(super) fn open(scope: Scope, window: &mut Window, cx: &mut App) {
     let picker = cx.new(|cx| {
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path"));
-        let enter = cx.subscribe(&path, |picker: &mut Picker, path, event, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                picker.load(Some(path.read(cx).value().to_string()), cx);
-            }
+        let input = cx.subscribe(&path, |picker: &mut Picker, _, event, cx| match event {
+            InputEvent::PressEnter { .. } => picker.browse(cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
         });
         let mut picker = Picker {
             scope,
             path,
             folders: None,
+            browsed: String::new(),
+            save_error: None,
+            saving: false,
             error: None,
             loading: false,
             load: None,
-            _enter: enter,
+            _input: input,
         };
         picker.load(None, cx);
         picker
@@ -43,28 +46,90 @@ struct Picker {
     scope: Scope,
     path: Entity<InputState>,
     folders: Option<Folders>,
+    browsed: String,
+    save_error: Option<String>,
+    saving: bool,
     error: Option<String>,
     loading: bool,
     load: Option<Task<()>>,
-    _enter: Subscription,
+    _input: Subscription,
 }
 
 impl Picker {
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        if !self.saving {
+            let path = self.path.read(cx).value().trim().to_string();
+            self.load((!path.is_empty()).then_some(path), cx);
+        }
+    }
+
     fn load(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        let done = self.scope.folders(cx, path);
+        let done = self.scope.folders(cx, path.clone());
         self.loading = true;
         self.error = None;
+        self.save_error = None;
         self.load = Some(cx.spawn(async move |this, cx| {
             let result = done.await;
             _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
-                    Ok(folders) => this.folders = Some(folders),
+                    Ok(folders) => {
+                        this.browsed = path.unwrap_or_default();
+                        this.folders = Some(folders);
+                    }
                     Err(error) => this.error = Some(error.to_string()),
                 }
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    fn can_add(&self, cx: &App) -> bool {
+        self.folders.is_some()
+            && self.error.is_none()
+            && !self.loading
+            && !self.saving
+            && self.path.read(cx).value().trim() == self.browsed
+    }
+
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_add(cx) {
+            return;
+        }
+        let Some(folder) = self.folders.as_ref().map(|folders| folders.path.clone()) else {
+            return;
+        };
+        let scope = self.scope.clone();
+        let task = scope.edit_workspace(cx, WorkspaceEdit::AddFolder(folder));
+        let this = cx.weak_entity();
+        self.save_error = None;
+        self.saving = true;
+        window
+            .spawn(cx, async move |cx| {
+                let result = task.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(id) => {
+                        if let Some(id) = id {
+                            super::select_workspace(&scope, id, cx);
+                        }
+                        if this.update(cx, |_, _| ()).is_ok()
+                            && shell::overlay_active(window, cx).as_deref()
+                                == Some("repos.hostFolders")
+                        {
+                            shell::close_overlay(window, cx);
+                        }
+                    }
+                    Err(error) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.saving = false;
+                            this.save_error = Some(error.to_string());
+                            cx.notify();
+                        });
+                    }
+                });
+            })
+            .detach();
         cx.notify();
     }
 }
@@ -80,57 +145,80 @@ impl Render for Picker {
                 div()
                     .id("repos.folderPath")
                     .test_support()
-                    .child(ui::input(&self.path, cx)),
+                    .flex()
+                    .gap(space::SM)
+                    .child(div().flex_1().child(ui::input(&self.path, cx)))
+                    .child(
+                        ui::quiet_button("repos.browseHostFolder", "Browse", cx)
+                            .test_support()
+                            .when(!self.saving, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| this.browse(cx)))
+                            }),
+                    ),
             )
             .children(
                 self.error
-                    .as_ref()
+                    .iter()
+                    .chain(&self.save_error)
                     .map(|error| div().text_color(theme(cx).error).child(error.clone())),
             )
             .children(self.loading.then(|| ui::loading(cx)));
         if let Some(folders) = &self.folders {
             let folder = folders.path.clone();
-            body = body.child(div().truncate().child(folder.clone())).child(
-                div()
-                    .id("repos.folderChildren")
-                    .max_h(overlay::size::PEEK_H / 2.)
-                    .overflow_y_scroll()
-                    .children(folders.parent.iter().chain(&folders.children).map(|path| {
-                        let parent = folders.parent.as_ref() == Some(path);
-                        let label = if parent {
-                            "Up one folder"
-                        } else {
-                            folder_name(path)
-                        };
-                        let id = if parent {
-                            "repos.folderUp"
-                        } else {
-                            path.as_str()
-                        };
-                        let path = path.clone();
-                        ui::button(id.to_owned(), label.to_owned(), cx)
-                            .test_support()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.load(Some(path.clone()), cx);
-                            }))
-                    })),
-            );
-            if !self.loading && self.error.is_none() {
-                body = body.child(
-                    ui::primary_button("repos.addHostFolder", "Add this folder", cx)
-                        .test_support()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let edit = WorkspaceEdit::AddFolder(folder.clone());
-                            let scope = this.scope.clone();
-                            super::workspace_then(&this.scope, edit, cx, move |id, cx| {
-                                if let Some(id) = id {
-                                    super::select_workspace(&scope, id, cx);
-                                }
-                            })
-                            .detach();
-                            shell::close_overlay(window, cx);
+            body = body
+                .child(div().child(format!("Browsed folder: {folder}")))
+                .child(
+                    div()
+                        .id("repos.folderChildren")
+                        .max_h(overlay::size::PEEK_H / 2.)
+                        .overflow_y_scroll()
+                        .children(folders.parent.iter().chain(&folders.children).map(|path| {
+                            let parent = folders.parent.as_ref() == Some(path);
+                            let label = if parent {
+                                "Up one folder"
+                            } else {
+                                folder_name(path)
+                            };
+                            let id = if parent {
+                                "repos.folderUp"
+                            } else {
+                                path.as_str()
+                            };
+                            let path = path.clone();
+                            ui::button(id.to_owned(), label.to_owned(), cx)
+                                .test_support()
+                                .when(!self.saving, |b| {
+                                    b.on_click(cx.listener(move |this, _, window, cx| {
+                                        this.path.update(cx, |input, cx| {
+                                            input.set_value(path.clone(), window, cx)
+                                        });
+                                        this.browse(cx);
+                                    }))
+                                })
                         })),
                 );
+            let enabled = self.can_add(cx);
+            let title = if self.saving {
+                "Adding folder…"
+            } else {
+                "Add this folder"
+            };
+            if !self.loading && self.error.is_none() {
+                body = body.child(
+                    ui::disabled(
+                        ui::primary_button("repos.addHostFolder", title, cx)
+                            .aria_label(format!("{title}: {folder}"))
+                            .when(enabled, |b| {
+                                b.on_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
+                            })
+                            .when(!enabled, |b| b.opacity(0.5)),
+                        !enabled,
+                    )
+                    .test_support(),
+                );
+            }
+            if !self.loading && !self.saving && self.path.read(cx).value().trim() != self.browsed {
+                body = body.child("Browse the entered path before adding it.");
             }
         }
         body

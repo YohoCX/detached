@@ -502,7 +502,7 @@ fn files_that_are_not_text_say_what_they_are(cx: &mut TestAppContext) {
     let cases = [
         ("bin.dat", "Binary file".to_string()),
         ("big.txt", "File too large to show (6.0 MB)".into()),
-        ("nope.txt", "No file here".into()),
+        ("nope.txt", "File not found: nope.txt".into()),
         ("sub", format!("Submodule at {}", &sha[..10])),
     ];
     for (path, want) in cases {
@@ -568,15 +568,40 @@ fn go_to_line_moves_the_cursor_and_records_the_line(cx: &mut TestAppContext) {
         assert!(!editor_focused(cx), "the field has focus");
         cx.input(typed);
         cx.press("enter");
-        assert!(editor_focused(cx));
+        wait_until(cx, editor_focused);
     };
+    goto(cx, "12");
+    assert_eq!(rest_of_line(cx), "line 12");
     goto(cx, "12:3");
     assert_eq!(rest_of_line(cx), "ne 12");
-    goto(cx, "nowhere");
-    assert_eq!(rest_of_line(cx), "ne 12", "an invalid line only refocuses");
+    cx.press("left");
+
     cx.press("secondary-l");
+    for typed in ["x", "7x:0", ":4"] {
+        cx.press("secondary-a");
+        cx.input(typed);
+        cx.press("enter");
+        let field = cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("input-state")
+                .into_iter()
+                .find(|e| e.focused() == Some(true))
+        });
+        assert_eq!(field.as_ref().and_then(|e| e.value()), Some(typed));
+        assert!(!editor_focused(cx));
+        let hint = cx
+            .find("viewer.goto.invalid")
+            .expect("invalid address hint");
+        assert!(hint.visible());
+        assert_eq!(
+            hint.label(),
+            Some("Use a line or line:column, such as 12:3.")
+        );
+    }
     cx.press("escape");
-    assert!(editor_focused(cx), "Escape refocuses");
+    wait_until(cx, editor_focused);
+    assert!(cx.find("viewer.goto.invalid").is_none());
+    assert_eq!(rest_of_line(cx), "ne 12", "Escape keeps the valid address");
     cx.press("secondary-[");
     cursor_at(cx, "line 1");
     cx.press("secondary-]");
@@ -644,6 +669,65 @@ fn a_working_tree_file_is_edited_and_saved_and_a_ref_file_is_read_only(cx: &mut 
     let saved = std::fs::read_to_string(app.join("README.md")).unwrap();
     assert!(saved.starts_with("Xline 1\n"));
     assert_eq!(editor_text(cx), Some(saved));
+}
+
+#[gpui_kit::test]
+fn a_local_save_checks_the_disk_before_the_file_watch_returns(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let root = repo(sb, "app");
+        sb.commit_files(
+            &root,
+            "notes",
+            [("a/notes.txt", "base\n"), ("b/notes.txt", "other\n")],
+        );
+    });
+    let root = cx.sb.root().join("repos/app");
+    let file = root.join("a/notes.txt");
+    let tab = "doc.file.a/notes.txt";
+    let dirty = |cx: &mut VisualTestContext| label(cx, tab).is_some_and(|l| l.ends_with('•'));
+    open(cx, &root, None, "a/notes.txt", Some(1));
+    shown(cx, "base");
+    cx.input("my ");
+    wait_until(cx, dirty);
+
+    let repo = root.to_str().unwrap();
+    let (started, release) = detached_core::testutil::hold_file_read(repo, "a/notes.txt");
+    cx.update(|_, cx| invalidate::status(cx, repo).detach());
+    wait_until(cx, |_| started.try_recv().is_ok());
+    std::fs::write(&file, "first external\n").unwrap();
+    assert!(cx.find("code.changed").is_none());
+    cx.click("file.save");
+    wait_until(cx, |cx| cx.find("code.changed").is_some());
+    assert_eq!(label(cx, "code.keep").as_deref(), Some("Keep draft"));
+    assert_eq!(
+        label(cx, "code.reload").as_deref(),
+        Some("Reload from disk")
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"first external\n");
+    assert_eq!(editor_text(cx).as_deref(), Some("my base\n"));
+    assert!(dirty(cx));
+
+    std::fs::write(&file, "second external\n").unwrap();
+    cx.click("code.keep");
+    assert!(dirty(cx) && cx.find("code.changed").is_none());
+    assert_eq!(std::fs::read(&file).unwrap(), b"second external\n");
+    cx.press("secondary-s");
+    wait_until(cx, |cx| cx.find("code.changed").is_some());
+    assert_eq!(editor_text(cx).as_deref(), Some("my base\n"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"second external\n");
+    assert!(dirty(cx));
+
+    std::fs::write(&file, "latest external\n").unwrap();
+    cx.click("code.reload");
+    assert!(dirty(cx));
+    assert_eq!(editor_text(cx).as_deref(), Some("my base\n"));
+    release.send(()).unwrap();
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("latest external\n")
+    });
+    assert!(!dirty(cx) && cx.find("code.changed").is_none());
+    assert_eq!(std::fs::read(&file).unwrap(), b"latest external\n");
+    assert_eq!(std::fs::read(root.join("b/notes.txt")).unwrap(), b"other\n");
 }
 
 #[gpui_kit::test]
@@ -1061,6 +1145,175 @@ fn double_click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
 }
 
 #[gpui_kit::test]
+fn local_changes_wait_for_each_checkout_and_keep_the_list_during_refresh(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "clean");
+        write(&repo(sb, "dirty"), [("draft.txt", "draft\n")]);
+    });
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| !invalidate::rescanning(cx))
+    });
+    let [dirty, clean] = ["dirty", "clean"].map(|name| app.sb.path(&format!("repos/{name}")));
+    for path in [&dirty, &clean] {
+        app.repo(path.to_str().unwrap(), |r, cx| {
+            r.status = None;
+            cx.notify();
+        });
+    }
+    make_current(&mut app, &dirty);
+    open_changes(&mut app);
+    assert_eq!(
+        label(&mut app, "changes.empty").as_deref(),
+        Some("Loading status…")
+    );
+    app.click("changes.refresh");
+    let draft = ["Unversioned Files: 1 file", "draft.txt untracked"];
+    wait_until(&mut app, |app| changes(app) == draft);
+
+    app.update(|w, cx| {
+        w.click("changes.refresh", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("changes.status").label(), Some("Refreshing status…"));
+        assert_eq!(w.find(("changes.row", 1usize)).label(), Some("draft.txt"));
+    });
+    wait_until(&mut app, |app| app.find("changes.status").is_none());
+    make_current(&mut app, &clean);
+    assert!(changes(&mut app).is_empty());
+    assert_eq!(
+        label(&mut app, "changes.empty").as_deref(),
+        Some("Loading status…")
+    );
+    app.repo(clean.to_str().unwrap(), |r, cx| {
+        r.status = Some(Err("Cannot read index".into()));
+        cx.notify();
+    });
+    assert_eq!(
+        label(&mut app, "changes.empty").as_deref(),
+        Some("Status unavailable · Cannot read index")
+    );
+    app.click("changes.refresh");
+    wait_until(&mut app, |app| {
+        label(app, "changes.empty").as_deref() == Some("No local changes")
+    });
+    app.workspace(|w, cx| w.set_current(None, cx));
+    assert_eq!(
+        label(&mut app, "changes.empty").as_deref(),
+        Some("No repository")
+    );
+}
+
+#[gpui_kit::test]
+fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut TestAppContext) {
+    use detached_core::error::Error;
+    use kernel::calls::{Pipe, serve_local};
+    use kernel::remote::{LinkState, Remote};
+
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        repo(sb, "clean");
+        write(&repo(sb, "dirty"), [("draft.txt", "draft\n")]);
+    });
+    let [dirty, clean] = ["dirty", "clean"].map(|name| home.sb.path(&format!("repos/{name}")));
+    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let server = host.read(|cx| cx.to_async());
+    let mut client = open_app(cx);
+    open_changes(&mut client);
+    assert_eq!(
+        label(&mut client, "changes.empty").as_deref(),
+        Some("No repository")
+    );
+    let online = Rc::new(Cell::new(true));
+    let pipes = Rc::new(RefCell::new(Vec::new()));
+    let remote = client.update(|_, cx| {
+        let (online, pipes) = (online.clone(), pipes.clone());
+        Remote::connect(
+            "home".into(),
+            workspace,
+            move || {
+                std::future::ready(if online.get() {
+                    let (client, host) = Pipe::pair();
+                    pipes
+                        .borrow_mut()
+                        .push(server.update(|cx| serve_local(cx, host)));
+                    Ok(client)
+                } else {
+                    Err(Error::Other("Test host offline".into()))
+                })
+            },
+            cx,
+        )
+    });
+    let connected = |app: &mut VisualTestContext| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    };
+    wait_until(&mut client, connected);
+    let scope = client.update(|_, cx| remote.read(cx).scope().id().clone());
+    client.workspace(|w, cx| w.switch_scope(&scope, cx));
+    client.click("sessions.row.main");
+    make_current(&mut client, &dirty);
+    open_changes(&mut client);
+    let draft = ["Unversioned Files: 1 file", "draft.txt untracked"];
+    let rail = "sessions.row.main.changed";
+    wait_until(&mut client, |app| {
+        changes(app) == draft && label(app, rail).as_deref() == Some("1 changed file")
+    });
+    online.set(false);
+    pipes.borrow_mut().clear();
+    wait_until(&mut client, |app| !connected(app));
+    client.update(|w, cx| w.within("tool.Changes").click("tab.close", cx));
+    wait_until(&mut client, |app| app.find("tool.Changes").is_none());
+    client.click("sessions.row.main");
+    assert!(client.find(rail).is_none());
+    for i in 0..2usize {
+        assert_eq!(
+            client.find(("overview.status", i)).unwrap().label(),
+            Some("Host offline")
+        );
+    }
+    open_changes(&mut client);
+    assert_eq!(changes(&mut client), draft);
+    assert_eq!(
+        label(&mut client, "changes.status").as_deref(),
+        Some("Host offline · Showing last known changes")
+    );
+    make_current(&mut client, &clean);
+    assert_eq!(
+        label(&mut client, "changes.empty").as_deref(),
+        Some("Host offline · No changes at last check")
+    );
+
+    make_current(&mut client, &dirty);
+    home.workspace(|w, cx| {
+        let local = w.local_id().clone();
+        w.project_status(
+            &local,
+            dirty.to_str().unwrap(),
+            Err("Host index unavailable".into()),
+            cx,
+        );
+    });
+    online.set(true);
+    client.update(|_, cx| remote.read(cx).retry());
+    wait_until(&mut client, |app| {
+        connected(app)
+            && label(app, "changes.empty").as_deref()
+                == Some("Status unavailable · Host index unavailable")
+    });
+    assert!(changes(&mut client).is_empty());
+    client.click("changes.refresh");
+    wait_until(&mut client, |app| {
+        changes(app) == draft
+            && app.find("changes.status").is_none()
+            && label(app, rail).as_deref() == Some("1 changed file")
+    });
+    make_current(&mut client, &clean);
+    assert_eq!(
+        label(&mut client, "changes.empty").as_deref(),
+        Some("No local changes")
+    );
+}
+
+#[gpui_kit::test]
 fn changes_show_a_diff_on_click_the_file_on_cmd_down_and_focus_the_diff_on_double_click(
     cx: &mut TestAppContext,
 ) {
@@ -1156,11 +1409,10 @@ fn compare_lists_the_branchs_changes_since_the_merge_base(cx: &mut TestAppContex
     cx.update(|w, cx| w.within("changes.mode").click(0usize, cx));
     settle(cx);
     assert!(cx.find("changes.base").is_none());
-    wait_until(cx, |cx| changes(cx).is_empty());
-    assert_eq!(
-        label(cx, "changes.empty").as_deref(),
-        Some("No local changes")
-    );
+    wait_until(cx, |cx| {
+        label(cx, "changes.empty").as_deref() == Some("No local changes")
+    });
+    assert!(changes(cx).is_empty());
 }
 
 #[gpui_kit::test]
@@ -1177,7 +1429,11 @@ fn a_repo_returned_to_compares_again_before_it_lists_changes(cx: &mut TestAppCon
     let path = lib.display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(path), cx));
     let empty = label(cx, "changes.empty");
-    assert_eq!(empty.as_deref(), Some("Comparing…"), "{:?}", changes(cx));
+    assert!(
+        empty.is_some_and(|text| text.starts_with("Comparing with ")),
+        "{:?}",
+        changes(cx)
+    );
     wait_until(cx, |cx| changes(cx).len() == 4);
     assert_eq!(changes(cx)[0], "Changes since origin/main: 3 files");
 }
@@ -1315,11 +1571,9 @@ fn compare_without_a_default_branch_says_so_and_refresh_reloads(cx: &mut TestApp
         sb.git(&r, &["branch", "-m", "trunk"]);
     });
     open_changes(cx);
-    wait_until(cx, |cx| cx.find("changes.empty").is_some());
-    assert_eq!(
-        label(cx, "changes.empty").as_deref(),
-        Some("No local changes")
-    );
+    wait_until(cx, |cx| {
+        label(cx, "changes.empty").as_deref() == Some("No local changes")
+    });
     write(&cx.sb.path("repos/solo"), [("new.txt", "x\n")]);
     cx.click("changes.refresh");
     wait_until(cx, |cx| {
@@ -2217,4 +2471,95 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
         std::fs::read_to_string(&loose).unwrap() == "Yloose before"
             && draft.load(&sb.state.data_dir).is_none()
     });
+}
+
+#[gpui_kit::test]
+fn renaming_a_nesting_rule_moves_its_children_and_cancel_dismisses_a_conflict(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        let root = sb.repo("lib");
+        sb.commit_files(
+            &root,
+            "nest",
+            [
+                ("widget.css", "a"),
+                ("next.scss", "b"),
+                ("next.map", "d"),
+                ("widget.map", "c"),
+            ],
+        );
+    });
+    let dir = app.sb.state.config_dir.clone();
+    let rules = || detached_core::settings::Settings::load(&dir).file_nesting;
+    let edit = |cx: &mut TestApp, id: &'static str, s: &str| {
+        cx.click(id);
+        cx.press("secondary-a");
+        cx.input(s);
+    };
+    let settings =
+        |app: &mut TestApp| app.update(|_, cx| detached_app::settings::open(cx, "files"));
+    open_tree(app, "lib");
+    settings(app);
+    edit(app, "files.nesting.pattern", ".css");
+    edit(app, "files.nesting.children", ".map");
+    app.click("files.nesting.save");
+    wait_until(app, |app| {
+        rules().len() == 1 && app.find(("files.nesting.edit", 0usize)).is_some()
+    });
+    app.click("settings.close");
+    wait_until(app, |app| {
+        tree_rows(app)
+            .iter()
+            .any(|r| r.label() == Some("widget.css") && r.expanded() == Some(false))
+    });
+    let click_arrow = |app: &mut TestApp, name: &str| {
+        let i = tree_row(app, name).0;
+        app.click(("tree.chevron", i));
+    };
+    click_arrow(app, "widget.css");
+    assert!(
+        tree(app)
+            .windows(2)
+            .any(|w| w == ["widget.css", "widget.map"])
+    );
+    settings(app);
+    app.click(("files.nesting.edit", 0usize));
+    edit(app, "files.nesting.pattern", ".scss");
+    app.click("files.nesting.save");
+    wait_until(app, |app| {
+        rules().contains_key(".scss") && app.find("files.nesting.new").is_none()
+    });
+    assert!(!rules().contains_key(".css"));
+    assert!(app.find(("files.nesting.edit", 1usize)).is_none());
+    app.click("settings.close");
+    wait_until(app, |app| {
+        tree_rows(app)
+            .iter()
+            .any(|r| r.label() == Some("next.scss") && r.expanded() == Some(false))
+    });
+    click_arrow(app, "next.scss");
+    assert!(tree(app).windows(2).any(|w| w == ["next.scss", "next.map"]));
+    assert_ne!(tree_row(app, "widget.css").1.expanded(), Some(true));
+    settings(app);
+    edit(app, "files.nesting.pattern", ".css");
+    edit(app, "files.nesting.children", ".other");
+    app.click("files.nesting.save");
+    wait_until(app, |app| {
+        rules().len() == 2 && app.find(("files.nesting.edit", 1usize)).is_some()
+    });
+    let expected = rules();
+    app.click(("files.nesting.edit", 0usize));
+    edit(app, "files.nesting.pattern", ".scss");
+    app.click("files.nesting.save");
+    wait_until(app, |app| app.find("files.nesting.error").is_some());
+    assert_eq!(rules(), expected);
+    app.click("files.nesting.new");
+    assert!(app.find("files.nesting.new").is_none());
+    assert!(
+        app.find("files.nesting.error").is_none(),
+        "Cancel left the rename conflict on the new form"
+    );
+    assert_eq!(rules(), expected);
 }

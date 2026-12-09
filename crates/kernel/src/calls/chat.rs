@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
 use crate::chat::{self, Chat};
 use crate::inbox::{self, MessageAction};
-use crate::session::{self, Answer, Item, RestoreAction, Submission};
+use crate::session::{self, Answer, Item, PromptState, RestoreAction, Submission};
 use crate::waiting::{self, Waiting};
 use crate::workspace::Workspace;
 
@@ -224,6 +224,22 @@ impl Scope {
         action: ChatAction,
     ) -> Task<WriteOutcome<()>> {
         self.write_call(cx, None, Call::ChatAction { chat, action }, written)
+    }
+
+    pub fn prompt_receipt(
+        &self,
+        cx: &App,
+        chat: String,
+        receipt: String,
+    ) -> Task<Result<Option<PromptState>>> {
+        self.query(
+            cx,
+            Call::PromptReceipt { chat, receipt },
+            |reply| match reply {
+                Reply::PromptReceipt(state) => Ok(state),
+                _ => Err(invalid()),
+            },
+        )
     }
 
     pub fn answer_ask(
@@ -568,14 +584,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                 }
                 chat.check_trust(cx);
                 if let Some((receipt, prompt)) = prompt {
-                    send(
-                        chat,
-                        Submission {
-                            prompt,
-                            receipt: Some(receipt),
-                        },
-                        cx,
-                    )?;
+                    send(chat, Submission::new(prompt, Some(receipt)), cx)?;
                 }
                 Ok(())
             })?;
@@ -672,14 +681,7 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
     match action {
         ChatAction::Prompt { receipt, prompt } => {
             if chat.prompt_state(&receipt, cx).is_none() {
-                send(
-                    chat,
-                    Submission {
-                        prompt,
-                        receipt: Some(receipt),
-                    },
-                    cx,
-                )?;
+                send(chat, Submission::new(prompt, Some(receipt)), cx)?;
             }
         }
         ChatAction::Stop { entry } if current(&entry, cx) => chat.stop(cx),

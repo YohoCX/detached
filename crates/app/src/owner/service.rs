@@ -6,6 +6,20 @@ pub const OWNER_IN_USE: i32 = 73;
 const UNIT: &str = "detached.service";
 const READY: &str = "READY=1\nSTATUS=Running (checking Secret Service)";
 
+#[cfg(target_os = "linux")]
+pub fn starts_at_login() -> Result<bool> {
+    let output = std::process::Command::new("systemctl")
+        .args(["--user", "is-enabled", UNIT])
+        .output()?;
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        "enabled" => Ok(true),
+        "disabled" | "enabled-runtime" | "masked" | "masked-runtime" | "not-found" => Ok(false),
+        _ => Err(Error::Other(
+            "Could not read detached.service startup status.".into(),
+        )),
+    }
+}
+
 /// Changes boot startup. The running owner keeps its socket until it exits.
 #[cfg(target_os = "linux")]
 pub fn set_start_at_login(enabled: bool) -> Result<()> {

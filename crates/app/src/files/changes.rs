@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use super::api::{DiffDoc, Location, Side, show_companion_diff};
+use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::ui::key_hints::HintClick;
 use crate::ui::suggest::Commit;
 use crate::ui::{self, Icon, Suggest, space, text, theme};
@@ -56,7 +57,6 @@ pub struct Changes {
     key: Option<(ScopeId, String, String)>,
     compare: Option<(Interest<Compared>, Subscription)>,
     /// The compare before, of the same repo, shown until the current one loads.
-    prev: Option<Entity<Resource<Compared>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -93,7 +93,6 @@ impl Changes {
             collapsed: HashSet::new(),
             key: None,
             compare: None,
-            prev: None,
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
@@ -107,15 +106,7 @@ impl Changes {
         if key == self.key {
             return;
         }
-        let same = key
-            .as_ref()
-            .zip(self.key.as_ref())
-            .is_some_and(|(a, b)| a.0 == b.0 && a.1 == b.1);
-        let prev = self
-            .compare
-            .take()
-            .filter(|(c, _)| same && c.loaded(cx).is_some());
-        self.prev = prev.map(|(c, _)| c.resource().clone());
+        self.compare = None;
         self.key = key;
         if let Some((_, repo, base)) = self.key.clone() {
             self.base.update(cx, |b, cx| b.set_value(&base, window, cx));
@@ -137,10 +128,12 @@ impl Changes {
             .update(cx, |b, cx| b.set_placeholder(&base, window, cx));
     }
 
-    /// In Compare, the current compare once it loaded, else the one before.
     fn shown<'a>(&self, cx: &'a App) -> Option<&'a Resource<Compared>> {
-        let current = self.compare.as_ref()?.0.loaded(cx);
-        current.or_else(|| Some(self.prev.as_ref()?.read(cx)))
+        let current = &self.compare.as_ref()?.0;
+        if !Workspace::get(cx).scope().is_connected() && current.read(cx).value.is_some() {
+            return Some(current.read(cx));
+        }
+        current.loaded(cx)
     }
 
     fn done<'a>(&self, cx: &'a App) -> Option<&'a Compared> {
@@ -156,7 +149,10 @@ impl Changes {
             (Some(_), _) => self.done(cx).map_or(vec![], |(info, changes)| {
                 vec![(format!("Changes since {}", info.base), changes.clone())]
             }),
-            (None, Some(repo)) => group_changes(repo.status().map_or(&[], |st| &st.changes)),
+            (None, Some(repo)) => repo
+                .status()
+                .map(|s| group_changes(&s.changes))
+                .unwrap_or_default(),
             (None, None) => vec![],
         };
         let groups = groups.into_iter().filter(|g| !g.1.is_empty());
@@ -168,6 +164,56 @@ impl Changes {
                 std::iter::once(Row::Group { title, count, open }).chain(files.map(Row::File))
             })
             .collect()
+    }
+
+    fn status_note(&self, cx: &App) -> Option<(String, bool)> {
+        let w = Workspace::get(cx);
+        let Some(path) = w.current() else {
+            return Some((listing_note(cx).unwrap_or("No repository").into(), false));
+        };
+        let offline = |empty: Option<bool>| {
+            let text = match empty {
+                Some(true) => "Host offline · No changes at last check",
+                Some(false) => "Host offline · Showing last known changes",
+                None => "Status unavailable · Host offline",
+            };
+            Some((text.into(), empty.is_none()))
+        };
+        if let Some((compare, _)) = &self.compare {
+            let done = self.done(cx);
+            if !w.scope().is_connected() {
+                return offline(done.map(|(_, files)| files.is_empty()));
+            }
+            if compare.read(cx).loading() {
+                let base = self
+                    .key
+                    .as_ref()
+                    .map(|(_, _, base)| base.as_str())
+                    .filter(|base| !base.is_empty())
+                    .unwrap_or("default branch");
+                return Some((format!("Comparing with {base}…"), false));
+            }
+            if let Some(error) = &compare.read(cx).error {
+                return Some((error.clone(), true));
+            }
+            return match done {
+                Some((base, files)) if files.is_empty() => {
+                    Some((format!("No changes since {}", base.base), false))
+                }
+                Some(_) => None,
+                None => Some(("Comparing…".into(), false)),
+            };
+        }
+        match CheckoutStatus::read(path, cx) {
+            CheckoutStatus::Loading => Some(("Loading status…".into(), false)),
+            CheckoutStatus::Refreshing(_) => Some(("Refreshing status…".into(), false)),
+            CheckoutStatus::Failed(e) => Some((format!("Status unavailable · {e}"), true)),
+            CheckoutStatus::Offline(s) => offline(s.map(|s| s.changes.is_empty())),
+            CheckoutStatus::Checked(s) if s.changes.is_empty() => {
+                Some(("No local changes".into(), false))
+            }
+            CheckoutStatus::Checked(_) => None,
+        }
     }
 
     /// The shown diff's file when it is of the current repo, else the one last selected here.
@@ -188,7 +234,11 @@ impl Changes {
         let Some(repo) = Workspace::get(cx).current().map(String::from) else {
             return;
         };
-        let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+        let compared = self.done(cx);
+        if self.key.is_some() && compared.is_none() {
+            return;
+        }
+        let left = compared.map_or(Side::Head, |(info, _)| Side::Rev {
             rev: info.merge_base.clone(),
         });
         let scope = Workspace::get(cx).scope().id().clone();
@@ -229,7 +279,11 @@ impl Changes {
                     return;
                 };
                 let repo_name = ws.name_of(&repo).to_string();
-                let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+                let compared = self.done(cx);
+                if self.key.is_some() && compared.is_none() {
+                    return;
+                }
+                let left = compared.map_or(Side::Head, |(info, _)| Side::Rev {
                     rev: info.merge_base.clone(),
                 });
                 let items: Vec<_> = files
@@ -309,11 +363,17 @@ impl Changes {
             };
             ui::segmented_tips("changes.mode", &options, self.key.is_some(), set, cx)
         });
-        let refresh = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            if let Some(repo) = Workspace::get(cx).current().map(String::from) {
-                invalidate::status(cx, &repo).detach();
+        let refresh = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if let Some((compare, _)) = &this.compare {
+                compare.refresh(cx);
+            } else {
+                let w = Workspace::get(cx);
+                if let Some(repo) = w.current().map(String::from) {
+                    let scope = w.scope().id().clone();
+                    invalidate::status_in(cx, &scope, &repo).detach();
+                }
             }
-        };
+        });
         ui::band(div(), cx)
             .flex()
             .flex_none()
@@ -474,68 +534,55 @@ impl Render for Changes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let rows = self.rows(cx);
-        let current = Workspace::get(cx).current();
-        let note = |text: String, error: bool| {
+        let note = self.status_note(cx).map(|(text, error)| {
             let text: SharedString = text.into();
             div()
-                .id("changes.empty")
+                .id(if rows.is_empty() {
+                    "changes.empty"
+                } else {
+                    "changes.status"
+                })
                 .test_support()
                 .aria_label(text.clone())
+                .flex_none()
                 .px(space::XL)
                 .py(space::LG)
                 .text_color(if error { t.error } else { t.muted })
                 .child(text)
-                .into_any_element()
-        };
-        let status = Repo::current(cx).and_then(|r| r.status.as_ref());
-        let failed = self.shown(cx).and_then(|c| c.error.clone());
-        let body = match (current, status, failed) {
-            (None, ..) => note("No repository".into(), false),
-            (_, Some(Err(e)), _) => note(e.clone(), true),
-            (_, _, Some(e)) => note(e, true),
-            _ if rows.is_empty() => {
-                let text = match (&self.key, self.done(cx)) {
-                    (None, _) => "No local changes".into(),
-                    (_, Some((info, _))) => format!("No changes since {}", info.base),
-                    _ => "Comparing…".into(),
-                };
-                note(text, false)
-            }
-            _ => {
-                let selected = self.selected(cx);
-                let focused = self.focus.contains_focused(window, cx);
-                let rows = Rc::new(rows);
-                let n = rows.len();
-                let list = uniform_list(
-                    "changes.list",
-                    n,
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
-                        let row = |i: usize, cx: &mut Context<Self>| match &rows[i] {
-                            Row::Group { title, count, open } => {
-                                this.group_row(i, title, *count, *open, cx)
-                            }
-                            Row::File(c) => {
-                                let on = selected.as_ref() == Some(&c.path);
-                                this.file_row(i, c, on, focused, cx)
-                            }
-                        };
-                        range.map(|i| row(i, cx)).collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.scroll)
-                .size_full()
-                .px(space::SM);
-                div()
-                    .id("changes.rows")
-                    .test_support()
-                    .track_focus(&self.focus)
-                    .flex_1()
-                    .min_h_0()
-                    .on_key_down(cx.listener(Self::key_down))
-                    .child(list)
-                    .into_any_element()
-            }
-        };
+        });
+        let body = (!rows.is_empty()).then(|| {
+            let selected = self.selected(cx);
+            let focused = self.focus.contains_focused(window, cx);
+            let rows = Rc::new(rows);
+            let n = rows.len();
+            let list = uniform_list(
+                "changes.list",
+                n,
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    let row = |i: usize, cx: &mut Context<Self>| match &rows[i] {
+                        Row::Group { title, count, open } => {
+                            this.group_row(i, title, *count, *open, cx)
+                        }
+                        Row::File(c) => {
+                            let on = selected.as_ref() == Some(&c.path);
+                            this.file_row(i, c, on, focused, cx)
+                        }
+                    };
+                    range.map(|i| row(i, cx)).collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .px(space::SM);
+            div()
+                .id("changes.rows")
+                .test_support()
+                .track_focus(&self.focus)
+                .flex_1()
+                .min_h_0()
+                .on_key_down(cx.listener(Self::key_down))
+                .child(list)
+        });
         div()
             .id("changes")
             .key_context(CONTEXT)
@@ -545,7 +592,8 @@ impl Render for Changes {
             .pb(space::SM)
             .child(self.header(cx))
             .when(self.key.is_some(), |d| d.child(self.base_row(cx)))
-            .child(body)
+            .children(note)
+            .children(body)
     }
 }
 

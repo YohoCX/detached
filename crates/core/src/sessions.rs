@@ -111,7 +111,8 @@ impl Member {
         Ok(())
     }
 
-    fn claims_path(&self) -> bool {
+    /// Whether this member still owns a path that can be inspected for cleanup.
+    pub fn claims_path(&self) -> bool {
         !matches!(self.stage, Stage::Pending | Stage::Removed)
     }
 }
@@ -830,6 +831,8 @@ fn retitle(
 }
 
 pub mod acceptance;
+pub mod finish;
+pub mod mission;
 mod overlap;
 pub mod plan_loop;
 mod provision;

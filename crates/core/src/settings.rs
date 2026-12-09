@@ -335,6 +335,33 @@ impl AppState {
         })
     }
 
+    /// Creates or replaces a nesting rule under one settings lock.
+    pub fn change_file_nesting(
+        &self,
+        original: Option<String>,
+        pattern: String,
+        children: Vec<String>,
+    ) -> Result<Settings> {
+        self.update(|settings| {
+            let rules = &mut settings.file_nesting;
+            if original.as_ref() != Some(&pattern) && rules.contains_key(&pattern) {
+                return Err(Error::Other(format!(
+                    "A nesting rule for {pattern} already exists."
+                )));
+            }
+            if let Some(original) = original
+                && rules.remove(&original).is_none()
+            {
+                return Err(Error::Other(format!(
+                    "The nesting rule for {original} no longer exists."
+                )));
+            }
+            rules.insert(pattern, children);
+            settings.recovery.invalid.remove("fileNesting");
+            Ok(())
+        })
+    }
+
     pub(crate) fn saved_workspaces(&self) -> Result<Vec<Workspace>> {
         let file = self.config_dir.join(FILE);
         let raw = read_json::<BTreeMap<String, Value>>(&file, false)

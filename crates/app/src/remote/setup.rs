@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use detached_core::error::{Error, Result};
 use detached_remote::{OwnedRelay, RelayUrl, Relays, parse_enrollment_code};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
@@ -21,7 +21,7 @@ use kernel::{blocking, core};
 
 use super::pair::{
     InviteTarget, QrMatrix, build_invitation, deadline_from, default_host_name, error_line,
-    fingerprint_pills, format_countdown, render_qr, section_label, short_id, show_single,
+    fingerprint_pills, format_countdown, invite_qr_card, section_label, short_id, show_single,
     truncate_middle,
 };
 use super::{
@@ -44,11 +44,6 @@ pub(crate) enum InstallKind {
 }
 
 pub(crate) fn install_command(kind: InstallKind, domain: &str) -> String {
-    let domain = if domain.trim().is_empty() {
-        "relay.example.com"
-    } else {
-        domain.trim()
-    };
     let ver = env!("CARGO_PKG_VERSION");
     match kind {
         InstallKind::Docker => format!(
@@ -61,6 +56,22 @@ pub(crate) fn install_command(kind: InstallKind, domain: &str) -> String {
              sudo systemctl enable --now detached-server@{domain}.service"
         ),
     }
+}
+
+fn relay_domain(raw: &str) -> Option<String> {
+    let domain = raw.trim().trim_end_matches('.');
+    let valid = domain.len() <= 253
+        && domain.contains('.')
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+        });
+    valid.then(|| domain.to_ascii_lowercase())
 }
 
 pub(crate) fn parse_relay_code(raw: &str) -> Result<(String, RelayUrl, String)> {
@@ -143,7 +154,7 @@ enum SetupInvite {
     Ready {
         code: String,
         encoded: String,
-        qr: QrMatrix,
+        qr: Option<QrMatrix>,
         host_id: String,
         deadline: Instant,
     },
@@ -161,12 +172,15 @@ struct SetupSheet {
     host_name: String,
     host_id: Option<String>,
     start_at_login: bool,
+    login_saved: Option<bool>,
+    login_changed: bool,
     login_note: Option<String>,
     relays: Relays,
     latencies: BTreeMap<String, Option<u32>>,
     own_added: bool,
     install_kind: InstallKind,
-    install_copied: bool,
+    copied_install_kind: Option<InstallKind>,
+    relay_domain: Entity<InputState>,
     server_input: Entity<InputState>,
     server_check: ServerCheck,
     invite: SetupInvite,
@@ -179,15 +193,50 @@ struct SetupSheet {
     _copied_task: Option<Task<()>>,
     _watch: Subscription,
     _input_sub: Subscription,
+    _domain_sub: Subscription,
 }
 
 impl SetupSheet {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let handle = window.window_handle();
+        let enabled = devices::snapshot(cx).is_some_and(|state| state.enabled);
         let relays = Settings::global(cx)
             .read(cx)
             .block::<Relays>(RELAY_BLOCK)
             .unwrap_or_default();
+        let relay_domain =
+            cx.new(|cx| InputState::new(window, cx).placeholder("relay.example.com"));
+        let domain_sub = cx.subscribe(
+            &relay_domain,
+            |this: &mut SetupSheet, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.copied_install_kind = None;
+                    this.server_check = ServerCheck::Idle;
+                    cx.notify();
+                }
+            },
+        );
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !cx.is_test() {
+            #[cfg(target_os = "linux")]
+            let login = blocking::run(cx, crate::owner::service::starts_at_login);
+            #[cfg(target_os = "macos")]
+            let login = blocking::run(cx, crate::owner::launchd::starts_at_login);
+            cx.spawn(async move |this, cx| {
+                if let Ok(saved) = login.await {
+                    let _ = this.update(cx, |this: &mut SetupSheet, cx| {
+                        if this.login_saved.is_none() && this.login_note.is_none() && !this.busy {
+                            this.login_saved = Some(saved);
+                            if !this.login_changed && (enabled || saved) {
+                                this.start_at_login = saved;
+                            }
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
         let server_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("dtch-srv-1:relay.example.dev:…"));
         let input_sub = cx.subscribe(&server_input, |this, _, e: &InputEvent, cx| match e {
@@ -220,17 +269,24 @@ impl SetupSheet {
         })
         .detach();
 
-        Self {
-            step: SetupStep::Enable,
+        let mut sheet = Self {
+            step: if enabled {
+                SetupStep::Relays
+            } else {
+                SetupStep::Enable
+            },
             host_name: default_host_name(),
             host_id: None,
-            start_at_login: !cfg!(target_os = "macos"),
+            start_at_login: cfg!(target_os = "linux"),
+            login_saved: cx.is_test().then_some(false),
+            login_changed: false,
             login_note: None,
             relays,
             latencies: BTreeMap::new(),
             own_added: false,
             install_kind: InstallKind::Docker,
-            install_copied: false,
+            copied_install_kind: None,
+            relay_domain,
             server_input,
             server_check: ServerCheck::Idle,
             invite: SetupInvite::Idle,
@@ -243,7 +299,12 @@ impl SetupSheet {
             _copied_task: None,
             _watch: watch,
             _input_sub: input_sub,
+            _domain_sub: domain_sub,
+        };
+        if enabled {
+            sheet.measure_relays(cx);
         }
+        sheet
     }
 
     fn local_scope(&self, cx: &App) -> Scope {
@@ -254,14 +315,24 @@ impl SetupSheet {
         if self.busy {
             return;
         }
+        let enabled = devices::snapshot(cx).is_some_and(|state| state.enabled);
+        if enabled && !self.login_changed {
+            self.step = SetupStep::Relays;
+            self.measure_relays(cx);
+            cx.notify();
+            return;
+        }
         self.busy = true;
         self.error = None;
         self.login_note = None;
-        let enable = devices::local(cx, Command::SetEnabled(true));
+        let enable = (!enabled).then(|| devices::local(cx, Command::SetEnabled(true)));
         let start_login = self.start_at_login;
-        let login_task = start_login.then(|| set_start_at_login(true, cx));
+        let apply_login = cfg!(target_os = "linux")
+            && (self.login_changed || start_login && self.login_saved != Some(true));
         self._task = Some(cx.spawn(async move |this, cx| {
-            if let Err(err) = enable.await {
+            if let Some(enable) = enable
+                && let Err(err) = enable.await
+            {
                 _ = this.update(cx, |this, cx| {
                     this.busy = false;
                     this.error = Some(err.to_string());
@@ -269,13 +340,22 @@ impl SetupSheet {
                 });
                 return;
             }
-            let note = match login_task {
-                Some(task) => task.await.err().map(|e| e.to_string()),
-                None => None,
+            let login = if apply_login {
+                Some(cx.update(|cx| set_start_at_login(start_login, cx)).await)
+            } else {
+                None
             };
             _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.login_note = note;
+                if let Some(login) = login {
+                    match login {
+                        Ok(()) => {
+                            this.login_saved = Some(start_login);
+                            this.login_changed = false;
+                        }
+                        Err(e) => this.login_note = Some(e.to_string()),
+                    }
+                }
                 this.step = SetupStep::Relays;
                 this.measure_relays(cx);
                 cx.notify();
@@ -305,6 +385,27 @@ impl SetupSheet {
             }
         })
         .detach();
+    }
+
+    fn test_relays(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let check = super::check_client_network(self.relays.clone(), cx);
+        self.busy = true;
+        self.error = None;
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let result = check.await;
+            _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(report) => this.latencies = report.relay_latencies,
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn save_relays_and_invite(&mut self, cx: &mut Context<Self>) {
@@ -350,6 +451,13 @@ impl SetupSheet {
                 return;
             }
         };
+        let selected = relay_domain(self.relay_domain.read(cx).value().as_ref());
+        if !selected.is_some_and(|selected| selected.eq_ignore_ascii_case(&domain)) {
+            self.server_check =
+                ServerCheck::Failed("Enter the domain that issued this code.".into());
+            cx.notify();
+            return;
+        }
         self.server_check = ServerCheck::Checking(domain.clone());
         let probe = probe_relay(url.clone(), cx);
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -576,15 +684,12 @@ impl SetupSheet {
 
     fn copy_text(&mut self, text: String, is_install: bool, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        if is_install {
-            self.install_copied = true;
-        } else {
-            self.invite_copied = true;
-        }
+        self.copied_install_kind = is_install.then_some(self.install_kind);
+        self.invite_copied = !is_install;
         self._copied_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             _ = this.update(cx, |this, cx| {
-                this.install_copied = false;
+                this.copied_install_kind = None;
                 this.invite_copied = false;
                 cx.notify();
             });
@@ -634,21 +739,26 @@ impl SetupSheet {
         let (signal, title, sub): (Option<Signal>, String, String) = match self.step {
             SetupStep::Enable => (
                 None,
-                "Set up remote access".into(),
-                format!("{name} · turn on, invite, connect — no router setup"),
+                if devices::snapshot(cx).is_some_and(|state| state.enabled) {
+                    "Remote access is on"
+                } else {
+                    "Enable remote access"
+                }
+                .into(),
+                format!("Let your other devices connect to {name}"),
             ),
             SetupStep::Relays => {
                 if !self.relays.public && self.relays.owned.is_empty() {
                     (
                         None,
                         "Direct links only".into(),
-                        "No relays enabled — works on the same network or a public IP".into(),
+                        "Connections need a reachable direct path.".into(),
                     )
                 } else {
                     (
                         None,
-                        "Relays are on — the link works now".into(),
-                        "Starts on a relay at once and upgrades to direct in the background".into(),
+                        "Relays configured".into(),
+                        "A route is confirmed after a device connects.".into(),
                     )
                 }
             }
@@ -710,6 +820,9 @@ impl SetupSheet {
                             .children(signal.map(|s| ui::signal_dot(s, cx)))
                             .child(
                                 div()
+                                    .id("remote.setup.title")
+                                    .test_support()
+                                    .aria_label(title.clone())
                                     .truncate()
                                     .text_size(text::title())
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -762,6 +875,12 @@ impl Render for SetupSheet {
         let t = theme(cx);
         let (body, footer): (AnyElement, AnyElement) = match self.step {
             SetupStep::Enable => {
+                let enabled = devices::snapshot(cx).is_some_and(|state| state.enabled);
+                let enable_label = if enabled {
+                    "Continue"
+                } else {
+                    "Enable remote access"
+                };
                 let fp = self
                     .host_id
                     .as_deref()
@@ -776,6 +895,7 @@ impl Render for SetupSheet {
                 )
                 .on_hint_click(cx.listener(|this, _, _, cx| {
                     this.start_at_login = !this.start_at_login;
+                    this.login_changed = true;
                     cx.notify();
                 }));
                 let body = div()
@@ -786,7 +906,7 @@ impl Render for SetupSheet {
                         div()
                             .text_size(text::body())
                             .text_color(t.fg)
-                            .child("This computer becomes reachable from your other devices; agents and secrets stay here. No port forwarding or network setup needed."),
+                            .child("Enable remote access applies immediately. Closing before that leaves the current access setting in place. Closing during a later step leaves remote access on. Devices can connect after pairing."),
                     )
                     .when(cfg!(target_os = "macos"), |body| body.child(
                         "To run a windowless host at login, turn on Start at login in Settings › Remote."
@@ -828,6 +948,8 @@ impl Render for SetupSheet {
                                         div()
                                             .flex()
                                             .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
                                             .gap(space::XXS)
                                             .child(
                                                 div()
@@ -843,7 +965,7 @@ impl Render for SetupSheet {
                                                     .child("Enables detached.service and loginctl enable-linger so the host runs after reboot without a graphical login."),
                                             ),
                                     )
-                                    .child(toggle),
+                                    .child(toggle.flex_none()),
                             ),
                     ))
                     .child(
@@ -898,10 +1020,10 @@ impl Render for SetupSheet {
                             .child("cancel"),
                     )
                     .child(
-                        ui::primary_button("remote.setup.next", "Continue", cx)
+                        ui::primary_button("remote.setup.next", enable_label, cx)
                             .test_support()
                             .role(Role::Button)
-                            .aria_label("Continue")
+                            .aria_label(enable_label)
                             .when(self.busy, |b| b.opacity(0.5))
                             .on_hint_click(cx.listener(|this, _, _, cx| this.finish_enable(cx))),
                     )
@@ -913,16 +1035,9 @@ impl Render for SetupSheet {
                 let pub_meta = if !self.relays.public {
                     "off".to_owned()
                 } else if let Some(ms) = pub_ms {
-                    let role = if self.relays.owned.is_empty() {
-                        "on"
-                    } else {
-                        "fallback"
-                    };
-                    format!("{ms} ms · {role}")
-                } else if self.relays.owned.is_empty() {
-                    "on".to_owned()
+                    format!("enabled · reachable · {ms} ms")
                 } else {
-                    "fallback".to_owned()
+                    "enabled · reachability unconfirmed".to_owned()
                 };
                 let all_off = !self.relays.public && self.relays.owned.is_empty();
                 let pub_switch = ui::page::toggle(
@@ -944,8 +1059,8 @@ impl Render for SetupSheet {
                     .map(|(i, relay)| {
                         let host = relay_display_name(relay.url.as_str());
                         let meta = match self.latencies.get(relay.url.as_str()).and_then(|ms| *ms) {
-                            Some(ms) => format!("{host} · {ms} ms · in use"),
-                            None => format!("{host} · configured"),
+                            Some(ms) => format!("{host} · configured · reachable · {ms} ms"),
+                            None => format!("{host} · configured · reachability unconfirmed"),
                         };
                         ui::card_inset(div(), cx)
                             .id(("remote.setup.relay.owned", i))
@@ -956,7 +1071,7 @@ impl Render for SetupSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .child(ui::signal_dot(Signal::Ready, cx))
+                            .child(ui::signal_dot(Signal::Neutral, cx))
                             .child(
                                 div()
                                     .font_family(mono(cx))
@@ -996,7 +1111,7 @@ impl Render for SetupSheet {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
                                             .child(ui::signal_dot(
-                                                if all_off { Signal::Neutral } else { Signal::Ready },
+                                                Signal::Neutral,
                                                 cx,
                                             ))
                                             .child(if all_off {
@@ -1004,12 +1119,12 @@ impl Render for SetupSheet {
                                             } else if self.relays.public {
                                                 "Public relays are on"
                                             } else {
-                                                "Own relay server active"
+                                                "Own relays configured"
                                             }),
                                     )
                                     .child(ui::signal_pill(
-                                        if all_off { Signal::Neutral } else { Signal::Ready },
-                                        if all_off { "Direct only" } else { "Ready" },
+                                        Signal::Neutral,
+                                        if all_off { "Direct only" } else { "Configured" },
                                         cx,
                                     )),
                             )
@@ -1018,9 +1133,9 @@ impl Render for SetupSheet {
                                     .text_size(text::small())
                                     .text_color(t.muted)
                                     .child(if all_off {
-                                        "All relays are off. Connections work directly on the same network or a public IP."
+                                        "Connections need a reachable direct path."
                                     } else {
-                                        "Links start on the fastest reachable relay (encrypted end to end on TCP 443) and quietly upgrade to direct UDP whenever networks allow it."
+                                        "Connections can start through a reachable relay and switch to direct UDP when available."
                                     }),
                             )
                             .children(owned_rows)
@@ -1040,14 +1155,7 @@ impl Render for SetupSheet {
                                             .flex()
                                             .items_center()
                                             .gap(space::SM)
-                                            .child(ui::signal_dot(
-                                                if self.relays.public && self.relays.owned.is_empty() {
-                                                    Signal::Ready
-                                                } else {
-                                                    Signal::Neutral
-                                                },
-                                                cx,
-                                            ))
+                                            .child(ui::signal_dot(Signal::Neutral, cx))
                                             .child(
                                                 div()
                                                     .text_size(text::small())
@@ -1066,6 +1174,15 @@ impl Render for SetupSheet {
                                     .child(pub_switch),
                             ),
                     )
+                    .when(!all_off, |d| {
+                        d.child(
+                            ui::button("remote.setup.testNetwork", "Test network…", cx)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Test network")
+                                .on_hint_click(cx.listener(|this, _, _, cx| this.test_relays(cx))),
+                        )
+                    })
                     .child(
                         ui::card_button("remote.setup.addOwn", cx)
                             .test_support()
@@ -1148,13 +1265,26 @@ impl Render for SetupSheet {
                 (body, footer)
             }
             SetupStep::OwnServer => {
-                let cmd = install_command(self.install_kind, "relay.example.com");
+                let domain = relay_domain(self.relay_domain.read(cx).value().as_ref());
+                let cmd = domain
+                    .as_deref()
+                    .map(|domain| install_command(self.install_kind, domain));
                 let copy_cmd = cmd.clone();
-                let copy_label = if self.install_copied {
+                let ver = env!("CARGO_PKG_VERSION");
+                let package = match self.install_kind {
+                    InstallKind::Docker => format!(
+                        "Download Detached-server-{ver}-docker.tar.gz and import it with docker load -i before running this command."
+                    ),
+                    InstallKind::Deb => format!(
+                        "Download Detached-server-{ver}-linux-amd64.deb and run the command in the download folder."
+                    ),
+                };
+                let copy_label = if self.copied_install_kind == Some(self.install_kind) {
                     "Copied"
                 } else {
                     "Copy"
                 };
+                let next_step = "Point the domain to this server and open TCP 443. The server prints the one-time code you need below.";
                 let can_pair = matches!(self.server_check, ServerCheck::Checked { .. });
                 let status_el: Option<AnyElement> = match &self.server_check {
                     ServerCheck::Idle => None,
@@ -1269,22 +1399,30 @@ impl Render for SetupSheet {
                                                     })),
                                             )
                                             .child(
-                                                ui::quiet_button(
-                                                    "remote.setup.install.copy",
-                                                    copy_label,
-                                                    cx,
+                                                ui::disabled(
+                                                    ui::quiet_button("remote.setup.install.copy", copy_label, cx)
+                                                        .role(Role::Button)
+                                                        .aria_label(copy_label)
+                                                        .when(cmd.is_none(), |b| b.opacity(0.45))
+                                                        .when_some(copy_cmd, |b, cmd| {
+                                                            b.on_hint_click(cx.listener(move |this, _, _, cx| {
+                                                                this.copy_text(cmd.clone(), true, cx);
+                                                            }))
+                                                        }),
+                                                    cmd.is_none(),
                                                 )
                                                 .test_support()
-                                                .role(Role::Button)
-                                                .aria_label(copy_label)
-                                                .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                                    this.copy_text(copy_cmd.clone(), true, cx);
-                                                })),
                                             ),
                                     ),
                             )
-                            .child(
-                                ui::card_inset(div(), cx)
+                            .child(section_label("Relay domain", cx))
+                            .child(ui::input(&self.relay_domain, cx).id("remote.setup.install.domain")
+                                .aria_label("Relay domain"))
+                            .child(ui::quiet_button("remote.setup.install.releases", "Open release downloads", cx)
+                                .on_hint_click(|_, _, cx| cx.open_url(detached_core::update::RELEASES)))
+                            .child(div().text_size(text::label()).child(package.clone().test_text(package)))
+                            .when_some(cmd, |d, cmd| {
+                                d.child(ui::card_inset(div(), cx)
                                     .id("remote.setup.install.cmd")
                                     .test_support()
                                     .aria_label(cmd.clone())
@@ -1292,13 +1430,13 @@ impl Render for SetupSheet {
                                     .font_family(mono(cx))
                                     .text_size(text::label())
                                     .text_color(t.fg)
-                                    .child(cmd),
-                            )
+                                    .child(cmd))
+                            })
                             .child(
                                 div()
                                     .text_size(text::label())
                                     .text_color(t.muted)
-                                    .child("Listens on TCP 443 with Let's Encrypt and prints a one-time code. Sees ciphertext only."),
+                                    .child(next_step.test_text(next_step)),
                             ),
                     )
                     .child(
@@ -1461,27 +1599,7 @@ impl Render for SetupSheet {
                                             ),
                                     )
                                     .child(
-                                        ui::card(div(), cx)
-                                            .w(px(152.))
-                                            .flex_none()
-                                            .p(space::LG)
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(space::SM)
-                                            .child(render_qr(
-                                                "remote.setup.qr",
-                                                qr.clone(),
-                                                px(116.),
-                                                cx,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(text::label())
-                                                    .text_color(t.muted)
-                                                    .child("Scan on phone"),
-                                            ),
+                                        invite_qr_card("remote.setup.qr", qr.as_ref(), cx),
                                     ),
                             )
                             .child(
@@ -1695,17 +1813,34 @@ impl Render for SetupSheet {
                 (body, footer)
             }
             SetupStep::Done => {
+                let (access_signal, access_label) =
+                    match devices::snapshot(cx).map(|state| state.enabled) {
+                        Some(true) => (Signal::Ready, "remote on"),
+                        Some(false) => (Signal::Neutral, "remote off"),
+                        None => (Signal::Neutral, "access status unavailable"),
+                    };
                 let relay_summary = self.relay_summary();
-                let login_summary = match (&self.login_note, self.start_at_login) {
-                    (Some(_), true) => "Manual start (systemd --user unavailable here)".into(),
-                    (None, true) => "On (detached.service + linger)".into(),
-                    (_, false) if cfg!(target_os = "macos") => "Manage in Settings › Remote".into(),
-                    (_, false) => "Off (manual start)".into(),
+                let login_summary = match (self.login_saved, &self.login_note) {
+                    (Some(true), None) => "On".to_string(),
+                    (Some(false), None) => "Off".to_string(),
+                    (None, None) => "Status unavailable".to_string(),
+                    (_, Some(error)) => format!("Could not confirm change: {error}"),
                 };
-                let devices_summary = self
-                    .paired_device
-                    .clone()
-                    .unwrap_or_else(|| "None yet — invite anytime".into());
+                let devices_summary = devices::snapshot(cx).map_or_else(
+                    || {
+                        self.paired_device
+                            .clone()
+                            .unwrap_or_else(|| "Status unavailable".into())
+                    },
+                    |devices| match devices.paired.len() {
+                        0 => "None yet — invite anytime".into(),
+                        1 => format!(
+                            "1 device paired · {}",
+                            devices.paired.values().next().map_or("", String::as_str)
+                        ),
+                        n => format!("{n} devices paired"),
+                    },
+                );
                 let body = div()
                     .flex()
                     .flex_col()
@@ -1723,8 +1858,8 @@ impl Render for SetupSheet {
                                     .justify_between()
                                     .gap(space::MD)
                                     .child(ui::signal_pill(
-                                        Signal::Ready,
-                                        format!("{} · remote on", self.host_name),
+                                        access_signal,
+                                        format!("{} · {access_label}", self.host_name),
                                         cx,
                                     ))
                                     .child(

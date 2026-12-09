@@ -20,12 +20,14 @@ use gpui_kit::base::dock::{
 };
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, WindowId, div, px,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, WindowId, div,
+    prelude::FluentBuilder, px,
 };
 
 use crate::actions::{self, Group, Registration};
 use crate::files::{ExplorerMode, choose_explorer};
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, space, theme};
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -167,10 +169,17 @@ impl DocKind for ToolDocs {
     }
 
     fn view(&self, doc: &mut Doc, read_only: bool, _: &mut Window, cx: &mut App) -> AnyView {
-        if !read_only && let Some(app) = tool(doc, cx) {
+        let app = tool(doc, cx);
+        if !read_only && let Some(app) = app {
             return Tab::new(app, cx).into();
         }
-        cx.new(|_| Unavailable).into()
+        let name = self.title(doc, None, cx);
+        cx.new(|_| ToolStub {
+            name,
+            app,
+            owner: None,
+        })
+        .into()
     }
     fn activated(&self, view: &AnyView, w: &mut Window, cx: &mut App) {
         if let Ok(tab) = view.clone().downcast::<Tab>()
@@ -181,14 +190,69 @@ impl DocKind for ToolDocs {
     }
 }
 
-struct Unavailable;
+struct ToolStub {
+    name: SharedString,
+    app: Option<AppSpec>,
+    owner: Option<WeakEntity<DocTab>>,
+}
 
-impl Render for Unavailable {
+impl ToolStub {
+    fn live_tool(&self, cx: &App) -> Option<&'static str> {
+        let app = self.app?;
+        let tab = self.owner.as_ref()?.upgrade()?;
+        let w = Workspace::get(cx);
+        (tab.read(cx).machine == w.scope().id().machine
+            && tab.read(cx).workspace.as_deref() == w.id()
+            && !w.session_tab_only()
+            && w.scope().is_connected())
+        .then_some(app.name)
+    }
+}
+
+impl Render for ToolStub {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let reason = if self.app.is_some() {
+            "This tool is read-only in a saved session."
+        } else {
+            "This tool is unavailable in this build."
+        };
         div()
-            .p(crate::ui::GAP)
-            .text_color(theme(cx).muted)
-            .child("This tool is unavailable.")
+            .id("dock.toolUnavailable")
+            .test_support()
+            .aria_label(format!("{}: {reason}", self.name))
+            .p(space::XL)
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(space::MD)
+            .child(self.name.clone())
+            .child(div().text_color(theme(cx).muted).child(reason))
+            .when_some(self.live_tool(cx), |d, name| {
+                d.child(
+                    ui::button("dock.tool.openLive", "Open in live session", cx)
+                        .role(Role::Button)
+                        .aria_label("Open in live session")
+                        .test_support()
+                        .tab_index(0)
+                        .on_hint_click(cx.listener(move |this, _, w, cx| {
+                            if this.live_tool(cx) == Some(name) {
+                                open(name, w, cx);
+                            }
+                        })),
+                )
+            })
+            .child(
+                ui::quiet_button("dock.tool.close", "Close saved tab", cx)
+                    .role(Role::Button)
+                    .aria_label("Close saved tab")
+                    .test_support()
+                    .tab_index(0)
+                    .on_hint_click(cx.listener(|this, _, w, cx| {
+                        if let Some(tab) = this.owner.as_ref().and_then(WeakEntity::upgrade) {
+                            close_doc(tab, w, cx);
+                        }
+                    })),
+            )
     }
 }
 
@@ -242,18 +306,36 @@ impl Focusable for Missing {
 impl Render for Missing {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text = SharedString::from(format!("“{}” is not in this build", self.title()));
+        let missing = cx.weak_entity();
         div()
             .id("dock.missing")
             .test_support()
             .aria_label(text.clone())
             .track_focus(&self.focus)
             .flex()
+            .flex_col()
             .size_full()
             .items_center()
             .justify_center()
+            .gap(space::MD)
             .p(space::XL)
             .text_color(theme(cx).muted)
             .child(text)
+            .child(
+                ui::quiet_button("dock.missing.close", "Close saved tab", cx)
+                    .role(Role::Button)
+                    .aria_label("Close saved tab")
+                    .test_support()
+                    .tab_index(0)
+                    .on_hint_click(move |_, window, cx| {
+                        if let Some(area) = current_area(cx)
+                            && let Some(missing) = missing.upgrade()
+                        {
+                            let id = missing.panel_id(cx);
+                            panes::confirm_close(area, vec![id], None, window, cx);
+                        }
+                    }),
+            )
     }
 }
 
@@ -313,6 +395,20 @@ fn session_key(workspace: &str, session: &str) -> String {
 fn areas(cx: &App) -> Vec<Entity<DockArea>> {
     cx.try_global::<Layouts>()
         .map_or_else(Vec::new, |z| z.areas.values().cloned().collect())
+}
+
+pub(crate) fn open_views(cx: &App) -> Vec<(Option<String>, AnyView)> {
+    areas(cx)
+        .into_iter()
+        .flat_map(|area| docs(area.read(cx)))
+        .filter_map(|(_, tab)| {
+            let tab = tab.read(cx);
+            if tab.archived() {
+                return None;
+            }
+            Some((tab.session.clone(), tab.view.clone()?))
+        })
+        .collect()
 }
 
 pub fn current_area(cx: &App) -> Option<Entity<DockArea>> {
@@ -677,6 +773,14 @@ fn confirm_and_discard(
 pub(crate) fn running(cx: &App) -> Vec<String> {
     let mut live = crate::chat::live(cx);
     live.extend(kernel::workset::running_work(cx));
+    let local = Workspace::get(cx).local_id();
+    live.extend(
+        kernel::proc::all_in(cx, local)
+            .iter()
+            .map(|process| process.read(cx))
+            .filter(|process| process.running())
+            .map(|process| format!("Process: {} · {}", process.name, process.repo)),
+    );
     live
 }
 
@@ -1087,19 +1191,7 @@ pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx:
 /// In the current repo, else the workspace's first folder; a missing worktree is skipped.
 pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
     crate::shell::enter_session(w, cx);
-    let id = Workspace::get(cx).id();
-    let folders = kernel::settings::Settings::get(cx)
-        .workspaces
-        .iter()
-        .filter(|ws| Some(ws.id.as_str()) == id)
-        .flat_map(|ws| ws.folders.clone());
-    let home = std::env::home_dir().map(|p| p.display().to_string());
-    if let Some(cwd) = bound_repo(cx)
-        .into_iter()
-        .chain(folders)
-        .find(|p| std::path::Path::new(p).is_dir())
-        .or(home)
-    {
+    if let Some(cwd) = crate::terminal::local_shell_folder(bound_repo(cx), false, cx) {
         panes::terminal_below(cwd, w, cx);
     }
 }

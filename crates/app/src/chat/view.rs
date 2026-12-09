@@ -1,12 +1,17 @@
 //! The chat page: what is set for the session, the conversation, and the box to write in.
 
-use std::cell::Cell;
+mod outgoing;
+mod queue;
+mod workers;
+
+use outgoing::{Outgoing, Status};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use detached_core::backend::{
-    Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label, tool_label,
+    Chip, Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label,
+    tool_label,
 };
 use gpui_kit::base::{Button, ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{
@@ -87,6 +92,7 @@ fn next_id() -> usize {
 struct Attached {
     id: usize,
     part: Part,
+    source: Option<PathBuf>,
     size: usize,
     /// A file that is not under the session's repos.
     outside: bool,
@@ -102,9 +108,14 @@ impl Attached {
             Part::Image { data, .. } => (data.len(), Self::too_big(data.len())),
             Part::File { text, .. } => (text.as_ref().map_or(0, String::len), None),
         };
+        let source = match &part {
+            Part::File { path, .. } => Some(path.clone()),
+            _ => None,
+        };
         Attached {
             id: next_id(),
             part,
+            source,
             size,
             outside: false,
             reading: false,
@@ -160,32 +171,21 @@ struct Choice {
     other: Option<(Entity<InputState>, Subscription)>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum SendState {
-    Sending,
-    Acknowledged,
-    Unknown,
-    Refused,
-}
-
-struct PendingPrompt {
-    receipt: String,
-    text: String,
-    pasted: Vec<String>,
-    attachments: Vec<usize>,
-    state: Rc<Cell<SendState>>,
-}
-
 #[derive(Default)]
 struct Draft {
     text: String,
     pasted: Vec<String>,
     attached: Vec<Attached>,
-    pending: Option<PendingPrompt>,
 }
 
 #[derive(Default)]
-struct HostDrafts(HashMap<(ScopeId, String), Draft>);
+struct Composer {
+    draft: Draft,
+    outgoing: Vec<Entity<Outgoing>>,
+}
+
+#[derive(Default)]
+struct HostDrafts(HashMap<(ScopeId, String), Composer>);
 
 impl Global for HostDrafts {}
 
@@ -195,7 +195,7 @@ pub struct ChatView {
     /// Long pastes held as chips; they join the message on Send.
     pasted: Vec<String>,
     attached: Vec<Attached>,
-    pending: Option<PendingPrompt>,
+    outgoing: Vec<Entity<Outgoing>>,
     composer_focus: FocusHandle,
     provider_focus: FocusHandle,
     /// The agent's row the keys are on while its menu is open.
@@ -216,6 +216,7 @@ pub struct ChatView {
     picked: HashMap<String, Vec<Choice>>,
     /// The question an ask card of several shows, by ask id.
     pages: HashMap<String, usize>,
+    ask_needs_answer: Option<String>,
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
     past: Option<(&'static str, Interest<Vec<Past>>)>,
@@ -229,11 +230,14 @@ pub struct ChatView {
     /// The `/clear` whose earlier entries show.
     earlier: Option<usize>,
     _files: Option<Task<()>>,
+    workers: workers::Panel,
+    queue_edit: Option<queue::QueueEdit>,
+    queue_removed: Vec<kernel::session::Submission>,
     _subscriptions: Vec<Subscription>,
 }
 
 /// A row of the transcript, by its first item's index in the feed.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Row {
     Divider(usize),
     Item(usize),
@@ -241,6 +245,8 @@ enum Row {
     Docs(usize),
     /// A turn's changes and docs, with its end.
     Changes(usize),
+    Queued(usize, String, Vec<Chip>),
+    Outgoing(usize, Entity<Outgoing>),
 }
 
 struct Transcript {
@@ -254,36 +260,43 @@ impl ChatView {
         let local = !session.read(cx).is_mirror();
         if local {
             super::session::track(&session, cx);
+            cx.on_release(|view: &mut Self, cx| {
+                if let Some(edit) = view.queue_edit.take() {
+                    view.session
+                        .update(cx, |chat, cx| chat.requeue(edit.original, cx));
+                }
+            })
+            .detach();
         }
-        let draft = if local {
+        let Composer { draft, outgoing } = if local {
             let prompt = super::session::returned(&session, cx).unwrap_or_default();
-            Draft {
-                text: prompt.text,
-                attached: prompt.parts.into_iter().map(Attached::restored).collect(),
-                ..Draft::default()
+            Composer {
+                draft: Draft {
+                    text: prompt.text,
+                    attached: prompt.parts.into_iter().map(Attached::restored).collect(),
+                    ..Draft::default()
+                },
+                outgoing: Vec::new(),
             }
         } else {
             let chat = session.read(cx);
             let key = (chat.scope().clone(), chat.id().to_owned());
+            let saved = cx
+                .default_global::<HostDrafts>()
+                .0
+                .remove(&key)
+                .unwrap_or_default();
             cx.on_release(move |view: &mut Self, cx| {
-                let draft = Draft {
-                    text: view.input.read(cx).value().to_string(),
-                    pasted: std::mem::take(&mut view.pasted),
-                    attached: std::mem::take(&mut view.attached),
-                    pending: view.pending.take(),
-                };
-                if !draft.text.is_empty() || !draft.pasted.is_empty() || !draft.attached.is_empty()
-                {
-                    cx.default_global::<HostDrafts>().0.insert(key, draft);
+                let draft = view.take_draft(cx);
+                if !draft.is_empty() || !view.outgoing.is_empty() {
+                    let outgoing = std::mem::take(&mut view.outgoing);
+                    cx.default_global::<HostDrafts>()
+                        .0
+                        .insert(key, Composer { draft, outgoing });
                 }
             })
             .detach();
-            let chat = session.read(cx);
-            let key = (chat.scope().clone(), chat.id().to_owned());
-            cx.default_global::<HostDrafts>()
-                .0
-                .remove(&key)
-                .unwrap_or_default()
+            saved
         };
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -295,11 +308,10 @@ impl ChatView {
         let composer_focus = cx.focus_handle();
         let agents = Agents::global(cx);
         agents.update(cx, |a, cx| a.ensure_loaded(cx));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
             cx.observe_in(&session, window, |this, session, window, cx| {
                 this.transcript = None;
-                this.reconcile_prompt(window, cx);
                 if let Some(Prompt { text, parts, .. }) = super::session::returned(&session, cx) {
                     this.attached
                         .extend(parts.into_iter().map(Attached::restored));
@@ -344,6 +356,8 @@ impl ChatView {
         ];
         if local {
             session.update(cx, |s, cx| s.check_trust(cx));
+        } else if let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
+            subscriptions.push(cx.observe(&settings, |_, _, cx| cx.notify()));
         }
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
@@ -353,7 +367,7 @@ impl ChatView {
             input,
             pasted: draft.pasted,
             attached: draft.attached,
-            pending: draft.pending,
+            outgoing,
             composer_focus,
             provider_focus: cx.focus_handle(),
             menu: None,
@@ -367,6 +381,7 @@ impl ChatView {
             texts: HashMap::new(),
             picked: HashMap::new(),
             pages: HashMap::new(),
+            ask_needs_answer: None,
             changed_files: HashSet::new(),
             past,
             quota,
@@ -376,8 +391,14 @@ impl ChatView {
             seen: 0,
             earlier: None,
             _files: None,
+            workers: workers::Panel::new(cx),
+            queue_edit: None,
+            queue_removed: Vec::new(),
             _subscriptions: subscriptions,
         };
+        for entry in &view.outgoing {
+            Self::observe_outgoing(entry, cx);
+        }
         view.seen = view.transcript(cx).items.len();
         view
     }
@@ -444,128 +465,12 @@ impl ChatView {
         super::session::continue_in_terminal(&chat, window, cx);
     }
 
+    pub(super) fn input_focus(&self, cx: &App) -> FocusHandle {
+        gpui_kit::Focusable::focus_handle(self.input.read(cx), cx)
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.focus(window, cx));
-    }
-
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reconcile_prompt(window, cx);
-        if self.send_paused(cx) || self.session.read(cx).terminal {
-            return;
-        }
-        let typed = self.input.read(cx).value();
-        let pasted = self.pasted.iter().map(|p| p.trim_end_matches(['\r', '\n']));
-        let text = std::iter::once(typed.trim())
-            .chain(pasted)
-            .filter(|p| !p.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let parts: Vec<_> = self.attached.iter().map(|a| a.part.clone()).collect();
-        if text.is_empty() && parts.is_empty() {
-            return;
-        }
-        let refusal = match self.attached.iter().find_map(|a| a.note.as_deref()) {
-            _ if self.attached.iter().any(|a| a.reading) => Some("Still reading the files"),
-            note => note,
-        };
-        if let Some(note) = refusal {
-            Activity::global(cx).update(cx, |a, cx| a.say(note, false, cx));
-            return;
-        }
-        if self.takes_no_images(cx) && parts.iter().any(|p| matches!(p, Part::Image { .. })) {
-            let note = "This agent takes no images: remove them to send";
-            Activity::global(cx).update(cx, |a, cx| a.say(note, false, cx));
-            return;
-        }
-        let prompt = Prompt {
-            text,
-            parts,
-            ..Prompt::default()
-        };
-        let chat = self.session.read(cx);
-        if !chat.is_mirror() {
-            if self.session.update(cx, |s, cx| s.send(prompt, cx)) {
-                self.clear_composer(window, cx);
-            }
-            return;
-        }
-        let Some(scope) = super::route(chat.scope(), cx) else {
-            return;
-        };
-        let chat_id = chat.id().into();
-        let receipt = self
-            .pending
-            .as_ref()
-            .filter(|p| self.same_draft(p, cx))
-            .map_or_else(detached_core::backend::random, |p| p.receipt.clone());
-        let state = Rc::new(Cell::new(SendState::Sending));
-        self.pending = Some(PendingPrompt {
-            receipt: receipt.clone(),
-            text: typed.to_string(),
-            pasted: self.pasted.clone(),
-            attachments: self.attached.iter().map(|a| a.id).collect(),
-            state: state.clone(),
-        });
-        let done = scope.chat_action(cx, chat_id, ChatAction::Prompt { receipt, prompt });
-        cx.spawn_in(window, async move |this, cx| {
-            let done = done.await;
-            state.set(match &done {
-                WriteOutcome::Confirmed(()) => SendState::Acknowledged,
-                WriteOutcome::Refused(_) => SendState::Refused,
-                WriteOutcome::Unknown => SendState::Unknown,
-            });
-            cx.update(|_, cx| match done {
-                WriteOutcome::Confirmed(()) => {}
-                WriteOutcome::Refused(e) => super::say(e, cx),
-                WriteOutcome::Unknown => super::say("The host did not confirm the prompt", cx),
-            })
-            .ok();
-            this.update_in(cx, |view, window, cx| {
-                view.reconcile_prompt(window, cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn send_paused(&self, cx: &App) -> bool {
-        let chat = self.session.read(cx);
-        !super::connected(chat, cx)
-            || self.pending.as_ref().is_some_and(|p| {
-                matches!(p.state.get(), SendState::Sending | SendState::Acknowledged)
-                    || chat.prompt_state(&p.receipt, cx) == Some(PromptState::Queued)
-            })
-    }
-
-    fn same_draft(&self, prompt: &PendingPrompt, cx: &App) -> bool {
-        self.input.read(cx).value() == prompt.text
-            && self.pasted == prompt.pasted
-            && self
-                .attached
-                .iter()
-                .map(|a| a.id)
-                .eq(prompt.attachments.iter().copied())
-    }
-
-    fn reconcile_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = &self.pending else { return };
-        match self.session.read(cx).prompt_state(&pending.receipt, cx) {
-            Some(PromptState::Sent) => {
-                let clear = self.same_draft(pending, cx);
-                self.pending = None;
-                if clear {
-                    self.clear_composer(window, cx);
-                }
-            }
-            Some(PromptState::Returned) => {
-                self.pending = None;
-                super::say("The host returned the prompt", cx);
-            }
-            None if pending.state.get() == SendState::Refused => self.pending = None,
-            _ => {}
-        }
     }
 
     fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -619,10 +524,7 @@ impl ChatView {
             };
             this.update(cx, |this, cx| {
                 for (id, found) in ids.into_iter().zip(found) {
-                    let Some(slot) = this.attached.iter_mut().find(|a| a.id == id) else {
-                        continue;
-                    };
-                    match found {
+                    let loaded = |slot: &mut Attached| match found {
                         Ok(file) => {
                             let mut a = Attached::loaded(file);
                             if local_upload && let Part::File { path, text } = &mut a.part {
@@ -632,9 +534,29 @@ impl ChatView {
                                 }
                                 *path = path.file_name().map(PathBuf::from).unwrap_or_default();
                             }
-                            *slot = Attached { id, ..a };
+                            *slot = Attached {
+                                id,
+                                source: slot.source.clone(),
+                                ..a
+                            };
                         }
                         Err(e) => (slot.reading, slot.note) = (false, Some(e)),
+                    };
+                    if let Some(slot) = this.attached.iter_mut().find(|a| a.id == id) {
+                        loaded(slot);
+                    } else if let Some((entry, index)) = this.outgoing.iter().find_map(|entry| {
+                        let index = entry
+                            .read(cx)
+                            .draft
+                            .attached
+                            .iter()
+                            .position(|a| a.id == id)?;
+                        Some((entry, index))
+                    }) {
+                        entry.update(cx, |p, cx| {
+                            loaded(&mut p.draft.attached[index]);
+                            cx.notify();
+                        });
                     }
                 }
                 this.composer_changed(cx);
@@ -704,6 +626,7 @@ impl ChatView {
         let files = self.attached.iter().enumerate().map(|(i, a)| {
             let remove = self.me.clone();
             let name = a.part.chip().numbered(first + i);
+            let open_name = name.clone();
             let (label, tip, bad) = match &a.part {
                 _ if a.reading => (format!("{name} · reading…"), "Reading".to_string(), false),
                 _ if a.note.is_some() => (name, a.note.clone().unwrap_or_default(), true),
@@ -726,12 +649,35 @@ impl ChatView {
                     (label, tip, false)
                 }
             };
+            let detail = [
+                a.source.as_ref().map(|path| path.display().to_string()),
+                Some(tip.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
             let chip = ui::chip(
                 SharedString::from(format!("chat.attached.{i}")),
                 label,
                 Some(Icon::File),
-                Some(tip.into()),
-                |_, _| {},
+                Some(detail.clone().into()),
+                move |window, cx| {
+                    let prompt = window.prompt(
+                        gpui_kit::PromptLevel::Info,
+                        &open_name,
+                        Some(&detail),
+                        &["Close"],
+                        cx,
+                    );
+                    cx.spawn(async move |_| {
+                        let _ = prompt.await;
+                    })
+                    .detach();
+                },
                 move |window, cx| {
                     remove
                         .update(cx, |this, cx| this.unattach(i, window, cx))
@@ -739,68 +685,28 @@ impl ChatView {
                 },
                 cx,
             );
-            chip.when(bad, |c| {
-                let dot = ui::signal_dot(ui::Signal::Wait, cx);
-                c.relative().child(
-                    div()
-                        .absolute()
-                        .top(-space::XXS)
-                        .left(-space::XXS)
-                        .child(dot),
-                )
-            })
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(space::XXS)
+                .child(chip)
+                .when(bad, |d| {
+                    d.child(
+                        div()
+                            .text_size(text::label())
+                            .text_color(theme(cx).error)
+                            .child(tip),
+                    )
+                })
         });
         let row = div()
             .flex()
             .flex_wrap()
             .gap(size::GAP)
-            .children(chips.into_iter().chain(files));
+            .children(chips)
+            .children(files);
         (!self.pasted.is_empty() || !self.attached.is_empty()).then_some(row)
-    }
-
-    /// One chip per queued prompt: a click takes it back into the input, the × drops it.
-    fn queue_rows(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let chat = self.session.read(cx);
-        let queue = chat.current().map(|s| s.read(cx).queued());
-        let lines: Vec<String> = (queue.iter().flatten())
-            .map(
-                |(text, chips)| match text.lines().next().filter(|l| !l.trim().is_empty()) {
-                    Some(line) => line.to_owned(),
-                    None => {
-                        let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
-                        match names.len() {
-                            0 | 1 => names.concat(),
-                            n => format!("{} +{}", names[0], n - 1),
-                        }
-                    }
-                },
-            )
-            .collect();
-        if chat.is_mirror() {
-            return (!lines.is_empty()).then(|| {
-                div()
-                    .text_color(theme(cx).muted)
-                    .child(format!("Queued · {}", lines.join(" · ")))
-            });
-        }
-        let rows: Vec<_> = lines
-            .into_iter()
-            .enumerate()
-            .map(|(i, line)| {
-                let (open, remove) = (self.session.clone(), self.session.clone());
-                ui::chip(
-                    SharedString::from(format!("chat.queue.{i}")),
-                    line,
-                    Some(Icon::Up),
-                    None,
-                    move |_, cx| open.update(cx, |s, cx| s.unqueue(i, true, cx)),
-                    move |_, cx| remove.update(cx, |s, cx| s.unqueue(i, false, cx)),
-                    cx,
-                )
-            })
-            .collect();
-        let col = div().flex().flex_col().items_start().gap(size::GAP);
-        (!rows.is_empty()).then(|| col.children(rows))
     }
 
     fn composer_changed(&mut self, cx: &mut Context<Self>) {
@@ -1247,7 +1153,7 @@ impl ChatView {
                 .gap(space::SM)
                 .child(Icon::Stop.size(px(12.)))
                 .on_hint_click(cx.listener(|this, _, window, cx| {
-                    super::stop(&this.session, cx);
+                    super::stop(&this.session, window, cx);
                     this.focus(window, cx);
                 }))
                 .into_any_element()
@@ -1656,6 +1562,23 @@ impl ChatView {
                 }
             }
         }
+        if chat.is_mirror() {
+            let mut index = feed.len();
+            if let Some(session) = chat.current() {
+                for (text, chips) in session.read(cx).queued() {
+                    out.push(Row::Queued(index, text, chips));
+                    index += 1;
+                }
+            }
+            self.outgoing
+                .retain(|entry| entry.read(cx).status(chat, cx) != Status::Sent);
+            for entry in &self.outgoing {
+                if entry.read(cx).status(chat, cx) != Status::Queued {
+                    out.push(Row::Outgoing(index, entry.clone()));
+                    index += 1;
+                }
+            }
+        }
         let transcript = Rc::new(Transcript {
             items: feed.into_iter().map(|(at, _)| at).collect(),
             rows: out,
@@ -1685,12 +1608,37 @@ impl ChatView {
             _ => 16.,
         };
         let (i, el) = match row {
+            Row::Outgoing(i, entry) => return self.outgoing_row(i, &entry, cx),
+            Row::Queued(i, text, chips) => {
+                let names = chips.into_iter().map(|c| c.name).collect();
+                return self.delivery_row(i, text, names, Status::Queued, Vec::new(), cx);
+            }
             Row::Divider(cut) => return self.divider(cut, cx),
             Row::Item(i) => {
                 let Some(entry) = item(i) else {
                     return div().into_any_element();
                 };
-                (i, self.item(i, entry, cx))
+                let el = self.item(i, entry, cx);
+                let ((session, index), _) = entry;
+                let state = chat
+                    .is_mirror()
+                    .then(|| chat.sessions[session].read(cx).prompt_state_at(index))
+                    .flatten();
+                let el = match state {
+                    Some(state) => div()
+                        .flex()
+                        .flex_col()
+                        .child(el)
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .child(Status::from(state).label(i, cx)),
+                        )
+                        .into_any_element(),
+                    None => el,
+                };
+                (i, el)
             }
             Row::Group(i, n) => (i, self.group(i..i + n, item, cx)),
             Row::Docs(i) => match item(i) {
@@ -1750,8 +1698,7 @@ impl ChatView {
         let me = self.me.clone();
         let action = if open { "Hide earlier" } else { "Show earlier" };
         let rule = || div().flex_1().h(px(1.)).bg(t.line);
-        div()
-            .id("chat.earlier")
+        ui::pressable("chat.earlier")
             .test_support()
             .role(Role::Button)
             .aria_label(action)
@@ -1811,13 +1758,11 @@ impl ChatView {
             .collect::<Vec<_>>()
             .join(", ");
         let summary = format!("{n} actions · {names}");
-        let header = div()
-            .id(("chat.group", first))
+        let header = ui::pressable(("chat.group", first))
             .test_support()
+            .role(Role::Button)
             .aria_label(SharedString::from(summary.clone()))
             .aria_description(status.label())
-            .flex()
-            .items_center()
             .h(theme::scale(px(24.)))
             .gap(space::SM)
             .px(space::MD)
@@ -1883,24 +1828,25 @@ impl ChatView {
             .min_w_0()
     }
 
-    fn user(&self, i: usize, text: String, cx: &App) -> AnyElement {
+    fn user_bubble(&self, i: usize, label: String, cx: &App) -> ObservedElement<Stateful<Div>> {
         let t = theme(cx);
+        self.row(i, label)
+            .w_auto()
+            .max_w(relative(0.85))
+            .px(space::LG)
+            .py(space::MD)
+            .rounded(radius::FIELD)
+            .bg(t.user_bg)
+            .text_color(t.fg)
+            .text_size(theme::doc::body())
+            .line_height(relative(theme::doc::LINE_HEIGHT))
+    }
+
+    fn user(&self, i: usize, text: String, cx: &App) -> AnyElement {
         div()
             .flex()
             .justify_end()
-            .child(
-                self.row(i, format!("You: {text}"))
-                    .w_auto()
-                    .max_w(relative(0.85))
-                    .px(space::LG)
-                    .py(space::MD)
-                    .rounded(radius::FIELD)
-                    .bg(t.user_bg)
-                    .text_color(t.fg)
-                    .text_size(theme::doc::body())
-                    .line_height(relative(theme::doc::LINE_HEIGHT))
-                    .child(text),
-            )
+            .child(self.user_bubble(i, format!("You: {text}"), cx).child(text))
             .into_any_element()
     }
 
@@ -2000,7 +1946,11 @@ impl ChatView {
                         let me = self.me.clone();
                         let has_output = !output.is_empty();
                         d.cursor_pointer()
+                            .role(Role::Button)
                             .hover(|s| s.text_color(t.fg))
+                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_hint_click(move |_, _, cx| {
                                 if has_output {
                                     me.update(cx, |this, cx| {
@@ -2083,19 +2033,20 @@ impl ChatView {
                 let mut at = 0;
                 let links = chips.iter().enumerate().flat_map(|(j, c)| {
                     let sep = (j > 0).then(|| ", ".into_any_element());
-                    let name = div().child(c.name.clone());
                     let name = match c.saved {
-                        None => name.into_any_element(),
+                        None => div().child(c.name.clone()).into_any_element(),
                         Some(_) => {
                             let (k, looks) = (at, looks.clone());
                             at += 1;
-                            name.id(SharedString::from(format!("chat.attachment.{}", c.name)))
+                            ui::pressable(SharedString::from(format!("chat.attachment.{}", c.name)))
                                 .test_support()
+                                .role(Role::Button)
                                 .aria_label(c.name.clone())
                                 .cursor_pointer()
                                 .text_color(t.accent)
                                 .hover(|s| s.underline())
-                                .on_click(move |_, window, cx| {
+                                .child(c.name.clone())
+                                .on_hint_click(move |_, window, cx| {
                                     open_quick_look(looks.to_vec(), k, None, window, cx)
                                 })
                                 .into_any_element()
@@ -2290,7 +2241,38 @@ impl ChatView {
             (_, _, true) => format!("{name} asks to use {}", kind(tool)),
             _ => format!("{name} asks"),
         };
-        let (place, place_path) = self.ask_place(cx);
+        let repo = tool
+            .input
+            .as_ref()
+            .and_then(|input| input["repo"].as_str())
+            .filter(|_| define);
+        let (place, place_path) = match repo {
+            Some(path) => (format!("Repository · {path}"), path.to_owned()),
+            None => self.ask_place(cx),
+        };
+        let state = if define {
+            let receipt = tool.output.as_ref();
+            let source = match answer {
+                Answer::Once | Answer::Always => "Allowed by the owner".into(),
+                Answer::Rejected => "Declined by the owner".into(),
+                Answer::Auto => receipt.and_then(|r| r["mode"].as_str()).map_or_else(
+                    || state.to_string(),
+                    |mode| format!("Allowed by {mode} mode"),
+                ),
+                _ => state.to_string(),
+            };
+            let at = receipt
+                .and_then(|r| r["at"].as_i64())
+                .map(crate::util::when);
+            let outcome = receipt.and_then(|r| r["result"].as_str());
+            [Some(source.as_str()), at.as_deref(), outcome]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
+        } else {
+            state.to_string()
+        };
         let place_row = div()
             .id(("chat.ask.place", i))
             .test_support()
@@ -2409,12 +2391,14 @@ impl ChatView {
             })
         };
         let next = (page + 1..=last).chain(0..page).find(|&q| !answered(q));
+        let answered_count = (0..questions.len()).filter(|q| answered(*q)).count();
         let skip = if paged { "Skip all" } else { "Skip" };
         let turn = |q: usize| {
             let (me, ask_id) = (self.me.clone(), id.to_string());
             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
                 me.update(cx, |v, cx| {
                     v.pages.insert(ask_id.clone(), q);
+                    v.ask_needs_answer = None;
                     cx.notify();
                 })
                 .ok();
@@ -2630,15 +2614,31 @@ impl ChatView {
                         b.child(button("chat.always", "Always allow", false, Answer::Always))
                     })
                     .child(button("chat.deny", "Deny", false, Answer::Rejected)),
-                false if paged && !complete => b
-                    .child(
+                false if paged && !complete => {
+                    let (me, ask_id) = (self.me.clone(), id.to_string());
+                    let multi = questions.get(page).is_some_and(|q| q.multi);
+                    b.child(
                         ui::primary_button(("chat.next", i), "Next", cx)
                             .role(Role::Button)
                             .aria_label("Next")
                             .test_support()
-                            .on_hint_click(turn(next.unwrap_or(page))),
+                            .tab_index(0)
+                            .on_hint_click(move |_, window, cx| {
+                                me.update(cx, |v, cx| {
+                                    if let Some(next) = next {
+                                        v.pages.insert(ask_id.clone(), next);
+                                        v.ask_needs_answer = None;
+                                        cx.notify();
+                                    } else {
+                                        v.ask_needs_answer = Some(ask_id.clone());
+                                        v.edit_other(&ask_id, page, multi, window, cx);
+                                    }
+                                })
+                                .ok();
+                            }),
                     )
-                    .child(button("chat.deny", skip, false, Answer::Rejected)),
+                    .child(button("chat.deny", skip, false, Answer::Rejected))
+                }
                 false => {
                     let (me, ask_id) = (self.me.clone(), id.to_string());
                     let submit = ui::primary_button(("chat.allow", i), "Send answer", cx)
@@ -2683,11 +2683,40 @@ impl ChatView {
             .children(header_detail)
             .children(input_block)
             .children(lines)
+            .when(paged, |d| {
+                d.child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(format!("{answered_count} of {} answered", questions.len())),
+                )
+            })
             .children(tabs)
             .when(!rows.is_empty(), |d| {
                 d.child(div().flex().flex_col().gap(space::LG).children(rows))
             })
             .children(always_note)
+            .when(
+                interactive && !answered(page) && self.ask_needs_answer.as_deref() == Some(id),
+                |d| {
+                    d.child(
+                        div()
+                            .text_size(text::small())
+                            .text_color(t.warning)
+                            .child("Choose an option or enter an answer to continue."),
+                    )
+                },
+            )
+            .when(paged && interactive && answered_count > 0, |d| {
+                d.child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(format!(
+                            "Skip all discards {answered_count} entered answers."
+                        )),
+                )
+            })
             .children(buttons)
             .when(!open, |b| {
                 b.child(
@@ -2946,6 +2975,12 @@ impl ChatView {
                                 && Workspace::get(cx).session_id() == workset
                             {
                                 crate::dock::open_beside(doc.clone(), false, false, w, cx);
+                                if Workspace::get(cx).shown() == Some(&doc) {
+                                    let (tabs, active) = crate::dock::focused_tabs(cx);
+                                    if let Some((tab, _)) = tabs.get(active) {
+                                        crate::dock::select_tab(*tab, w, cx);
+                                    }
+                                }
                             }
                         }
                     })
@@ -3186,10 +3221,32 @@ impl ChatView {
         let s = self.session.read(cx);
         let enabled = kernel::chat::provider_config_in(s.scope(), cx).shows(s.provider);
         if !enabled && s.current().is_none() {
+            let provider = s.provider;
+            let scope = super::route(s.scope(), cx).filter(|scope| scope.is_connected());
             return div()
                 .id("chat.empty")
                 .test_support()
-                .child("Enable a provider in Settings › Agents to start a chat.")
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(space::SM)
+                .child(format!("{} is disabled on this device.", provider.name))
+                .map(|p| match scope {
+                    Some(scope) => p.child(
+                        ui::button(
+                            "chat.configureProvider",
+                            format!("Configure {}", provider.name),
+                            cx,
+                        )
+                        .test_support()
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .on_hint_click(move |_, window, cx| {
+                            crate::settings::open_agent(scope.clone(), provider.id, window, cx)
+                        }),
+                    ),
+                    None => p.child("Reconnect to the host to configure this provider."),
+                })
                 .into_any_element();
         }
         let past = self
@@ -3699,7 +3756,6 @@ impl Render for ChatView {
             return unavailable(cx).into_any_element();
         }
         let t = theme(cx);
-        self.reconcile_prompt(window, cx);
         self.follow(window, cx);
         let transcript = self.transcript(cx);
         let rows = &transcript.rows;
@@ -3712,7 +3768,7 @@ impl Render for ChatView {
         let empty = rows.is_empty().then(|| self.empty(cx));
         let me = self.me.clone();
         let rows = list(self.list.clone(), move |ix, _, cx| {
-            let row = transcript.rows.get(ix).copied();
+            let row = transcript.rows.get(ix).cloned();
             let el = row.zip(me.upgrade()).map(|(row, me)| {
                 me.update(cx, |v, cx| v.transcript_row(row, &transcript.items, cx))
             });
@@ -3758,10 +3814,12 @@ impl Render for ChatView {
         let panel = div()
             .id("chat")
             .test_support()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(t.panel_bg)
+            .child(self.workers_header(cx))
             .child(transcript);
         let review = self.review(cx);
         let footer = self.footer(cx);
@@ -3865,7 +3923,10 @@ impl Render for ChatView {
                             .child(bar),
                     ),
             );
-        panel.child(composer).into_any_element()
+        panel
+            .child(composer)
+            .children(self.workers_panel(cx))
+            .into_any_element()
     }
 }
 

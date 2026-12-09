@@ -19,12 +19,13 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::{
-    activity::Activity, doc::Doc, doc::Location, proc as procs, repo::Repo, resource::Interest,
+    activity::Activity, doc::Doc, doc::Location, proc as procs, resource::Interest,
     session::PromptState, waiting::Waiting, workset, workspace::Workspace,
 };
 
 use crate::dock::{self, DocKind};
 use crate::files::{DiffDoc, Side, show_diff};
+use crate::repos::status::CheckoutStatus;
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{mono, room as room_size, segment};
 use crate::ui::{self, GAP, radius, space, text, theme};
@@ -327,11 +328,6 @@ impl Overview {
         }
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();
-        let changed_count: usize = repos
-            .iter()
-            .filter_map(|r| Repo::get(cx, &r.path).and_then(Repo::status))
-            .map(|s| s.changes.len())
-            .sum();
 
         let (mut waiting, running, statuses, lens, narrow) = {
             let named = self.named.as_mut().expect("named overview");
@@ -383,8 +379,8 @@ impl Overview {
         }
         let clean = has_repos
             && repos.iter().all(|r| {
-                Repo::get(cx, &r.path)
-                    .and_then(Repo::status)
+                CheckoutStatus::read(&r.path, cx)
+                    .checked()
                     .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
             });
         let start = clean && waiting.is_empty() && running.is_empty();
@@ -574,6 +570,7 @@ impl Overview {
                 w.session_id()
             );
             ui::pane(key, ui::Edge::Right, left, min, 1400.)
+                .named("Session overview divider")
                 .flex_shrink(1.)
                 .min_w(room_size::DIFF_MIN)
                 .h_full()
@@ -581,17 +578,12 @@ impl Overview {
                 .into_any_element()
         };
 
-        let changes_label = if changed_count > 0 {
-            format!("Changes · {changed_count}")
-        } else {
-            "Changes".into()
-        };
         let lens_control = ui::segmented::group("room.lenses", cx)
             .test_support()
             .gap(space::XXS)
             .child(lens_button(
                 "room.lens.changes",
-                changes_label,
+                "Changes".into(),
                 Lens::Changes,
                 lens,
                 cx,

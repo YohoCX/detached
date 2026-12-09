@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::branches::{self, Intent};
-use super::sync::{Kind, sync_one_in, sync_repos_in};
+use super::sync::{Kind, preview_batch, sync_one_in};
 use super::{State, add_folders, say, workspace_then};
 use crate::dock;
 use crate::ui::key_hints::HintClick;
@@ -709,7 +709,10 @@ fn folder_menu(this: WeakEntity<Sidebar>, path: &str, open: bool, cx: &mut App) 
     let all = |kind| {
         let repos = repos.clone();
         let scope = scope.clone();
-        move |_: &mut Window, cx: &mut App| sync_repos_in(scope.clone(), kind, repos.clone(), cx)
+        let path = path.to_string();
+        move |window: &mut Window, cx: &mut App| {
+            preview_batch(scope.clone(), kind, repos.clone(), path.clone(), window, cx)
+        }
     };
     let (chat, key) = (path.to_string(), path.to_string());
     Menu::default()

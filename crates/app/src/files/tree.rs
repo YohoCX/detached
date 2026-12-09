@@ -1076,7 +1076,7 @@ impl Tree {
             .when(r.dir || r.kids, |d| {
                 d.child(if r.open { Icon::Down } else { Icon::Chevron }.size(px(12.)))
             });
-        let chevron = match r.kids {
+        let chevron = match r.dir || r.kids {
             true => {
                 let (repo, path, open) = (entry.repo.clone(), r.path.clone(), r.open);
                 let toggle = cx.listener(move |this, _, _, cx| {

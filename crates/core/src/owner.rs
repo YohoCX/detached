@@ -407,6 +407,20 @@ pub fn install(exe_dir: &Path, env: &Env) -> Result<String> {
     install_target(exe_dir, env, appimage.as_deref())
 }
 
+pub fn install_path(exe_dir: &Path, env: &Env) -> Result<PathBuf> {
+    Ok(install_dir(exe_dir, env)?.join(format!("detached-cli{}", std::env::consts::EXE_SUFFIX)))
+}
+
+fn install_dir(exe_dir: &Path, env: &Env) -> Result<PathBuf> {
+    if cfg!(windows) {
+        return Ok(exe_dir.to_path_buf());
+    }
+    let home = env.vars.iter().find(|(k, _)| k == "HOME");
+    let home = home.map(|(_, v)| PathBuf::from(v)).or_else(dirs::home_dir);
+    home.map(|home| home.join(".local").join("bin"))
+        .ok_or_else(|| Error::Other("No home folder.".into()))
+}
+
 fn install_target(exe_dir: &Path, env: &Env, appimage: Option<&Path>) -> Result<String> {
     let sibling = exe_dir.join(format!("detached-cli{}", std::env::consts::EXE_SUFFIX));
     if !sibling.is_file() {
@@ -419,13 +433,7 @@ fn install_target(exe_dir: &Path, env: &Env, appimage: Option<&Path>) -> Result<
     if !cli.is_absolute() || !cli.is_file() {
         return Err(Error::Other(format!("Cannot link {}.", cli.display())));
     }
-    let home = env.vars.iter().find(|(k, _)| k == "HOME");
-    let home = home.map(|(_, v)| PathBuf::from(v)).or_else(dirs::home_dir);
-    let dir = match (cfg!(windows), home) {
-        (true, _) => exe_dir.to_path_buf(),
-        (false, Some(home)) => home.join(".local").join("bin"),
-        (false, None) => return Err(Error::Other("No home folder.".into())),
-    };
+    let dir = install_dir(exe_dir, env)?;
     #[cfg(unix)]
     {
         std::fs::create_dir_all(&dir)?;

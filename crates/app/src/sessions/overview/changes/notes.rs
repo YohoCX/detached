@@ -23,7 +23,8 @@ pub(super) struct Draft {
     input: Entity<TextareaState>,
 }
 
-enum Destination {
+#[derive(Clone)]
+pub(super) enum Destination {
     Session,
     Existing(String, u32),
     New,
@@ -190,15 +191,18 @@ impl WorkingChanges {
         let review = self.review.as_ref().filter(|_| self.active)?;
         let notes = review.notes(cx);
         let count = notes.len();
-        if count == 0 && self.draft.is_none() {
+        if count == 0 && self.draft.is_none() && self.notes_undo.is_none() {
             return None;
         }
         let changes = cx.weak_entity();
         let picker = (count > 0 && self.draft.is_none()).then(|| {
             let new = changes.clone();
             let mut menu = ui::DrawnMenu::default().item("New chat", move |_, cx| {
-                new.update(cx, |this, cx| this.send_review(Destination::New, cx))
-                    .ok();
+                new.update(cx, |this, cx| {
+                    this.notes_destination = Some((Destination::New, "New chat".into()));
+                    cx.notify();
+                })
+                .ok();
             });
             for tab in chat::session_tabs(cx) {
                 let changes = changes.clone();
@@ -209,10 +213,12 @@ impl WorkingChanges {
                     .map_or_else(|| "Untitled chat".into(), util::first_line);
                 let (repo, n) = (tab.repo, tab.n);
                 menu = menu
-                    .item(title, move |_, cx| {
+                    .item(title.clone(), move |_, cx| {
                         changes
                             .update(cx, |this, cx| {
-                                this.send_review(Destination::Existing(repo.clone(), n), cx);
+                                this.notes_destination =
+                                    Some((Destination::Existing(repo.clone(), n), title.clone()));
+                                cx.notify();
                             })
                             .ok();
                     })
@@ -220,7 +226,14 @@ impl WorkingChanges {
             }
             menu.button(
                 "room.notes.destination",
-                ui::quiet_button("room.notes.choose", "Choose chat…", cx).test_support(),
+                ui::quiet_button(
+                    "room.notes.choose",
+                    self.notes_destination
+                        .as_ref()
+                        .map_or_else(|| "Choose chat…".into(), |(_, title)| title.clone()),
+                    cx,
+                )
+                .test_support(),
                 w,
                 cx,
             )
@@ -280,84 +293,93 @@ impl WorkingChanges {
                         )),
                 )
         });
-        let controls =
-            (count > 0 && self.draft.is_none()).then(|| {
-                let label = format!(
-                    "{count} Diff {} queued",
-                    if count == 1 { "Note" } else { "Notes" }
-                );
-                let send = format!(
-                    "Send {count} {} to conductor →",
-                    if count == 1 { "note" } else { "notes" }
-                );
-                let mut files: Vec<_> = notes.iter().map(|n| &n.anchor.doc).collect();
-                files.dedup();
-                let place = match files.as_slice() {
-                    [doc] => {
-                        let repo = Workspace::get(cx).name_of(&doc.repo);
-                        let lines = notes.iter().map(|n| format!("L{}", n.anchor.line));
-                        format!(
-                            "{repo}/{} ({})",
-                            doc.path,
-                            lines.collect::<Vec<_>>().join(", ")
-                        )
-                    }
-                    _ => format!("{} files", files.len()),
-                };
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .id("room.notes.place")
-                            .test_support()
-                            .aria_label(place.clone())
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono(cx))
-                            .text_size(text::label())
-                            .text_color(theme(cx).muted)
-                            .child(place),
+        let controls = (count > 0 && self.draft.is_none()).then(|| {
+            let label = format!(
+                "{count} Diff {} queued",
+                if count == 1 { "Note" } else { "Notes" }
+            );
+            let (destination, receiver) = self
+                .notes_destination
+                .clone()
+                .unwrap_or_else(|| (Destination::Session, "conductor".into()));
+            let noun = if count == 1 { "note" } else { "notes" };
+            let send = match destination {
+                Destination::New => format!("Create chat and send {count} {noun}"),
+                _ => format!("Send {count} {noun} to {receiver} →"),
+            };
+            let mut files = Vec::new();
+            for note in &notes {
+                if !files.contains(&&note.anchor.doc) {
+                    files.push(&note.anchor.doc);
+                }
+            }
+            let place = match files.as_slice() {
+                [doc] => {
+                    let repo = Workspace::get(cx).name_of(&doc.repo);
+                    let lines = notes.iter().map(|n| format!("L{}", n.anchor.line));
+                    format!(
+                        "{repo}/{} ({})",
+                        doc.path,
+                        lines.collect::<Vec<_>>().join(", ")
                     )
-                    .child(ui::signal_dot(Signal::Wait, cx))
-                    .child(
-                        ui::quiet_button("room.notes.toggle", label.clone(), cx)
-                            .test_support()
-                            .px(space::XS)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme(cx).fg)
-                            .aria_label(label)
-                            .aria_expanded(self.notes_open)
-                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                this.notes_open = !this.notes_open;
+                }
+                _ => format!("{} files", files.len()),
+            };
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .id("room.notes.place")
+                        .test_support()
+                        .aria_label(place.clone())
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono(cx))
+                        .text_size(text::label())
+                        .text_color(theme(cx).muted)
+                        .child(place),
+                )
+                .child(ui::signal_dot(Signal::Wait, cx))
+                .child(
+                    ui::quiet_button("room.notes.toggle", label.clone(), cx)
+                        .test_support()
+                        .px(space::XS)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme(cx).fg)
+                        .aria_label(label)
+                        .aria_expanded(self.notes_open)
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
+                            this.notes_open = !this.notes_open;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    ui::quiet_button("room.notes.clear", format!("Clear {count} {noun}"), cx)
+                        .test_support()
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
+                            if let Some(review) = &this.review {
+                                this.notes_undo = Some(review.notes(cx));
+                                review.clear(cx);
+                                this.notes_open = false;
+                                this.annotate(cx);
                                 cx.notify();
-                            })),
-                    )
-                    .child(
-                        ui::quiet_button("room.notes.clear", "Clear", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                if let Some(review) = &this.review {
-                                    review.clear(cx);
-                                    this.notes_open = false;
-                                    this.annotate(cx);
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .children(picker)
-                    .child(
-                        ui::primary_button("room.notes.send", send.clone(), cx)
-                            .test_support()
-                            .aria_label(send)
-                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                this.send_review(Destination::Session, cx)
-                            })),
-                    )
-            });
+                            }
+                        })),
+                )
+                .children(picker)
+                .child(
+                    ui::primary_button("room.notes.send", send.clone(), cx)
+                        .test_support()
+                        .aria_label(send)
+                        .on_hint_click(cx.listener(move |this, _, _, cx| {
+                            this.send_review(destination.clone(), cx)
+                        })),
+                )
+        });
         Some(
             div()
                 .flex()
@@ -371,7 +393,32 @@ impl WorkingChanges {
                 .bg(theme(cx).card)
                 .children(list)
                 .children(editor)
-                .children(controls),
+                .children(controls)
+                .children(self.notes_undo.as_ref().map(|notes| {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(space::SM)
+                        .text_size(text::small())
+                        .child(format!("Cleared {} notes", notes.len()))
+                        .child(
+                            ui::quiet_button("room.notes.undo", "Undo", cx)
+                                .test_support()
+                                .role(gpui_kit::Role::Button)
+                                .tab_index(0)
+                                .on_hint_click(cx.listener(|this, _, _, cx| {
+                                    if let (Some(review), Some(notes)) =
+                                        (&this.review, this.notes_undo.take())
+                                    {
+                                        review.restore(notes, cx);
+                                        this.notes_open = true;
+                                        this.annotate(cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                })),
         )
     }
 }

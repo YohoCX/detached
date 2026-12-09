@@ -77,6 +77,13 @@ impl Review {
         ui_state::set(&self.0, Vec::<Note>::new(), cx);
     }
 
+    pub fn restore(&self, mut notes: Vec<Note>, cx: &mut App) {
+        let current = self.notes(cx);
+        notes.retain(|old| !current.iter().any(|note| note.anchor == old.anchor));
+        notes.extend(current);
+        ui_state::set(&self.0, notes, cx);
+    }
+
     pub fn prompt(&self, cx: &App) -> Option<String> {
         let notes = self.notes(cx);
         if notes.is_empty() {

@@ -5,6 +5,7 @@ use std::fs;
 use common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt;
+use serde_json::json;
 
 fn fixture(sb: &Sandbox) {
     repo(sb, "api");
@@ -84,35 +85,76 @@ fn open(cx: &mut TestAppContext) -> TestApp {
 #[gpui_kit::test]
 fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppContext) {
     let app = &mut open(cx);
+    let first = "staging-eu-migration-rehearsal-with-shared-prefix-keep";
+    let second = "staging-eu-migration-rehearsal-with-shared-prefix-drop";
+    let rows = json!([
+        {"name": first, "owner": "operator"},
+        {"name": second, "owner": "operator"}
+    ]);
+    let dbs = app.sb.path("bin/dbs.json");
+    fs::write(&dbs, rows.to_string()).unwrap();
+    let actual_rows =
+        || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&dbs).unwrap()).unwrap();
     wait_until(app, |cx| {
         cx.find("rail.plugin.local-postgres.databases").is_some()
     });
     app.click("rail.plugin.local-postgres.databases");
     assert!(app.find("doc.plugin.local-postgres.databases").is_some());
-    wait_until(app, |cx| cx.find("plugin.row.1").is_some());
-    app.click("plugin.row.0");
+    let second_label = format!("Database {second} · Owner operator");
+    wait_until(app, |app| {
+        app.find("plugin.row.1")
+            .is_some_and(|row| row.label() == Some(second_label.as_str()))
+    });
+    app.click("plugin.row.1");
+    assert_eq!(app.find("plugin.row.1").unwrap().selected(), Some(true));
+    app.click("plugin.row.copy");
+    assert_eq!(
+        app.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(second_label.as_str())
+    );
     app.click("plugin.action.drop");
     wait_until(app, |_| cx.has_pending_prompt());
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Drop");
+    assert!(
+        detail.contains(&format!("Selected row: {second_label}")),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(second) && !detail.contains(first),
+        "{detail}"
+    );
     app.simulate_prompt_answer("Cancel");
-    wait_until(app, |cx| cx.find("plugin.row.1").is_some());
-    let dbs = app.sb.path("bin/dbs.json");
-    assert!(fs::read_to_string(&dbs).unwrap().contains("first"));
-
     wait_until(app, |cx| {
         cx.find("plugin.action.drop")
             .is_some_and(|e| e.disabled().is_none())
     });
+    assert_eq!(actual_rows(), rows);
+    assert_eq!(app.find("plugin.row.1").unwrap().selected(), Some(true));
     app.click("plugin.action.drop");
     wait_until(app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Drop");
+    let first_label = format!("Database {first} · Owner operator");
     wait_until(app, |cx| {
-        cx.find("plugin.row.0")
-            .and_then(|row| row.label().map(str::to_owned))
-            .as_deref()
-            == Some("second · second")
-            && cx.find("plugin.row.1").is_none()
+        cx.find("plugin.row.0").is_some_and(|row| {
+            row.label() == Some(first_label.as_str()) && row.selected() == Some(false)
+        }) && cx.find("plugin.row.1").is_none()
+            && cx
+                .find("plugin.action.drop")
+                .is_some_and(|e| e.disabled() == Some(true))
     });
-    assert!(!fs::read_to_string(dbs).unwrap().contains("first"));
+    assert_eq!(actual_rows(), json!([{"name": first, "owner": "operator"}]));
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(app, |app| {
+        app.find("plugins.disable.local-postgres").is_some()
+    });
+    app.click("plugins.disable.local-postgres");
+    wait_until(app, |app| {
+        cx.has_pending_prompt() || app.find("plugins.enable.local-postgres").is_some()
+    });
+    assert!(!cx.has_pending_prompt());
 }
 
 #[gpui_kit::test]
@@ -133,6 +175,31 @@ fn a_plugin_tui_takes_keys_and_ends_on_disable(cx: &mut TestAppContext) {
         cx.find("plugins.disable.local-postgres").is_some()
     });
     app.click("plugins.disable.local-postgres");
+    wait_until(app, |_| cx.has_pending_prompt());
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Turn off Local Postgres?");
+    assert!(
+        detail.contains("Console · session Main checkouts ·")
+            && detail.contains(app.sb.path("repos/api").to_str().unwrap()),
+        "{detail}"
+    );
+    app.simulate_prompt_answer("Cancel");
+    wait_until(app, |app| {
+        app.find("plugins.disable.local-postgres")
+            .is_some_and(|button| button.disabled().is_none())
+    });
+    app.update(|_, cx| detached_app::settings::close(cx));
+    app.click("terminal");
+    app.input("after cancel");
+    app.press("enter");
+    wait_until(app, |app| terminal_has(app, "received after cancel"));
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(app, |app| {
+        app.find("plugins.disable.local-postgres").is_some()
+    });
+    app.click("plugins.disable.local-postgres");
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Turn off");
     wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
     app.update(|_, cx| detached_app::settings::close(cx));
     wait_until(app, |cx| {
@@ -255,13 +322,20 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     app.click("rail.plugin.local-postgres.databases");
     wait_until(app, |cx| {
         cx.find("plugin.row.0")
-            .is_some_and(|row| row.label() == Some("host-db · host"))
+            .is_some_and(|row| row.label() == Some("Database host-db · Owner host"))
     });
     app.click("plugin.row.0");
     app.click("plugin.action.drop");
     wait_until(app, |_| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        detail.contains("Selected row: Database host-db · Owner host"),
+        "{detail}"
+    );
     app.simulate_prompt_answer("Drop");
-    wait_until(app, |_| fs::read_to_string(&dbs).unwrap() == "[]");
+    wait_until(app, |app| {
+        fs::read_to_string(&dbs).unwrap() == "[]" && app.find("plugin.row.0").is_none()
+    });
     assert!(fs::read_to_string(local_db).unwrap().contains("first"));
 
     app.click("rail.overview");
@@ -278,6 +352,8 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
         cx.find("plugins.disable.local-postgres").is_some()
     });
     app.click("plugins.disable.local-postgres");
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Turn off");
     wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
     app.update(|_, cx| detached_app::settings::close(cx));
     wait_until(app, |cx| {

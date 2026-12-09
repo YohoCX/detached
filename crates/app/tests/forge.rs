@@ -404,7 +404,10 @@ fn gitlab_job_log_colours_follows_and_stops(cx: &mut TestAppContext) {
     );
     cx.executor().advance_clock(Duration::from_secs(3));
     wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("step one"));
-    assert_eq!(label(cx, "job.following").as_deref(), Some("Following…"));
+    assert_eq!(
+        label(cx, "job.following").as_deref(),
+        Some("Following live output…")
+    );
     forge.append(gitlab, app, 101, "step two\n", Some(Status::Success));
     cx.executor().advance_clock(Duration::from_secs(3));
     wait_until(cx, |cx| label(cx, line(1)).as_deref() == Some("step two"));
@@ -789,6 +792,7 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     );
     pick(cx);
     cx.click("merge.submit");
+    cx.simulate_prompt_answer("Merge and delete");
     let merge = json!({ "squash": true, "should_remove_source_branch": true, "sha": head });
     let path = format!("{GL_MR}/merge");
     wait_until(cx, |_| sent(&forge, "PUT", &path, merge.clone()));
@@ -909,9 +913,16 @@ fn replies_and_resolves_a_gitlab_thread(cx: &mut TestAppContext) {
         "Escape closes a reply"
     );
     click_in(cx, th, "thread.reply");
-    cx.input("Because");
+    let answer = "Because the seed is shared.\nThe other case remains independent.";
+    cx.input(answer);
+    cx.press("escape");
+    assert_eq!(
+        label_in(cx, th, "thread.reply").as_deref(),
+        Some("Resume reply")
+    );
+    click_in(cx, th, "thread.reply");
     cx.press("secondary-enter");
-    let reply = json!({ "body": "Because" });
+    let reply = json!({ "body": answer });
     wait_until(cx, |_| {
         sent(
             &forge,
@@ -921,7 +932,7 @@ fn replies_and_resolves_a_gitlab_thread(cx: &mut TestAppContext) {
         )
     });
     wait_until(cx, |cx| {
-        label_in(cx, th, ("note", 1usize)).as_deref() == Some("Because")
+        label_in(cx, th, ("note", 1usize)).as_deref() == Some(answer)
     });
     settle(cx);
     assert!(
@@ -1200,7 +1211,23 @@ fn gitlab_line_comments_go_under_their_lines_and_into_activity(cx: &mut TestAppC
 
     comment_at(cx, "new", 7, "Dropped");
     cx.press("escape");
-    assert!(!draft(cx), "Escape drops the draft");
+    assert!(!draft(cx), "Escape hides the saved draft");
+    assert_eq!(said(cx).as_deref(), Some("Discussion draft saved"));
+    hover(cx, "new", 7);
+    cx.click("diff.add");
+    assert_eq!(
+        label_in(cx, "mr.diff", "thread.cancel").as_deref(),
+        Some("Discard draft")
+    );
+    click_in(cx, "mr.diff", "thread.cancel");
+    hover(cx, "new", 7);
+    cx.click("diff.add");
+    assert_eq!(
+        label_in(cx, "mr.diff", "thread.cancel").as_deref(),
+        Some("Cancel")
+    );
+    cx.press("escape");
+    assert!(!draft(cx));
     comment_at(cx, "old", 5, "Unchanged line");
     click_in(cx, "mr.diff", "thread.send");
     let body = json!({ "body": "Unchanged line", "position": position(Some(5), 5) });
@@ -1375,7 +1402,7 @@ fn the_live_frame_opens_failed_pipelines_and_merge_requests(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppContext) {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
 
@@ -1477,11 +1504,18 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
             }
         })
     });
+    let disconnected = Rc::new(Cell::new(false));
+    let deny_open = disconnected.clone();
     let remote = cx.update(|_, cx| {
         Remote::connect(
             "home".into(),
             workspace,
             move || {
+                if deny_open.get() {
+                    return std::future::ready(Err(Error::Other(
+                        "loopback temporarily offline".into(),
+                    )));
+                }
                 let (client, host) = Pipe::pair();
                 std::future::ready(
                     tx.unbounded_send(host)
@@ -1538,8 +1572,13 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
         Some(format!("{}/group/app/-/jobs/101", forge.gitlab()))
     );
 
+    disconnected.set(true);
     drop(served.borrow_mut().remove(0));
     wait_until(cx, |cx| !online(cx));
+    cx.executor().advance_clock(Duration::from_secs(3));
+    wait_until(cx, |cx| {
+        label(cx, "job.retrying").as_deref() == Some("Retrying on the host…")
+    });
     assert_eq!(label(cx, line(0)).as_deref(), Some("host λ"));
     forge.append(
         Kind::Gitlab,
@@ -1548,6 +1587,8 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
         "resumed\n",
         Some(Status::Success),
     );
+    disconnected.set(false);
+    cx.update(|_, cx| remote.read(cx).retry());
     cx.executor().advance_clock(Duration::from_secs(1));
     wait_until(cx, online);
     cx.executor().advance_clock(Duration::from_secs(3));

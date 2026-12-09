@@ -79,10 +79,19 @@ struct Open {
     scope: Scope,
     /// Takes Escape wherever focus sits inside the popup.
     focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
     new: Entity<InputState>,
     rename: Option<Rename>,
     deleting: Option<(Scope, String)>,
+    removing_host: Option<HostRemoval>,
     _new: Subscription,
+}
+
+struct HostRemoval {
+    id: String,
+    name: String,
+    focus: FocusHandle,
+    trigger: FocusHandle,
 }
 
 struct Rename {
@@ -94,7 +103,10 @@ struct Rename {
 
 impl Workspaces {
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.take().is_none() {
+        if self.open.is_some() {
+            self.dismiss(window, cx);
+        } else {
+            let return_focus = window.focused(cx);
             let scope = Workspace::get(cx).scope().clone();
             let target = scope.clone();
             let new = cx.new(|cx| InputState::new(window, cx).placeholder("New workspace"));
@@ -126,9 +138,11 @@ impl Workspaces {
             self.open = Some(Open {
                 scope,
                 focus,
+                return_focus,
                 new,
                 rename: None,
                 deleting: None,
+                removing_host: None,
                 _new: sub,
             });
         }
@@ -137,12 +151,22 @@ impl Workspaces {
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
+        if let Some(removal) = open.removing_host.take() {
+            window.focus(&removal.trigger, cx);
+            return cx.notify();
+        }
         match (open.rename.take(), open.deleting.take()) {
             (Some(_), _) => window.focus(&open.focus, cx),
             (_, Some(_)) => {}
-            _ => self.open = None,
+            _ => self.dismiss(window, cx),
         }
         cx.notify();
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.open.take().and_then(|open| open.return_focus) {
+            window.focus(&focus, cx);
+        }
     }
 
     fn switch(&mut self, scope: &Scope, id: String, cx: &mut Context<Self>) {
@@ -367,45 +391,64 @@ impl Workspaces {
                 .child(label)
         };
         let id = w.id.clone();
+        let name = w.name.clone();
         div()
             .id(("workspaces.confirm", i))
             .test_support()
+            .aria_label(format!("Delete workspace {name}? Its folders stay."))
             .flex()
-            .items_center()
+            .items_start()
+            .flex_wrap()
             .gap(space::MD)
-            .h(theme::scale(px(32.)))
+            .min_h(theme::scale(px(32.)))
             .mx(space::MD)
-            .px(space::SM)
+            .p(space::SM)
             .rounded(radius::ITEM)
             .bg(t.hover)
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .child(format!("Delete {}? Its folders stay.", w.name)),
+                    .whitespace_normal()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Delete {name}?")),
+                    )
+                    .child(div().text_color(t.muted).child("Its folders stay.")),
             )
             .child(
                 small("workspaces.delete.confirm", "Delete")
+                    .aria_label(format!("Delete {name}"))
+                    .tab_index(0)
                     .text_color(t.error)
                     .on_hint_click(cx.listener(move |this, _, window, cx| {
                         this.delete(scope.clone(), id.clone(), window, cx)
                     })),
             )
             .child(
-                small("workspaces.delete.cancel", "Cancel").on_hint_click(cx.listener(
-                    |this, _, _, cx| {
+                small("workspaces.delete.cancel", "Cancel")
+                    .tab_index(0)
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
                         if let Some(o) = &mut this.open {
                             o.deleting = None;
                         }
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .into_any_element()
     }
 
-    fn host_row(&self, i: usize, host: &HostView, now: i64, cx: &mut Context<Self>) -> AnyElement {
+    fn host_row(
+        &self,
+        i: usize,
+        host: &HostView,
+        now: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let active = Workspace::get(cx).scope().id().machine == host.scope.machine;
         let ws_name = Settings::in_scope(cx, &host.scope).and_then(|s| {
@@ -456,6 +499,15 @@ impl Workspaces {
         };
         let remote = host.remote.clone();
         let host_id = host.id.clone();
+        let host_name = host.name.clone();
+        let remove_focus = window
+            .use_keyed_state(
+                SharedString::from(format!("workspaces.host.remove.{host_id}")),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
         div()
             .id(("workspaces.host", i))
             .test_support()
@@ -507,10 +559,86 @@ impl Workspaces {
                     .test_support()
                     .role(Role::Button)
                     .aria_label(format!("Remove {}", host.name))
-                    .on_hint_click(move |_, window, cx| {
+                    .track_focus(&remove_focus)
+                    .tab_index(0)
+                    .on_hint_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        remote::remove_host(&host_id, window, cx);
+                        if let Some(open) = &mut this.open {
+                            let focus = cx.focus_handle();
+                            window.focus(&focus, cx);
+                            open.removing_host = Some(HostRemoval {
+                                id: host_id.clone(),
+                                name: host_name.clone(),
+                                focus,
+                                trigger: remove_focus.clone(),
+                            });
+                            cx.notify();
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn confirm_host(&self, removal: &HostRemoval, cx: &Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let title = format!("Remove {}?", removal.name);
+        let split = removal
+            .id
+            .char_indices()
+            .nth(32)
+            .map_or(removal.id.len(), |(i, _)| i);
+        let (first, rest) = removal.id.split_at(split);
+        div()
+            .id("workspaces.host.remove.confirmation")
+            .test_support()
+            .track_focus(&removal.focus)
+            .role(Role::Dialog)
+            .aria_label(format!("{title} Host ID {}", removal.id))
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .mx(space::MD)
+            .p(space::SM)
+            .rounded(radius::ITEM)
+            .bg(t.hover)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child("Host ID")
+                    .child(div().font_family(mono(cx)).child(first.to_owned()))
+                    .when(!rest.is_empty(), |d| {
+                        d.child(div().font_family(mono(cx)).child(rest.to_owned()))
                     }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(space::SM)
+                    .justify_end()
+                    .child(
+                        ui::quiet_button("workspaces.host.remove.cancel", "Cancel", cx)
+                            .test_support()
+                            .tab_index(0)
+                            .on_hint_click(
+                                cx.listener(|this, _, window, cx| this.escape(window, cx)),
+                            ),
+                    )
+                    .child(
+                        ui::danger_button("workspaces.host.remove.confirm", "Remove host", cx)
+                            .test_support()
+                            .tab_index(0)
+                            .on_hint_click(cx.listener(|this, _, window, cx| {
+                                if let Some(open) = &mut this.open
+                                    && let Some(removal) = open.removing_host.take()
+                                {
+                                    window.focus(&open.focus, cx);
+                                    remote::remove_host(&removal.id, window, cx);
+                                    cx.notify();
+                                }
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -533,7 +661,7 @@ impl Workspaces {
             .into_any_element()
     }
 
-    fn popup(&self, open: &Open, cx: &mut Context<Self>) -> AnyElement {
+    fn popup(&self, open: &Open, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let now = crate::util::now();
         let local_workspaces = Settings::get(cx).workspaces.clone();
@@ -544,7 +672,10 @@ impl Workspaces {
 
         let mut remote_rows: Vec<AnyElement> = Vec::new();
         for (i, host) in hosts.iter().enumerate() {
-            remote_rows.push(self.host_row(i, host, now, cx));
+            remote_rows.push(self.host_row(i, host, now, window, cx));
+            if let Some(removal) = open.removing_host.as_ref().filter(|r| r.id == host.id) {
+                remote_rows.push(self.confirm_host(removal, cx));
+            }
             if active_scope.machine == host.scope.machine && host.state == LinkState::Online {
                 let host_ws = Settings::in_scope(cx, &host.scope)
                     .map(|s| s.workspaces.clone())
@@ -609,7 +740,8 @@ impl Workspaces {
             .w(px(340.))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
-                    this.escape(window, cx)
+                    this.escape(window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .child(section_header(
@@ -713,7 +845,7 @@ impl Render for Workspaces {
         .child(Icon::Folder.size(px(14.)))
         .child(div().min_w_0().truncate().child(label))
         .child(caret(cx));
-        let content = self.open.as_ref().map(|o| self.popup(o, cx));
+        let content = self.open.as_ref().map(|o| self.popup(o, window, cx));
         let this = cx.weak_entity();
         let close = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {

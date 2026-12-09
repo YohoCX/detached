@@ -4,19 +4,18 @@
 
 use std::collections::{HashMap, HashSet};
 
-use detached_core::error::Result;
+use detached_core::error::Error;
 use detached_core::host::Op;
-use detached_core::processes::{Agents, Definition, Entry};
+use detached_core::processes::{Agents, Definition, Entry, gate, scripts::Candidate};
 use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::SelectState;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
-    px,
+    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId};
@@ -28,7 +27,7 @@ use kernel::workspace::Workspace;
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use crate::ui::key_hints::HintClick;
-use crate::ui::page::{Opt, Pick, button, labeled, muted, row, select};
+use crate::ui::page::{Opt, Pick, button, labeled, muted, primary, row, select};
 use crate::ui::{self, Edge, space, text, theme};
 use kernel::doc::Doc;
 
@@ -160,6 +159,8 @@ struct Form {
     /// The definition it changes; None defines a new one.
     editing: Option<Definition>,
     name: Entity<InputState>,
+    conflict: Option<String>,
+    _input_changes: Vec<Subscription>,
     command: Entity<InputState>,
     folder: Entity<InputState>,
     ready: Entity<InputState>,
@@ -172,6 +173,8 @@ struct Processes {
     scope: Scope,
     repo: Option<String>,
     defs: Option<Interest<Vec<Entry>>>,
+    scripts: Option<Interest<Vec<Candidate>>>,
+    preview: Option<Candidate>,
     env_overrides: Option<Interest<[Profiles; 2]>>,
     selected: Option<String>,
     log: Option<(String, Interest<Vec<String>>)>,
@@ -192,6 +195,8 @@ impl Processes {
             scope: Workspace::get(cx).scope().clone(),
             repo: None,
             defs: None,
+            scripts: None,
+            preview: None,
             env_overrides: None,
             selected: None,
             log: None,
@@ -229,6 +234,7 @@ impl Processes {
                 Interest::shared_view(kernel::secrets::overrides_in(cx, self.scope.clone(), r), cx)
             });
             (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
+            (self.scripts, self.preview) = (None, None);
             self.log = None;
             self.busy = false;
             self.job += 1;
@@ -258,14 +264,30 @@ impl Processes {
         rows
     }
 
-    /// Shows what `task` failed with, or closes the form it started from, and the definitions as
-    /// they are after it.
-    fn after(&mut self, task: Task<Result<()>>, refresh: bool, cx: &mut Context<Self>) {
+    fn edit_process(&mut self, edit: Edit, refresh: bool, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let select = match &edit {
+            Edit::Create { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        let deleting = match &edit {
+            Edit::Delete(name) => Some(name.clone()),
+            _ => None,
+        };
+        let task = self.scope.edit_process(cx, repo.clone(), edit);
         self.job += 1;
         let job = self.job;
         self.busy = true;
         self.error = None;
-        let form = self.form.as_ref().map(|f| f.name.entity_id());
+        let form = self.form.as_mut().map(|f| {
+            f.conflict = None;
+            f.name.entity_id()
+        });
         cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
@@ -276,12 +298,46 @@ impl Processes {
                     return;
                 }
                 this.busy = false;
+                let same_form = this.form.as_ref().map(|f| f.name.entity_id()) == form;
                 match done {
-                    Ok(()) if this.form.as_ref().map(|f| f.name.entity_id()) == form => {
-                        this.form = None
+                    Ok(()) if same_form => {
+                        if let Some(name) = select {
+                            this.selected = Some(name);
+                        }
+                        this.form = None;
                     }
                     Ok(()) => {}
-                    Err(e) => this.error = Some(e.to_string()),
+                    Err(Error::ProcessExists(name)) if same_form && this.form.is_some() => {
+                        if let Some(f) = &mut this.form
+                            && f.name.read(cx).value().trim() == name
+                        {
+                            f.conflict = Some(name);
+                        }
+                    }
+                    Err(e) => {
+                        let message = if let Some(name) = &deleting {
+                            let state = if this.scope.id().is_local() {
+                                if procs::get_in(cx, this.scope.id(), &repo, name)
+                                    .is_some_and(|proc| proc.read(cx).running())
+                                {
+                                    "Process is still running."
+                                } else {
+                                    "Process is stopped."
+                                }
+                            } else {
+                                "Check the process state on the host."
+                            };
+                            format!("{name}: {state} Definition removal was not confirmed. {e}")
+                        } else {
+                            e.to_string()
+                        };
+                        this.error = Some(message);
+                        if this.preview.take().is_some()
+                            && let Some(scripts) = &this.scripts
+                        {
+                            scripts.refresh(cx);
+                        }
+                    }
                 }
                 if refresh && let Some(d) = &this.defs {
                     d.refresh(cx);
@@ -294,21 +350,9 @@ impl Processes {
         cx.notify();
     }
 
-    /// Saves `def` and selects it.
     fn save(&mut self, def: Definition, cx: &mut Context<Self>) {
         let name = def.name.clone();
-        self.selected = Some(name.clone());
         self.edit_process(Edit::Save { name, def }, true, cx);
-    }
-
-    fn edit_process(&mut self, edit: Edit, refresh: bool, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        if !self.busy {
-            let task = self.scope.edit_process(cx, repo, edit);
-            self.after(task, refresh, cx);
-        }
     }
 
     fn profiles(&self, cx: &App) -> Profiles {
@@ -329,6 +373,10 @@ impl Processes {
     }
 
     fn edit(&mut self, def: Option<Definition>, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview = None;
+        if let Some(d) = &def {
+            self.selected = Some(d.name.clone());
+        }
         let d = def.clone().unwrap_or_default();
         let mut field = |value: &str, hint: &'static str, cx: &mut Context<Self>| {
             let value = value.to_string();
@@ -342,16 +390,35 @@ impl Processes {
         }
         opts.extend(profiles.into_keys().map(|p| Opt(p.clone(), p.into())));
         let ix = opts.iter().position(|o| o.0 == current).map(IndexPath::new);
+        let name = field(&d.name, "Example: web", cx);
+        let command = field(&d.command, "Example: npm run dev", cx);
+        let folder = field(&d.folder, "Repository root", cx);
+        let ready = field(
+            d.ready.as_deref().unwrap_or_default(),
+            "Example: Local:.*http",
+            cx,
+        );
+        let conflict = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(f) = &mut this.form {
+                    f.conflict = None;
+                }
+                cx.notify();
+            }
+        });
+        let command_changes = cx.subscribe(&command, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         self.form = Some(Form {
             editing: def,
-            name: field(&d.name, "Name", cx),
-            command: field(&d.command, "Command, such as npm run dev", cx),
-            folder: field(&d.folder, "Folder in the repo, empty for its root", cx),
-            ready: field(
-                d.ready.as_deref().unwrap_or_default(),
-                "Ready when a line matches, such as Local:.*http",
-                cx,
-            ),
+            name,
+            conflict: None,
+            _input_changes: vec![conflict, command_changes],
+            command,
+            folder,
+            ready,
             profile: cx.new(|cx| SelectState::new(opts, ix, window, cx)),
         });
         self.error = None;
@@ -362,18 +429,21 @@ impl Processes {
         let Some(f) = &self.form else { return };
         let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
         let some = |s: String| Some(s).filter(|s| !s.is_empty());
-        let old = f.editing.clone();
+        let old = f.editing.as_ref();
         let def = Definition {
-            name: old
-                .as_ref()
-                .map_or_else(|| text(&f.name), |d| d.name.clone()),
+            name: old.map_or_else(|| text(&f.name), |d| d.name.clone()),
             command: text(&f.command),
             folder: text(&f.folder),
             profile: f.profile.read(cx).selected_value().cloned().and_then(some),
             ready: some(text(&f.ready)),
             agents: old.map_or(Agents::Off, |d| d.agents),
         };
-        self.save(def, cx);
+        if old.is_some() {
+            self.save(def, cx);
+        } else {
+            let name = def.name.clone();
+            self.edit_process(Edit::Create { name, def }, true, cx);
+        }
     }
 
     fn list(&self, entries: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -410,6 +480,7 @@ impl Processes {
             )
             .on_hint_click(cx.listener(move |this, _, _, cx| {
                 (this.selected, this.form) = (Some(name.clone()), None);
+                this.preview = None;
                 cx.notify();
             }))
         });
@@ -422,28 +493,146 @@ impl Processes {
             .overflow_y_scroll()
             .children(rows);
         ui::pane("processes.list", Edge::Right, 240., 160., 400.)
+            .named("Process list divider")
             .border_r_1()
             .border_color(theme(cx).line)
             .child(list)
+    }
+
+    fn confirm_delete(&self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let scope = self.scope.id().clone();
+        let running =
+            procs::get_in(cx, &scope, &repo, &name).is_some_and(|proc| proc.read(cx).running());
+        let action = if running { "Stop and delete" } else { "Delete" };
+        let label = format!("{action} {name}");
+        let repository = format!("Repository: {repo}");
+        let prompt = window.prompt(
+            PromptLevel::Warning,
+            &format!("{label}?"),
+            Some(&repository),
+            &[action, "Cancel"],
+            cx,
+        );
+        let this = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if matches!(prompt.await, Ok(0)) {
+                    let _ = cx.update(|_, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            if this.scope.id() == &scope && this.repo.as_ref() == Some(&repo) {
+                                this.edit_process(Edit::Delete(name), true, cx);
+                            }
+                        });
+                    });
+                }
+            })
+            .detach();
+    }
+
+    fn process_log(&self, run: Option<&Proc>, cx: &Context<Self>) -> AnyElement {
+        let remote = self.log.as_ref().map(|(_, log)| log.read(cx));
+        let line_count = if self.scope.id().is_local() {
+            run.map_or(0, |p| p.log.len())
+        } else {
+            remote
+                .and_then(|log| log.value.as_ref())
+                .map_or(0, Vec::len)
+        };
+        let lines = if self.scope.id().is_local() {
+            run.map_or(vec![], |p| shown(p.log.iter()))
+        } else {
+            remote
+                .and_then(|log| log.value.as_ref())
+                .map_or(vec![], |lines| shown(lines.iter()))
+        };
+        let loading = !self.scope.id().is_local() && remote.is_none_or(|r| r.loading());
+        let failure = remote.and_then(|r| r.error.as_ref());
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(space::SM)
+            .when_some(failure, |d, failure| {
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .child(labeled(
+                            "processes.log.error",
+                            format!("Could not read the host log: {failure}"),
+                        ))
+                        .child(button(
+                            "processes.log.retry",
+                            "Retry",
+                            !loading,
+                            cx,
+                            |this, _, cx| {
+                                if let Some((_, log)) = &this.log {
+                                    log.refresh(cx);
+                                }
+                            },
+                        )),
+                )
+            })
+            .when(loading, |d| d.child(muted("Loading process log…", cx)))
+            .when(line_count == 0 && !loading && failure.is_none(), |d| {
+                d.child(muted("No process output yet.", cx))
+            })
+            .when(line_count > SHOWN, |d| {
+                d.child(muted(
+                    format!(
+                        "Last {SHOWN} lines · {} earlier lines are available",
+                        line_count - SHOWN,
+                    ),
+                    cx,
+                ))
+                .child(button(
+                    "processes.log.older",
+                    "Copy available log",
+                    true,
+                    cx,
+                    |this, _, cx| {
+                        let lines = if this.scope.id().is_local() {
+                            this.repo
+                                .as_ref()
+                                .zip(this.selected.as_ref())
+                                .and_then(|(repo, name)| {
+                                    procs::get_in(cx, this.scope.id(), repo, name)
+                                })
+                                .map(|run| run.read(cx).log.iter().cloned().collect::<Vec<_>>())
+                        } else {
+                            this.log
+                                .as_ref()
+                                .and_then(|(_, r)| r.read(cx).value.clone())
+                        };
+                        if let Some(lines) = lines {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                lines.join("\n"),
+                            ));
+                        }
+                    },
+                ))
+            })
+            .when(!lines.is_empty(), |d| d.child(log(lines, cx)))
+            .into_any_element()
     }
 
     fn detail(&self, e: &Row, cx: &mut Context<Self>) -> AnyElement {
         let repo = self.repo.clone().unwrap_or_default();
         let run = procs::get_in(cx, self.scope.id(), &repo, &e.name).map(|p| p.read(cx));
         let running = run.is_some_and(Proc::running);
-        let lines = if self.scope.id().is_local() {
-            run.map_or(vec![], |p| shown(p.log.iter()))
-        } else {
-            self.log
-                .as_ref()
-                .and_then(|(_, log)| log.read(cx).value.as_ref())
-                .map_or(vec![], |lines| shown(lines.iter()))
-        };
         let def = match &e.def {
             Ok(def) => def.clone(),
             Err(why) => {
                 let name = e.name.clone();
-                let said = format!("{}: {why} Accept or fix it on the Sharing page.", e.name);
+                let said = if e.name == gate::NAME {
+                    format!("Gate unavailable. {why}")
+                } else {
+                    format!("{}: {why} Accept or fix it on the Sharing page.", e.name)
+                };
                 return div()
                     .flex()
                     .flex_col()
@@ -468,11 +657,22 @@ impl Processes {
                                     }
                                 }))
                             })
-                            .child(button("processes.sharing", "Open Sharing", true, cx, {
-                                |_, _, cx| crate::settings::open(cx, "sharing")
-                            })),
+                            .child(button(
+                                "processes.sharing",
+                                "Open Sharing",
+                                self.scope.id() == Workspace::get(cx).scope().id(),
+                                cx,
+                                move |_, _, cx| {
+                                    Workspace::global(cx).update(cx, |w, cx| {
+                                        if w.current() != Some(repo.as_str()) {
+                                            w.set_current(Some(repo.clone()), cx);
+                                        }
+                                    });
+                                    crate::settings::open(cx, "sharing");
+                                },
+                            )),
                     )
-                    .child(log(lines, cx))
+                    .child(self.process_log(run, cx))
                     .into_any_element();
             }
         };
@@ -492,6 +692,21 @@ impl Processes {
             }
         };
         let delete = name.clone();
+        let delete_label = if running {
+            format!("Stop and delete {name}…")
+        } else {
+            format!("Delete {name}…")
+        };
+        let delete_button = ui::button("processes.delete", delete_label.clone(), cx)
+            .role(Role::Button)
+            .aria_label(delete_label)
+            .when(self.busy, |b| b.opacity(0.5))
+            .when(!self.busy, |b| {
+                b.tab_index(0)
+                    .on_hint_click(cx.listener(move |this, _, window, cx| {
+                        this.confirm_delete(delete.clone(), window, cx);
+                    }))
+            });
         let edit = def.clone();
         let buttons = row()
             .when(!running, |r| {
@@ -526,13 +741,7 @@ impl Processes {
                 cx,
                 move |this, w, cx| this.edit(Some(edit.clone()), w, cx),
             ))
-            .child(button(
-                "processes.delete",
-                "Delete",
-                !self.busy,
-                cx,
-                move |this, _, cx| this.edit_process(Edit::Delete(delete.clone()), true, cx),
-            ));
+            .child(ui::disabled(delete_button, self.busy).test_support());
         let (level, command) = (def.agents, def.command.clone());
         let this = cx.weak_entity();
         let agents = ui::segmented(
@@ -580,26 +789,152 @@ impl Processes {
             )
             .child(buttons)
             .child(agents)
-            .when(level == Agents::Start, |d| {
-                d.child(
-                    labeled("processes.warning", warning(e, &self.profiles(cx)))
-                        .text_size(text::small())
-                        .text_color(theme(cx).warning),
-                )
+            .when(e.name == gate::NAME && level != Agents::Start, |d| {
+                d.child(muted(
+                    "Gate is unavailable to agents. It needs Start access to check.",
+                    cx,
+                ))
             })
-            .child(log(lines, cx))
+            .child(
+                labeled("processes.warning", warning(e, &self.profiles(cx)))
+                    .text_size(text::small())
+                    .text_color(if level == Agents::Start {
+                        theme(cx).warning
+                    } else {
+                        theme(cx).muted
+                    }),
+            )
+            .child(self.process_log(run, cx))
+            .into_any_element()
+    }
+
+    fn check_setup(&self, empty: bool, repo: &str, cx: &mut Context<Self>) -> AnyElement {
+        let panel = div()
+            .id("processes.check.setup")
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .p(space::MD)
+            .when(empty, |d| {
+                d.child(labeled("processes.empty", "No processes defined."))
+            })
+            .child(labeled(
+                "processes.check.missing",
+                "Gate unavailable. Define a process named check.",
+            ))
+            .child(muted(repo.to_owned(), cx));
+        if let Some(candidate) = &self.preview {
+            let cwd = std::path::Path::new(repo).join(&candidate.folder);
+            let candidate = candidate.clone();
+            return panel
+                .child(
+                    labeled("processes.check.command", candidate.command.clone())
+                        .font_family(theme::mono(cx)),
+                )
+                .child(labeled(
+                    "processes.check.folder",
+                    format!("Working directory · {}", cwd.display()),
+                ))
+                .child(labeled(
+                    "processes.check.script",
+                    format!("Package script · {}", candidate.script),
+                ))
+                .child(muted(
+                    "Saving grants agents Start access to this command on a trusted checkout.",
+                    cx,
+                ))
+                .child(
+                    row()
+                        .child(button(
+                            "processes.check.save",
+                            "Define check",
+                            !self.busy,
+                            cx,
+                            move |this, _, cx| {
+                                this.selected = Some(gate::NAME.into());
+                                this.edit_process(Edit::CreateCheck(candidate.clone()), true, cx);
+                            },
+                        ))
+                        .child(button(
+                            "processes.check.cancel",
+                            "Cancel",
+                            !self.busy,
+                            cx,
+                            |this, _, cx| {
+                                this.preview = None;
+                                this.error = None;
+                                cx.notify();
+                            },
+                        )),
+                )
+                .into_any_element();
+        }
+        let scripts = self.scripts.as_ref().map(|s| s.read(cx));
+        if let Some(why) = scripts.and_then(|s| s.error.as_ref()) {
+            return panel
+                .child(muted(format!("Could not read package scripts: {why}"), cx))
+                .into_any_element();
+        }
+        let Some(scripts) = scripts.and_then(|s| s.value.as_ref()) else {
+            return panel
+                .child(muted("Reading package scripts…", cx))
+                .into_any_element();
+        };
+        if scripts.is_empty() {
+            return panel
+                .child(muted(
+                    "No check command to suggest from package.json. Use New to enter a command.",
+                    cx,
+                ))
+                .into_any_element();
+        }
+        panel
+            .children(scripts.iter().enumerate().map(|(i, candidate)| {
+                let folder = if candidate.folder.is_empty() {
+                    "."
+                } else {
+                    &candidate.folder
+                };
+                let label = format!("{} · {folder}", candidate.command);
+                let candidate = candidate.clone();
+                row()
+                    .child(
+                        labeled(("processes.check.candidate", i), label)
+                            .font_family(theme::mono(cx)),
+                    )
+                    .child(button(
+                        ("processes.check.preview", i),
+                        "Preview",
+                        !self.busy,
+                        cx,
+                        move |this, _, cx| {
+                            this.preview = Some(candidate.clone());
+                            cx.notify();
+                        },
+                    ))
+            }))
             .into_any_element()
     }
 
     fn editor(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
-        let field = |state: &Entity<InputState>, id: &'static str| {
-            div().flex_1().min_w_0().child(ui::input(state, cx).id(id))
+        let field = |state: &Entity<InputState>, id: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(space::XS)
+                .child(muted(label, cx))
+                .child(ui::input(state, cx).id(id))
         };
+        let valid = !f.command.read(cx).value().trim().is_empty()
+            && (f.editing.is_some() || !f.name.read(cx).value().trim().is_empty());
         let name = match &f.editing {
             Some(d) => div().child(labeled("processes.editing", d.name.clone())),
-            None => div()
-                .w(px(160.))
-                .child(ui::input(&f.name, cx).id("processes.name")),
+            None => field(&f.name, "processes.name", "Name"),
         };
         div()
             .id("processes.form")
@@ -608,28 +943,66 @@ impl Processes {
             .flex_1()
             .min_w_0()
             .p(space::MD)
+            .gap(space::MD)
             .overflow_y_scroll()
             .child(
                 row()
                     .child(name)
-                    .child(field(&f.command, "processes.command")),
+                    .child(field(&f.command, "processes.command", "Command")),
             )
+            .when_some(f.conflict.as_ref(), |d, name| {
+                let existing = self.defs.as_ref().and_then(|defs| {
+                    let defs = defs.read(cx);
+                    if defs.loading() || defs.error.is_some() {
+                        return None;
+                    }
+                    let entry = defs.value.as_ref()?.iter().find(|e| &e.name == name)?;
+                    entry.def.as_ref().ok().cloned()
+                });
+                let message =
+                    format!("A process named \"{name}\" already exists. Choose another name.");
+                let notice = labeled("processes.name-conflict", message)
+                    .text_size(text::small())
+                    .text_color(theme(cx).warning);
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .child(notice)
+                        .when_some(existing, |r, def| {
+                            r.child(button(
+                                "processes.edit-existing",
+                                "Edit existing",
+                                !self.busy,
+                                cx,
+                                move |this, w, cx| this.edit(Some(def.clone()), w, cx),
+                            ))
+                        }),
+                )
+            })
             .child(
                 row()
-                    .child(field(&f.folder, "processes.folder"))
-                    .child(field(&f.ready, "processes.ready"))
+                    .child(field(&f.folder, "processes.folder", "Folder"))
                     .child(
                         div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::XS)
                             .w(px(180.))
+                            .child(muted("Environment profile", cx))
                             .child(select(&f.profile, "processes.profile", cx)),
                     ),
             )
+            .child(field(&f.ready, "processes.ready", "Readiness pattern"))
+            .child(muted(
+                "Optional regular expression. The process is ready when an output line matches it.",
+                cx,
+            ))
             .child(
                 row()
-                    .child(button(
+                    .child(primary(
                         "processes.save",
                         "Save",
-                        !self.busy,
+                        valid && !self.busy,
                         cx,
                         |this, _, cx| this.submit(cx),
                     ))
@@ -706,8 +1079,8 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
         None => "with no env profile".into(),
     };
     format!(
-        "This lets agents run code as you: `{}` runs repo files an agent can edit, outside its \
-            sandbox, {with}. Each start by an agent shows in its chat and in Events.",
+        "Start access lets agents run code as you: `{}` runs repo files an agent can edit, \
+            outside its sandbox, {with}. Each start by an agent shows in its chat and in Events.",
         def.command
     )
 }
@@ -741,23 +1114,41 @@ impl Render for Processes {
             None => self.log = None,
             _ => {}
         }
-        let loading = self.defs.as_ref().map(|d| d.read(cx));
-        let note = match (&self.repo, loading) {
-            (None, _) => Some("Select a repository".to_string()),
-            _ if self.form.is_some() => None,
-            (_, Some(r)) if r.value.is_none() => {
-                Some(r.error.clone().unwrap_or("Loading processes…".into()))
-            }
-            _ if entries.is_empty() => Some("No processes yet: New defines one.".into()),
-            _ => None,
-        };
+        let defs = self.defs.as_ref().map(|d| d.read(cx));
+        let load_error = defs.and_then(|r| r.error.clone());
+        let loaded = defs.and_then(|r| r.value.as_ref());
+        let missing = load_error.is_none()
+            && loaded.is_some_and(|defs| !defs.iter().any(|e| e.name == gate::NAME));
+        let loading = loaded.is_none() && load_error.is_none();
         let shown = self
             .selected
             .as_ref()
             .and_then(|s| entries.iter().find(|e| &e.name == s));
+        if !missing {
+            (self.scripts, self.preview) = (None, None);
+        } else if self.scripts.is_none()
+            && self.form.is_none()
+            && shown.is_none()
+            && let Some(repo) = &self.repo
+        {
+            let scripts = procs::check_scripts(cx, self.scope.clone(), repo);
+            self.scripts = Some(Interest::shared_view(scripts, cx));
+        }
         let detail = match (&self.form, shown) {
             (Some(f), _) => Some(self.editor(f, cx)),
             (None, Some(e)) => Some(self.detail(e, cx)),
+            (None, None) if missing => self
+                .repo
+                .as_ref()
+                .map(|repo| self.check_setup(entries.is_empty(), repo, cx)),
+            (None, None) if self.repo.is_none() || loading => {
+                let note = if self.repo.is_none() {
+                    "Select a repository"
+                } else {
+                    "Loading processes…"
+                };
+                Some(div().p(space::MD).child(muted(note, cx)).into_any_element())
+            }
             (None, None) => None,
         };
         let bar = div()
@@ -782,6 +1173,18 @@ impl Render for Processes {
                         .text_color(theme(cx).error),
                 )
             })
+            .when(missing && shown.is_some() && self.form.is_none(), |b| {
+                b.child(button(
+                    "processes.check.show",
+                    "Set up gate",
+                    true,
+                    cx,
+                    |this, _, cx| {
+                        this.selected = None;
+                        cx.notify();
+                    },
+                ))
+            })
             .when(self.repo.is_some(), |b| {
                 b.child(button("processes.new", "New", true, cx, |this, w, cx| {
                     this.edit(None, w, cx)
@@ -794,15 +1197,37 @@ impl Render for Processes {
             .flex_col()
             .size_full()
             .child(bar)
-            .child(match note {
-                Some(n) => div().p(space::MD).child(muted(n, cx)).into_any_element(),
-                None => div()
+            .when_some(load_error, |d, why| {
+                d.child(
+                    row()
+                        .px(space::MD)
+                        .child(
+                            labeled(
+                                "processes.load.error",
+                                format!("Could not load processes: {why}"),
+                            )
+                            .text_color(theme(cx).error),
+                        )
+                        .child(button(
+                            "processes.retry",
+                            "Retry",
+                            true,
+                            cx,
+                            |this, _, cx| {
+                                if let Some(defs) = &this.defs {
+                                    defs.refresh(cx);
+                                }
+                            },
+                        )),
+                )
+            })
+            .child(
+                div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.list(&entries, cx))
-                    .children(detail)
-                    .into_any_element(),
-            })
+                    .when(!entries.is_empty(), |d| d.child(self.list(&entries, cx)))
+                    .children(detail),
+            )
     }
 }

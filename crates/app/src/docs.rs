@@ -3,21 +3,25 @@
 
 use std::collections::HashSet;
 
+use detached_core::adapters::Provider;
 use detached_core::docs::{Doc, Docs, Kind};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::FluentBuilder, px,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder, px,
 };
+use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec};
+use crate::shell;
 use crate::ui::key_hints::HintClick;
+use crate::ui::overlay::{self, Layer};
 use crate::ui::{self, GAP, Icon, radius, space, text, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -31,6 +35,92 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     dock::register_app(cx, docs);
     vec![]
+}
+
+fn preview_index(
+    scope: ScopeId,
+    repo: String,
+    provider: &'static Provider,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let sheet = Layer::new(
+        "docs.index-preview",
+        format!("Create index with {}", provider.name),
+        overlay::Kind::sheet(overlay::size::SHEET),
+        move |_, cx| {
+            let t = theme(cx);
+            let (scope, repo) = (scope.clone(), repo.clone());
+            div()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .gap(space::MD)
+                .p(space::XL)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(t.muted)
+                        .child("Send task creates a new chat and immediately sends this message."),
+                )
+                .child(
+                    div()
+                        .id("docs.index-preview.task")
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(kernel::docs::WRITE_INDEX)
+                        .flex_auto()
+                        .min_h_0()
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .whitespace_normal()
+                        .p(space::MD)
+                        .rounded(radius::ITEM)
+                        .bg(t.hover)
+                        .child(kernel::docs::WRITE_INDEX),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .gap(space::SM)
+                        .child(
+                            ui::button("docs.index-preview.cancel", "Cancel", cx)
+                                .test_support()
+                                .tab_index(0)
+                                .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
+                        )
+                        .child(
+                            ui::primary_button("docs.index-preview.send", "Send task", cx)
+                                .test_support()
+                                .tab_index(0)
+                                .on_hint_click(move |_, w, cx| {
+                                    let workspace = Workspace::get(cx);
+                                    let can_send = workspace.scope().id() == &scope
+                                        && workspace.scope().is_connected()
+                                        && kernel::chat::default_provider_in(&scope, cx)
+                                            .map(|p| p.id)
+                                            == Some(provider.id);
+                                    shell::close_overlay(w, cx);
+                                    if !can_send {
+                                        return crate::chat::say(
+                                            "The provider or workspace changed. Open Create index again.",
+                                            cx,
+                                        );
+                                    }
+                                    crate::chat::ask(
+                                        repo.clone(),
+                                        kernel::docs::WRITE_INDEX.into(),
+                                        cx,
+                                    );
+                                }),
+                        ),
+                )
+                .into_any_element()
+        },
+    );
+    shell::open_overlay(sheet, window, cx);
 }
 
 struct DocsApp {
@@ -281,7 +371,11 @@ impl Render for DocsApp {
                 if let Some(docs) = docs {
                     if !docs.index {
                         let name = Workspace::get(cx).name_of(&repo);
-                        let prompt = kernel::docs::WRITE_INDEX.to_string();
+                        let scope = Workspace::get(cx).scope();
+                        let id = scope.id().clone();
+                        let provider = kernel::chat::default_provider_in(&id, cx);
+                        let online = scope.is_connected();
+                        let allowed = online && provider.is_some();
                         rows.push(
                             div()
                                 .flex()
@@ -297,13 +391,47 @@ impl Render for DocsApp {
                                         .text_color(t.muted)
                                         .child(format!("{name} has no docs/INDEX.md.")),
                                 )
-                                .child(
-                                    ui::button("docs.write-index", "Ask Claude to write one", cx)
-                                        .test_support()
-                                        .on_hint_click(move |_, _, cx| {
-                                            crate::chat::ask(repo.clone(), prompt.clone(), cx)
-                                        }),
-                                )
+                                .when_some(provider.filter(|_| allowed), |d, provider| {
+                                    d.child(
+                                        div()
+                                            .text_color(t.muted)
+                                            .child(format!("New {} chat", provider.name)),
+                                    )
+                                    .child(
+                                        ui::button("docs.write-index", "Create index…", cx)
+                                            .test_support()
+                                            .role(gpui_kit::Role::Button)
+                                            .tab_index(0)
+                                            .on_hint_click(move |_, window, cx| {
+                                                preview_index(
+                                                    id.clone(),
+                                                    repo.clone(),
+                                                    provider,
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                    )
+                                })
+                                .when(!online, |d| {
+                                    d.child("Reconnect to the host to create the index.")
+                                })
+                                .when(online && !allowed, |d| {
+                                    d.child("An enabled provider is needed to create the index.")
+                                        .child(
+                                            ui::quiet_button(
+                                                "docs.agents",
+                                                "Open Agents settings",
+                                                cx,
+                                            )
+                                            .test_support()
+                                            .role(gpui_kit::Role::Button)
+                                            .tab_index(0)
+                                            .on_hint_click(|_, _, cx| {
+                                                crate::settings::open(cx, "agents")
+                                            }),
+                                        )
+                                })
                                 .into_any_element(),
                         );
                     }

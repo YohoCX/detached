@@ -629,10 +629,27 @@ fn snapshot_bar(
                 .filter(|c| c.skip.is_none())
                 .map(|c| c.path.as_str())
                 .collect();
-            let mut revert_line = todo[..todo.len().min(3)].join(", ");
-            if todo.len() > 3 {
-                revert_line += &format!(" +{} more", todo.len() - 3);
-            }
+            let shown = if is_open {
+                todo.len()
+            } else {
+                todo.len().min(3)
+            };
+            let revert_line = todo[..shown].join(", ");
+            let more = (todo.len() > 3).then(|| {
+                let label = if is_open {
+                    "Show fewer paths".into()
+                } else {
+                    format!("+{} more paths", todo.len() - 3)
+                };
+                ui::quiet_button(("room.turn.plan.expand", key), label, cx)
+                    .test_support()
+                    .role(gpui_kit::Role::Button)
+                    .aria_expanded(is_open)
+                    .tab_index(0)
+                    .on_hint_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_turn_files(expand_key, cx)),
+                    )
+            });
             let notes: Vec<String> = plan
                 .changes
                 .iter()
@@ -672,8 +689,9 @@ fn snapshot_bar(
                 .text_size(text::label())
                 .text_color(t.muted)
                 .when(!revert_line.is_empty(), |d| {
-                    d.child(format!("Reverts: {revert_line}"))
+                    d.child(format!("Will restore: {revert_line}"))
                 })
+                .children(more)
                 .children(notes.into_iter().map(|line| div().child(line)))
                 .child(
                     div()

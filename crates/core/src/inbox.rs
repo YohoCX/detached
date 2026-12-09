@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,21 @@ pub struct Message {
     pub read_bytes: usize,
     #[serde(default)]
     pub report: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkerReport {
+    pub brief: String,
+    pub outcome: WorkerOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum WorkerOutcome {
+    Completed,
+    Failed,
+    Cancelled,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -34,11 +49,226 @@ pub struct Group {
     pub members: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Dispatch {
     pub conductor: String,
     pub checkout: String,
     pub brief: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    #[serde(default)]
+    pub baseline: Option<GitSnapshot>,
+    #[serde(default)]
+    pub activity: Option<ObservedActivity>,
+    #[serde(default)]
+    pub stop: Option<ObservedStop>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedActivity {
+    pub title: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedStop {
+    pub initiator: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GitSnapshot {
+    pub head: Option<String>,
+    pub changes: Vec<(String, char, char, Option<String>)>,
+    pub error: Option<String>,
+}
+
+impl GitSnapshot {
+    pub fn capture(core: &AppState, checkout: &Path) -> Self {
+        match crate::git::status::status(&core.env(), checkout) {
+            Ok(status) => Self {
+                head: status.head,
+                error: None,
+                changes: status
+                    .changes
+                    .into_iter()
+                    .map(|file| {
+                        let fingerprint = Self::fingerprint(checkout, &file.path);
+                        (file.path, file.index, file.worktree, fingerprint)
+                    })
+                    .collect(),
+            },
+            Err(error) => Self {
+                head: None,
+                changes: vec![],
+                error: Some(error.to_string()),
+            },
+        }
+    }
+
+    fn fingerprint(checkout: &Path, path: &str) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        if !crate::git::files::working_file(checkout, path) {
+            return None;
+        }
+        let file = checkout.join(path);
+        let metadata = match fs::symlink_metadata(&file) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Some("missing".into()),
+            _ => return None,
+        };
+        let bytes = if metadata.is_symlink() {
+            fs::read_link(file)
+                .ok()?
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec()
+        } else {
+            if !metadata.is_file() || metadata.len() > 1024 * 1024 {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(file)
+                .ok()?
+                .take(1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() > 1024 * 1024 {
+                return None;
+            }
+            bytes
+        };
+        Some(hex::encode(Sha256::digest(bytes)))
+    }
+}
+
+impl Dispatch {
+    pub fn report(
+        &self,
+        core: &AppState,
+        worker: &str,
+        result: &str,
+        ended: i64,
+        recovered: bool,
+    ) -> String {
+        use std::fmt::Write;
+        let checkout = Path::new(&self.checkout);
+        let after = GitSnapshot::capture(core, checkout);
+        let before = self.baseline.as_ref();
+        let initial = before.and_then(|before| before.head.as_deref());
+        let final_head = after.head.as_deref();
+        let mut out = format!(
+            "Worker {worker}\nCheckout: {}\nBrief: {}\n\n{result}\n",
+            self.checkout, self.brief
+        );
+        let _ = writeln!(
+            out,
+            "\nMission revision: {}",
+            self.revision
+                .map_or_else(|| "unknown".into(), |n| n.to_string())
+        );
+        let _ = writeln!(
+            out,
+            "Started: {}",
+            self.started_at
+                .map_or_else(|| "unknown".into(), |time| time.to_string())
+        );
+        let label = if recovered {
+            "Observed after restart"
+        } else {
+            "Ended"
+        };
+        let _ = writeln!(out, "{label}: {ended} (Unix seconds)");
+        if let Some(stop) = &self.stop {
+            let _ = writeln!(
+                out,
+                "Stop requested by the owner from {} at {}.",
+                stop.initiator, stop.at
+            );
+        } else if recovered {
+            let _ = writeln!(out, "Stop initiator: unknown.");
+        }
+        if let Some(activity) = &self.activity {
+            let _ = writeln!(
+                out,
+                "Last recorded action at {}: {}",
+                activity.at, activity.title
+            );
+        } else {
+            let _ = writeln!(out, "Last recorded action: unknown.");
+        }
+        let _ = writeln!(
+            out,
+            "Initial HEAD: {}\nFinal observed HEAD: {}",
+            initial.unwrap_or("unknown"),
+            final_head.unwrap_or("unknown")
+        );
+        if let Some((initial, end)) = initial.zip(final_head) {
+            let commits =
+                crate::council::tree::log(&core.env(), checkout, &format!("{initial}..{end}"), 50);
+            match commits {
+                Ok(commits) if commits.is_empty() => {
+                    let _ = writeln!(out, "No commits between the recorded revisions.");
+                }
+                Ok(commits) => {
+                    for [sha, _, subject] in commits {
+                        let _ = writeln!(out, "- {sha} {subject}");
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "Commits unknown: {e}");
+                }
+            }
+        }
+        match before {
+            Some(before) if before.error.is_none() => {
+                let _ = writeln!(
+                    out,
+                    "Local changes before dispatch: {}",
+                    if before.changes.is_empty() {
+                        "none".into()
+                    } else {
+                        before
+                            .changes
+                            .iter()
+                            .map(|change| change.0.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                );
+            }
+            _ => {
+                let _ = writeln!(out, "Local changes before dispatch: unknown.");
+            }
+        }
+        if let Some(error) = &after.error {
+            let _ = writeln!(out, "Remaining local changes: unknown ({error}).");
+        } else if after.changes.is_empty() {
+            let _ = writeln!(out, "Remaining local changes: none.");
+        } else {
+            let _ = writeln!(out, "Remaining local changes:");
+            for change in &after.changes {
+                let old =
+                    before.and_then(|before| before.changes.iter().find(|old| old.0 == change.0));
+                let detail = match old {
+                    Some(old) if old == change && old.3.is_some() => "pre-existing, unchanged",
+                    Some(old) if old.3.is_some() && change.3.is_some() => {
+                        "pre-existing, metadata or content changed"
+                    }
+                    Some(_) => "pre-existing, content comparison unavailable",
+                    None if before.is_some_and(|before| before.error.is_none()) => {
+                        "new since dispatch"
+                    }
+                    None => "initial state unknown",
+                };
+                let _ = writeln!(out, "- {} ({}{}, {detail})", change.0, change.1, change.2);
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -117,6 +347,7 @@ mod tests {
                 read: true,
                 read_bytes: 0,
                 report: true,
+                worker: None,
             });
         store.save(&saved).unwrap();
 

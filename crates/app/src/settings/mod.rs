@@ -10,15 +10,20 @@ mod skills;
 mod updates;
 mod worktrees;
 
+use std::collections::HashMap;
+
+use kernel::calls::{Scope, ScopeId};
+use kernel::workspace::Workspace;
+
 pub use api::*;
 pub use remote::open_network_check as open_remote_network_check;
 
 use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
     AnyView, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, WindowId, anchored,
-    deferred, div, point, prelude::FluentBuilder, px,
+    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
+    Point, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowId, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use crate::actions::Registration;
@@ -40,7 +45,27 @@ struct Pages(Vec<Page>);
 impl Global for Pages {}
 
 /// Asks for the layer at a page, opening it if needed.
-struct Open(&'static str, Option<WindowId>);
+struct Open(&'static str, Option<WindowId>, Option<OpenTarget>);
+
+enum OpenTarget {
+    Agent {
+        scope: Scope,
+        provider: &'static str,
+    },
+    SharingCheck(sharing::CheckLink),
+    SharedSkill(sharing::ItemFocus),
+}
+
+pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
+    let window = shell::main_window(cx).map(|w| w.window_id());
+    let scope = Workspace::get(cx).scope().id().clone();
+    Workspace::global(cx).update(cx, |w, cx| w.set_current(Some(repo.clone()), cx));
+    if let Some(o) = cx.try_global::<GlobalOpener>() {
+        let target = OpenTarget::SharingCheck(sharing::CheckLink { scope, repo });
+        o.0.clone()
+            .update(cx, |_, cx| cx.emit(Open("sharing", window, Some(target))));
+    }
+}
 
 struct Close(Option<WindowId>);
 
@@ -90,25 +115,52 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                     return;
                 }
                 if let Some((dialog, _)) = &host.dialog {
-                    return dialog.update(cx, |d, cx| d.show(e.0, cx));
+                    return dialog.update(cx, |d, cx| d.open(e, window, cx));
                 }
-                let dialog = cx.new(|cx| Dialog::new(e.0, window, cx));
-                let closed = cx.subscribe(&dialog, |host: &mut Host, _, _: &DismissEvent, cx| {
-                    host.dialog = None;
-                    cx.notify();
-                });
+                let key = (
+                    Workspace::get(cx).scope().id().clone(),
+                    crate::dock::bound_repo(cx),
+                );
+                let drafts = host.drafts.remove(&key).unwrap_or_default();
+                let dialog = cx.new(|cx| Dialog::new(e.0, key, drafts, window, cx));
+                dialog.update(cx, |d, cx| d.open(e, window, cx));
+                let closed = cx.subscribe_in(
+                    &dialog,
+                    window,
+                    |host: &mut Host, dialog, _: &DismissEvent, window, cx| {
+                        if let Some(focus) = dialog.read(cx).return_focus.clone() {
+                            focus.focus(window, cx);
+                        }
+                        host.close(cx);
+                    },
+                );
                 host.dialog = Some((dialog, closed));
                 cx.notify();
             },
         );
-        let _close = cx.subscribe(&opener, move |host: &mut Host, _, e: &Close, cx| {
-            if e.0.is_none_or(|target| target == id) {
-                host.dialog = None;
-                cx.notify();
-            }
-        });
+        let _close = cx.subscribe_in(
+            &opener,
+            window,
+            move |host: &mut Host, _, e: &Close, window, cx| {
+                if e.0.is_none_or(|target| target == id) {
+                    let focus = host.dialog.as_ref().and_then(|(dialog, _)| {
+                        let dialog = dialog.read(cx);
+                        dialog
+                            .focus
+                            .contains_focused(window, cx)
+                            .then(|| dialog.return_focus.clone())
+                            .flatten()
+                    });
+                    if let Some(focus) = focus {
+                        focus.focus(window, cx);
+                    }
+                    host.close(cx);
+                }
+            },
+        );
         Host {
             dialog: None,
+            drafts: HashMap::new(),
             _open,
             _close,
         }
@@ -116,10 +168,53 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
+type DraftContext = (ScopeId, Option<String>);
+type AgentPageKey = (ScopeId, &'static str);
+
+#[derive(Default)]
+struct Drafts {
+    pages: HashMap<&'static str, AnyView>,
+    agents: HashMap<AgentPageKey, AnyView>,
+}
+
 struct Host {
+    drafts: HashMap<DraftContext, Drafts>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     _open: Subscription,
     _close: Subscription,
+}
+
+impl Host {
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = self.dialog.take() {
+            let dialog = dialog.read(cx);
+            let drafts = dialog
+                .pages
+                .iter()
+                .filter(|(p, _)| {
+                    matches!(
+                        p.id,
+                        "accounts" | "git" | "chat" | "agents" | "env" | "files" | "sharing"
+                    )
+                })
+                .map(|(p, view)| (p.id, view.clone()))
+                .collect();
+            let context = dialog.context.clone();
+            let agents = dialog.agent_pages.clone();
+            let sharing = dialog.sharing();
+            self.drafts.insert(
+                context,
+                Drafts {
+                    pages: drafts,
+                    agents,
+                },
+            );
+            if let Some(sharing) = sharing {
+                sharing.update(cx, |p, cx| p.clear_check(cx));
+            }
+            cx.notify();
+        }
+    }
 }
 
 impl Render for Host {
@@ -131,17 +226,29 @@ impl Render for Host {
 }
 
 struct Dialog {
+    context: DraftContext,
     focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
     scroll: ScrollHandle,
+    offsets: HashMap<&'static str, Point<Pixels>>,
     page: &'static str,
     /// By group, each page's view made when the dialog opened.
     pages: Vec<(Page, AnyView)>,
+    agent_pages: HashMap<AgentPageKey, AnyView>,
+    agent_target: Option<AgentPageKey>,
 }
 
 impl EventEmitter<DismissEvent> for Dialog {}
 
 impl Dialog {
-    fn new(id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        id: &'static str,
+        context: DraftContext,
+        mut drafts: Drafts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let return_focus = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut pages = cx.default_global::<Pages>().0.clone();
@@ -149,24 +256,68 @@ impl Dialog {
         let pages: Vec<_> = pages
             .into_iter()
             .map(|p| {
-                let view = (p.view)(window, cx);
+                let view = drafts
+                    .pages
+                    .remove(p.id)
+                    .unwrap_or_else(|| (p.view)(window, cx));
                 (p, view)
             })
             .collect();
         let known = pages.iter().find(|p| p.0.id == id);
         Dialog {
+            context,
             focus,
+            return_focus,
             scroll: ScrollHandle::new(),
+            offsets: HashMap::new(),
             page: known.or(pages.first()).map_or(id, |p| p.0.id),
             pages,
+            agent_pages: drafts.agents,
+            agent_target: None,
         }
     }
 
     fn show(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if self.pages.iter().any(|p| p.0.id == id) {
+        if id != self.page && self.pages.iter().any(|p| p.0.id == id) {
+            self.offsets.insert(self.page, self.scroll.offset());
             self.page = id;
+            self.scroll
+                .set_offset(self.offsets.get(id).copied().unwrap_or_default());
+            cx.notify();
         }
-        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn sharing(&self) -> Option<Entity<sharing::Page>> {
+        let (_, view) = self.pages.iter().find(|(p, _)| p.id == "sharing")?;
+        view.clone().downcast().ok()
+    }
+
+    fn open(&mut self, request: &Open, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(request.0, cx);
+        match &request.2 {
+            Some(OpenTarget::Agent { scope, provider }) => {
+                let key = (scope.id().clone(), *provider);
+                self.agent_pages.entry(key.clone()).or_insert_with(|| {
+                    agents::provider_page(scope.clone(), Some(*provider), window, cx)
+                });
+                self.agent_target = Some(key);
+            }
+            Some(OpenTarget::SharingCheck(check)) => {
+                if let Some(page) = self.sharing() {
+                    page.update(cx, |p, cx| p.focus_check(check.clone(), cx));
+                }
+            }
+            Some(OpenTarget::SharedSkill(item)) => {
+                if let Some(page) = self.sharing() {
+                    page.update(cx, |p, cx| p.focus_item(item.clone(), cx));
+                }
+            }
+            None if request.0 == "agents" => self.agent_target = None,
+            None => {}
+        }
+        if request.2.is_some() {
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
         cx.notify();
     }
 
@@ -225,6 +376,7 @@ impl Dialog {
             );
         }
         ui::pane("settings.nav", Edge::Right, 200., 160., 320.)
+            .named("Settings navigation divider")
             .bg(t.header_bg)
             .border_r_1()
             .border_color(t.line)
@@ -244,7 +396,17 @@ impl Render for Dialog {
         let t = theme(cx);
         let vp = window.viewport_size();
         let w = px(980.).min(vp.width * 0.92);
-        let shown = self.pages.iter().find(|p| p.0.id == self.page);
+        let shown = self
+            .agent_target
+            .as_ref()
+            .filter(|_| self.page == "agents")
+            .and_then(|key| self.agent_pages.get(key))
+            .or_else(|| {
+                self.pages
+                    .iter()
+                    .find(|(p, _)| p.id == self.page)
+                    .map(|(_, view)| view)
+            });
         let page = div()
             .id("settings.body")
             .test_support()
@@ -260,7 +422,7 @@ impl Render for Dialog {
                     .flex()
                     .flex_col()
                     .max_w(px(660.))
-                    .children(shown.map(|p| p.1.clone())),
+                    .children(shown.cloned()),
             );
         let close = ui::titled(ui::icon_button("settings.close", Icon::Close, cx), "Close")
             .test_support()

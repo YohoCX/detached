@@ -16,8 +16,34 @@ use crate::resource::{self, Input, On, Policy, Resource};
 use crate::workspace::Workspace;
 use crate::{blocking, invalidate, session};
 
+fn preview_key(set: &Workset) -> String {
+    format!("acceptance\0{}\0{:?}", set.id, set.members)
+}
+
+/// A complete preview for these members, between loads and acceptance operations.
+pub fn loaded_preview<'a>(cx: &'a App, set: &Workset) -> Option<&'a [Row]> {
+    let scope = Workspace::get(cx).scope();
+    let running = cx
+        .try_global::<Runs>()
+        .and_then(|runs| runs.0.get(&(scope.id().clone(), set.id.clone())))
+        .is_some_and(|run| run.read(cx).running);
+    if running || !scope.is_connected() {
+        return None;
+    }
+    let resource = resource::find_named::<Vec<Row>>(cx, scope.id(), &preview_key(set))?;
+    let preview = resource.read(cx);
+    let rows = preview.value.as_deref()?;
+    (!preview.loading()
+        && preview.error.is_none()
+        && rows.len() == set.members.len()
+        && rows
+            .iter()
+            .zip(&set.members)
+            .all(|(r, m)| r.repo == m.repo && r.checkout == m.path))
+    .then_some(rows)
+}
+
 pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec<Row>>> {
-    let key = format!("acceptance\0{}\0{:?}", set.id, set.members);
     let on = set
         .members
         .iter()
@@ -27,7 +53,7 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
     resource::named_for_view(
         cx,
         scope,
-        key,
+        preview_key(set),
         Policy {
             fresh_for: Some(Duration::ZERO),
             poll: Some((Duration::from_secs(5), |_| true)),

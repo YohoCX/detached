@@ -116,10 +116,15 @@ impl GitLab {
         let approvals = self
             .api
             .get(&format!("{}/merge_requests/{n}/approvals", pr(p)))?;
-        let source_project = match v["source_project_id"] == v["target_project_id"] {
-            true => p.clone(),
-            false => self.project_of(p, &v["source_project_id"])?,
+        let source_project = match v["source_project_id"].as_u64() {
+            Some(id) if Some(id) == v["target_project_id"].as_u64() => p.clone(),
+            Some(_) => self.project_of(p, &v["source_project_id"])?,
+            None => Project {
+                host: p.host.clone(),
+                path: String::new(),
+            },
         };
+        let can_delete_source_branch = !source_project.path.is_empty();
         let approved_by: Vec<String> = arr(&approvals["approved_by"])
             .map(|a| s(&a["user"]["username"]))
             .collect();
@@ -154,7 +159,7 @@ impl GitLab {
                 Some("never") => vec![Merge],
                 _ => vec![Merge, Squash],
             },
-            can_delete_source_branch: true,
+            can_delete_source_branch,
             auto_merge: v["merge_when_pipeline_succeeds"] == true,
             pipeline: v["head_pipeline"]["status"].as_str().map(status),
             web_url: s(&v["web_url"]),

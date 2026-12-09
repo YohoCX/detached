@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use detached_core::backend::Question;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::Machine;
 use kernel::session::{Answer, Item};
@@ -22,6 +23,7 @@ use crate::{actions, chat, keymap, sessions, util, waiting};
 pub(super) struct OverviewState {
     picked: HashMap<String, String>,
     pub machine_filter: Option<Machine>,
+    needs_focus: Option<FocusHandle>,
     pub focused_card: Option<String>,
     pub anchored_event: Option<String>,
 }
@@ -41,7 +43,7 @@ pub(super) fn render(
         .name(cx)
         .map_or_else(|| "Overview".into(), |name| format!("Overview · {name}"));
     let summary = format!(
-        "{} waiting for you · {} ready to accept · {} {} running",
+        "{} waiting for you · {} ready for review · {} {} running",
         waiting.len() + attention.len(),
         ready.len(),
         live_turns_count,
@@ -83,14 +85,33 @@ pub(super) fn render(
                 ),
         )
         .child(
-            ui::quiet_button("overview.jump", "Needs you", cx)
-                .test_support()
-                .h(segment::height())
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
                 .gap(space::SM)
-                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
-                .when(!jump_chord.is_empty(), |b| {
-                    b.child(ui::kbd(jump_chord.clone(), cx))
-                }),
+                .when(Workspace::get(cx).id().is_some(), |row| {
+                    row.child(
+                        ui::quiet_button("overview.finish", "Finish work…", cx)
+                            .test_support()
+                            .on_hint_click(|_, w, cx| sessions::finish::open(None, w, cx)),
+                    )
+                    .child(
+                        ui::quiet_button("overview.history", "Work history", cx)
+                            .test_support()
+                            .on_hint_click(|_, w, cx| sessions::finish::history(w, cx)),
+                    )
+                })
+                .child(
+                    ui::quiet_button("overview.jump", "Needs you", cx)
+                        .test_support()
+                        .h(segment::height())
+                        .gap(space::SM)
+                        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
+                        .when(!jump_chord.is_empty(), |b| {
+                            b.child(ui::kbd(jump_chord.clone(), cx))
+                        }),
+                ),
         );
 
     let show_machine = waiting::has_remote(cx);
@@ -148,9 +169,14 @@ pub(super) fn render(
                     ui::quiet_button("overview.needs.showAll", "Show all machines", cx)
                         .test_support()
                         .h(segment::height())
-                        .on_click(move |_, _, cx| {
+                        .role(Role::Button)
+                        .aria_label("Show all machines")
+                        .tab_index(0)
+                        .on_hint_click(move |_, window, cx| {
                             state.update(cx, |s, cx| {
                                 s.machine_filter = None;
+                                let focus = s.needs_focus.get_or_insert_with(|| cx.focus_handle());
+                                focus.focus(window, cx);
                                 cx.notify();
                             });
                         }),
@@ -211,6 +237,11 @@ pub(super) fn render(
         div()
             .id("overview.needs")
             .test_support()
+            .role(Role::Group)
+            .aria_label(heading.clone())
+            .when_some(state.read(cx).needs_focus.as_ref(), |d, focus| {
+                d.track_focus(focus)
+            })
             .flex()
             .flex_col()
             .gap(space::MD)
@@ -243,9 +274,11 @@ pub(super) fn render(
     let cols = if two_col { 2 } else { 1 };
     let focused_card = state.read(cx).focused_card.clone();
     let ready_section = (!ready.is_empty()).then(|| {
+        let heading = format!("Ready for review · {}", ready.len());
         div()
             .id("overview.ready")
             .test_support()
+            .aria_label(heading.clone())
             .flex()
             .flex_col()
             .gap(space::MD)
@@ -255,10 +288,7 @@ pub(super) fn render(
                     .items_center()
                     .gap(space::SM)
                     .child(ui::signal_dot(Signal::Ready, cx))
-                    .child(section_label(
-                        format!("Ready to accept · {}", ready.len()),
-                        cx,
-                    )),
+                    .child(section_label(heading, cx)),
             )
             .child(div().grid().grid_cols(cols).gap(space::MD).children(
                 ready.iter().enumerate().map(|(i, c)| {
@@ -275,7 +305,10 @@ pub(super) fn render(
             .flex()
             .flex_col()
             .gap(space::MD)
-            .child(section_label(format!("Working · {}", working.len()), cx))
+            .child(section_label(
+                format!("Open sessions · {}", working.len()),
+                cx,
+            ))
             .child(div().grid().grid_cols(cols).gap(space::MD).children(
                 working.iter().enumerate().map(|(i, c)| {
                     let focused = focused_card.as_deref() == Some(c.session_id.as_str());
@@ -290,57 +323,59 @@ pub(super) fn render(
         && ready.is_empty()
         && working.is_empty()
         && completed.is_none()
-        && live_turns_count == 0)
-        .then(|| {
-            ui::card(div(), cx)
-                .id("overview.empty")
-                .test_support()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::LG)
-                .px(space::XL)
-                .py(space::LG)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XXS)
-                        .child(
-                            div()
-                                .text_size(text::body())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.fg)
-                                .child("All quiet"),
-                        )
-                        .child(
-                            div()
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child("Start a new mission or open Main checkouts from the rail."),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            ui::quiet_button("overview.main", "Main checkouts", cx)
-                                .test_support()
-                                .h(segment::height())
-                                .on_hint_click(|_, w, cx| {
-                                    sessions::select(detached_core::sessions::MAIN, w, cx)
-                                }),
-                        )
-                        .child(
-                            ui::primary_button("overview.newMission", "New mission", cx)
-                                .test_support()
-                                .h(segment::height())
-                                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
-                        ),
-                )
-        });
+        && live_turns_count == 0
+        && crate::remote::active_host(cx)
+            .is_none_or(|host| host.state == kernel::remote::LinkState::Online))
+    .then(|| {
+        ui::card(div(), cx)
+            .id("overview.empty")
+            .test_support()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::LG)
+            .px(space::XL)
+            .py(space::LG)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .child(
+                        div()
+                            .text_size(text::body())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child("All quiet"),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child("Start a new mission or open Main checkouts from the rail."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        ui::quiet_button("overview.main", "Main checkouts", cx)
+                            .test_support()
+                            .h(segment::height())
+                            .on_hint_click(|_, w, cx| {
+                                sessions::select(detached_core::sessions::MAIN, w, cx)
+                            }),
+                    )
+                    .child(
+                        ui::primary_button("overview.newMission", "New mission", cx)
+                            .test_support()
+                            .h(segment::height())
+                            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
+                    ),
+            )
+    });
 
     let switch_chord = keymap::chord_for("session.switch", cx);
     let everywhere_chord = keymap::chord_for("search.everywhere", cx);
@@ -801,11 +836,12 @@ fn mission_card(
 ) -> AnyElement {
     let t = theme(cx);
     let id = card.session_id.clone();
+    let detail = card.merge_summary.as_deref().unwrap_or(&card.foot_left);
     ui::card_button(SharedString::from(format!("overview.{group}.{i}")), cx)
         .test_support()
         .role(Role::Button)
         .aria_label(card.title.clone())
-        .aria_description(card.line2.clone())
+        .aria_description(format!("{} · {} · {detail}", card.pill_label, card.line2))
         .aria_selected(focused)
         .flex_col()
         .items_stretch()
@@ -852,7 +888,7 @@ fn mission_card(
                 .gap(space::MD)
                 .text_size(text::label())
                 .text_color(t.muted)
-                .child(div().min_w_0().truncate().child(card.foot_left.clone()))
+                .child(div().min_w_0().child(detail.to_owned()))
                 .when(!card.foot_right.is_empty(), |d| {
                     d.child(
                         div()

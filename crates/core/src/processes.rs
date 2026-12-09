@@ -14,9 +14,10 @@ use crate::error::{Error, Result};
 use crate::proc::pty::{self, CommandBuilder, Pty, PtySize};
 use crate::secrets;
 use crate::state::{AppState, Cancel};
-use crate::store::{self, Item, Kind, RepoStore};
+use crate::store::{self, Item, Kind, RepoStore, Scope};
 
 pub mod gate;
+pub mod scripts;
 
 const EXT: &str = ".toml";
 /// A line longer than this keeps its start alone.
@@ -99,16 +100,47 @@ fn load(item: &Item) -> std::result::Result<Definition, String> {
 
 /// The definition `name` of `repo`, once it loads.
 pub fn get(state: &AppState, repo: &Path, name: &str) -> Result<Definition> {
-    let entry = list(state, repo)?.into_iter().find(|e| e.name == name);
-    let entry = entry.ok_or_else(|| Error::Other(format!("No process \"{name}\".")))?;
+    let entry =
+        entry(state, repo, name)?.ok_or_else(|| Error::Other(format!("No process \"{name}\".")))?;
     entry.def.map_err(|e| Error::Other(format!("{name}: {e}")))
+}
+
+pub fn entry(state: &AppState, repo: &Path, name: &str) -> Result<Option<Entry>> {
+    Ok(list(state, repo)?.into_iter().find(|e| e.name == name))
+}
+
+fn definition_file(def: &Definition) -> Result<store::Files> {
+    check(def)?;
+    let text = toml::to_string(def).map_err(|e| Error::Other(e.to_string()))?;
+    Ok([(PathBuf::new(), text.into_bytes())].into())
+}
+
+/// Creates a definition only if its name is free in both repo scopes.
+pub fn create(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
+    let files = definition_file(def)?;
+    let store = RepoStore::open(state, repo)?;
+    let name = format!("{}{EXT}", def.name);
+    let lock = state.locks.get(&store.local);
+    let _guard = lock.lock().unwrap();
+    for scope in [Scope::Local, Scope::Shared] {
+        if store
+            .path(state, Kind::Processes, scope, &name)?
+            .try_exists()?
+        {
+            return Err(Error::ProcessExists(def.name.clone()));
+        }
+    }
+    match store.write_locked(state, Kind::Processes, &name, &files) {
+        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(Error::ProcessExists(def.name.clone()))
+        }
+        result => result,
+    }
 }
 
 /// Writes `def` over the one of its name, or as a new item where the repo's Sharing page puts them.
 pub fn save(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
-    check(def)?;
-    let text = toml::to_string(def).map_err(|e| Error::Other(e.to_string()))?;
-    let files: store::Files = [(PathBuf::new(), text.into_bytes())].into();
+    let files = definition_file(def)?;
     let store = RepoStore::open(state, repo)?;
     match find(state, &store, &def.name)? {
         Some(item) if !item.trusted => Err(Error::Other(format!(
@@ -755,6 +787,82 @@ mod tests {
             .to_string();
         assert!(e.contains("is not a folder"), "{e}");
         assert!(!repo.join("ran.txt").exists());
+    }
+
+    #[test]
+    fn create_does_not_shadow_or_replace_a_shared_process() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let store = RepoStore::open(&sb.state, &repo).unwrap();
+        store
+            .set_default(&sb.state, Kind::Processes, Scope::Shared)
+            .unwrap();
+        let original = Definition {
+            name: "dev".into(),
+            command: "make serve".into(),
+            agents: Agents::Read,
+            ..Default::default()
+        };
+        create(&sb.state, &repo, &original).unwrap();
+        let item = store
+            .item(&sb.state, Kind::Processes, Scope::Shared, "dev.toml")
+            .unwrap();
+        let bytes = std::fs::read(&item.path).unwrap();
+        let draft = Definition {
+            name: "dev".into(),
+            command: "make watch".into(),
+            ..Default::default()
+        };
+        store
+            .set_default(&sb.state, Kind::Processes, Scope::Local)
+            .unwrap();
+        for trusted in [false, true] {
+            if trusted {
+                store.accept(&sb.state, &item).unwrap();
+            }
+            let grants = store::accepted_items(&sb.state.get_settings());
+            assert!(
+                matches!(create(&sb.state, &repo, &draft), Err(Error::ProcessExists(n)) if n == "dev")
+            );
+            assert_eq!(std::fs::read(&item.path).unwrap(), bytes);
+            assert_eq!(store::accepted_items(&sb.state.get_settings()), grants);
+            assert_eq!(store.list(&sb.state, Kind::Processes).unwrap().len(), 1);
+        }
+        assert_eq!(get(&sb.state, &repo, "dev").unwrap(), original);
+    }
+
+    #[test]
+    fn concurrent_creates_keep_the_winning_process_definition() {
+        let first = Sandbox::new();
+        let second = Sandbox::new();
+        let repo = first.clone_pair("repo");
+        let a = Definition {
+            name: "dev".into(),
+            command: "echo first".into(),
+            agents: Agents::Read,
+            ..Default::default()
+        };
+        let b = Definition {
+            command: "echo second".into(),
+            agents: Agents::Start,
+            ..a.clone()
+        };
+        let barrier = std::sync::Barrier::new(2);
+        let attempt = |state: &AppState, def: &Definition| {
+            barrier.wait();
+            create(state, &repo, def)
+        };
+        let (one, two) = std::thread::scope(|s| {
+            let one = s.spawn(|| attempt(&first.state, &a));
+            let two = attempt(&second.state, &b);
+            (one.join().unwrap(), two)
+        });
+        let (state, winner) = match (one, two) {
+            (Ok(()), Err(Error::ProcessExists(n))) if n == "dev" => (&first.state, a),
+            (Err(Error::ProcessExists(n)), Ok(())) if n == "dev" => (&second.state, b),
+            results => panic!("expected one creation and one name conflict: {results:?}"),
+        };
+        assert_eq!(get(state, &repo, "dev").unwrap(), winner);
     }
 
     #[test]

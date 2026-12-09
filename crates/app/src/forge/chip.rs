@@ -14,7 +14,7 @@ use super::mr::show_mr;
 use crate::actions::{self, Group, Registration};
 use crate::ui::key_hints::{HintChange, HintClick};
 use crate::ui::{self, Icon, text, theme};
-use kernel::activity::Activity;
+use kernel::activity::{Activity, Notice, ToastAction, ToastSignal};
 use kernel::calls::{ForgeRead, ForgeView, Scope};
 use kernel::forge;
 use kernel::repo::Repo;
@@ -27,7 +27,8 @@ struct Form {
     target: Entity<InputState>,
     description: Entity<TextareaState>,
     draft: bool,
-    busy: bool,
+    pending: Option<CreateMr>,
+    hidden: bool,
     error: Option<String>,
     _changes: [Subscription; 2],
 }
@@ -101,7 +102,9 @@ impl MrChip {
     }
 
     fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.form.is_some() {
+        if let Some(form) = &mut self.form {
+            form.hidden = false;
+            cx.notify();
             return;
         }
         if let (Some(repo), Some(Some(mr))) = (self.repo.clone(), self.mr(cx)) {
@@ -147,7 +150,13 @@ impl MrChip {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.form = None;
+        if let Some(form) = &mut self.form
+            && form.pending.is_some()
+        {
+            form.hidden = true;
+        } else {
+            self.form = None;
+        }
         cx.notify();
     }
 
@@ -155,7 +164,7 @@ impl MrChip {
         let (Some(repo), Some(f)) = (self.repo.clone(), self.form.as_mut()) else {
             return;
         };
-        if f.busy {
+        if f.pending.is_some() {
             return;
         }
         let value = |s: &Entity<InputState>| s.read(cx).value().trim().to_string();
@@ -167,18 +176,38 @@ impl MrChip {
         };
         let scope = self.scope.id().clone();
         let form = f.title.clone();
-        let done = self.scope.create_mr(cx, repo.clone(), input, f.new.clone());
-        (f.busy, f.error) = (true, None);
+        let done = self
+            .scope
+            .create_mr(cx, repo.clone(), input.clone(), f.new.clone());
+        (f.pending, f.error) = (Some(input), None);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
-            cx.update(|_, cx| {
-                action_notice(
+            cx.update(|_, cx| match &done {
+                Ok(mr) => {
+                    let number = super::mr::number(mr);
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.notify(
+                            Notice {
+                                title: format!("Merge request {number} created"),
+                                body: Some(mr.title.clone()),
+                                signal: Some(ToastSignal::Ready),
+                                action: Some((
+                                    format!("Open {number}"),
+                                    ToastAction::Url(mr.web_url.clone()),
+                                )),
+                                ..Notice::default()
+                            },
+                            cx,
+                        )
+                    });
+                }
+                Err(_) => action_notice(
                     &done,
                     "Merge request created",
                     "Could not create merge request",
                     cx,
-                )
+                ),
             })
             .ok();
             this.update_in(cx, |this, window, cx| {
@@ -191,11 +220,17 @@ impl MrChip {
                 }
                 match done {
                     Ok(m) => {
+                        let visible = !f.hidden;
                         this.form = None;
-                        show_mr(cx, window, repo, m.number);
+                        if visible {
+                            show_mr(cx, window, repo, m.number);
+                        }
                     }
                     Err(e) => {
-                        (f.busy, f.error) = (false, Some(e.to_string()));
+                        f.pending = None;
+                        f.error = Some(e.to_string());
+                        f.hidden = false;
+                        f.title.update(cx, |title, cx| title.focus(window, cx));
                     }
                 }
                 cx.notify();
@@ -208,7 +243,8 @@ impl MrChip {
     fn popup(&self, f: &Form, window: &Window, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let t = theme(cx);
         let blank = |s: &Entity<InputState>| s.read(cx).value().trim().is_empty();
-        let can = !f.busy && !blank(&f.title) && !blank(&f.target);
+        let pending = f.pending.as_ref();
+        let can = pending.is_none() && !blank(&f.title) && !blank(&f.target);
         let n = &f.new;
         let from = format!("{}:{}", n.source_project.path, n.source_branch);
         let into = n.target_project.path.clone();
@@ -258,36 +294,70 @@ impl MrChip {
                     .child("into")
                     .child(div().font_family(theme::mono(cx)).child(into)),
             )
-            .child(field(
-                "Title",
-                Input::new(&f.title).id("mr.title").into_any_element(),
-            ))
-            .child(field(
-                "Target branch",
-                Input::new(&f.target).id("mr.target").into_any_element(),
-            ))
-            .child(field(
-                "Description",
-                div()
-                    .id("mr.description")
-                    .test_support()
-                    .child(Textarea::new(&f.description))
-                    .into_any_element(),
-            ))
-            .child(
-                Checkbox::new("mr.draft")
-                    .label("Draft")
-                    .checked(f.draft)
-                    .on_hint_change(
-                        true,
-                        cx.listener(|this, draft: &bool, _, cx| {
-                            if let Some(f) = &mut this.form {
-                                f.draft = *draft;
-                            }
-                            cx.notify();
-                        }),
-                    ),
-            )
+            .map(|form| {
+                if let Some(sent) = pending {
+                    let description = if sent.description.is_empty() {
+                        "No description".to_string()
+                    } else {
+                        sent.description.clone()
+                    };
+                    form.child(field(
+                        "Title",
+                        div().child(sent.title.clone()).into_any_element(),
+                    ))
+                    .child(field(
+                        "Target branch",
+                        div().child(sent.target_branch.clone()).into_any_element(),
+                    ))
+                    .child(field(
+                        "Description",
+                        div()
+                            .id("mr.submittedDescription")
+                            .max_h(px(140.))
+                            .overflow_y_scroll()
+                            .child(description)
+                            .into_any_element(),
+                    ))
+                    .child(if sent.draft {
+                        "Draft"
+                    } else {
+                        "Ready for review"
+                    })
+                } else {
+                    form.child(field(
+                        "Title",
+                        Input::new(&f.title).id("mr.title").into_any_element(),
+                    ))
+                    .child(field(
+                        "Target branch",
+                        Input::new(&f.target).id("mr.target").into_any_element(),
+                    ))
+                    .child(field(
+                        "Description",
+                        div()
+                            .id("mr.description")
+                            .test_support()
+                            .child(Textarea::new(&f.description))
+                            .into_any_element(),
+                    ))
+                    .child(
+                        Checkbox::new("mr.draft")
+                            .label("Draft")
+                            .checked(f.draft)
+                            .on_hint_change(
+                                true,
+                                cx.listener(|this, draft: &bool, _, cx| {
+                                    if let Some(f) = &mut this.form
+                                        && f.pending.is_none()
+                                    {
+                                        f.draft = *draft;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                }
+            })
             .children(f.error.clone().map(|e| {
                 div()
                     .id("mr.error")
@@ -302,19 +372,31 @@ impl MrChip {
                     .justify_end()
                     .gap(ui::space::MD)
                     .child(
-                        ui::button("mr.cancel", "Cancel", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                        ui::button(
+                            "mr.cancel",
+                            if pending.is_some() { "Hide" } else { "Cancel" },
+                            cx,
+                        )
+                        .test_support()
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     )
                     .child(
-                        ui::button("mr.submit", "Create", cx)
-                            .test_support()
-                            .bg(t.primary)
-                            .text_color(t.primary_fg)
-                            .when(!can, |b| b.opacity(0.5))
-                            .when(can, |b| {
-                                b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
-                            }),
+                        ui::button(
+                            "mr.submit",
+                            if pending.is_some() {
+                                "Creating merge request…"
+                            } else {
+                                "Create"
+                            },
+                            cx,
+                        )
+                        .test_support()
+                        .bg(t.primary)
+                        .text_color(t.primary_fg)
+                        .when(!can, |b| b.opacity(0.5))
+                        .when(can, |b| {
+                            b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
+                        }),
                     ),
             );
         let size = window.viewport_size();
@@ -360,7 +442,8 @@ impl Form {
             target,
             description,
             draft: false,
-            busy: false,
+            pending: None,
+            hidden: false,
             error: None,
         }
     }
@@ -368,7 +451,7 @@ impl Form {
 
 impl Render for MrChip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(form) = &self.form else {
+        let Some(form) = self.form.as_ref().filter(|f| !f.hidden) else {
             return div().hidden().into_any_element();
         };
         div()

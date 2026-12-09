@@ -1,7 +1,8 @@
 use super::*;
 use detached_core::council::{Event, Run};
 use gpui_kit::{
-    AnyElement, AvailableSpace, TextRun, canvas, component::tooltip::Tooltip, font, px, size,
+    AnyElement, AvailableSpace, FocusHandle, Role, TextRun, canvas, component::tooltip::Tooltip,
+    font, px, size,
 };
 use theme::graph::{TIMELINE_NAME, TIMELINE_TICK, row, timeline_line, timeline_mark};
 
@@ -203,6 +204,10 @@ fn elapsed_text(ms: i64) -> String {
     }
 }
 
+fn active_end(time: i64, next: i64) -> i64 {
+    next.min(time.saturating_add(60_000))
+}
+
 fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
     let gap = f32::from(GAP);
     let bottom = timeline_line() * 2. + data.lanes.len() as f32 * f32::from(row());
@@ -313,7 +318,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                     data.start + data.duration
                 },
             );
-            let active_end = next.min(time.saturating_add(60_000));
+            let active_end = active_end(time, next);
             for (part, (from, to, quiet)) in [(time, active_end, false), (active_end, next, true)]
                 .into_iter()
                 .enumerate()
@@ -321,18 +326,25 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                 if to <= from {
                     continue;
                 }
-                let tip = e.text.chars().take(240).collect::<String>();
+                let tip = format!(
+                    "{} · {}–{}{} · {}",
+                    lane_data.name,
+                    elapsed_text(from - data.start),
+                    elapsed_text(to - data.start),
+                    if quiet {
+                        format!(" · quiet {}s", (to - from) / 1000)
+                    } else {
+                        String::new()
+                    },
+                    e.text.chars().take(240).collect::<String>()
+                );
                 items.push(
                     div()
                         .id(SharedString::from(format!(
                             "council.timeline.span.{i}.{index}.{part}"
                         )))
                         .test_support()
-                        .aria_label(if quiet {
-                            format!("quiet {}s", (next - time) / 1000)
-                        } else {
-                            tip.clone()
-                        })
+                        .aria_label(tip.clone())
                         .absolute()
                         .left(px(data.x(from)))
                         .top(px(bar_y))
@@ -343,7 +355,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                             .opacity(if quiet { 0.2 } else { 0.8 }))
                         .overflow_hidden()
                         .child(div().mt(GAP).text_size(text::label()).child(if quiet {
-                            format!("quiet {}s", (next - time) / 1000)
+                            format!("quiet {}s", (to - from) / 1000)
                         } else {
                             String::new()
                         }))
@@ -415,7 +427,12 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn render(run: &Run, cx: &Context<round::RunView>) -> AnyElement {
+pub(super) fn render(
+    run: &Run,
+    expanded: bool,
+    toggle: &FocusHandle,
+    cx: &Context<round::RunView>,
+) -> AnyElement {
     let view = cx.entity();
     let data = run.clone();
     let initial = layout(run, TIMELINE_NAME + TIMELINE_TICK * 3., |_| 0.);
@@ -476,6 +493,62 @@ pub(super) fn render(run: &Run, cx: &Context<round::RunView>) -> AnyElement {
                     .h(px(timeline_line() * 3. + lanes as f32 * f32::from(row()))),
                 ),
         )
+        .when(run.timeline.iter().any(|e| e.time().is_some()), |d| {
+            d.child(
+                ui::button(
+                    "council.timeline.events",
+                    if expanded {
+                        "Hide event times"
+                    } else {
+                        "Show event times"
+                    },
+                    cx,
+                )
+                .test_support()
+                .role(Role::Button)
+                .track_focus(toggle)
+                .aria_expanded(expanded)
+                .focus_visible(|s| s.border_color(theme(cx).selected_ring))
+                .on_hint_click(cx.listener(|view, _, _, cx| {
+                    view.timeline_events = !view.timeline_events;
+                    cx.notify();
+                })),
+            )
+            .when(expanded, |d| {
+                let mut events: Vec<_> = run
+                    .timeline
+                    .iter()
+                    .filter_map(|e| e.time().map(|time| (time, e)))
+                    .collect();
+                events.sort_by_key(|(time, _)| *time);
+                let mut previous = std::collections::HashMap::new();
+                d.children(events.into_iter().enumerate().map(|(i, (time, e))| {
+                    let agent = lane(e);
+                    let quiet = previous
+                        .insert(agent, time)
+                        .and_then(|before| {
+                            let after = active_end(before, time);
+                            (time > after).then(|| format!(" · quiet {}s", (time - after) / 1000))
+                        })
+                        .unwrap_or_default();
+                    let label = format!(
+                        "{} · {agent}{quiet} · {}",
+                        elapsed_text(time - initial.start),
+                        e.text,
+                    );
+                    div()
+                        .id(("council.timeline.event", i))
+                        .test_support()
+                        .aria_label(label.clone())
+                        .tab_index(0)
+                        .border_1()
+                        .border_color(gpui_kit::transparent_black())
+                        .focus_visible(|s| s.border_color(theme(cx).selected_ring))
+                        .text_size(text::small())
+                        .child(label)
+                }))
+            })
+        })
         .into_any_element()
 }
 

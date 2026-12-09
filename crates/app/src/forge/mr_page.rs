@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
 
@@ -15,7 +16,7 @@ use gpui_kit::{
 
 use super::merge::MergeWidget;
 use super::mr::{bare_title, is_gitlab, links};
-use super::thread::Thread;
+use super::thread::{DraftKey, Thread};
 use super::{Pipelines, action_notice, color, glyph, labeled, labelled, name, note, now};
 use crate::files::{Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, Markdown};
 use crate::history::CommitDetails;
@@ -108,6 +109,7 @@ pub struct MrPage {
     /// The file's threads under their lines.
     zones: Vec<Entity<Thread>>,
     draft: Option<(DiffSide, u32, Entity<Thread>)>,
+    pub(super) discussion_drafts: HashMap<DraftKey, String>,
     _hunks: Task<()>,
     _review: Subscription,
 }
@@ -213,6 +215,7 @@ impl MrPage {
             diff: None,
             zones: vec![],
             draft: None,
+            discussion_drafts: HashMap::new(),
             _hunks: Task::ready(()),
             _review: typed,
         }
@@ -427,7 +430,14 @@ impl MrPage {
                 .as_ref()
                 .is_none_or(|r| !r.attempted && r.matches(m));
         let page = cx.weak_entity();
-        let view = cx.new(|cx| Thread::draft(page, start, queueable, window, cx));
+        let key = DraftKey::Line {
+            path: f.path.clone(),
+            head: r.head.clone(),
+            original: side == DiffSide::Original,
+            line,
+        };
+        let saved = self.discussion_drafts.get(&key).cloned();
+        let view = cx.new(|cx| Thread::draft(page, start, queueable, key, saved, window, cx));
         self.draft = Some((side, line, view));
         self.annotate(cx);
     }
@@ -444,9 +454,11 @@ impl MrPage {
             return cx.notify();
         };
         let links = links(m);
+        let moved = matches!(&self.refs, Refs::Ready(r) if r.moved);
         let on: Vec<_> = self
             .threads
             .iter()
+            .filter(|_| !moved)
             .filter_map(|v| v.read(cx).thread().filter(|t| on_file(t, f)).cloned())
             .collect();
         let at: Vec<_> = on.iter().filter_map(|t| t.position.clone()).collect();
@@ -461,11 +473,13 @@ impl MrPage {
                 view: v.clone().into(),
             })
             .collect();
-        notes.extend(self.draft.as_ref().map(|(side, line, v)| Annotation {
-            side: *side,
-            line: *line,
-            view: v.clone().into(),
-        }));
+        if !moved {
+            notes.extend(self.draft.as_ref().map(|(side, line, v)| Annotation {
+                side: *side,
+                line: *line,
+                view: v.clone().into(),
+            }));
+        }
         diff.update(cx, |d, cx| d.set_annotations(notes, cx));
         cx.notify();
     }
@@ -1058,6 +1072,7 @@ impl MrPage {
         };
         div().flex().size_full().child(list).child(
             ui::pane("mr.side", Edge::Left, 420., 260., 1000.)
+                .named("Merge request details divider")
                 .flex()
                 .flex_col()
                 .border_l_1()
@@ -1069,6 +1084,9 @@ impl MrPage {
     fn changes(&self, r: &MrComparison, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let count = |f: &FileChange| {
+            if r.moved {
+                return 0;
+            }
             let on = |v: &Entity<Thread>| v.read(cx).thread().is_some_and(|t| on_file(t, f));
             self.threads.iter().filter(|v| on(v)).count()
         };
@@ -1165,6 +1183,7 @@ impl MrPage {
             .size_full()
             .child(
                 ui::pane("mr.files", Edge::Right, 280., 180., 700.)
+                    .named("Merge request files divider")
                     .border_r_1()
                     .border_color(t.line)
                     .child(files),

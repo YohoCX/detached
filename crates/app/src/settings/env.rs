@@ -9,7 +9,7 @@ use gpui_kit::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
-use kernel::calls::ScopeId;
+use kernel::calls::{Scope as Route, ScopeId};
 use kernel::resource::Interest;
 use kernel::secrets::EnvEdit;
 use kernel::settings::Settings;
@@ -23,8 +23,13 @@ use crate::ui::{
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
+        let route = Workspace::get(cx).scope().clone();
         let mut page = Page {
-            target: (Workspace::get(cx).scope().id().clone(), None),
+            observed: None,
+            target: (route.id().clone(), None),
+            route,
+            pending: None,
+            removing: None,
             layers: None,
             scope: None,
             form: None,
@@ -44,9 +49,20 @@ struct Form {
     profile: Option<String>,
     name: Entity<InputState>,
     vars: Vec<(Entity<InputState>, Entity<InputState>)>,
+    original: Vec<String>,
+}
+
+struct Destination {
+    route: Route,
+    checkout: Option<String>,
+    scope: Option<Scope>,
 }
 
 struct Page {
+    observed: Option<(ScopeId, Option<String>)>,
+    route: Route,
+    pending: Option<Destination>,
+    removing: Option<String>,
     target: (ScopeId, Option<String>),
     scope: Option<Scope>,
     layers: Option<Interest<[Profiles; 2]>>,
@@ -59,16 +75,78 @@ struct Page {
 
 impl Page {
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let scope = Workspace::get(cx).scope().clone();
-        let target = (scope.id().clone(), crate::dock::bound_repo(cx));
-        if self.target != target {
-            self.layers = target.1.as_deref().map(|checkout| {
-                Interest::view(kernel::secrets::overrides_in(cx, scope, checkout), cx)
-            });
-            self.target = target;
-            (self.scope, self.form, self.error) = (None, None, None);
+        let route = Workspace::get(cx).scope().clone();
+        let checkout = crate::dock::bound_repo(cx);
+        let target = (route.id().clone(), checkout.clone());
+        if self.observed.as_ref() != Some(&target) {
+            self.observed = Some(target.clone());
+            if self.target != target {
+                self.navigate(
+                    Destination {
+                        route,
+                        checkout,
+                        scope: None,
+                    },
+                    cx,
+                );
+            }
         }
         cx.notify();
+    }
+
+    fn scope_label(&self) -> &'static str {
+        match self.scope {
+            None => "Global",
+            Some(Scope::Repository) => "Repository",
+            Some(Scope::Worktree) => "Checkout",
+        }
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        self.form.as_ref().is_some_and(|f| {
+            !f.name.read(cx).value().trim().is_empty()
+                || f.vars
+                    .iter()
+                    .any(|(_, value)| !value.read(cx).value().is_empty())
+                || !f
+                    .vars
+                    .iter()
+                    .map(|(name, _)| name.read(cx).value())
+                    .filter(|name| !name.trim().is_empty())
+                    .map(|name| name.trim().to_string())
+                    .eq(f.original.iter().cloned())
+        })
+    }
+
+    fn navigate(&mut self, to: Destination, cx: &mut Context<Self>) {
+        if self.busy || self.dirty(cx) {
+            self.pending = Some(to);
+        } else {
+            self.apply_destination(to, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_destination(&mut self, to: Destination, cx: &mut Context<Self>) {
+        let target = (to.route.id().clone(), to.checkout);
+        if self.target != target {
+            self.layers = target.1.as_deref().map(|checkout| {
+                Interest::view(
+                    kernel::secrets::overrides_in(cx, to.route.clone(), checkout),
+                    cx,
+                )
+            });
+        }
+        self.target = target;
+        self.route = to.route;
+        self.scope = to.scope;
+        self.form = None;
+        self.error = None;
+        self.pending = None;
+        self.removing = None;
+        if let Some(layers) = &self.layers {
+            layers.refresh(cx);
+        }
     }
 
     fn profiles(&self, cx: &App) -> Profiles {
@@ -86,11 +164,14 @@ impl Page {
     }
 
     fn switch(&mut self, scope: Option<Scope>, cx: &mut Context<Self>) {
-        (self.scope, self.form, self.error) = (scope, None, None);
-        if let Some(layers) = &self.layers {
-            layers.refresh(cx);
-        }
-        cx.notify();
+        self.navigate(
+            Destination {
+                route: self.route.clone(),
+                checkout: self.target.1.clone(),
+                scope,
+            },
+            cx,
+        );
     }
 
     fn edit(&mut self, profile: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -101,6 +182,7 @@ impl Page {
             profile,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Profile")),
             vars: vec![],
+            original: names.clone(),
         };
         for n in names {
             let name = cx.new(|cx| InputState::new(window, cx).default_value(n));
@@ -166,12 +248,10 @@ impl Page {
     }
 
     fn run(&mut self, cx: &mut Context<Self>, edit: EnvEdit) {
-        let scope = Workspace::get(cx).scope();
-        if self.busy || scope.id() != &self.target.0 || crate::dock::bound_repo(cx) != self.target.1
-        {
+        if self.busy {
             return;
         }
-        let done = scope.edit_env(cx, edit);
+        let done = self.route.edit_env(cx, edit);
         let target = self.target.clone();
         let layers = self.layers.as_ref().map(|i| i.resource().clone());
         self.busy = true;
@@ -184,7 +264,12 @@ impl Page {
                 this.busy = false;
                 if this.target == target {
                     match done {
-                        Ok(()) => (this.form, this.error) = (None, None),
+                        Ok(()) => {
+                            (this.form, this.error, this.removing) = (None, None, None);
+                            if let Some(destination) = this.pending.take() {
+                                this.apply_destination(destination, cx);
+                            }
+                        }
                         Err(e) => this.error = Some(e.to_string()),
                     }
                 }
@@ -237,6 +322,9 @@ impl Page {
                 cx,
                 |p, _, cx| {
                     (p.form, p.error) = (None, None);
+                    if let Some(destination) = p.pending.take() {
+                        p.apply_destination(destination, cx);
+                    }
                     cx.notify();
                 },
             ))
@@ -247,8 +335,8 @@ impl Page {
         );
         rows.extend(self.error.clone().map(|e| error("env.error", e, cx)));
         let title = match &f.profile {
-            Some(p) => format!("Profile {p}"),
-            None => "New profile".into(),
+            Some(p) => format!("Profile {p} · {}", self.scope_label()),
+            None => format!("New profile · {}", self.scope_label()),
         };
         div()
             .flex()
@@ -273,6 +361,68 @@ impl Render for Page {
             .into_any_element()
         });
         let mut page = layout("settings.env", "Env profiles", about, new, cx);
+        if self.pending.is_none()
+            && self
+                .observed
+                .as_ref()
+                .is_some_and(|current| current != &self.target)
+        {
+            page = page.child(
+                item("Editing the previous checkout’s environment", None, cx).child(button(
+                    "env.follow",
+                    "Use current checkout",
+                    !self.busy,
+                    cx,
+                    |p, _, cx| {
+                        p.observed = None;
+                        p.follow(cx);
+                    },
+                )),
+            );
+        }
+        if self.pending.is_some() {
+            let name = self
+                .form
+                .as_ref()
+                .and_then(|f| f.profile.clone())
+                .unwrap_or_else(|| "New profile".into());
+            let warning = format!(
+                "Save changes to {name} in {} before switching?",
+                self.scope_label()
+            );
+            page = page.child(
+                item(warning, None, cx)
+                    .child(button(
+                        "env.stay",
+                        "Keep editing",
+                        !self.busy,
+                        cx,
+                        |p, _, cx| {
+                            p.pending = None;
+                            cx.notify();
+                        },
+                    ))
+                    .child(button(
+                        "env.discard",
+                        "Discard changes",
+                        !self.busy,
+                        cx,
+                        |p, _, cx| {
+                            if let Some(destination) = p.pending.take() {
+                                p.apply_destination(destination, cx);
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .child(primary(
+                        "env.saveBeforeSwitch",
+                        "Save and switch",
+                        !self.busy,
+                        cx,
+                        |p, _, cx| p.save(cx),
+                    )),
+            );
+        }
         if let Some(path) = &self.target.1 {
             let scopes = div().flex().gap(ui::space::SM);
             let scopes = [
@@ -289,7 +439,7 @@ impl Render for Page {
                 row.child(button(
                     id,
                     label,
-                    !self.busy && scope != self.scope,
+                    !self.busy && self.pending.is_none() && scope != self.scope,
                     cx,
                     move |p, _, cx| {
                         p.switch(scope, cx);
@@ -310,14 +460,17 @@ impl Render for Page {
             .map(|(name, vars)| {
                 let id = |what| SharedString::from(format!("env.{what}.{name}"));
                 let (edit, remove) = (name.clone(), name.clone());
-                item(
+                let profile = div()
+                    .id(id("profile"))
+                    .test_support()
+                    .aria_label(format!("{name} · {}", vars.join(", ")))
+                    .flex()
+                    .flex_col();
+                let row = item(
                     div().font_weight(FontWeight::MEDIUM).child(name.clone()),
                     None,
                     cx,
                 )
-                .id(id("profile"))
-                .test_support()
-                .aria_label(format!("{name} · {}", vars.join(", ")))
                 .child(
                     muted(vars.join(", "), cx)
                         .font_family(ui::theme::mono(cx))
@@ -327,18 +480,90 @@ impl Render for Page {
                 .child(button(
                     id("edit"),
                     "Edit",
-                    !self.busy,
+                    !self.busy && self.form.is_none(),
                     cx,
                     move |p, w, cx| p.edit(Some(edit.clone()), w, cx),
-                ))
-                .child(button(
-                    id("remove"),
-                    "Remove",
-                    !self.busy,
-                    cx,
-                    move |p, _, cx| p.remove(remove.clone(), cx),
-                ))
-                .into_any_element()
+                ));
+                let reset = self.scope.is_some();
+                if self.removing.as_ref() == Some(name) {
+                    let inherited = self
+                        .layers
+                        .as_ref()
+                        .and_then(|layers| layers.read(cx).value.as_ref());
+                    let global = Settings::in_scope(cx, &self.target.0)
+                        .and_then(|s| s.block::<Profiles>(secrets::BLOCK));
+                    let effect = match self.scope {
+                        None => format!("Delete the global profile {name}?"),
+                        Some(Scope::Worktree)
+                            if inherited.is_some_and(|layers| layers[0].contains_key(name)) =>
+                        {
+                            format!("The repository profile {name} will apply to this checkout.")
+                        }
+                        Some(_) if global.is_some_and(|profiles| profiles.contains_key(name)) => {
+                            format!("The global profile {name} will apply.")
+                        }
+                        Some(_) => format!("{name} will have no inherited profile."),
+                    };
+                    let actions = div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(ui::space::SM)
+                        .child(button(
+                            id("remove.cancel"),
+                            "Cancel",
+                            !self.busy,
+                            cx,
+                            |p, _, cx| {
+                                p.removing = None;
+                                cx.notify();
+                            },
+                        ))
+                        .child(button(
+                            id("remove.confirm"),
+                            if reset {
+                                "Reset override"
+                            } else {
+                                "Delete profile"
+                            },
+                            !self.busy,
+                            cx,
+                            move |p, _, cx| p.remove(remove.clone(), cx),
+                        ));
+                    profile
+                        .child(row)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(ui::space::SM)
+                                .px(ui::space::LG)
+                                .pb(ui::space::MD)
+                                .child(
+                                    labeled(id("remove.effect"), effect)
+                                        .text_color(ui::theme::theme(cx).muted),
+                                )
+                                .child(actions),
+                        )
+                        .into_any_element()
+                } else {
+                    profile
+                        .child(row.child(button(
+                            id("remove"),
+                            if reset {
+                                "Reset override…"
+                            } else {
+                                "Delete profile…"
+                            },
+                            !self.busy && self.form.is_none(),
+                            cx,
+                            move |p, _, cx| {
+                                p.removing = Some(remove.clone());
+                                cx.notify();
+                            },
+                        )))
+                        .into_any_element()
+                }
             })
             .collect();
         if rows.is_empty() {

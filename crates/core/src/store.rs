@@ -151,6 +151,12 @@ pub struct Item {
     pub overridden: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ItemPreview {
+    pub text: Option<String>,
+    pub members: Vec<String>,
+}
+
 pub struct RepoStore {
     pub repo: PathBuf,
     pub local: PathBuf,
@@ -280,6 +286,36 @@ impl RepoStore {
         }
     }
 
+    pub fn preview(&self, state: &AppState, item: &Item) -> Result<ItemPreview> {
+        let (files, links) = self.check(state, item)?;
+        let entry = files
+            .get(Path::new(""))
+            .or_else(|| files.get(Path::new("SKILL.md")));
+        let text = entry.and_then(|bytes| {
+            std::str::from_utf8(bytes).ok().map(|text| {
+                let mut sample: String = text.chars().take(12_000).collect();
+                if sample.len() < text.len() {
+                    sample.push_str("\n…");
+                }
+                sample
+            })
+        });
+        let members = files
+            .keys()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| path.display().to_string())
+            .chain(
+                links
+                    .iter()
+                    .map(|(path, to)| format!("{} → {}", path.display(), to.display())),
+            );
+        let mut members: Vec<_> = members.take(51).collect();
+        if members.len() > 50 {
+            members[50] = "…".into();
+        }
+        Ok(ItemPreview { text, members })
+    }
+
     pub fn accept(&self, state: &AppState, item: &Item) -> Result<()> {
         self.check(state, item)?;
         accept_hash(state, &item.path, &item.hash)
@@ -299,6 +335,17 @@ impl RepoStore {
     pub fn write(&self, state: &AppState, kind: Kind, name: &str, files: &Files) -> Result<()> {
         let lock = state.locks.get(&self.local);
         let _guard = lock.lock().unwrap();
+        self.write_locked(state, kind, name, files)
+    }
+
+    /// The caller holds the lock for `self.local`.
+    pub(crate) fn write_locked(
+        &self,
+        state: &AppState,
+        kind: Kind,
+        name: &str,
+        files: &Files,
+    ) -> Result<()> {
         let scope = self.defaults()?.get(&kind).copied().unwrap_or(Scope::Local);
         writable(scope)?;
         let path = self.path(state, kind, scope, name)?;

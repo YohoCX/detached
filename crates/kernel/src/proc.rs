@@ -6,9 +6,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use detached_core::backend::{Answer, Reply, Tool};
+use detached_core::backend::{self, Answer, Mode, Reply, Tool};
 use detached_core::error::{Error, Result};
 use detached_core::host::{Act, DefineAct, Op, ProcAct};
+use detached_core::processes::scripts::{self, Candidate};
 use detached_core::processes::{self, Agents, Definition, Entry, Output, Run, gate};
 use detached_core::state::AppState;
 use futures::StreamExt;
@@ -21,7 +22,7 @@ use crate::blocking::{self, FRAME};
 use crate::calls::{Scope, ScopeId};
 use crate::host::Identity;
 use crate::resource::{self, On, Policy, Resource};
-use crate::session::Session;
+use crate::session::{Answer as Decision, Item, Session};
 use crate::workspace::Workspace;
 
 /// The `kind` of the ask that an agent's `define` shows.
@@ -155,6 +156,21 @@ pub fn definitions_in(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource
             On::ProcessDefinitions(repo.clone()),
         ],
         move |scope, cx| scope.process_definitions(cx, repo.clone()),
+    )
+}
+
+pub fn check_scripts(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Vec<Candidate>>> {
+    let repo = repo.to_owned();
+    resource::named_for_view(
+        cx,
+        scope,
+        format!("check-scripts:{repo}"),
+        Policy {
+            fresh_for: Some(Duration::ZERO),
+            poll: None,
+        },
+        vec![On::Status(repo.clone())],
+        move |scope, cx| scope.check_scripts(cx, repo.clone()),
     )
 }
 
@@ -330,7 +346,9 @@ pub(crate) fn log_tail(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Vec
 
 #[derive(Serialize, Deserialize)]
 pub enum Edit {
+    Create { name: String, def: Definition },
     Save { name: String, def: Definition },
+    CreateCheck(Candidate),
     Delete(String),
     Control { name: String, op: Op },
 }
@@ -345,10 +363,21 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
                 Op::Restart => restart(cx, &repo, &name, false),
             };
         }
+        Edit::Create { name, mut def } => {
+            def.name = name;
+            let repo = repo.clone();
+            blocking::run(cx, move || processes::create(&core, Path::new(&repo), &def))
+        }
         Edit::Save { name, mut def } => {
             def.name = name;
             let repo = repo.clone();
             blocking::run(cx, move || processes::save(&core, Path::new(&repo), &def))
+        }
+        Edit::CreateCheck(candidate) => {
+            let repo = repo.clone();
+            blocking::run(cx, move || {
+                scripts::create_check(&core, Path::new(&repo), candidate)
+            })
         }
         Edit::Delete(name) => {
             let key = (repo.clone(), name.clone());
@@ -673,60 +702,132 @@ pub(crate) fn define(
     cx.spawn(async move |cx| {
         let was = was.await.map_err(|e| e.to_string())?;
         let name = def.name.clone();
-        if was.is_some_and(|a| a != Agents::Start) {
-            return Err(format!("{name} stays as it is: its owner keeps it out of agents' reach."));
+        if let Some(access) = was
+            && access != Agents::Start
+        {
+            return Err(format!(
+                "{name} in {} has {access:?} access. Its owner keeps it out of agents' reach.",
+                act.repo
+            ));
         }
         let free = was.is_none() && def.profile.is_none() && name != gate::NAME;
+        let card = backend::random();
         let tool = Tool {
-            id: DEFINE.into(),
+            id: card.clone(),
             kind: Some(DEFINE.into()),
             title: Some(format!("Define the process {name} in {shown}")),
             input: Some(serde_json::json!(act)),
             ..Default::default()
         };
         let (said, answer) = oneshot::channel();
-        let reply = Reply::new(move |a| _ = said.send(a));
-        cx.update(|cx| {
-            me.update(cx, |s, cx| match (s.same_turn(at), free) {
-                (false, _) => {}
-                (true, true) => s.ask_action(tool, None, reply, cx),
-                (true, false) => s.ask_user(tool, None, reply, cx),
-            })
-        });
-        match answer.await {
-            Ok(Answer::Allow) if cx.update(|cx| me.read(cx).same_turn(at)) => {}
-            Ok(Answer::Reject) => return Err("Declined by the user.".into()),
-            _ => return Err("The turn ended before the process was defined.".into()),
-        }
-        let (core, repo) = (cx.update(|cx| crate::core(cx).clone()), act.repo.clone());
-        let saved = cx.update(|cx| {
-            blocking::run(cx, move || {
-                if existing(&core, &repo, &def.name)? != was {
-                    return Err(Error::Other(format!("{} changed meanwhile.", def.name)));
+        let reply = Reply::new(move |a| _ = said.send((a, detached_core::os::now())));
+        let mode = cx.update(|cx| {
+            me.update(cx, |s, cx| {
+                match (s.same_turn(at), free) {
+                    (false, _) => {}
+                    (true, true) => s.ask_action(tool, None, reply, cx),
+                    (true, false) => s.ask_user(tool, None, reply, cx),
                 }
-                processes::save(&core, Path::new(&repo), &def)?;
-                Ok(processes::get(&core, Path::new(&repo), &def.name).is_ok())
+                s.option("mode").and_then(Mode::parse).map(Mode::label)
             })
         });
-        let accepted = saved.await.map_err(|e| e.to_string())?;
+        let (answer, when) = answer.await.map_err(|_| "The definition request ended.")?;
+        let mut result = match answer {
+            Answer::Allow if cx.update(|cx| me.read(cx).same_turn(at)) => {
+                let saved = cx.update(|cx| {
+                    let (core, repo) = (crate::core(cx).clone(), act.repo.clone());
+                    blocking::run(cx, move || save_definition(&core, &repo, &def, was))
+                });
+                saved
+                    .await
+                    .map_err(|e| format!("Could not save the definition: {e}"))
+            }
+            Answer::Reject => Err("Declined by the user.".into()),
+            _ => Err("The turn ended before the process was defined.".into()),
+        };
         cx.update(|cx| {
-            let scope = me.read(cx).workspace().clone();
-            crate::invalidate::process_definitions_changed(cx, &scope, &act.repo);
-            me.update(cx, |s, cx| s.acted(Act::Define(act), cx));
+            if result.is_ok() {
+                let scope = me.read(cx).workspace().clone();
+                crate::invalidate::process_definitions_changed(cx, &scope, &act.repo);
+            }
+            me.update(cx, |s, cx| {
+                let ask = s
+                    .items
+                    .iter_mut()
+                    .rev()
+                    .find(|item| matches!(item, Item::Ask { tool, .. } if tool.id == card));
+                if let Some(Item::Ask { tool, answer, .. }) = ask {
+                    let message = match &mut result {
+                        Ok(message) | Err(message) => message,
+                    };
+                    let outcome = if *answer == Decision::Rejected {
+                        "No definition written."
+                    } else {
+                        message.as_str()
+                    };
+                    tool.output = Some(serde_json::json!({
+                        "at": when, "mode": mode, "result": outcome,
+                    }));
+                    let source = match answer {
+                        Decision::Auto => mode,
+                        Decision::Once | Decision::Always | Decision::Rejected => Some("owner"),
+                        _ => None,
+                    };
+                    if let Some(source) = source {
+                        message.push_str(&format!(
+                            " Decision recorded at {when} (Unix seconds, {source})."
+                        ));
+                    }
+                }
+                if result.is_ok() {
+                    s.acted(Act::Define(act), cx);
+                } else {
+                    cx.notify();
+                }
+            });
         });
-        Ok(match accepted {
-            true => format!("Saved the process {name} in {shown}; proc starts it."),
-            false => format!(
-                "Saved the process {name} in {shown}; its owner has to accept it on the Sharing page before proc can start it."
-            ),
-        })
+        result
     })
+}
+
+fn save_definition(
+    core: &AppState,
+    repo: &str,
+    def: &Definition,
+    was: Option<Agents>,
+) -> Result<String> {
+    if existing(core, repo, &def.name)? != was {
+        return Err(Error::Other(format!("{} changed meanwhile.", def.name)));
+    }
+    if was.is_none() {
+        processes::create(core, Path::new(repo), def)?;
+    } else {
+        processes::save(core, Path::new(repo), def)?;
+    }
+    let status = match processes::entry(core, Path::new(repo), &def.name) {
+        Ok(Some(e)) if !e.item.trusted => "Awaiting acceptance in Sharing.".into(),
+        Ok(Some(e)) => match e.def {
+            Ok(read) if read != *def => {
+                "The definition changed before its saved contents could be verified.".into()
+            }
+            Ok(_) if e.item.scope == detached_core::store::Scope::Local => {
+                "Local definition accepted automatically.".into()
+            }
+            Ok(_) => "Shared definition accepted in Sharing.".into(),
+            Err(why) => format!("Accepted in Sharing. Could not load the definition: {why}"),
+        },
+        Ok(None) => "Could not verify the saved definition in Sharing.".into(),
+        Err(why) => format!("Could not verify Sharing status: {why}"),
+    };
+    Ok(format!(
+        "Saved the process {} in {repo}. {status}",
+        def.name
+    ))
 }
 
 /// What agents may do with `name`'s definition, `None` when there is none.
 fn existing(core: &AppState, repo: &str, name: &str) -> Result<Option<Agents>> {
-    let listed = processes::list(core, Path::new(repo))?;
-    (listed.into_iter().find(|e| e.name == name))
+    processes::entry(core, Path::new(repo), name)?
         .map(|e| {
             e.def
                 .map(|d| d.agents)
@@ -845,6 +946,18 @@ mod tests {
         });
         let mirror = cx.read(|cx| get_in(cx, scope.id(), &repo, "web").unwrap());
         assert_ne!(mirror, local);
+        let duplicate = Edit::Create {
+            name: def.name.clone(),
+            def: Definition {
+                command: "echo duplicate".into(),
+                ..Default::default()
+            },
+        };
+        assert!(matches!(write(cx, duplicate), Err(Error::ProcessExists(name)) if name == "web"));
+        assert_eq!(
+            host.read(|cx| processes::get(crate::core(cx), &checkout, "web").unwrap()),
+            def
+        );
         let pid = host.read(|cx| {
             get(cx, &repo, "web")
                 .unwrap()

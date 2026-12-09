@@ -825,7 +825,13 @@ fn node_bounds(n: &PaneNode, cx: &App) -> Option<Bounds<Pixels>> {
     }
 }
 
-pub(super) fn equalize(axis: Axis, at: Point<Pixels>, w: &mut Window, cx: &mut App) -> bool {
+pub(super) fn adjust_split(
+    axis: Axis,
+    at: Point<Pixels>,
+    delta: Option<Pixels>,
+    w: &mut Window,
+    cx: &mut App,
+) -> bool {
     let mut handled = false;
     super::with(cx, |a, cx| {
         let mut chosen = None;
@@ -872,7 +878,8 @@ pub(super) fn equalize(axis: Axis, at: Point<Pixels>, w: &mut Window, cx: &mut A
                 if min > max {
                     continue;
                 }
-                sizes[i] = (sum / 2.).clamp(min, max);
+                let requested = delta.map_or(sum / 2., |step| sizes[i] + step);
+                sizes[i] = requested.clamp(min, max);
                 sizes[i + 1] = sum - sizes[i];
                 chosen = Some((n.id(), sizes));
                 break;
@@ -1101,15 +1108,70 @@ pub(super) fn confirm_unsaved(
         return;
     }
     cx.default_global::<Panes>().asking = true;
-    let names: Vec<_> = tabs
+    let destinations: Vec<_> = tabs
         .iter()
-        .map(|t| t.read(cx).name(cx).to_string())
+        .map(|tab| {
+            let tab = tab.read(cx);
+            let path = match &tab.doc {
+                Doc::File(loc) => loc.path.as_str(),
+                Doc::Loose(path) => path.as_str(),
+                _ => "",
+            };
+            let repo = tab.doc.repo().unwrap_or_default();
+            (tab.name(cx), path, repo)
+        })
         .collect();
+    let names: Vec<_> = destinations
+        .iter()
+        .enumerate()
+        .map(|(i, (name, path, repo))| {
+            let similar: Vec<_> = destinations
+                .iter()
+                .enumerate()
+                .filter(|(j, (other, _, _))| *j != i && other == name)
+                .map(|(_, (_, path, repo))| (*path, *repo))
+                .collect();
+            if similar.is_empty() || path.is_empty() {
+                return name.to_string();
+            }
+            let parts: Vec<_> = path.split('/').collect();
+            let suffix = (0..parts.len())
+                .rev()
+                .map(|i| parts[i..].join("/"))
+                .find(|suffix| {
+                    similar.iter().all(|(other, same_repo)| {
+                        repo != same_repo || !std::path::Path::new(other).ends_with(suffix)
+                    })
+                })
+                .unwrap_or_else(|| path.to_string());
+            if repo.is_empty() {
+                suffix
+            } else {
+                let basename = crate::util::folder_name(repo);
+                let label = if similar
+                    .iter()
+                    .any(|(_, other)| other != repo && crate::util::folder_name(other) == basename)
+                {
+                    *repo
+                } else {
+                    basename
+                };
+                format!("{label} · {suffix}")
+            }
+        })
+        .collect();
+    let discard = match tabs.len() {
+        1 => "Discard".into(),
+        count => format!("Discard {count} files"),
+    };
     let prompt = w.prompt(
         PromptLevel::Warning,
         "Save changes before closing?",
-        Some(&names.join("\n")),
-        &["Save", "Discard", "Cancel"],
+        Some(&names.join(
+            "
+",
+        )),
+        &["Save", &discard, "Cancel"],
         cx,
     );
     w.spawn(cx, async move |cx| match prompt.await {

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::*;
 use crate::files::{Links, Markdown};
 use crate::ui::Edge;
@@ -30,7 +32,11 @@ impl DocKind for CouncilDocs {
             ),
             confirm: None,
             reason: None,
-            fix: None,
+            fixes: HashMap::new(),
+            timeline_events: false,
+            timeline_toggle: cx.focus_handle().tab_stop(true),
+            flow_focus: HashMap::new(),
+            flow_selection: None,
             rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
             mode: kernel::ui_state::get("council.mode", cx).unwrap_or(2),
             repo,
@@ -85,8 +91,12 @@ pub(super) struct RunView {
     confirm: Option<String>,
     /// The finding being dismissed, and its reason's field.
     reason: Option<(String, Entity<InputState>)>,
-    /// The selected finding's Fix, on a live run's card, observed for the action bar.
-    fix: Option<(Entity<super::fix::FixCard>, Subscription)>,
+    /// Drafts are retained per finding when the selected card changes.
+    fixes: HashMap<String, (Entity<super::fix::FixCard>, Subscription)>,
+    pub(super) timeline_events: bool,
+    timeline_toggle: gpui_kit::FocusHandle,
+    flow_focus: HashMap<usize, gpui_kit::FocusHandle>,
+    pub(super) flow_selection: Option<usize>,
     pub repo: String,
     task: String,
     round: String,
@@ -101,6 +111,13 @@ pub(super) struct RunView {
 }
 
 impl RunView {
+    pub(super) fn flow_focus(&mut self, node: usize, cx: &App) -> gpui_kit::FocusHandle {
+        self.flow_focus
+            .entry(node)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
     /// The run: as the live council has it, else as its record or archive reads, with the findings a
     /// dismissal covers set aside.
     fn run(&self, cx: &App) -> Option<Run> {
@@ -180,17 +197,19 @@ impl RunView {
         if self.read_only {
             return false;
         }
-        let idle = self.selected.as_deref() != Some(id)
-            || self.fix.as_ref().is_some_and(|(c, _)| c.read(cx).idle());
+        let idle = self.fixes.get(id).is_none_or(|(c, _)| c.read(cx).idle());
         let task = (self.rounds.read(cx).value.as_ref()).and_then(|r| r.tasks.get(&self.task));
         let ids = [&*self.repo, &self.task, &self.round, id];
         idle && (self.record(cx))
             .is_some_and(|s| super::fix::fixable(&self.scope, ids, s, task, cx))
     }
 
-    fn open_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((c, _)) = &self.fix {
-            c.update(cx, |c, cx| c.open(window, cx));
+    fn open_fix(&mut self, from_row: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected.as_deref()
+            && self.can_fix(id, cx)
+            && let Some((c, _)) = self.fixes.get(id)
+        {
+            c.update(cx, |c, cx| c.open(from_row, window, cx));
         }
     }
 
@@ -227,11 +246,14 @@ impl RunView {
         if self.read_only {
             return Some(row.into_any_element());
         }
-        if self.can_fix(&f.id, cx) {
+        if self.can_fix(&f.id, cx)
+            && let Some((card, _)) = self.fixes.get(&f.id)
+        {
             row = row.child(
                 ui::primary_button("council.fix", "Fix…", cx)
                     .test_support()
-                    .on_hint_click(cx.listener(|v, _, window, cx| v.open_fix(window, cx))),
+                    .track_focus(&card.read(cx).trigger)
+                    .on_hint_click(cx.listener(|v, _, window, cx| v.open_fix(false, window, cx))),
             );
         }
         match fate {
@@ -260,24 +282,30 @@ impl RunView {
                     ),
                 };
                 if verified {
-                    let (row_text, id) = (track::techdebt(f, &self.round), f.id.clone());
+                    let id = f.id.clone();
                     row = row.child(
                         ui::button("council.defer", "Defer", cx)
                             .test_support()
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Copies a docs/TECHDEBT.md row").build(window, cx)
-                            })
                             .on_hint_click(cx.listener(move |v, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(row_text.clone()));
-                                let a = kernel::activity::Activity::global(cx);
-                                let said = "Copied a docs/TECHDEBT.md row".to_string();
-                                a.update(cx, |a, cx| a.say(said, false, cx));
                                 v.dispose(&id, Disposition::Deferred, None, cx);
                             })),
                     );
                 }
             }
             Fate::Dismissed(_) | Fate::Deferred => {
+                if matches!(fate, Fate::Deferred) {
+                    let text = track::techdebt(f, &self.round);
+                    row = row.child(
+                        ui::button("council.defer.copy", "Copy TECHDEBT.md row", cx)
+                            .test_support()
+                            .on_hint_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                kernel::activity::Activity::global(cx).update(cx, |a, cx| {
+                                    a.say("Copied a docs/TECHDEBT.md row", false, cx);
+                                });
+                            }),
+                    );
+                }
                 row = row.child(
                     ui::button("council.reopen", "Reopen", cx)
                         .test_support()
@@ -329,26 +357,25 @@ impl RunView {
     }
 
     pub fn select(&mut self, f: &Finding, cx: &mut Context<Self>) {
+        self.flow_selection = None;
         let run = self.run(cx);
         let run = run.as_ref();
         let range = run.and_then(|r| r.reviewed_range.clone());
         if run.is_some_and(|r| r.set_aside.iter().any(|a| a.id == f.id)) {
             self.show_aside = true;
         }
-        if self.selected.as_ref() != Some(&f.id) {
-            self.fix = (!self.read_only && self.record(cx).is_some()).then(|| {
-                let ids = [&*self.repo, &self.task, &self.round, &f.id];
-                let card = cx.new(|cx| {
-                    super::fix::FixCard::new(
-                        self.scope.clone(),
-                        ids,
-                        self.rounds.resource().clone(),
-                        cx,
-                    )
-                });
-                let watch = cx.observe(&card, |_, _, cx| cx.notify());
-                (card, watch)
+        if !self.read_only && self.record(cx).is_some() && !self.fixes.contains_key(&f.id) {
+            let ids = [&*self.repo, &self.task, &self.round, &f.id];
+            let card = cx.new(|cx| {
+                super::fix::FixCard::new(
+                    self.scope.clone(),
+                    ids,
+                    self.rounds.resource().clone(),
+                    cx,
+                )
             });
+            let watch = cx.observe(&card, |_, _, cx| cx.notify());
+            self.fixes.insert(f.id.clone(), (card, watch));
         }
         self.selected = Some(f.id.clone());
         self.selected_data = Some(f.clone());
@@ -393,7 +420,7 @@ impl RunView {
         cx.notify();
     }
 
-    fn findings(&self, run: &Run, cx: &Context<Self>) -> AnyElement {
+    fn findings(&self, run: &Run, window: &Window, cx: &Context<Self>) -> AnyElement {
         let selected = self.selected_data.as_ref();
         let range_note = run.reviewed_range.as_ref().map_or_else(
             || "Archive has no pinned revisions. Diff: HEAD → working tree.".into(),
@@ -421,16 +448,22 @@ impl RunView {
                 b.h(theme::scale(px(20.))).px(space::MD).test_support()
             };
             let mut actions = div().flex().gap(space::XS);
+            let row_trigger = self
+                .fixes
+                .get(&f.id)
+                .map(|(card, _)| &card.read(cx).row_trigger);
             if self.can_fix(&f.id, cx) {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.fix.{}", f.id));
-                actions = actions.child(small(ui::button(id, "Fix…", cx)).on_hint_click(
-                    cx.listener(move |v, _, window, cx| {
-                        cx.stop_propagation();
-                        v.select(&finding, cx);
-                        v.open_fix(window, cx);
-                    }),
-                ));
+                actions = actions.child(
+                    small(ui::button(id, "Fix…", cx))
+                        .when_some(row_trigger, |b, trigger| b.track_focus(trigger))
+                        .on_hint_click(cx.listener(move |v, _, window, cx| {
+                            cx.stop_propagation();
+                            v.select(&finding, cx);
+                            v.open_fix(true, window, cx);
+                        })),
+                );
             }
             if !self.read_only && matches!(fate, Some(Fate::Open | Fate::FixReady)) {
                 let finding = f.clone();
@@ -513,7 +546,7 @@ impl RunView {
                     )
                     .when(running, |d| d.child(ui::spinner(t.accent)))
                     .child(div().flex_1())
-                    .child(ui::hover_slot(
+                    .child(ui::hover_slot_pinned(
                         div()
                             .id(SharedString::from(format!("council.mark.{}", f.id)))
                             .test_support()
@@ -523,6 +556,7 @@ impl RunView {
                             .child(said),
                         actions,
                         ground,
+                        row_trigger.is_some_and(|trigger| trigger.is_focused(window)),
                     )),
             )
             .on_hint_click(cx.listener(move |v, _, _, cx| v.select(&finding, cx)))
@@ -615,7 +649,7 @@ impl RunView {
                         }),
                 )
                 .children(self.actions(f, cx))
-                .children(self.fix.as_ref().map(|(c, _)| c.clone()))
+                .children(self.fixes.get(&f.id).map(|(c, _)| c.clone()))
             })
             .when_some(self.markdown.clone(), |d, m| {
                 d.child(
@@ -630,6 +664,7 @@ impl RunView {
         let line = theme(cx).line;
         let diff = self.diff.clone().map(|diff| {
             ui::pane("council.findings.diff", Edge::Top, 360., 120., 1400.)
+                .named("Finding diff divider")
                 .flex()
                 .flex_col()
                 .gap(space::SM)
@@ -671,6 +706,7 @@ impl RunView {
             .overflow_hidden()
             .child(
                 ui::pane("council.findings.list", Edge::Right, 320., 200., 700.)
+                    .named("Findings list divider")
                     .h_full()
                     .border_r_1()
                     .border_color(line)
@@ -846,7 +882,7 @@ impl RunView {
 }
 
 impl Render for RunView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.read_only {
             let run = live::find_in(self.scope.id(), cx, &self.repo, &self.task, &self.round);
             if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
@@ -1009,7 +1045,12 @@ impl Render for RunView {
                     .child(if self.mode == 0 {
                         super::flow::render(&run, cx)
                     } else {
-                        super::timeline::render(&run, cx)
+                        super::timeline::render(
+                            &run,
+                            self.timeline_events,
+                            &self.timeline_toggle,
+                            cx,
+                        )
                     })
                     .into_any_element(),
                 _ => div()
@@ -1020,7 +1061,7 @@ impl Render for RunView {
                     .min_w_0()
                     .gap(GAP)
                     .children(outcome)
-                    .child(self.findings(&run, cx))
+                    .child(self.findings(&run, window, cx))
                     .into_any_element(),
             });
         } else {

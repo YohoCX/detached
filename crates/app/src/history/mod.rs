@@ -57,11 +57,18 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "log", LogDoc);
     vec![
         log::register(cx),
-        actions::register(cx, "panel.log", "Git Log", Group::View, |w, cx| {
-            if let Some(repo) = dock::bound_repo(cx) {
-                dock::open_doc(Doc::Log { repo }, true, w, cx);
-            }
-        }),
+        actions::register_when(
+            cx,
+            "panel.log",
+            "Git Log",
+            Group::View,
+            |cx| dock::bound_repo(cx).is_some(),
+            |w, cx| {
+                if let Some(repo) = dock::bound_repo(cx) {
+                    dock::open_doc(Doc::Log { repo }, true, w, cx);
+                }
+            },
+        ),
     ]
 }
 

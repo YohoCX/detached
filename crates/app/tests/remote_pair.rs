@@ -224,6 +224,45 @@ fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
 }
 
 #[gpui_kit::test]
+fn cancelling_a_pending_pairing_withdraws_it_from_the_issuing_host(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let mut home = open_app(&mut host);
+    enable_local(&mut home);
+    let mut client = open_app(cx);
+    let host_key = SecretKey::generate().public().to_string();
+    let peer = SecretKey::generate().public().to_string();
+    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let (_accept, pipe) = host_device_pipe(&host, &peer);
+    client.update(|_, cx| {
+        remote::set_client_id(peer.clone(), cx);
+        pair::set_pipe_opener(move |_| pipe(), cx);
+    });
+
+    client.press("secondary-shift-c");
+    client.click("remote.connect.code");
+    client.input(&make_invite(&host, &host_key, &workspace));
+    client.click("remote.connect.continue");
+    client.click("remote.connect.knock");
+    let pending = || host.read(|cx| devices::snapshot(cx).unwrap().pending);
+    wait_until(&mut client, |_| {
+        pending().iter().any(|request| request.endpoint == peer)
+    });
+    let cancelled = pending()[0].id.clone();
+    client.click("remote.connect.cancel");
+    wait_until(&mut client, |v| {
+        v.find("remote.connect.knock").is_some() && pending().is_empty()
+    });
+    assert!(host.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
+
+    client.click("remote.connect.knock");
+    wait_until(&mut client, |_| {
+        pending()
+            .iter()
+            .any(|request| request.endpoint == peer && request.id != cancelled)
+    });
+}
+
+#[gpui_kit::test]
 fn re_pair_skips_approval_until_the_device_is_revoked(cx: &mut TestAppContext) {
     let mut host = cx.new_app();
     let mut home = open_app(&mut host);
@@ -379,6 +418,8 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     });
     assert!(app.workspace(|w, _| w.scope().id().is_local()));
     app.click(("workspaces.host.remove", 0usize));
+    assert!(has_saved_host(&mut app, &host_id));
+    app.click("workspaces.host.remove.confirm");
     wait_until(&mut app, |cx| !has_saved_host(cx, &host_id));
     assert!(app.find(("workspaces.host", 0usize)).is_none());
     drop(app);
@@ -941,4 +982,41 @@ fn escape_closes_pairing_sheets_with_one_sheet_even_when_inputs_are_focused(
     app.press("escape");
     assert!(app.find("remote.confirm.sheet").is_none());
     assert!(app.find("remote.invite.sheet").is_none());
+}
+
+#[gpui_kit::test]
+fn a_large_invitation_keeps_the_complete_copyable_code(cx: &mut TestAppContext) {
+    let mut app = open_app(cx);
+    enable_local(&mut app);
+    let host_key = SecretKey::generate().public().to_string();
+    let name = "Long-test-device-".repeat(140);
+    app.update(|w, cx| {
+        let workspace = Workspace::get(cx).local_id().workspace.clone();
+        pair::open_invite_for(
+            InviteTarget::Local {
+                name: name.clone(),
+                host_id: Some(host_key.clone()),
+                workspace,
+            },
+            w,
+            cx,
+        );
+    });
+    wait_until(&mut app, |cx| {
+        cx.find("remote.invite.code").is_some() || cx.find("remote.invite.error").is_some()
+    });
+    assert!(
+        app.find("remote.invite.error").is_none(),
+        "a QR capacity error hid the valid invitation"
+    );
+    let code = label(&mut app, "remote.invite.code").unwrap();
+    let decoded = Invitation::decode(&code).unwrap();
+    assert_eq!(decoded.name, name);
+    assert_eq!(decoded.host, host_key);
+    assert!(app.find("remote.invite.qr").is_none());
+    assert!(
+        label(&mut app, "remote.invite.qrUnavailable").is_some_and(|s| s.contains("Copy code"))
+    );
+    app.click("remote.invite.copy");
+    assert_eq!(app.read_from_clipboard().and_then(|c| c.text()), Some(code));
 }

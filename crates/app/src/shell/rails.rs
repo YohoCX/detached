@@ -1,5 +1,7 @@
 //! The Stillness left rail (full and slim) and right rail (Working now, Events, Processes).
 
+use std::collections::HashMap;
+
 use detached_core::adapters::PROVIDERS;
 use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
@@ -8,8 +10,8 @@ use detached_core::types::{InProgress, RepoStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Role, SharedString,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
     transparent_black,
 };
@@ -29,10 +31,14 @@ use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, u
 
 pub(super) struct LeftData<'a> {
     pub view: ShellView,
+    pub explorer_open: bool,
+    pub narrow: bool,
     pub waiting_count: usize,
     pub waiting: &'a [Entry],
     pub attention: &'a [sessions::attention::MissionAttention],
     pub overview: &'a Entity<OverviewState>,
+    pub row_focus: &'a HashMap<String, FocusHandle>,
+    pub keyboard_row: Option<&'a str>,
     pub ready_count: usize,
     pub plugins: &'a [Plugin],
     pub quota: Option<&'a Snapshot>,
@@ -89,7 +95,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     |_, w, cx| actions::dispatch(w, cx, "panel.overview"),
                     cx,
                 )))
-                .child(explorer_fold_button("rail.files", cx))
+                .child(explorer_fold_button("rail.files", d.explorer_open, cx))
                 .child(fold),
         )
         .child(nav_item(
@@ -130,7 +136,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(space::XXS)
-        .child(session_row(None, selected_session, selected_chat, cx))
+        .child(session_row(None, selected_session, selected_chat, &d, cx))
         .when_some(provisional, |list, (name, _)| {
             list.child(
                 div()
@@ -153,7 +159,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             w.sessions()
                 .iter()
                 .filter(|s| s.visible())
-                .map(|set| session_row(Some(set), selected_session, selected_chat, cx)),
+                .map(|set| session_row(Some(set), selected_session, selected_chat, &d, cx)),
         );
 
     let enabled_plugins: Vec<_> = d
@@ -379,6 +385,37 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+fn initials(names: &[&str], at: usize, seen: &mut std::collections::HashSet<String>) -> String {
+    let name = names[at];
+    let first = name.chars().next().unwrap_or('?');
+    let shared = names
+        .iter()
+        .enumerate()
+        .filter(|&(i, other)| i != at && other.starts_with(first));
+    let mut label = first.to_string();
+    if shared.clone().next().is_some() {
+        let prefix = shared
+            .map(|(_, other)| {
+                name.chars()
+                    .zip(other.chars())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .max()
+            .unwrap_or(1);
+        if let Some(suffix) = name.chars().nth(prefix) {
+            label.push(suffix);
+        }
+    }
+    if seen.insert(label.clone()) {
+        return label;
+    }
+    (2..)
+        .map(|i| format!("{first}{i}"))
+        .find(|candidate| seen.insert(candidate.clone()))
+        .unwrap_or(label)
+}
+
 pub(super) fn slim_left(
     view: ShellView,
     waiting_count: usize,
@@ -432,19 +469,26 @@ pub(super) fn slim_left(
     )
     .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.review"));
 
-    let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", cx));
+    let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", false, cx));
     let sets = w.sessions().iter().filter(|s| s.visible());
+    let labels: Vec<_> = sets.clone().map(|s| s.name.trim()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut at = 0;
     let session_buttons = std::iter::once(None).chain(sets.map(Some)).map(|set| {
         let (id, name) = set.map_or((MAIN, "Main checkouts"), |s| (&s.id, &s.name));
         let active = selected_session == Some(id);
         let signal = data::session_signal(cx, set).signal;
         let signal = (signal != Signal::Neutral).then_some(signal);
         let face = match set {
-            Some(set) => div()
-                .text_size(text::small())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(set.name.chars().take(1).collect::<String>())
-                .into_any_element(),
+            Some(_) => {
+                let label = initials(&labels, at, &mut seen);
+                at += 1;
+                div()
+                    .text_size(text::small())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+                    .into_any_element()
+            }
             None => Icon::Home.size(rail::ICON).into_any_element(),
         };
         let id = id.to_string();
@@ -456,6 +500,7 @@ pub(super) fn slim_left(
         .size(rail::SLIM_ICON)
         .test_support()
         .aria_selected(active)
+        .tab_index(0)
         .when(active, |b| {
             b.bg(t.active_bg)
                 .text_color(t.fg)
@@ -823,7 +868,7 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                         .role(Role::Button)
                         .aria_label(format!("Stop {}", turn.title))
                         .h(segment::height())
-                        .on_hint_click(move |_, _, cx| stop_target.stop(cx)),
+                        .on_hint_click(move |_, window, cx| stop_target.stop(window, cx)),
                 ),
         )
         .child(
@@ -951,16 +996,20 @@ fn pip(signal: Signal, cx: &App) -> Div {
         .child(ui::signal_dot(signal, cx))
 }
 
-fn explorer_fold_button(id: &'static str, cx: &App) -> AnyElement {
-    let (icon, title, action) = match files::explorer_mode(cx) {
-        files::ExplorerMode::Files => (Icon::Folder, "Show files", Some("panel.project")),
-        files::ExplorerMode::Changes => (Icon::Changes, "Show changes", Some("panel.changes")),
+fn explorer_fold_button(id: &'static str, shown: bool, cx: &App) -> AnyElement {
+    let (icon, title, action) = match (files::explorer_mode(cx), shown) {
+        (files::ExplorerMode::Files, false) => (Icon::Folder, "Show files", "panel.project"),
+        (files::ExplorerMode::Files, true) => (Icon::Folder, "Hide files", "panel.project"),
+        (files::ExplorerMode::Changes, false) => (Icon::Changes, "Show changes", "panel.changes"),
+        (files::ExplorerMode::Changes, true) => (Icon::Changes, "Hide changes", "panel.changes"),
     };
-    let button = ui::icon_button(id, icon.size(rail::ICON), cx);
-    let button = match action {
-        Some(action) => ui::titled_action(button, title, action),
-        None => ui::titled(button, title),
-    };
+    let button = ui::titled_action(
+        ui::icon_button(id, icon.size(rail::ICON), cx),
+        title,
+        action,
+    )
+    .aria_expanded(shown)
+    .aria_toggled(shown.into());
     button
         .test_support()
         .on_hint_click(|_, w, cx| {
@@ -1012,6 +1061,7 @@ fn session_row(
     set: Option<&Workset>,
     selected_session: Option<&str>,
     selected_chat: Option<&Doc>,
+    d: &LeftData<'_>,
     cx: &App,
 ) -> AnyElement {
     let w = Workspace::get(cx);
@@ -1019,12 +1069,16 @@ fn session_row(
     let (id, name) = set.map_or((MAIN, "Main checkouts"), |set| {
         (set.id.as_str(), set.name.as_str())
     });
+    let narrow = d.narrow;
+    let focus = &d.row_focus[id];
+    let keyboard_focused = d.keyboard_row == Some(id);
     let scope = w.scope().id();
     let mut chats = chat::chats_of(scope, id, cx);
+    let reports = chat::worker_reports(scope, &chats, cx);
     chats.retain(|c| {
-        c.conductor
-            || c.worker.is_some()
-            || !c.tab.chat.as_ref().is_some_and(|m| m.read(cx).is_new(cx))
+        c.worker.is_none()
+            && !reports.contains_key(&c.key(cx))
+            && (c.conductor || !c.tab.chat.as_ref().is_some_and(|m| m.read(cx).is_new(cx)))
     });
     let meta = data::session_signal(cx, set);
     let badge = [
@@ -1043,38 +1097,27 @@ fn session_row(
     let active_chat = |c: &chat::SessionChat| {
         selected_session == Some(id)
             && !c.past_only
-            && (c.worker.is_none() || c.tab.chat.is_some())
             && matches!(selected_chat, Some(Doc::Chat { repo, n }) if repo == &c.tab.repo && *n == c.tab.n)
     };
     let selected = selected_session == Some(id) && !(expanded && chats.iter().any(active_chat));
-    let earlier = chats
-        .iter()
-        .filter(|c| c.past_only && !c.conductor && c.worker.is_none())
-        .count();
-    let mut chat_rows: Vec<(AnyElement, Vec<AnyElement>)> = vec![];
-    for (nested, row) in chats
+    let earlier = chats.iter().filter(|c| c.past_only && !c.conductor).count();
+    let has_chats = !chats.is_empty();
+    let chat_rows = chats
         .into_iter()
-        .filter(|c| !c.past_only || c.conductor || c.worker.is_some())
+        .filter(|c| !c.past_only || c.conductor)
         .map(|c| {
             let active = active_chat(&c);
-            let nested = c.nested;
             let state = c.state(cx);
             let title = c.title(cx);
-            let role = if c.conductor {
-                "Conductor · "
-            } else if c.worker.is_some() {
-                "Worker · "
-            } else {
-                ""
-            };
+            let role = if c.conductor { "Conductor · " } else { "" };
             let title = format!("{role}{title}");
-            let row_id = if c.worker.is_some() || c.past_only {
+            let row_id = if c.past_only {
                 format!("sessions.chat.{id}.{}", c.key(cx))
             } else {
                 format!("sessions.chat.{id}.{}.{}", c.tab.repo, c.tab.n)
             };
             let context = c.clone();
-            let row = ui::pressable(SharedString::from(row_id))
+            ui::pressable(SharedString::from(row_id))
                 .test_support()
                 .role(Role::ListItem)
                 .aria_label(title.clone())
@@ -1098,22 +1141,9 @@ fn session_row(
                 .on_hint_click(move |_, w, cx| {
                     super::enter_session(w, cx);
                     c.open(cx);
-                });
-            (nested, row.into_any_element())
-        })
-    {
-        match chat_rows.last_mut() {
-            Some((_, workers)) if nested => workers.push(row),
-            _ => chat_rows.push((row, vec![])),
-        }
-    }
-    let chat_rows = chat_rows.into_iter().map(|(row, workers)| {
-        div()
-            .flex()
-            .flex_col()
-            .child(row)
-            .child(div().flex().flex_col().pl(space::LG).children(workers))
-    });
+                })
+                .into_any_element()
+        });
 
     let status = |path: &str| Repo::get(cx, path).and_then(Repo::status);
     let needs_look = |path: &str, state: MemberState| {
@@ -1157,6 +1187,42 @@ fn session_row(
     let id = id.to_string();
     let history_id = id.clone();
     let new_id = id.clone();
+    let new_chat = move |window: &mut Window, cx: &mut App| {
+        sessions::select(&new_id, window, cx);
+        if Workspace::get(cx).session_id() == new_id {
+            chat::choose_chat(window, cx);
+        }
+    };
+    let menu_chat = new_chat.clone();
+    let chat_button = ui::titled(
+        ui::icon_button(
+            SharedString::from(format!("sessions.newChat.{id}")),
+            Icon::Chat.size(control::SMALL_ICON),
+            cx,
+        )
+        .h_auto()
+        .min_w_0()
+        .p(space::XS),
+        format!("New chat in {name}"),
+    )
+    .test_support()
+    .tab_index(0)
+    // Keep the button in the tab order while its row is idle.
+    .opacity(0.)
+    .group_hover(ui::HOVER, |s| s.opacity(1.))
+    .focus(|s| s.opacity(1.))
+    .on_key_down(|e, _, cx| {
+        // Overview handles the same keys while the button waits for key-up.
+        if !e.keystroke.modifiers.modified()
+            && matches!(e.keystroke.key.as_str(), "enter" | "space")
+        {
+            cx.stop_propagation();
+        }
+    })
+    .on_hint_click(move |_, window, cx| {
+        cx.stop_propagation();
+        new_chat(window, cx);
+    });
     let label_id = id.clone();
     let action_id = id.clone();
     let editable = set.is_some();
@@ -1165,7 +1231,6 @@ fn session_row(
         actions::dispatch(window, cx, "session.rename");
     };
     let context = rename.clone();
-    let context_id = id.clone();
     let operations = set.cloned();
     let title = name.to_string();
 
@@ -1177,20 +1242,32 @@ fn session_row(
             .child(chat::state_icon(state, cx))
     });
 
-    let progress = set
-        .and_then(|set| kernel::workset::tasks::progress(cx, &set.id))
-        .map(|(done, total)| {
-            let label = format!("{done}/{total}");
-            div()
-                .id(SharedString::from(format!("sessions.row.{id}.tasks")))
-                .test_support()
-                .aria_label(label.clone())
-                .flex_none()
-                .font_family(mono(cx))
-                .text_size(text::label())
-                .text_color(t.muted)
-                .child(label)
-        });
+    let tasks = set.and_then(|set| kernel::workset::tasks::progress(cx, &set.id));
+    let task_summary = tasks.map(|(done, total)| format!("Tasks: {done} of {total} complete"));
+    let summary = [
+        task_summary.clone(),
+        badge.map(|state| format!("Chat: {state:?}")),
+        Some(format!("Repository: {}", meta.repository_detail)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let detail = summary.join("\n");
+    let row_focus = focus.clone();
+    let progress = tasks.filter(|_| !narrow).map(|(done, total)| {
+        let label = format!("{done}/{total}");
+        let summary = format!("Tasks: {done} of {total} complete");
+        div()
+            .id(SharedString::from(format!("sessions.row.{id}.tasks")))
+            .test_support()
+            .aria_label(summary.clone())
+            .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
+            .flex_none()
+            .font_family(mono(cx))
+            .text_size(text::label())
+            .text_color(t.muted)
+            .child(label)
+    });
 
     let sub_right_color = match meta.sub_right_signal {
         Some(Signal::Wait) => t.wait,
@@ -1247,8 +1324,12 @@ fn session_row(
         .child(
             ui::pressable(SharedString::from(format!("sessions.row.{id}")))
                 .test_support()
+                .track_focus(focus)
+                .group(ui::HOVER)
                 .role(Role::ListItem)
                 .aria_label(title.clone())
+                .aria_description(detail.clone())
+                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
                 .aria_selected(selected)
                 .flex_col()
                 .items_start()
@@ -1258,14 +1339,28 @@ fn session_row(
                 .rounded(radius::ITEM)
                 .when(selected, |d| d.bg(t.active_bg))
                 .when(!selected, |d| d.hover(|d| d.bg(t.hover)))
+                .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
+                .on_key_down(move |e, window, cx| {
+                    if row_focus.is_focused(window)
+                        && !e.keystroke.modifiers.modified()
+                        && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        cx.stop_propagation();
+                    }
+                })
                 .on_hint_click(move |_, window, cx| sessions::open_room(&id, window, cx))
-                .when(editable, |d| {
-                    d.on_aux_click(move |e, window, cx| {
-                        let rename = context.clone();
-                        let add = context_id.clone();
-                        let archive = context_id.clone();
-                        let mut menu = ui::Menu::default()
-                            .item("Rename…", rename)
+                .on_aux_click(move |e, window, cx| {
+                    if !e.is_secondary() {
+                        return;
+                    }
+                    let mut menu = ui::Menu::default().item("New chat", menu_chat.clone());
+                    if let Some(set) = operations.clone() {
+                        let add = set.id.clone();
+                        let archive = set.id.clone();
+                        let cleanup = set.clone();
+                        menu = menu
+                            .separator()
+                            .item("Rename…", context.clone())
                             .item("Add repository…", move |window, cx| {
                                 sessions::select(&add, window, cx);
                                 sessions::provision::add(window, cx);
@@ -1274,23 +1369,22 @@ fn session_row(
                                 sessions::select(&archive, window, cx);
                                 sessions::provision::archive(window, cx);
                             });
-                        if let Some(set) = operations.clone() {
-                            let cleanup = set.clone();
-                            menu = menu.item("Remove worktrees…", move |_, cx| {
-                                sessions::provision::cleanup(cleanup.clone(), cx)
+                        if set.members.iter().any(|member| member.claims_path()) {
+                            menu = menu.item("Remove worktrees…", move |window, cx| {
+                                sessions::provision::cleanup(cleanup.clone(), window, cx)
                             });
-                            if set
-                                .members
-                                .iter()
-                                .any(|m| !m.state.usable() || m.stage != Stage::Ready)
-                            {
-                                menu = menu.item("Provisioning details…", move |window, cx| {
-                                    sessions::provision::recover(set.clone(), window, cx)
-                                });
-                            }
                         }
-                        menu.show(e.position(), window, cx);
-                    })
+                        if set
+                            .members
+                            .iter()
+                            .any(|m| !m.state.usable() || m.stage != Stage::Ready)
+                        {
+                            menu = menu.item("Provisioning details…", move |window, cx| {
+                                sessions::provision::recover(set.clone(), window, cx)
+                            });
+                        }
+                    }
+                    menu.show(e.position(), window, cx);
                 })
                 .child(
                     div()
@@ -1314,7 +1408,7 @@ fn session_row(
                                 cx.stop_propagation();
                             }),
                         )
-                        .child(leading)
+                        .children((!narrow || badge.is_none()).then_some(leading))
                         .child(
                             div()
                                 .flex_1()
@@ -1330,25 +1424,7 @@ fn session_row(
                         )
                         .children(progress)
                         .children(badge_el)
-                        .child(
-                            ui::titled(
-                                ui::icon_button(
-                                    SharedString::from(format!("sessions.newChat.{new_id}")),
-                                    Icon::Chat.size(theme::control::SMALL_ICON),
-                                    cx,
-                                )
-                                .on_hint_click(
-                                    move |_, window, cx| {
-                                        sessions::select(&new_id, window, cx);
-                                        chat::choose_chat(window, cx);
-                                        cx.stop_propagation();
-                                    },
-                                ),
-                                "New chat",
-                            )
-                            .test_support(),
-                        )
-                        .when(editable && selected, |d| {
+                        .when(editable && selected && !narrow, |d| {
                             d.child(
                                 ui::titled(
                                     ui::icon_button(
@@ -1366,7 +1442,8 @@ fn session_row(
                                 )
                                 .test_support(),
                             )
-                        }),
+                        })
+                        .child(chat_button),
                 )
                 .child(
                     div()
@@ -1382,9 +1459,25 @@ fn session_row(
                         .font_family(mono(cx))
                         .child(div().min_w_0().truncate().child(meta.sub_left))
                         .child(sub_right),
-                ),
+                )
+                .when(narrow && keyboard_focused, |row| {
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "sessions.row.{label_id}.summary"
+                            )))
+                            .test_support()
+                            .aria_label(summary.join("\n"))
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .children(summary.into_iter().map(|line| div().child(line))),
+                    )
+                }),
         )
-        .when(expanded, |d| {
+        .when(expanded && (has_chats || !members.is_empty()), |d| {
             d.child(
                 div()
                     .flex()
@@ -1393,13 +1486,17 @@ fn session_row(
                     .children(members)
                     .children(chat_rows)
                     .when(earlier > 0, |d| {
+                        let label = format!("Chat history ({earlier})");
                         d.child(
                             ui::quiet_button(
                                 SharedString::from(format!("sessions.earlier.{history_id}")),
-                                format!("+ {earlier} earlier"),
+                                label.clone(),
                                 cx,
                             )
                             .test_support()
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .tab_index(0)
                             .on_hint_click(move |_, _, cx| {
                                 crate::search::session_chats(&history_id, cx)
                             }),
@@ -1438,7 +1535,7 @@ fn member_row(
                 ui::Menu::default()
                     .item("Remove from session…", move |window, cx| {
                         sessions::select(&session, window, cx);
-                        sessions::provision::remove_member(repo.clone(), cx);
+                        sessions::provision::remove_member(repo.clone(), window, cx);
                     })
                     .show(event.position(), window, cx);
             })

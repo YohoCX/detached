@@ -14,7 +14,9 @@ use detached_core::sessions;
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Seed};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Pixels, Role, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{
+    ElementId, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
+};
 use kernel::activity::{Activity, Level, Message, Notice};
 use kernel::doc::Doc;
 use kernel::remote::{LinkState, Remote};
@@ -849,9 +851,29 @@ fn switch_branch(cx: &mut VisualTestContext) {
     if cx.find(("overview.repository", index)).is_none() {
         cx.click("overview.clean");
     }
-    cx.update(|w, cx| w.hover(("overview.repository", index), cx));
-    settle(cx);
-    cx.click(("overview.switch", index));
+    let repo = ("overview.repository", index);
+    let switch = ("overview.switch", index);
+    wait_until(cx, |cx| {
+        cx.find(repo).is_some() && cx.find(switch).is_some()
+    });
+    let row = cx.find(repo).unwrap().bounds();
+    let viewport = cx.find("session.overview").unwrap().bounds();
+    if row.bottom() > viewport.bottom() || row.top() < viewport.top() {
+        let dy = viewport.center().y - row.center().y;
+        cx.update(|w, cx| {
+            w.scroll(
+                "session.overview",
+                ScrollDelta::Pixels(point(px(0.), dy)),
+                cx,
+            );
+        });
+        settle(cx);
+    }
+    cx.update(|w, cx| w.hover(repo, cx));
+    wait_until(cx, |cx| {
+        cx.find(switch).is_some_and(|button| button.visible())
+    });
+    cx.click(switch);
     wait_until(cx, |cx| {
         cx.find("branches.query")
             .is_some_and(|query| query.focused() == Some(true))
@@ -900,7 +922,35 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     let host_path = path(&host_repo);
     wait_until(cx, |cx| cx.find(host_path.clone()).is_some());
     cx.click(host_path.clone());
-    wait_until(cx, |cx| cx.find("repos.addHostFolder").is_some());
+    wait_until(cx, |cx| {
+        cx.find("repos.addHostFolder").is_some_and(|button| {
+            button.disabled().is_none()
+                && button
+                    .label()
+                    .is_some_and(|label| label.ends_with(&host_path))
+        })
+    });
+    cx.update(|w, cx| w.click_at("repos.folderPath", point(px(20.), px(15.)), cx));
+    cx.press("secondary-a");
+    cx.input(&format!("{host_path}/does-not-exist"));
+    assert_eq!(
+        cx.find("repos.addHostFolder").unwrap().disabled(),
+        Some(true)
+    );
+    cx.click("repos.addHostFolder");
+    assert!(api::list_repos(&core, &work).is_empty());
+    cx.click("repos.browseHostFolder");
+    assert!(cx.find("repos.addHostFolder").is_none());
+    assert!(api::list_repos(&core, &work).is_empty());
+
+    cx.update(|w, cx| w.click_at("repos.folderPath", point(px(20.), px(15.)), cx));
+    cx.press("secondary-a");
+    cx.input(&host_path);
+    cx.click("repos.browseHostFolder");
+    wait_until(cx, |cx| {
+        cx.find("repos.addHostFolder")
+            .is_some_and(|button| button.disabled().is_none())
+    });
     cx.click("repos.addHostFolder");
     wait_until(cx, |cx| paths(cx) == [host_path.as_str()]);
     let project = row(cx, &host_path).id;
@@ -980,6 +1030,8 @@ fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut Test
     });
     cx.click("sync.pull");
     assert!(cx.has_pending_prompt());
+    let (_, preview) = cx.pending_prompt().unwrap();
+    assert!(preview.contains("1 commit behind"));
     std::fs::write(project.join("local"), "new since preview\n").unwrap();
     cx.simulate_prompt_answer("Pull");
     says(cx, "Pulled 0 of 1 repositories", true);

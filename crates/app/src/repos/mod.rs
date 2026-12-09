@@ -5,6 +5,7 @@ mod branches;
 mod folders;
 mod pages;
 mod sidebar;
+pub(crate) mod status;
 mod sync;
 mod workspaces;
 
@@ -100,44 +101,68 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
         }
     };
     vec![
-        register(
+        actions::register_when(
             cx,
             "vcs.update",
             "Update Project (Pull)",
             Vcs,
+            |cx| Workspace::get(cx).current().is_some(),
             current(|r, cx| sync::sync_one(Kind::Pull, r, cx)),
         ),
-        register(
+        actions::register_when(
             cx,
             "vcs.fetch",
             "Fetch",
             Vcs,
+            |cx| Workspace::get(cx).current().is_some(),
             current(|r, cx| sync::sync_one(Kind::Fetch, r, cx)),
         ),
-        register(
+        actions::register_when(
             cx,
             "vcs.fetchAll",
             "Fetch All Repositories",
             Vcs,
-            |_, cx| sync::sync_repos(Kind::Fetch, cx),
+            |cx| !Workspace::get(cx).repos().is_empty(),
+            |window, cx| sync::sync_repos(Kind::Fetch, window, cx),
         ),
-        register(cx, "vcs.pullAll", "Pull All Repositories", Vcs, |_, cx| {
-            sync::sync_repos(Kind::Pull, cx)
-        }),
-        register(cx, "vcs.checkout", "Checkout Branch…", Vcs, |_, cx| {
-            branches::open(Some(Intent::Checkout), cx)
-        }),
-        register(cx, "vcs.newBranch", "New Branch…", Vcs, |_, cx| {
-            branches::open(Some(Intent::New), cx)
-        }),
-        register(cx, "vcs.deleteBranch", "Delete Branch…", Vcs, |_, cx| {
-            branches::open(Some(Intent::Delete), cx)
-        }),
-        register(
+        actions::register_when(
+            cx,
+            "vcs.pullAll",
+            "Pull All Repositories",
+            Vcs,
+            |cx| !Workspace::get(cx).repos().is_empty(),
+            |window, cx| sync::sync_repos(Kind::Pull, window, cx),
+        ),
+        actions::register_when(
+            cx,
+            "vcs.checkout",
+            "Checkout Branch…",
+            Vcs,
+            |cx| Workspace::get(cx).current().is_some(),
+            |_, cx| branches::open(Some(Intent::Checkout), cx),
+        ),
+        actions::register_when(
+            cx,
+            "vcs.newBranch",
+            "New Branch…",
+            Vcs,
+            |cx| Workspace::get(cx).current().is_some(),
+            |_, cx| branches::open(Some(Intent::New), cx),
+        ),
+        actions::register_when(
+            cx,
+            "vcs.deleteBranch",
+            "Delete Branch…",
+            Vcs,
+            |cx| Workspace::get(cx).current().is_some(),
+            |_, cx| branches::open(Some(Intent::Delete), cx),
+        ),
+        actions::register_when(
             cx,
             "vcs.prune",
             "Prune Remote Branches",
             Vcs,
+            |cx| Workspace::get(cx).current().is_some(),
             current(sync::prune),
         ),
         register(cx, "app.settings", "Settings…", View, |_, cx| {

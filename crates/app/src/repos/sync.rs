@@ -16,7 +16,7 @@ use gpui_kit::{
 use super::State;
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::control;
-use crate::ui::{self, Icon, theme};
+use crate::ui::{self, Icon, space, theme};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{Scope, ScopeId, SyncOp};
 use kernel::repo::{Outcome, Repo};
@@ -160,10 +160,11 @@ fn sync(scope: Scope, kind: Kind, repo: String, expected: Option<RepoStatus>, cx
     .detach();
 }
 
-pub fn sync_repos(kind: Kind, cx: &mut App) {
+pub fn sync_repos(kind: Kind, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     let repos = w.repos().iter().map(|r| r.path.clone()).collect();
-    sync_repos_in(w.scope().clone(), kind, repos, cx);
+    let target = w.name(cx).unwrap_or("Workspace").to_string();
+    preview_batch(w.scope().clone(), kind, repos, target, window, cx);
 }
 
 pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &mut App) {
@@ -292,18 +293,33 @@ fn sync_session(kind: Kind, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let repos: Vec<_> = w.session_repos().iter().map(|r| r.path.clone()).collect();
+    let target = w.session_name().to_string();
+    preview_batch(scope, kind, repos, target, window, cx);
+}
+
+pub(super) fn preview_batch(
+    scope: Scope,
+    kind: Kind,
+    repos: Vec<String>,
+    target: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if repos.is_empty() || State::global(cx).read(cx).sync.contains_key(scope.id()) {
+        return;
+    }
     if kind == Kind::Fetch {
         sync_repos_in(scope, kind, repos, cx);
         return;
     }
     let mut expected = HashMap::new();
-    let preview = w
-        .session_repos()
+    let w = Workspace::get(cx);
+    let preview = repos
         .iter()
-        .map(|r| {
-            let status = Repo::get(cx, &r.path).and_then(Repo::status);
+        .map(|repo| {
+            let status = Repo::get_in(cx, scope.id(), repo).and_then(Repo::status);
             if let Some(status) = status {
-                expected.insert(r.path.clone(), status.clone());
+                expected.insert(repo.clone(), status.clone());
             }
             let detail = match status {
                 None => "Status unavailable".into(),
@@ -311,14 +327,21 @@ fn sync_session(kind: Kind, window: &mut Window, cx: &mut App) {
                 Some(s) if s.upstream.is_none() => "No upstream".into(),
                 Some(s) if s.upstream_gone => "Upstream is gone".into(),
                 Some(s) if s.ahead > 0 && s.behind > 0 => "Diverged".into(),
-                Some(s) if s.behind > 0 => format!("{} commits behind", s.behind),
+                Some(s) if s.behind == 1 => "1 commit behind".into(),
+                Some(s) if s.behind > 1 => format!("{} commits behind", s.behind),
                 _ => "Up to date".into(),
             };
-            format!("{} · {detail}", r.name)
+            format!("{} · {detail}", w.name_of_in(scope.id(), repo))
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let title = format!("Pull {}?", w.session_name());
+    let count = repos.len();
+    let noun = if count == 1 {
+        "repository"
+    } else {
+        "repositories"
+    };
+    let title = format!("Pull {count} {noun} in {target}?");
     let prompt = window.prompt(
         gpui_kit::PromptLevel::Info,
         &title,
@@ -367,22 +390,27 @@ impl Render for SyncButtons {
         let idle = bulk.is_none() && !w.session_repos().is_empty();
         let t = theme(cx);
         let button = |kind, id: &'static str, icon: Icon, verb: &str, action: &str| {
-            let title =
-                crate::keymap::tip(&format!("{verb} the session's repositories"), action, cx);
             let progress = bulk.filter(|b| b.kind == kind);
+            let title = match progress {
+                Some(b) => format!("{verb}: {} of {} repositories", b.done, b.total),
+                None => {
+                    crate::keymap::tip(&format!("{verb} the session's repositories"), action, cx)
+                }
+            };
             let label = match progress {
                 Some(b) => format!("{}/{}", b.done, b.total),
                 None if kind == Kind::Pull => "Pull…".into(),
                 None => verb.into(),
             };
             let face = match progress {
-                Some(_) => div()
+                Some(b) => div()
                     .flex()
                     .flex_none()
-                    .size(control::ICON)
+                    .gap(space::XS)
                     .items_center()
                     .justify_center()
                     .child(ui::spinner(t.accent))
+                    .child(format!("{}/{}", b.done, b.total))
                     .into_any_element(),
                 None => icon.size(control::ICON).into_any_element(),
             };

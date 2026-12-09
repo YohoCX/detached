@@ -21,6 +21,7 @@ use super::markdown::is_markdown;
 use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::ui;
+use crate::ui::key_hints::HintClick;
 use kernel::calls::{FileSource, Scope};
 use kernel::doc::Location;
 use kernel::resource::Interest;
@@ -41,6 +42,7 @@ pub(super) struct FileView {
     read_only: bool,
     code: Entity<Code>,
     body: Body,
+    load_error: Option<String>,
     /// A markdown file's preview, in place of its source.
     preview: Option<Entity<Markdown>>,
     /// Put the cursor on the location's line once loaded.
@@ -67,6 +69,7 @@ impl FileView {
         let goto = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.open_goto(window, cx)).ok();
         };
+        let markdown_target = cx.weak_entity();
         let this = cx.weak_entity();
         let preview = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| {
@@ -94,11 +97,16 @@ impl FileView {
                 history,
             ),
             actions::register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, goto),
-            actions::register(
+            actions::register_when(
                 cx,
                 "markdown.preview",
                 "Toggle Markdown Preview",
                 Group::View,
+                move |cx| {
+                    markdown_target
+                        .upgrade()
+                        .is_some_and(|view| view.read(cx).is_markdown())
+                },
                 preview,
             ),
         ];
@@ -110,6 +118,7 @@ impl FileView {
             scope,
             code: cx.new(|cx| Code::new(window, cx)),
             body: Body::Loading,
+            load_error: None,
             preview: None,
             reveal: true,
             restored: None,
@@ -173,6 +182,11 @@ impl FileView {
         self.code.update(cx, |c, cx| c.save(resource, cx))
     }
 
+    pub(super) fn input_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        (self.editable() && self.preview.is_none() && matches!(self.body, Body::Text { .. }))
+            .then(|| self.code.read(cx).input_focus(cx))
+    }
+
     pub(super) fn position(&self, cx: &App) -> Option<crate::dock::ViewPosition> {
         self.restored.or_else(|| {
             (self.preview.is_none() && matches!(self.body, Body::Text { .. }))
@@ -212,7 +226,10 @@ impl FileView {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let resource = content::tab(cx, self.scope.clone(), self.source(), self.editable());
         let sub = cx.observe_in(&resource, window, |this, r, window, cx| {
-            if let Some(value) = content::tab_value(r.read(cx), &this.scope) {
+            if let Some(value) = this
+                .code
+                .update(cx, |c, cx| c.tab_value(&r, &this.scope, cx))
+            {
                 this.loaded(value.content, value.draft, window, cx);
             }
         });
@@ -228,15 +245,22 @@ impl FileView {
     ) {
         let editable = self.editable();
         let unsaved = self.code.read(cx).unsaved();
+        self.load_error = content.as_ref().err().cloned();
         let (observed, conflicted) = match content {
             Ok(Loaded::File(Content::Text { text })) => (Some(Some(text)), false),
             Ok(Loaded::File(Content::Conflicted { text })) => (Some(Some(text)), true),
             Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => (Some(None), false),
-            _ if unsaved => return,
+            _ if unsaved => {
+                cx.notify();
+                return;
+            }
             _ if draft.is_some() => (None, false),
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
+            Ok(Loaded::File(Content::Missing)) => {
+                return self.placeholder(format!("File not found: {}", self.loc.path), cx);
+            }
             Ok(Loaded::File(c)) => return self.placeholder(describe(&c), cx),
-            Err(e) => return self.placeholder(e, cx),
+            Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
         let reveal = std::mem::take(&mut self.reveal);
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
@@ -350,8 +374,9 @@ impl FileView {
 }
 
 impl Render for FileView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = &self.loc;
+        let resource = self._load.as_ref().map(|(load, _)| load.resource());
         let name = Workspace::get(cx)
             .name_of_in(self.scope.id(), &l.repo)
             .to_string();
@@ -377,6 +402,7 @@ impl Render for FileView {
             .child(
                 viewer::header(&l.path, repo, cx)
                     .child(div().flex_1())
+                    .children(resource.and_then(|r| Code::save_button(&self.code, r, window, cx)))
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();
                         h.child(viewer::markdown_toggle(
@@ -391,6 +417,33 @@ impl Render for FileView {
             .when(matches!(self.body, Body::Text { conflicted: true }), |d| {
                 d.child(viewer::conflict_bar(cx))
             })
+            .children(resource.and_then(|r| Code::conflict_bar(&self.code, r, window, cx)))
+            .when_some(
+                self.load_error.as_ref().zip(resource),
+                |d, (error, resource)| {
+                    let resource = resource.clone();
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(ui::space::SM)
+                            .p(ui::space::SM)
+                            .text_size(ui::text::small())
+                            .text_color(ui::theme(cx).error)
+                            .child(error.clone())
+                            .child(
+                                ui::button("file.retry", "Retry reading file", cx)
+                                    .test_support()
+                                    .role(gpui_kit::Role::Button)
+                                    .tab_index(0)
+                                    .on_hint_click(move |_, _, cx| {
+                                        resource.update(cx, |r, cx| r.refresh(cx))
+                                    }),
+                            ),
+                    )
+                },
+            )
             .child(
                 div()
                     .relative()

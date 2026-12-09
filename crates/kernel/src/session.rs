@@ -47,7 +47,10 @@ use crate::waiting;
 use crate::workspace::Workspace;
 
 pub mod limits;
+mod mission;
 pub mod plan_loop;
+mod prompt_rows;
+use prompt_rows::PromptRows;
 pub mod resources;
 mod transcript;
 pub mod work;
@@ -225,14 +228,24 @@ pub enum PromptState {
 pub struct Submission {
     pub prompt: Prompt,
     pub(crate) receipt: Option<String>,
+    pub queue_key: u64,
+}
+
+impl Submission {
+    pub(crate) fn new(prompt: Prompt, receipt: Option<String>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            prompt,
+            receipt,
+            queue_key: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 impl From<Prompt> for Submission {
     fn from(prompt: Prompt) -> Self {
-        Self {
-            prompt,
-            receipt: None,
-        }
+        Self::new(prompt, None)
     }
 }
 
@@ -291,6 +304,8 @@ pub struct Session {
     /// Prompts given while the session starts or a turn runs, one turn each once it has ended well.
     pub queue: VecDeque<Submission>,
     prompt_states: BTreeMap<String, PromptState>,
+    /// The last transcript item of each remote prompt carries its delivery status.
+    prompt_rows: PromptRows,
     /// The attachments of `unsent` or `returned`, which come back with their text.
     pub kept: Vec<Part>,
     /// A prompt to send in the next session, with `queue` behind it.
@@ -609,6 +624,20 @@ fn host_tools(
                     _ = said.send(result);
                 })
             }
+            Call::Act(Act::Mission(proposal)) => {
+                who.may(&Act::Mission(proposal.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        let _ = said.send(Err("The mission conversation is gone.".into()));
+                        return;
+                    };
+                    let done = mission::propose(cx, me, proposal);
+                    cx.spawn(async move |_| {
+                        let _ = said.send(done.await);
+                    })
+                    .detach();
+                })
+            }
             Call::Act(act @ (Act::Track(_) | Act::Name(_))) => {
                 who.may(&act)?;
                 let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
@@ -914,6 +943,7 @@ impl Session {
                     match read {
                         Ok(items) => {
                             s.history = items.len();
+                            prompt_rows::splice(&mut s.prompt_rows, 0, 0, items.len());
                             s.items.splice(0..0, items);
                             s.reindex_tools(0);
                         }
@@ -951,6 +981,10 @@ impl Session {
 
     pub fn prompt_state(&self, receipt: &str) -> Option<PromptState> {
         self.prompt_states.get(receipt).copied()
+    }
+
+    pub fn prompt_state_at(&self, item: usize) -> Option<PromptState> {
+        self.prompt_state(self.prompt_rows.get(&item)?)
     }
 
     pub fn is_mirror(&self) -> bool {
@@ -1021,6 +1055,7 @@ impl Session {
             .filter(|i| matches!(i, Item::Note(_) | Item::Error(_)))
             .collect::<Vec<_>>();
         self.whole = self.whole.saturating_sub(history - notes.len());
+        prompt_rows::splice(&mut self.prompt_rows, 0, history, notes.len());
         self.items.splice(0..0, notes);
         self.tools.clear();
         self.reindex_tools(0);
@@ -1065,6 +1100,7 @@ impl Session {
                         "resume_loop",
                         "track",
                         "name",
+                        "mission",
                     ],
                     false => &[
                         "proc",
@@ -1192,6 +1228,7 @@ impl Session {
             history: 0,
             queue: VecDeque::new(),
             prompt_states: BTreeMap::new(),
+            prompt_rows: BTreeMap::new(),
             kept: vec![],
             images: false,
             unsent: None,
@@ -1716,13 +1753,33 @@ impl Session {
         if let Some(id) = &self.id {
             inbox::user_turn(cx, id);
         }
+        let first = self.items.len();
         if !prompt.text.is_empty() {
             self.items.push(Item::User(prompt.text.clone()));
         }
         if !prompt.parts.is_empty() {
             self.items.push(Item::Attached(prompt.chips()));
         }
+        if let Some(id) = &submission.receipt
+            && self.items.len() > first
+        {
+            self.prompt_rows.insert(self.items.len() - 1, id.clone());
+        }
         self.begin(submission, cx);
+    }
+
+    pub fn worker_outcome(&self) -> detached_core::inbox::WorkerOutcome {
+        use detached_core::inbox::WorkerOutcome;
+        let stop = self.items.iter().rev().find_map(|item| match item {
+            Item::End { stop, .. } => Some(*stop),
+            _ => None,
+        });
+        match stop.flatten() {
+            _ if self.cancelled => WorkerOutcome::Cancelled,
+            Some(StopReason::EndTurn) => WorkerOutcome::Completed,
+            Some(StopReason::Cancelled) => WorkerOutcome::Cancelled,
+            _ => WorkerOutcome::Failed,
+        }
     }
 
     pub fn is_worker(&self) -> bool {
@@ -1919,7 +1976,7 @@ impl Session {
         cx: &mut Context<Self>,
     ) {
         if assembly && self.cancelled && self.ending.is_none() && ready.is_some() {
-            self.retract(&submission.prompt);
+            self.retract(&submission);
             return self.wake_cancelled(cx);
         }
         let end = match (ready, self.ending.take()) {
@@ -1932,7 +1989,7 @@ impl Session {
             (Some(ready), None) => return self.prompted(ready, submission, assembly, cx),
         };
         if !self.woken && self.worker.is_none() {
-            self.retract(&submission.prompt);
+            self.retract(&submission);
             if !assembly && let Some(prompt) = self.return_prompt(submission) {
                 (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
             }
@@ -1950,17 +2007,24 @@ impl Session {
     }
 
     /// Takes the prompt's items back out; a note may have come after them, as a trust's.
-    fn retract(&mut self, prompt: &Prompt) {
+    fn retract(&mut self, submission: &Submission) {
+        let prompt = &submission.prompt;
         let user = !prompt.text.is_empty();
-        let at = self.items.iter().rposition(|i| match i {
-            Item::User(t) => user && *t == prompt.text,
-            Item::Attached(_) => !user,
-            _ => false,
-        });
+        let at = match &submission.receipt {
+            Some(receipt) => {
+                prompt_rows::first(&self.prompt_rows, receipt, user && !prompt.parts.is_empty())
+            }
+            None => self.items.iter().rposition(|i| match i {
+                Item::User(t) => user && *t == prompt.text,
+                Item::Attached(_) => !user,
+                _ => false,
+            }),
+        };
         if let Some(i) = at {
             let attached = matches!(self.items.get(i + 1), Some(Item::Attached(_)));
-            self.items
-                .drain(i..i + if user { 1 + usize::from(attached) } else { 1 });
+            let count = 1 + usize::from(user && attached);
+            self.items.drain(i..i + count);
+            prompt_rows::splice(&mut self.prompt_rows, i, count, 0);
             self.reindex_tools(i);
         }
     }
@@ -1974,6 +2038,9 @@ impl Session {
     ) {
         let prompt = &submission.prompt;
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
+            if submission.receipt.is_some() {
+                self.retract(&submission);
+            }
             let _ = self.return_prompt(submission);
             return cx.notify();
         };
@@ -2018,7 +2085,7 @@ impl Session {
             Err(e) => {
                 self.state = State::Idle;
                 if !self.woken {
-                    self.retract(prompt);
+                    self.retract(&submission);
                     if !assembly {
                         self.queue.push_front(submission);
                     }
@@ -2049,6 +2116,43 @@ impl Session {
         let p = self.queue.remove(i)?;
         cx.notify();
         self.return_prompt(p)
+    }
+
+    pub fn take_queued(
+        &mut self,
+        key: u64,
+        removed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Submission> {
+        let index = self
+            .queue
+            .iter()
+            .position(|submission| submission.queue_key == key)?;
+        let submission = self.queue.remove(index)?;
+        if removed && let Some(receipt) = &submission.receipt {
+            self.prompt_states
+                .insert(receipt.clone(), PromptState::Returned);
+        }
+        cx.notify();
+        Some(submission)
+    }
+
+    pub(crate) fn can_reinsert(&self) -> bool {
+        matches!(self.state, State::Starting | State::Running) || self.resume_at.is_some()
+    }
+
+    pub(crate) fn reinsert_queued(&mut self, submission: Submission, cx: &mut Context<Self>) {
+        if let Some(receipt) = &submission.receipt {
+            self.prompt_states
+                .insert(receipt.clone(), PromptState::Queued);
+        }
+        let index = self
+            .queue
+            .iter()
+            .position(|p| p.queue_key > submission.queue_key)
+            .unwrap_or(self.queue.len());
+        self.queue.insert(index, submission);
+        cx.notify();
     }
 
     fn return_queue(&mut self) {
@@ -2347,6 +2451,9 @@ impl Session {
         if self.is_mirror() {
             return;
         }
+        if self.is_worker() && self.restart_at.is_some() {
+            self.cancelled = true;
+        }
         self.wind_up(End::Closed, cx);
     }
 
@@ -2376,6 +2483,7 @@ impl Session {
             self.items
                 .retain(|i| matches!(i, Item::Note(_) | Item::Error(_)));
             self.tools.clear();
+            self.prompt_rows.clear();
             self.whole = 0;
         }
         if end == End::Trust && self.assembly_resume.is_none() {
@@ -2779,6 +2887,12 @@ impl Session {
                         Ok((start, end, files, needs)) if !files.is_empty() => {
                             let at = s.items.iter().rposition(|i| matches!(i, Item::End { .. }));
                             let at = at.unwrap_or(s.items.len());
+                            prompt_rows::splice(
+                                &mut s.prompt_rows,
+                                at,
+                                0,
+                                1 + usize::from(!needs.is_empty()),
+                            );
                             if !needs.is_empty() {
                                 let repo = repo.clone();
                                 s.items.insert(at, Item::Docs { repo, needs });
@@ -3093,6 +3207,8 @@ pub(crate) struct Snapshot {
     metrics: Option<Metrics>,
     queued: Vec<(String, Vec<Chip>)>,
     prompt_states: BTreeMap<String, PromptState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    prompt_rows: PromptRows,
     tokens: u64,
     failure: Option<Failure>,
     state: State,
@@ -3138,6 +3254,7 @@ impl Snapshot {
             metrics: s.turn_metrics().cloned(),
             queued: s.queued(),
             prompt_states: s.prompt_states.clone(),
+            prompt_rows: s.prompt_rows.clone(),
             tokens: s.tokens,
             failure: s.failure.clone(),
             state: s.state.clone(),
@@ -3208,6 +3325,7 @@ impl Snapshot {
         s.mirrored_metrics = self.metrics;
         s.mirrored_queue = self.queued;
         s.prompt_states = self.prompt_states;
+        s.prompt_rows = self.prompt_rows;
         s.tokens = self.tokens;
         s.failure = self.failure;
         s.state = self.state;

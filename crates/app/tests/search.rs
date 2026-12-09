@@ -99,6 +99,77 @@ fn file(repo: &str, rev: Option<&str>, path: &str) -> Option<Doc> {
 }
 
 #[gpui_kit::test]
+fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut TestAppContext) {
+    use detached_core::{chat_index, sessions};
+    use gpui_kit::{SharedString, size};
+
+    let prefix = "Итоги проверки навигации в истории ".repeat(8);
+    let [first, second] = ["черника", "янтарь"].map(|end| format!("{prefix}{end}"));
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let main = repo(sb, "desktop");
+        let tree = sb.path("review").display().to_string();
+        sb.git(&main, &["worktree", "add", "-b", "review", &tree]);
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, ws, "Review", std::slice::from_ref(&tree))
+            .unwrap()
+            .id;
+        let main = main.display().to_string();
+        for (id, owner, cwd, title) in [
+            ("a", session.as_str(), &tree, &first),
+            ("b", session.as_str(), &tree, &second),
+            ("c", sessions::MAIN, &main, &first),
+        ] {
+            chat_index::place(
+                &sb.state,
+                id,
+                cwd,
+                chat_index::Home {
+                    workspace: ws.clone(),
+                    session: owner.into(),
+                    provider: Some("claude".into()),
+                    title: Some(title.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+    });
+    app.simulate_resize(size(px(1440.), px(900.)));
+    app.click(SharedString::from(format!("sessions.expand.{session}")));
+    let earlier = SharedString::from(format!("sessions.earlier.{session}"));
+    wait_until(app, |cx| cx.find(earlier.clone()).is_some());
+    app.click(earlier);
+    assert_eq!(title(app).as_deref(), Some("Chat history · Review"));
+    assert_eq!(placeholder(app).as_deref(), Some("Search chats"));
+    assert_eq!(
+        rows(app),
+        [
+            (first.clone(), String::new()),
+            (second.clone(), String::new())
+        ]
+    );
+    search(app, "янтарь", &second);
+    assert!(app.find(row(1)).is_none());
+    assert_eq!(selected(app), Some((0, second)));
+    assert_eq!(title(app).as_deref(), Some("Chat history · Review"));
+    app.press("escape");
+
+    app.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
+    search(app, "черника", &first);
+    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    let mut matches = rows(app);
+    matches.sort();
+    assert_eq!(
+        matches,
+        [
+            (first.clone(), "Main checkouts · Earlier chat".into()),
+            (first, "Review · Earlier chat".into()),
+        ]
+    );
+}
+
+#[gpui_kit::test]
 fn loopback_search_opens_the_host_file_and_match_line(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
@@ -338,6 +409,62 @@ fn keymap_opens_each_palette_and_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn escaping_the_session_switcher_restores_editor_focus(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    let app = &mut app;
+    app.press("secondary-shift-o");
+    search(app, "index.ts", "src/index.ts");
+    app.press("enter");
+    opened(app, "export {}");
+    let before = shown(app);
+    assert!(matches!(&before, Some(Doc::File(location)) if location.path == "src/index.ts"));
+
+    app.press(if cfg!(target_os = "macos") {
+        "secondary-k"
+    } else {
+        "ctrl-shift-k"
+    });
+    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    app.input("main");
+    assert!(focused(app, "palette.query"));
+    app.press("escape");
+    assert_eq!(title(app), None);
+    assert_eq!(shown(app), before);
+    assert!(app.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("viewer.code").find("input-state").focused() == Some(true)
+    }));
+}
+
+#[gpui_kit::test]
+fn find_action_opens_the_switcher_with_an_empty_query_and_preserves_escape_focus(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, _) = open(cx);
+    let app = &mut app;
+    app.press("secondary-shift-o");
+    search(app, "index.ts", "src/index.ts");
+    app.press("enter");
+    opened(app, "export {}");
+    let before = shown(app);
+
+    app.press("secondary-shift-a");
+    search(app, "Switch Session or Tab", "Switch Session or Tab");
+    app.press("enter");
+    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    assert_eq!(app.find("palette.query").unwrap().value(), Some(""));
+    assert!(
+        rows(app)
+            .iter()
+            .any(|(label, detail)| label == "Main checkouts" && detail == "Session")
+    );
+    app.press("escape");
+    assert_eq!(title(app), None);
+    assert_eq!(shown(app), before);
+    opened(app, "export {}");
+}
+
+#[gpui_kit::test]
 fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branch_checks_it_out(
     cx: &mut TestAppContext,
 ) {
@@ -436,6 +563,52 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
     assert_eq!(titles, vcs);
     let pull = cx.update(|_, cx| keymap::chord_for("vcs.update", cx));
     assert_eq!(rows[0], ("Update Project (Pull)".into(), pull));
+}
+
+#[gpui_kit::test]
+fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    app.press("secondary-shift-a");
+    app.input("fo");
+    let entries = rows(&mut app);
+    let forward = entries
+        .iter()
+        .position(|(name, _)| name == "Forward")
+        .unwrap();
+    let neighbor = entries
+        .iter()
+        .position(|(name, _)| name == "Focus Pane Left")
+        .unwrap();
+    assert_eq!(app.find(row(forward)).unwrap().disabled(), Some(true));
+    assert_eq!(app.find(row(neighbor)).unwrap().disabled(), None);
+    for _ in 0..forward {
+        app.press("down");
+    }
+    assert_eq!(selected(&mut app), Some((forward, "Forward".into())));
+    app.press("enter");
+    assert_eq!(rows(&mut app), entries);
+    assert_eq!(app.find("palette.query").unwrap().value(), Some("fo"));
+    assert!(focused(&mut app, "palette.query"));
+    assert!(
+        app.find(row(forward))
+            .unwrap()
+            .description()
+            .unwrap()
+            .contains("Unavailable in this view")
+    );
+    app.click(row(neighbor));
+    assert_eq!(title(&mut app), None);
+}
+
+#[gpui_kit::test]
+fn quick_look_without_a_preview_target_keeps_find_action_open(cx: &mut TestAppContext) {
+    let mut app = open_app(cx);
+    app.press("secondary-shift-a");
+    search(&mut app, "Quick Look / Peek", "Quick Look / Peek");
+    assert_eq!(app.find(row(0)).unwrap().disabled(), Some(true));
+    app.press("enter");
+    assert!(focused(&mut app, "palette.query"));
+    assert!(app.find("mission.peek").is_none() && app.find("ql.peek").is_none());
 }
 
 #[gpui_kit::test]
@@ -680,7 +853,7 @@ fn find_in_files_groups_by_file_highlights_and_a_new_query_replaces_the_old_one(
     );
     cx.click("find.all");
     let scope = cx.find("find.scope").unwrap();
-    assert_eq!(scope.label(), Some("solo"));
+    assert_eq!(scope.label(), Some("solo · Working tree"));
     let text = cx.find("find.text").unwrap();
     assert_eq!(text.placeholder(), Some("Text to find"));
     assert_eq!(text.focused(), Some(true));
@@ -877,7 +1050,9 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     assert_eq!(cx.find("find.all").unwrap().checked(), Some(true));
     assert!(focused(cx, "find.text"));
     let scope = cx.find("find.scope").unwrap();
-    assert_eq!(scope.label(), Some("Main checkouts"));
+    let repository_count = cx.workspace(|w, _| w.session_repos().len());
+    let all_scope = format!("Working trees · {repository_count} repositories");
+    assert_eq!(scope.label(), Some(all_scope.as_str()));
     retype(cx, "upstream");
     let mut want: Vec<String> = cx.workspace(|w, _| {
         let has = |r: &&RepoInfo| Path::new(&r.path).join("CHANGELOG.md").exists();
@@ -890,7 +1065,10 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     wait_status(cx, &format!("{n} matches in {n} files"));
     assert_eq!(counts(cx), want, "each header names its repo");
     cx.click("find.all");
-    assert_eq!(cx.find("find.scope").unwrap().label(), Some("solo"));
+    assert_eq!(
+        cx.find("find.scope").unwrap().label(),
+        Some("solo · Working tree")
+    );
 
     cx.click("find.regex");
     retype(cx, "(");

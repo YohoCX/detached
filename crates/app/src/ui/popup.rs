@@ -7,7 +7,7 @@ use gpui_kit::base::{POPUP_PRIORITY, Popup, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, point,
     prelude::FluentBuilder, px,
 };
 
@@ -87,6 +87,7 @@ struct State {
     at: Option<usize>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    _blur: Subscription,
 }
 
 impl DrawnMenu {
@@ -162,11 +163,22 @@ impl DrawnMenu {
         cx: &mut App,
     ) -> Popup {
         let id = id.into();
-        let state = window.use_keyed_state(id.clone(), cx, |_, cx| State {
-            open: false,
-            at: None,
-            focus: cx.focus_handle().tab_stop(true),
-            scroll: ScrollHandle::new(),
+        let state = window.use_keyed_state(id.clone(), cx, |window, cx| {
+            let focus = cx.focus_handle().tab_stop(true);
+            let blur = cx.on_focus_out(&focus, window, |state: &mut State, _, _, cx| {
+                if state.open {
+                    state.open = false;
+                    state.at = None;
+                    cx.notify();
+                }
+            });
+            State {
+                open: false,
+                at: None,
+                focus,
+                scroll: ScrollHandle::new(),
+                _blur: blur,
+            }
         });
         let s = state.read(cx);
         let (open, at, focus, scroll) = (s.open, s.at, s.focus.clone(), s.scroll.clone());

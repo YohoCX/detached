@@ -12,6 +12,8 @@ use gpui_kit::{
 use kernel::calls::Machine;
 use kernel::remote::LinkState;
 
+use crate::ui::key_hints::HintClick;
+
 use super::ghostty::{Cell, Gesture, Rgb, Term};
 use super::session::{Grid, Session};
 use crate::ui::theme::{Theme, mono};
@@ -65,6 +67,20 @@ impl Render for Session {
             );
             Some((format!("PTY #{} on {name}", pty.id.as_u64()), link))
         });
+        let cwd = self.cwd.display().to_string();
+        let title = format!("Terminal started in {cwd}. Copy folder path.");
+        let path = crate::ui::titled(
+            crate::ui::quiet_button("terminal.cwd", cwd.clone(), cx)
+                .max_w_full()
+                .justify_start()
+                .truncate()
+                .tab_index(0),
+            title,
+        )
+        .test_support()
+        .on_hint_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(cwd.clone()));
+        });
         let this = cx.entity();
         let input = this.clone();
         let focus = self.focus.clone();
@@ -117,6 +133,7 @@ impl Render for Session {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::wheel))
+            .child(div().flex().min_w_0().child(path))
             .children(host.as_ref().map(|(pty, link)| {
                 let label = format!("{pty} · {link}");
                 div()

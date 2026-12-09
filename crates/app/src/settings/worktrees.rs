@@ -28,6 +28,8 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
             branch: cx.new(|cx| InputState::new(window, cx).placeholder("Branch")),
             busy: false,
             error: None,
+            error_path: None,
+            remove_retry: true,
             refused: None,
             confirm: None,
             _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
@@ -45,7 +47,10 @@ struct Page {
     busy: bool,
     /// What failed, by the op's label, and why.
     error: Option<(&'static str, String)>,
-    /// The worktree a plain Remove refused, which then offers Remove anyway.
+    error_path: Option<String>,
+    /// A known partial removal leaves an unregistered checkout and cannot be retried.
+    remove_retry: bool,
+    /// The worktree a plain Remove refused because it has local changes.
     refused: Option<String>,
     /// The worktree whose Remove anyway waits for its confirm.
     confirm: Option<String>,
@@ -80,18 +85,13 @@ impl Page {
             });
             self.target = target;
             self.error = None;
+            self.error_path = None;
             (self.refused, self.confirm) = (None, None);
         }
         cx.notify();
     }
 
-    fn run(
-        &mut self,
-        label: &'static str,
-        refused: Option<String>,
-        edit: WorktreeEdit,
-        cx: &mut Context<Self>,
-    ) {
+    fn run(&mut self, label: &'static str, edit: WorktreeEdit, cx: &mut Context<Self>) {
         let Some((id, repo)) = self.target.clone() else {
             return;
         };
@@ -99,9 +99,15 @@ impl Page {
         if self.busy || scope.id() != &id {
             return;
         }
+        let (path, allow_force) = match &edit {
+            WorktreeEdit::Remove { path, force } => (Some(path.clone()), !force),
+            _ => (None, false),
+        };
         let done = scope.edit_worktree(cx, repo.clone(), edit);
         self.busy = true;
         self.error = None;
+        self.error_path = None;
+        self.remove_retry = true;
         (self.refused, self.confirm) = (None, None);
         cx.spawn(async move |this, cx| {
             let result = done.await;
@@ -112,14 +118,17 @@ impl Page {
                     WriteOutcome::Confirmed(said) => {
                         Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
                     }
-                    WriteOutcome::Refused(e) if same => {
+                    WriteOutcome::Refused(e) if same && !matches!(e, Error::Cancelled) => {
                         this.error = Some((label, e.to_string()));
-                        if !matches!(e, Error::Cancelled) {
-                            this.refused = refused;
+                        this.error_path = path.clone();
+                        this.remove_retry = !matches!(e, Error::PartialWorktreeRemoval(_));
+                        if allow_force && matches!(e, Error::DirtyWorktree(_)) {
+                            this.refused = path;
                         }
                     }
                     WriteOutcome::Unknown if same => {
-                        this.error = Some((label, "The host did not confirm the outcome".into()));
+                        this.error = Some((label, "The host did not confirm the outcome. Verify this checkout before retrying.".into()));
+                        this.error_path = path;
                     }
                     _ => {}
                 }
@@ -134,7 +143,7 @@ impl Page {
     fn create(&mut self, cx: &mut Context<Self>) {
         let branch = self.branch.read(cx).value().trim().to_string();
         if !branch.is_empty() {
-            self.run(CREATE, None, WorktreeEdit::Create { branch }, cx);
+            self.run(CREATE, WorktreeEdit::Create { branch }, cx);
         }
     }
 
@@ -142,8 +151,7 @@ impl Page {
         if force && self.confirm.as_ref() != Some(&path) {
             return;
         }
-        let refused = (!force).then(|| path.clone());
-        self.run(REMOVE, refused, WorktreeEdit::Remove { path, force }, cx);
+        self.run(REMOVE, WorktreeEdit::Remove { path, force }, cx);
     }
 }
 
@@ -220,6 +228,11 @@ impl Render for Page {
             .iter()
             .filter(|r| main.is_some() && r.worktree_of.as_ref() == main);
         let trees: Vec<_> = trees.map(|r| (r.path.clone(), r.name.clone())).collect();
+        if let (Some(path), Some((REMOVE, detail))) = (&self.error_path, &self.error)
+            && !trees.iter().any(|(listed, _)| listed == path)
+        {
+            page = page.child(error("worktrees.error", format!("{path}: {detail}"), cx));
+        }
         let rows: Vec<_> = trees
             .into_iter()
             .enumerate()
@@ -227,16 +240,25 @@ impl Render for Page {
                 let status = Repo::get(cx, &path_).and_then(|r| r.status());
                 let branch = status.and_then(|s| s.branch.clone()).unwrap_or_default();
                 let id = |what| SharedString::from(format!("worktrees.{what}.{i}"));
+                let failed_here = self.error_path.as_ref() == Some(&path_);
+                let detail: Option<SharedString> = self
+                    .error
+                    .as_ref()
+                    .filter(|_| failed_here)
+                    .map(|(_, e)| e.clone().into());
                 let label = div()
                     .id(id("tree"))
                     .test_support()
                     .aria_label(format!("{name} · {branch}"))
+                    .when_some(detail.clone(), |label, detail| {
+                        label.aria_description(detail)
+                    })
                     .flex()
                     .items_center()
                     .gap(ui::space::SM)
                     .child(div().font_weight(FontWeight::MEDIUM).child(name))
                     .child(tag(branch, cx));
-                let mut line = item(label, None, cx).child(path(id("path"), path_.clone(), cx));
+                let mut line = item(label, detail, cx).child(path(id("path"), path_.clone(), cx));
                 if self.confirm.as_ref() == Some(&path_) {
                     let p = path_.clone();
                     line = line
@@ -264,20 +286,25 @@ impl Render for Page {
                             },
                         ));
                     }
-                    let p = path_.clone();
-                    line = line.child(button(
-                        id("remove"),
-                        "Remove",
-                        !self.busy,
-                        cx,
-                        move |this, _, cx| this.remove(p.clone(), false, cx),
-                    ));
+                    if !failed_here || self.remove_retry {
+                        let p = path_.clone();
+                        line = line.child(button(
+                            id("remove"),
+                            if failed_here && self.refused.as_ref() != Some(&path_) {
+                                "Retry"
+                            } else {
+                                "Remove"
+                            },
+                            !self.busy,
+                            cx,
+                            move |this, _, cx| this.remove(p.clone(), false, cx),
+                        ));
+                    }
                 }
                 line.into_any_element()
             })
             .collect();
         if !rows.is_empty() {
-            let rows = rows.into_iter().chain(failed(REMOVE));
             page = page.child(card(Some("Worktrees"), None, rows, cx));
         }
         page

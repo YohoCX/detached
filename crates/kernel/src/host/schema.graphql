@@ -3,7 +3,9 @@ schema { query: Query }
 type Query {
   schema: String!
   workspace: Workspace!
+  mission: Mission
   repo(path: String!): Repo
+  availableSearch(path: String!, pattern: String!, source: ReadSource!, rev: String, limit: Int): [Match!]
   playbook(name: String!, repo: String): String # work, brainstorm, plan-review, loop or cookbook; omit repo for the built-in
   sessions(repo: String): [Session!]!
   councils: [Council!]!                      # a participant sees its own run alone
@@ -11,7 +13,21 @@ type Query {
   inboxPage(after: String, limit: Int, all: Boolean): [Message!]! # up to 32 KiB of text, default 50 rows (1-100). Pass the last cursor to continue.
   group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group
 }
-type Workspace { repos: [Repo!]!  current: Repo }
+type Mission {
+  revision: Int!  stage: MissionStage!  goal: String!  limits: String!  acceptance: String!
+  verification: String!  missing: [String!]!  decisions: [String!]!  playbook: String!
+  nextStep: String!  approvedBy: String  approvedAt: String
+}
+enum MissionStage { NEW DRAFT AGREED }
+type Workspace {
+  repos: [Repo!]! # attached checkouts visible to this session
+  current: Repo
+  available: [WorkspaceRepo!] # main repositories available to attach in this workspace
+  awaitingRepos: [AwaitingRepo!]! # checkouts with provisioning or availability issues
+  nextStep: String
+}
+type WorkspaceRepo { name: String!  path: String! }
+type AwaitingRepo { repo: String!  path: String!  state: String!  error: String }
 type Repo {
   path: String!  name: String!  branch: String  ahead: Int  behind: Int  status: Status
   mrs(state: MrState): [MergeRequest!]       # null: not loaded
@@ -19,20 +35,24 @@ type Repo {
   docs(query: String!): [DocSection!]        # null when docs are unavailable
   diff(base: String!, head: String!, path: String): String     # raw blobs: no textconv or filter
   log(range: String!, limit: Int): [Commit!]
-  search(pattern: String!, rev: String!, limit: Int): [Match!] # git grep over raw blobs
+  search(pattern: String!, rev: String, source: ReadSource, limit: Int): [Match!]
+  file(path: String!, source: ReadSource!, rev: String): FileRead
+  diffRead(base: String!, head: String, source: ReadSource!, path: String): FileRead
   processes: [Process!]                      # null: not loaded; the definitions that load
   gateLog(id: String!, offset: Int): GateLog   # offset is a byte cursor from nextOffset
 }
 type GateLog { text: String!  nextOffset: Int }
 type Commit { sha: String!  author: String!  subject: String! }
-type Match { path: String!  line: Int!  text: String! }
+enum ReadSource { REVISION WORKTREE }
+type Match { path: String!  line: Int!  text: String!  repo: String!  source: ReadSource!  revision: String }
+type FileRead { path: String  text: String  repo: String!  source: ReadSource!  revision: String }
 type Council { run: String!  mode: String!  stage: String  participants: [Participant!]!
                findings: [Finding!]! }
 type Participant { name: String!  role: String!  model: String!  state: String! }
 type Finding { id: ID!  severity: String!  file: String!  line: Int!  title: String!  body: String!
                verdict: String }
 type Status { changed: Int!  staged: Int!  conflicted: Int!  files(limit: Int): [FileChange!]! }
-type FileChange { path: String!  kind: ChangeKind! }
+type FileChange { path: String!  kind: ChangeKind!  repo: String!  source: ReadSource!  revision: String }
 type MergeRequest { id: ID!  title: String!  state: MrState!  author: String!  url: String! }
 type Skill { name: String!  source: SkillSource!  description: String  path: String! }
 # Up to two hits from module index entries or the text of plans and decisions.

@@ -22,14 +22,14 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
     cx: &mut TestAppContext,
 ) {
+    let now = detached_core::os::now() as u64 * 1000;
+    let window = Limit {
+        name: "Week".into(),
+        used: 90.,
+        resets: Some(now + 3_600_000),
+        read_at: now - 2_100_000,
+    };
     let app = &mut open_app_with(cx, |sb| {
-        let now = detached_core::os::now() as u64 * 1000;
-        let window = Limit {
-            name: "Week".into(),
-            used: 90.,
-            resets: Some(now + 3_600_000),
-            read_at: now - 2_100_000,
-        };
         for provider in [CLAUDE.id, CODEX.id] {
             limits::record(&sb.state, provider, None, std::slice::from_ref(&window)).unwrap();
         }
@@ -40,6 +40,10 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
         };
         sb.state.set_block(BLOCK, config).unwrap();
     });
+    let saved = limits::Snapshot::load(&app.sb.state).unwrap();
+    for provider in [CLAUDE.id, CODEX.id] {
+        assert_eq!(saved.current(provider), std::slice::from_ref(&window));
+    }
     app.simulate_resize(size(px(1400.), px(900.)));
     wait_until(app, |app| label(app, "rail.limit.claude.Week").is_some());
     assert_eq!(
@@ -51,9 +55,18 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
             .unwrap()
             .description()
             .unwrap()
-            .contains("Read 35 min ago")
+            .contains("Data from 35 min ago")
     );
     assert!(app.find("rail.limit.codex.Week").is_none());
+    for mode in [
+        detached_app::ui::theme::Mode::Light,
+        detached_app::ui::theme::Mode::Dark,
+    ] {
+        app.update(|w, cx| detached_app::ui::theme::set_mode(mode, w, cx));
+        let age = app.find("rail.limit.claude.Week.age").unwrap();
+        assert_eq!(age.label(), Some("Data from 35 min ago"));
+        assert!(age.visible());
+    }
     app.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
 }
 
@@ -155,6 +168,7 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let checkout = worktree(sb, "api", "repair");
+        std::fs::write(checkout.join("draft.txt"), "Local work\n").unwrap();
         let ws = &sb.state.get_settings().workspaces[0].id;
         session = sessions::adopt(&sb.state, ws, "Repair", &[checkout.display().to_string()])
             .unwrap()
@@ -165,7 +179,23 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
         })
         .unwrap();
     });
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let session_row = SharedString::from(format!("sessions.row.{session}"));
+    let status = |app: &mut VisualTestContext| {
+        app.find(session_row.clone())
+            .and_then(|row| row.description().map(String::from))
+            .unwrap_or_default()
+    };
+    app.click(session_row.clone());
+    wait_until(app, |app| {
+        status(app)
+            .lines()
+            .any(|line| line.starts_with("Repository: ") && line.ends_with("●1"))
+    });
+    let repository = status(app)
+        .lines()
+        .find(|line| line.starts_with("Repository: "))
+        .unwrap()
+        .to_owned();
     app.click("room.prompt.input");
     app.input("die");
     app.click("room.prompt.send");
@@ -180,10 +210,16 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
         assert_eq!(c.owner().unwrap().1, session);
         (c.scope().ui_key("needs.failed", &[c.id()]), chat)
     });
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    app.click(session_row.clone());
     wait_until(app, |app| {
         app.find(SharedString::from(row.clone())).is_some()
     });
+    let failed = status(app);
+    assert!(
+        failed.lines().any(|line| line == "Chat: Failed"),
+        "{failed}"
+    );
+    assert!(failed.lines().any(|line| line == repository), "{failed}");
     app.click("rail.overview");
     app.click(SharedString::from(format!("{row}.restart")));
     wait_until(app, |app| {
@@ -251,6 +287,15 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     assert!(app.find("session.explorer").is_none());
     assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
     assert_eq!(label(app, "rail.review.count").as_deref(), Some("1"));
+    assert_eq!(
+        label(app, "overview.ready").as_deref(),
+        Some("Ready for review · 1")
+    );
+    assert!(
+        label(app, "overview.summary")
+            .unwrap()
+            .contains("1 ready for review")
+    );
     assert_eq!(label(app, "overview.ready.0").as_deref(), Some("Renewal"));
     assert_eq!(
         label(app, "overview.working.0").as_deref(),

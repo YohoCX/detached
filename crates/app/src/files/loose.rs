@@ -55,7 +55,10 @@ impl Loose {
         let editable = !read_only;
         let resource = content::tab(cx, scope.clone(), FileSource::Loose(path.clone()), editable);
         let sub = cx.observe_in(&resource, window, |this, r, window, cx| {
-            if let Some(value) = content::tab_value(r.read(cx), &this.scope) {
+            if let Some(value) = this
+                .code
+                .update(cx, |c, cx| c.tab_value(&r, &this.scope, cx))
+            {
                 this.loaded(value.content, value.repo, value.draft, window, cx);
             }
         });
@@ -64,6 +67,7 @@ impl Loose {
         let save = move |_: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.save(cx).detach()).ok();
         };
+        let markdown_target = cx.weak_entity();
         let this = cx.weak_entity();
         let preview = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| {
@@ -84,11 +88,16 @@ impl Loose {
             _load: (load, sub),
             _actions: vec![
                 actions::register(cx, "file.save", "Save", Group::View, save),
-                actions::register(
+                actions::register_when(
                     cx,
                     "markdown.preview",
                     "Toggle Markdown Preview",
                     Group::View,
+                    move |cx| {
+                        markdown_target
+                            .upgrade()
+                            .is_some_and(|view| view.read(cx).is_markdown())
+                    },
                     preview,
                 ),
             ],
@@ -202,7 +211,7 @@ impl Loose {
 }
 
 impl Render for Loose {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match (&self.body, &self.preview) {
             (Body::Loading, _) => ui::loading(cx).id("file.loading").into_any_element(),
             (Body::Text, Some(preview)) => preview.clone().into_any_element(),
@@ -237,6 +246,7 @@ impl Render for Loose {
                 })
         });
         let shown = self.path.replace('\\', "/");
+        let resource = self._load.0.resource();
         div()
             .flex()
             .flex_col()
@@ -244,6 +254,7 @@ impl Render for Loose {
             .child(
                 viewer::header(&shown, "Outside the workspace", cx)
                     .child(div().flex_1())
+                    .children(Code::save_button(&self.code, resource, window, cx))
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();
                         h.child(viewer::markdown_toggle(
@@ -256,6 +267,7 @@ impl Render for Loose {
                     })
                     .children(add),
             )
+            .children(Code::conflict_bar(&self.code, resource, window, cx))
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
     }
 }
@@ -282,6 +294,13 @@ impl DocKind for LooseDocs {
         if let Ok(v) = view.clone().downcast::<Loose>() {
             actions::raise(&v.read(cx)._actions, cx);
         }
+    }
+
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        let view = view.clone().downcast::<Loose>().ok()?;
+        let view = view.read(cx);
+        (view.editable && view.preview.is_none() && matches!(view.body, Body::Text))
+            .then(|| view.code.read(cx).input_focus(cx))
     }
 
     fn unsaved(&self, view: &AnyView, cx: &App) -> bool {

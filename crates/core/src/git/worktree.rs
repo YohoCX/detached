@@ -695,7 +695,7 @@ pub(crate) fn remove_with_provider(
         } else {
             format!("has ignored files: {}", preview.ignored.join(", "))
         };
-        return Err(Error::Other(format!(
+        return Err(Error::DirtyWorktree(format!(
             "{} {reason}. Remove anyway discards them.",
             path.display()
         )));
@@ -747,14 +747,22 @@ pub(crate) fn remove_with_provider(
         if !force {
             let ignored = ignored_paths(&env, path)?;
             if !ignored.is_empty() {
-                return Err(Error::Other(format!(
+                return Err(Error::DirtyWorktree(format!(
                     "{} has ignored files: {}",
                     path.display(),
                     ignored.join(", ")
                 )));
             }
         }
-        hookless(&env, &preview.common, &args)
+        match hookless(&env, &preview.common, &args) {
+            Err(error) if matches!(preview.git_dir.try_exists(), Ok(false)) => {
+                Err(Error::PartialWorktreeRemoval(format!(
+                    "Git removed the worktree registration for {}; files may remain. Its branch was kept. {error}",
+                    canonical.display()
+                )))
+            }
+            result => result,
+        }
     })?;
     if let Err(e) = secrets::clear_worktree(state, &canonical) {
         progress(&format!("Could not clear worktree overrides: {e}"));

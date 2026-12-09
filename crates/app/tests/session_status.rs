@@ -41,6 +41,61 @@ fn open_session(app: &mut TestApp, paths: &[String]) {
 }
 
 #[gpui_kit::test]
+fn a_named_session_reports_partial_status_until_both_repos_are_checked(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let mut app = open_app_with(cx, |sb| {
+        let trees = ["api", "web"].map(|name| {
+            let main = repo(sb, name);
+            let path = sb.path(&format!("{name}-work")).display().to_string();
+            sb.git(&main, &["worktree", "add", "-b", "topic", &path]);
+            path
+        });
+        let workspace = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, workspace, "Topic", &trees)
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    wait_until(&mut app, |cx| {
+        label(cx, "overview.changeNote").as_deref() == Some("No changes")
+            && cx.update(|_, cx| !invalidate::rescanning(cx))
+    });
+    let path = app.workspace(|w, _| w.session_repos()[1].path.clone());
+    let clean = app.repo(&path, |r, cx| {
+        let clean = r.status.take().unwrap();
+        cx.notify();
+        clean
+    });
+    assert_eq!(
+        label(&mut app, "overview.changePending").as_deref(),
+        Some("Loading changes… · 1/2 checked")
+    );
+    assert!(app.find("overview.changeNote").is_none());
+    app.repo(&path, |r, cx| {
+        r.status = Some(Err("Cannot read index".into()));
+        cx.notify();
+    });
+    assert_eq!(
+        label(&mut app, "overview.changeUnavailable").as_deref(),
+        Some("Some changes are unavailable · 1/2 checked")
+    );
+    assert!(app.find("overview.changeNote").is_none());
+    app.click("rail.review");
+    assert_eq!(
+        label(&mut app, ("review.status", 0usize)).as_deref(),
+        Some("1/2 checked")
+    );
+    app.repo(&path, |r, cx| {
+        r.status = Some(clean);
+        cx.notify();
+    });
+    wait_until(&mut app, |cx| {
+        label(cx, ("review.status", 0usize)).as_deref() == Some("clean")
+    });
+}
+
+#[gpui_kit::test]
 fn named_overview_shows_each_checkout_and_creates_an_mr_for_the_clicked_repo(
     cx: &mut TestAppContext,
 ) {
@@ -257,7 +312,7 @@ fn the_base_label_keeps_the_creation_error_when_the_ref_is_restored(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppContext) {
+fn a_failed_forge_refresh_keeps_the_failed_badge_until_fresh_success(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge(cx);
     seed.projects[0].pipelines[0].status = Status::Failed;
     forge.reset(seed.clone());
@@ -291,7 +346,7 @@ fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppCon
     wait_until(&mut app, |app| loaded_at(app).is_some());
     let (mr_at, pipeline_at) = loaded_at(&mut app).unwrap();
     // The title bar can load pipelines for the main checkout during boot.
-    forge.reset(seed);
+    forge.reset(seed.clone());
     app.executor().advance_clock(Duration::from_secs(30));
     app.update(|_, cx| invalidate::activated(cx));
     wait_until(&mut app, |app| {
@@ -312,6 +367,7 @@ fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppCon
         .into_iter()
         .find(|a| a.label == "Fake GitLab")
         .unwrap();
+    let token = core.tokens.get(&account.id).unwrap().unwrap();
     core.tokens.delete(&account.id).unwrap();
     app.executor().advance_clock(Duration::from_secs(30));
     app.update(|_, cx| invalidate::activated(cx));
@@ -324,6 +380,25 @@ fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppCon
     assert!(app.find(mr).is_none());
     assert!(app.find(("overview.repo.createMr", 0usize)).is_none());
     assert!(app.find(pipeline).is_none());
-    assert!(app.find("pipeline.badge").is_none());
     assert!(app.find("mr.chip").is_none());
+    let badge = app
+        .find("pipeline.badge")
+        .expect("last known failed pipeline");
+    assert!(badge.label().unwrap().contains("failed · stale"));
+    assert!(
+        badge
+            .description()
+            .unwrap()
+            .contains("Could not refresh: No token stored for Fake GitLab")
+    );
+
+    core.tokens.set(&account.id, &token).unwrap();
+    seed.projects[0].pipelines[0].status = Status::Success;
+    forge.reset(seed);
+    app.executor().advance_clock(Duration::from_secs(30));
+    app.update(|_, cx| invalidate::activated(cx));
+    wait_until(&mut app, |cx| {
+        label(cx, pipeline).as_deref() == Some("Pipeline #100 · success")
+            && cx.find("pipeline.badge").is_none()
+    });
 }

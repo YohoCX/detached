@@ -3,7 +3,9 @@ mod common;
 use common::*;
 use detached_app::terminal::{Rgb, Session, Terminals};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Modifiers, MouseButton, Role, TestAppContext, VisualTestContext, point};
+use gpui_kit::{
+    Modifiers, MouseButton, Role, ScrollDelta, TestAppContext, VisualTestContext, point,
+};
 
 /// A plain shell, so no rc file slows the tests or changes the prompt.
 fn plain_shell() {
@@ -397,10 +399,12 @@ fn scrolling_back_shows_history_and_typing_returns(cx: &mut TestAppContext) {
     run(cx, os("seq 1 300", "1..300"));
     wait_for_line(cx, "300");
     assert!(!rows(cx).iter().any(|r| r.trim() == "1"));
-    session(cx, |s| s.term.lock().scroll(1000));
-    assert!(rows(cx).iter().any(|r| r.trim() == "1"));
+    cx.update(|w, cx| w.scroll("terminal", ScrollDelta::Lines(point(0., 1000.)), cx));
+    wait_for_line(cx, "1");
+    assert!(!rows(cx).iter().any(|r| r.trim() == "300"));
     cx.input("x");
-    assert!(rows(cx).iter().any(|r| r.trim() == "300"));
+    wait_for_line(cx, "300");
+    assert!(!rows(cx).iter().any(|r| r.trim() == "1"));
 }
 
 #[gpui_kit::test]

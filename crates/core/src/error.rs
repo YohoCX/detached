@@ -6,6 +6,12 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("{stderr}")]
     Git { code: i32, stderr: String },
+    #[error("A process named \"{0}\" already exists.")]
+    ProcessExists(String),
+    #[error("{0}")]
+    DirtyWorktree(String),
+    #[error("{0}")]
+    PartialWorktreeRemoval(String),
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]

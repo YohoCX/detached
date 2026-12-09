@@ -156,12 +156,26 @@ pub enum Call {
     ProcessDefinitions {
         repo: String,
     },
+    CheckScripts {
+        repo: String,
+    },
     ProcessLog {
         repo: String,
         name: String,
     },
     ReadSharing {
         repo: String,
+    },
+    WorkHistory,
+    ReportManifest(detached_core::report::Source),
+    ReportChunk {
+        report: detached_core::report::Source,
+        part: detached_core::report::Part,
+        offset: u64,
+    },
+    PreviewSharing {
+        repo: String,
+        item: detached_core::store::Item,
     },
     VerifyAccount(String),
     Folders {
@@ -179,6 +193,11 @@ pub enum Call {
         base: Option<[u8; 32]>,
     },
     EditFileSettings(FileSettingsEdit),
+    EditFinish(detached_core::sessions::finish::Edit),
+    StopFinishAgent {
+        session: String,
+        entry: String,
+    },
     EditSettings(SettingsEdit),
     EditSkills {
         agents: bool,
@@ -238,6 +257,10 @@ pub enum Call {
         run: RunWorkset,
     },
     ChatQuery(ChatQuery),
+    PromptReceipt {
+        chat: String,
+        receipt: String,
+    },
     OpenChat(OpenChat),
     StopAgent(String),
     ChatAction {
@@ -335,8 +358,13 @@ impl Call {
             | Self::PluginActionPreview { .. }
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
+            | Self::CheckScripts { .. }
             | Self::ProcessLog { .. }
             | Self::ReadSharing { .. }
+            | Self::PreviewSharing { .. }
+            | Self::WorkHistory
+            | Self::ReportManifest(_)
+            | Self::ReportChunk { .. }
             | Self::VerifyAccount(_)
             | Self::Folders { .. }
             | Self::Branches { .. }
@@ -348,9 +376,12 @@ impl Call {
             | Self::PreviewAcceptance(_)
             | Self::WorksetQuery(_)
             | Self::ChatQuery(_)
+            | Self::PromptReceipt { .. }
             | Self::CouncilHistory { .. } => false,
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
+            | Self::EditFinish(_)
+            | Self::StopFinishAgent { .. }
             | Self::EditSettings(_)
             | Self::EditSkills { .. }
             | Self::EditPlugin(_)
@@ -839,6 +870,17 @@ impl Scope {
         })
     }
 
+    pub(crate) fn check_scripts(
+        &self,
+        cx: &App,
+        repo: String,
+    ) -> Task<Result<Vec<detached_core::processes::scripts::Candidate>>> {
+        self.query(cx, Call::CheckScripts { repo }, |reply| match reply {
+            Reply::CheckScripts(scripts) => Ok(scripts),
+            _ => Err(invalid()),
+        })
+    }
+
     pub(crate) fn process_log(
         &self,
         cx: &App,
@@ -860,6 +902,79 @@ impl Scope {
             Reply::Sharing(data) => Ok(data),
             _ => Err(invalid()),
         })
+    }
+
+    pub fn work_history(
+        &self,
+        cx: &App,
+    ) -> Task<Result<Vec<detached_core::sessions::finish::Record>>> {
+        self.query(cx, Call::WorkHistory, |reply| match reply {
+            Reply::WorkHistory(history) => Ok(history),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn edit_finish(
+        &self,
+        cx: &App,
+        edit: detached_core::sessions::finish::Edit,
+    ) -> Task<Result<detached_core::sessions::finish::Record>> {
+        self.edit(cx, Call::EditFinish(edit), |reply| match reply {
+            Reply::FinishRecord(record) => Ok(record),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn stop_finish_agent(&self, cx: &App, session: String, entry: String) -> Task<Result<()>> {
+        self.edit(cx, Call::StopFinishAgent { session, entry }, written)
+    }
+
+    pub fn report_manifest(
+        &self,
+        cx: &App,
+        report: detached_core::report::Source,
+    ) -> Task<Result<detached_core::report::Manifest>> {
+        self.query(cx, Call::ReportManifest(report), |reply| match reply {
+            Reply::ReportManifest(report) => Ok(report),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn report_chunk(
+        &self,
+        cx: &App,
+        report: detached_core::report::Source,
+        part: detached_core::report::Part,
+        offset: u64,
+    ) -> Task<Result<Vec<u8>>> {
+        self.query(
+            cx,
+            Call::ReportChunk {
+                report,
+                part,
+                offset,
+            },
+            |reply| match reply {
+                Reply::ReportChunk(chunk) => Ok(chunk),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
+    pub fn preview_sharing(
+        &self,
+        cx: &App,
+        repo: String,
+        item: detached_core::store::Item,
+    ) -> Task<Result<detached_core::store::ItemPreview>> {
+        self.query(
+            cx,
+            Call::PreviewSharing { repo, item },
+            |reply| match reply {
+                Reply::SharingPreview(preview) => Ok(preview),
+                _ => Err(invalid()),
+            },
+        )
     }
 
     pub fn edit_sharing(&self, cx: &App, edit: SharingEdit) -> Task<Result<()>> {
@@ -1116,6 +1231,15 @@ impl Scope {
             };
             match until_disconnect(Some(&connection), run).await {
                 Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
+                Ok(Ok(Reply::ProcessExists(name))) => {
+                    WriteOutcome::Refused(Error::ProcessExists(name))
+                }
+                Ok(Ok(Reply::DirtyWorktree(error))) => {
+                    WriteOutcome::Refused(Error::DirtyWorktree(error))
+                }
+                Ok(Ok(Reply::PartialWorktreeRemoval(error))) => {
+                    WriteOutcome::Refused(Error::PartialWorktreeRemoval(error))
+                }
                 Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
                 Ok(Ok(reply)) => {
                     result(reply).map_or(WriteOutcome::Unknown, WriteOutcome::Confirmed)
@@ -1281,8 +1405,15 @@ pub(crate) enum Reply {
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
+    ProcessExists(String),
+    CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
     ProcessLog(Vec<String>),
     Sharing(Sharing),
+    SharingPreview(detached_core::store::ItemPreview),
+    WorkHistory(Vec<detached_core::sessions::finish::Record>),
+    FinishRecord(detached_core::sessions::finish::Record),
+    ReportManifest(detached_core::report::Manifest),
+    ReportChunk(Vec<u8>),
     AccountSaved(detached_core::types::Account),
     AccountVerified(detached_core::types::VerifyResult),
     FileSaved(TextWrite),
@@ -1296,6 +1427,7 @@ pub(crate) enum Reply {
     FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),
     ChatHistory(Vec<detached_core::backend::Past>),
+    PromptReceipt(Option<crate::session::PromptState>),
     ChatArchive(ArchiveHistory),
     ChatTranscript(Vec<detached_core::backend::Update>),
     ChatAttachments(Vec<std::result::Result<Attachment, String>>),
@@ -1310,12 +1442,17 @@ pub(crate) enum Reply {
     NetworkReport(remote::NetEndpoint),
     Cancelled,
     Refused(String),
+    DirtyWorktree(String),
+    PartialWorktreeRemoval(String),
 }
 
 impl From<Error> for Reply {
     fn from(error: Error) -> Self {
         match error {
             Error::Cancelled => Self::Cancelled,
+            Error::ProcessExists(name) => Self::ProcessExists(name),
+            Error::DirtyWorktree(error) => Self::DirtyWorktree(error),
+            Error::PartialWorktreeRemoval(error) => Self::PartialWorktreeRemoval(error),
             error => Self::Refused(error.to_string()),
         }
     }
@@ -1462,9 +1599,18 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         Some(Error::from(access).to_string())
     } else if version != Version::current() {
         Some("host protocol or build version differs".into())
-    } else if (peer.is_some() || ticket.is_some() || call.is_write()) && connection.is_none() {
+    } else if (peer.is_some()
+        || ticket.is_some()
+        || call.is_write()
+        || matches!(
+            call.as_ref(),
+            Call::ReportManifest(_) | Call::ReportChunk { .. }
+        ))
+        && connection.is_none()
+    {
         Some("host workspace subscription expired".into())
-    } else if let Call::CouncilHistory { repo, .. } = call.as_ref()
+    } else if let Call::CouncilHistory { repo, .. } | Call::PreviewSharing { repo, .. } =
+        call.as_ref()
         && !cx.update(|cx| council::repo_in(&scope, repo, cx))
     {
         Some("Repository is outside this workspace".into())
@@ -1556,9 +1702,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
 
 fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<Result<Reply>> {
     match call {
-        Call::SaveFile { source, text, base } => {
-            files::save(source, text, remote.then_some(base), scope, cx)
-        }
+        Call::SaveFile { source, text, base } => files::save(source, text, Some(base), scope, cx),
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
         Call::EditSkills { agents } => {
@@ -1588,6 +1732,35 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             blocking::run(cx, move || {
                 crate::secrets::edit(&core, edit).map(|()| Reply::Written)
             })
+        }
+        Call::EditFinish(edit) => {
+            let core = crate::core(cx).clone();
+            let workspace = scope.workspace.clone();
+            blocking::run(cx, move || {
+                detached_core::sessions::finish::edit(&core, &workspace, edit)
+                    .map(Reply::FinishRecord)
+            })
+        }
+        Call::StopFinishAgent {
+            session: workset,
+            entry,
+        } => {
+            let ready = crate::session::all(cx).find(|agent| {
+                let run = agent.read(cx);
+                run.workspace() == scope
+                    && run.entry_id() == entry
+                    && run
+                        .who
+                        .workset
+                        .as_ref()
+                        .map_or(workset == detached_core::sessions::MAIN, |(ws, id)| {
+                            ws == &scope.workspace && id == &workset
+                        })
+            });
+            if let Some(agent) = ready {
+                crate::inbox::stop_for_finish(cx, &agent);
+            }
+            Task::ready(Ok(Reply::Written))
         }
         Call::EditProcess { repo, edit } => {
             let done = proc::edit(cx, scope, repo, edit);
@@ -1719,6 +1892,17 @@ fn dispatch(
         });
         return (op, rx.chain(stream::once(done)));
     }
+    if let Call::PromptReceipt { chat, receipt } = &call {
+        core.ops.finish(id);
+        let reply = if cancelled {
+            Reply::Cancelled
+        } else if let Some(chat) = crate::chat::by_id(scope, chat, cx) {
+            Reply::PromptReceipt(chat.read(cx).prompt_state(receipt, cx))
+        } else {
+            Reply::Refused("The conversation is no longer open on the host".into())
+        };
+        return (op, rx.chain(stream::once(Task::ready(reply))));
+    }
     let cancel = core.ops.start(id);
     let host_status = matches!(&call, Call::HostUpdateStatus).then(|| update::host_status(cx));
     let remote_info = matches!(&call, Call::RemoteInfo).then(|| remote::host_info(cx));
@@ -1810,9 +1994,35 @@ fn dispatch(
                     detached_core::processes::list(&core, repo.as_ref())
                         .map(Reply::ProcessDefinitions)
                 }
+                Call::CheckScripts { repo } => {
+                    detached_core::processes::scripts::candidates(repo.as_ref())
+                        .map(Reply::CheckScripts)
+                }
                 Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
                 Call::ReadSharing { repo } => {
                     crate::sharing::read(&core, &repo).map(Reply::Sharing)
+                }
+                Call::WorkHistory => {
+                    detached_core::sessions::finish::list(&core, &workspace).map(Reply::WorkHistory)
+                }
+                Call::ReportManifest(report) => {
+                    detached_core::report::manifest(&core, &workspace, &report)
+                        .map(Reply::ReportManifest)
+                }
+                Call::ReportChunk {
+                    report,
+                    part,
+                    offset,
+                } => detached_core::report::chunk(&core, &workspace, &report, &part, offset)
+                    .map(Reply::ReportChunk),
+                Call::PreviewSharing { repo, item } => {
+                    if item.scope == detached_core::store::Scope::Personal {
+                        Err(Error::Other("This item does not need acceptance.".into()))
+                    } else {
+                        detached_core::store::RepoStore::open(&core, repo.as_ref())
+                            .and_then(|store| store.preview(&core, &item))
+                            .map(Reply::SharingPreview)
+                    }
                 }
                 Call::VerifyAccount(id) => {
                     api::verify_account(&core, &id).map(Reply::AccountVerified)

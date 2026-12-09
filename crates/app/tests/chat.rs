@@ -1,4 +1,6 @@
 mod common;
+#[path = "chat/delivery.rs"]
+mod delivery;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -2847,22 +2849,46 @@ fn queued_messages_go_one_per_turn_in_order(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_queued_message_is_dropped_or_taken_back(cx: &mut TestAppContext) {
+fn queued_edits_and_removal_undo_preserve_the_composer(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     queued_two(cx);
+    cx.click("chat.composer");
+    cx.input("the next draft");
+    cx.click("chat.queue.1");
+    wait_until(cx, |cx| cx.find("chat.queue.editor").is_some());
+    cx.input(" cancelled edit");
+    assert_eq!(composer(cx).value(), Some("the next draft"));
+    cx.click("chat.queue.cancel");
+    assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("two"));
+    assert_eq!(cx.find("chat.queue.1").unwrap().label(), Some("three"));
+    cx.click("chat.queue.1");
+    cx.press("secondary-a");
+    cx.input("edited three");
+    cx.click("chat.queue.save");
+    assert_eq!(composer(cx).value(), Some("the next draft"));
     cx.click("chat.queue.0.remove");
-    assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("three"));
-    assert!(cx.find("chat.queue.1").is_none());
-    cx.click("chat.queue.0");
-    wait_until(cx, |cx| composer(cx).value() == Some("three"));
-    assert!(cx.find("chat.queue.0").is_none());
-    std::fs::write(cx.sb.path("claude/g1"), "").unwrap();
-    idle(cx);
-    assert!(
-        !items(cx)
-            .iter()
-            .any(|i| i.contains("said two") || i.contains("said three"))
+    assert_eq!(
+        cx.find("chat.queue.0").unwrap().label(),
+        Some("edited three")
     );
+    assert!(cx.find("chat.queue.1").is_none());
+    let undo = cx.update(|w, cx| {
+        use gpui_kit::test::TestQueryExt as _;
+        w.render_frame(cx);
+        let button = w.find_by_label("Undo");
+        assert_eq!(button.role(), Some(Role::Button));
+        button.path().last().unwrap().clone()
+    });
+    cx.click(undo);
+    assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("two"));
+    assert_eq!(
+        cx.find("chat.queue.1").unwrap().label(),
+        Some("edited three")
+    );
+    std::fs::write(cx.sb.path("claude/g1"), "").unwrap();
+    let two = index_of(cx, "said two");
+    assert!(two < index_of(cx, "said edited three"));
+    assert_eq!(composer(cx).value(), Some("the next draft"));
 }
 
 #[gpui_kit::test]
@@ -3195,20 +3221,50 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     wait_for_item(cx, "exited with code 3");
     idle(cx);
     cx.click("sessions.row.main");
-    cx.update(|_, cx| {
+    assert_eq!(
+        cx.workspace(|w, _| w.session_id().to_owned()),
+        detached_core::sessions::MAIN
+    );
+    let chat = cx.update(|_, cx| {
         let scope = kernel::calls::ScopeId::local(owner.0.into());
         let chat = kernel::chat::find(&scope, owner.1, &cwd, n, cx).unwrap();
+        assert!(!chat.read(cx).visible());
         chat.update(cx, |chat, cx| {
-            chat.send("query { workspace { repos { path } } }", cx)
+            assert!(chat.send("query { workspace { repos { path } } }", cx));
         });
+        chat
     });
+    wait_until(cx, |cx| cx.update(|_, cx| !chat.read(cx).busy(cx)));
+    let replies = cx.update(|_, cx| {
+        chat.read(cx)
+            .feed(cx)
+            .filter_map(|(_, item)| match item {
+                Item::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let answer = json!({"workspace": {"repos": [{"path": repo}]}});
+    assert!(
+        replies.iter().any(|reply| {
+            serde_json::from_str::<serde_json::Value>(reply)
+                .is_ok_and(|got| got["data"] == answer && got.get("errors").is_none())
+        }),
+        "background chat replies: {replies:?}"
+    );
     cx.click(row);
     cx.click(SharedString::from(format!("sessions.expand.{session}")));
     cx.click(SharedString::from(format!(
         "sessions.chat.{session}.{cwd}.{n}"
     )));
-    let answer = json!({"data": {"workspace": {"repos": [{"path": repo}]}}});
-    wait_for_item(cx, &answer.to_string());
+    assert_eq!(
+        cx.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: cwd.clone(),
+            n
+        })
+    );
+    wait_for_item(cx, &format!(r#""path":{}"#, json!(repo)));
     idle(cx);
     new_chat(cx);
     say(cx, "write second.md Other scratch; hi");
@@ -3246,41 +3302,127 @@ fn a_folder_s_chat_snapshots_each_repo_in_it_and_goes_back_in_each(cx: &mut Test
 
 #[gpui_kit::test]
 fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestAppContext) {
-    let mut transcript = PathBuf::new();
+    let titles = [
+        "Release notes for the desktop client A",
+        "Release notes for the desktop client B",
+    ];
+    let mut files = vec![];
     let app = &mut open_seeded(cx, |sb| {
-        transcript = past(sb, &sb.solo(), "unplaced", "Before session layouts", 60);
+        for (id, title, age) in [
+            ("a", titles[0], 60),
+            ("b", titles[1], 120),
+            ("other", "Unrelated", 180),
+        ] {
+            files.push(past(sb, &sb.solo(), id, title, age));
+        }
     });
     app.click("sessions.expand.main");
-    let earlier = |app: &mut VisualTestContext| {
-        wait_until(app, |cx| cx.find("sessions.earlier.main").is_some());
-        app.click("sessions.earlier.main");
-        app.input("Before session layouts");
-        wait_until(app, |cx| {
-            label(cx, ("palette.row", 0usize)).as_deref() == Some("Before session layouts")
-        });
-        app.update(|w, cx| w.right_click(("palette.row", 0usize), cx));
+    let earlier = "sessions.earlier.main";
+    wait_until(app, |cx| {
+        label(cx, earlier).as_deref() == Some("Chat history (3)")
+    });
+    app.click(earlier);
+    let query = "Release notes";
+    app.input(query);
+    let row = |i: usize| ("palette.row", i);
+    let action = |i: usize| ("palette.history.action", i);
+    let first = label(app, row(0)).unwrap();
+    let second = label(app, row(1)).unwrap();
+    assert!(
+        titles.contains(&first.as_str()) && titles.contains(&second.as_str()) && first != second
+    );
+    assert!(app.find(row(2)).is_none());
+    let back_at = |cx: &mut VisualTestContext, i, title: &str| {
+        let query_field = cx.find("palette.query").unwrap();
+        assert_eq!(query_field.value(), Some(query));
+        assert_eq!(query_field.focused(), Some(true));
+        let selected = cx.find(row(i)).unwrap();
+        assert_eq!(selected.label(), Some(title));
+        assert_eq!(selected.selected(), Some(true));
+        assert!(cx.find("palette.history").is_none());
     };
-    earlier(app);
-    app.update(|w, cx| assert!(menu::pick("Archive conversation", w, cx)));
-    wait_until(app, |cx| cx.find("sessions.earlier.main").is_none());
+
+    app.press("down");
+    app.press("shift-f10");
+    assert!(app.find("palette.query").is_none());
+    assert_eq!(
+        label(app, "palette.history.title").as_deref(),
+        Some(second.as_str())
+    );
+    app.press("escape");
+    back_at(app, 1, &second);
+
+    let more = ("palette.chat.actions", 1usize);
+    app.press("tab");
+    assert_eq!(app.find(more).unwrap().focused(), Some(true));
+    app.press("enter");
+    app.click(action(2));
+    app.press("enter");
+    assert_eq!(app.find(more).unwrap().focused(), Some(true));
+    app.press("shift-tab");
+    back_at(app, 1, &second);
+
+    app.update(|w, cx| w.right_click(row(0), cx));
+    assert_eq!(
+        label(app, "palette.history.title").as_deref(),
+        Some(first.as_str())
+    );
+    assert_eq!(
+        label(app, action(1)).as_deref(),
+        Some("Archive conversation")
+    );
+    app.click(action(1));
+    wait_until(app, |cx| {
+        cx.find(row(1)).is_none() && label(cx, row(0)) == Some(second.clone())
+    });
+    back_at(app, 0, &second);
+
+    app.click(("palette.chat.actions", 0usize));
+    assert_eq!(
+        label(app, action(2)).as_deref(),
+        Some("Delete conversation…")
+    );
+    app.click(action(2));
+    assert_eq!(
+        label(app, "palette.history.title").as_deref(),
+        Some(second.as_str())
+    );
+    assert_eq!(label(app, action(0)).as_deref(), Some("Cancel"));
+    assert_eq!(app.find(action(0)).unwrap().focused(), Some(true));
+    app.press("enter");
+    back_at(app, 0, &second);
+    assert!(files.iter().all(|f| f.exists()));
+
+    app.press("shift-f10");
+    app.press("down");
+    app.press("down");
+    app.press("enter");
+    app.press("tab");
+    assert_eq!(label(app, action(1)).as_deref(), Some("Delete"));
+    assert_eq!(app.find(action(1)).unwrap().focused(), Some(true));
+    app.press("enter");
+    let deleted = titles.iter().position(|s| *s == second).unwrap();
+    wait_until(app, |cx| {
+        !files[deleted].exists() && cx.find("palette.empty").is_some()
+    });
+    assert!(files[1 - deleted].exists() && files[2].exists());
+    assert_eq!(app.find("palette.query").unwrap().value(), Some(query));
+    assert_eq!(app.find("palette.query").unwrap().focused(), Some(true));
+
+    app.press("escape");
     app.click("sessions.archive");
+    let archived = ("archive.pastChat", 0usize);
     wait_until(app, |cx| {
-        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Before session layouts")
+        label(cx, archived).as_deref() == Some(first.as_str())
     });
-    app.update(|w, cx| w.right_click(("archive.pastChat", 0usize), cx));
+    app.update(|w, cx| w.right_click(archived, cx));
     app.update(|w, cx| assert!(menu::pick("Unarchive conversation", w, cx)));
-    wait_until(app, |cx| cx.find(("archive.pastChat", 0usize)).is_none());
-    earlier(app);
-    app.update(|w, cx| assert!(menu::pick("Delete conversation…", w, cx)));
-    app.cx.simulate_prompt_answer("Cancel");
-    settle(app);
-    assert!(transcript.exists());
-    earlier(app);
-    app.update(|w, cx| assert!(menu::pick("Delete conversation…", w, cx)));
-    app.cx.simulate_prompt_answer("Delete");
     wait_until(app, |cx| {
-        !transcript.exists() && cx.find("sessions.earlier.main").is_none()
+        label(cx, earlier).as_deref() == Some("Chat history (2)")
     });
+    app.click(earlier);
+    app.input(query);
+    assert_eq!(label(app, row(0)), Some(first));
 }
 
 #[gpui_kit::test]
@@ -4413,6 +4555,8 @@ fn a_click_on_an_attachment_shows_its_saved_copy_in_quick_look(cx: &mut TestAppC
     });
     wait_until(cx, |_| saved.exists());
     std::fs::remove_file(&file).unwrap();
+    cx.click("chat.input");
+    assert_eq!(composer(cx).focused(), Some(true));
     cx.click("chat.attachment.File 2 · notes.txt");
     wait_until(cx, |cx| cx.find("ql.code").is_some());
     assert_eq!(label(cx, "ql.path").as_deref(), Some("File 2 · notes.txt"));
@@ -4420,6 +4564,35 @@ fn a_click_on_an_attachment_shows_its_saved_copy_in_quick_look(cx: &mut TestAppC
     wait_until(cx, |cx| {
         label(cx, "ql.path").as_deref() == Some("Image 1") && cx.find("ql.image").is_some()
     });
+    cx.press("escape");
+    assert!(cx.find("ql.peek").is_none());
+    assert_eq!(composer(cx).focused(), Some(true));
+
+    cx.update(|w, cx| w.blur(cx));
+    cx.press("f");
+    let chord = cx.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::snapshots(w)
+            .iter()
+            .find(|node| {
+                node.visible()
+                    && node.description() == Some("File 2 · notes.txt")
+                    && node
+                        .path()
+                        .last()
+                        .is_some_and(|id| id.to_string().starts_with("key-hint.label."))
+            })
+            .and_then(|node| node.label().map(str::to_owned))
+            .expect("saved attachment is a keyboard target")
+    });
+    for key in chord.chars() {
+        cx.press(&key.to_string());
+    }
+    wait_until(cx, |cx| {
+        label(cx, "ql.path").as_deref() == Some("File 2 · notes.txt")
+    });
+    cx.press("escape");
+    assert!(cx.find("ql.peek").is_none());
 }
 
 #[gpui_kit::test]
@@ -4738,6 +4911,26 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     let work = json!({"action": "work", "args": {
         "repo": checkout, "brief": brief, "scope": scope
     }});
+    let proposal = json!({"action": "mission", "args": {
+        "brief": mission_fixture(std::slice::from_ref(&work)),
+        "requestApproval": true
+    }});
+    say(
+        cx,
+        &format!("act {}", proposal.to_string().replace(';', r"\u003b")),
+    );
+    let approval = index_of(cx, "Approve mission scope");
+    assert!(
+        cx.find(("chat.ask.input", approval))
+            .unwrap()
+            .label()
+            .unwrap()
+            .contains("Exercise the synthetic assignment")
+    );
+    cx.click(("chat.allow", approval));
+    wait_for_item(cx, r#""stage":"AGREED""#);
+    idle(cx);
+
     let prompt = format!("act {}", work.to_string().replace(';', r"\u003b"));
     say(cx, &prompt);
     let i = index_of(cx, "asks to start a worker");
@@ -4779,6 +4972,29 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     wait_until(cx, |cx| {
         cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == checkout))
     });
+    let worker_chat = cx.workspace(|w, _| w.shown().cloned());
+    cx.click("doc.session-overview");
+    cx.click("overview.allChats");
+    cx.input("Confirm the full brief");
+    let title = brief.lines().next().unwrap();
+    let worker_row = |cx: &mut VisualTestContext| {
+        (0..4usize).find(|i| label(cx, ("palette.row", *i)).as_deref() == Some(title))
+    };
+    wait_until(cx, |cx| worker_row(cx).is_some());
+    let worker = worker_row(cx).unwrap();
+    cx.click(("palette.chat.actions", worker));
+    assert_eq!(
+        label(cx, ("palette.history.action", 0usize)).as_deref(),
+        Some("Open conversation")
+    );
+    assert_eq!(
+        label(cx, ("palette.history.action", 1usize)).as_deref(),
+        Some("Back to chat history")
+    );
+    assert!(cx.find(("palette.history.action", 2usize)).is_none());
+    cx.press("escape");
+    cx.press("enter");
+    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), worker_chat);
     let i = index_of(cx, &format!("{} asks", CLAUDE.name));
     cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
     cx.click(("chat.allow", i));
@@ -4845,10 +5061,14 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
     let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
-    let mut plan = json!({"action": "loop", "args": {
+    let plan = json!({"action": "loop", "args": {
         "repo": checkout, "branch": "plan-stage", "budget": 500,
         "steps": [{"item": "Add a result file", "check": "Read the new file"}]
     }});
+    let mut next_plan = plan.clone();
+    next_plan["args"]["budget"] = json!(50);
+    next_plan["args"]["steps"][0]["item"] = json!("fake: fail budget fixture");
+    approve_mission_fixture(cx, &[plan.clone(), next_plan.clone()]);
     say(cx, &format!("act {plan}"));
     let i = index_of(cx, "asks to start a plan loop");
     let input = cx.find(("chat.ask.input", i)).unwrap();
@@ -4868,9 +5088,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     assert!(store.steps().unwrap().is_empty());
     idle(cx);
 
-    plan["args"]["budget"] = json!(50);
-    plan["args"]["steps"][0]["item"] = json!("fake: fail budget fixture");
-    say(cx, &format!("act {plan}"));
+    say(cx, &format!("act {next_plan}"));
     let next_ask = |cx: &mut VisualTestContext| {
         items(cx)
             .iter()
@@ -4929,6 +5147,42 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
         assert_eq!(step.attempts, 1);
         assert!(step.failure.as_ref().unwrap().contains(reason));
     }
+}
+
+#[gpui_kit::test]
+fn a_define_card_names_the_target_repo_and_records_the_owner_decision_before_sharing(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::store::{Kind, RepoStore, Scope};
+
+    let cx = &mut open_seeded(cx, |sb| {
+        RepoStore::open(&sb.state, &sb.repo("group/api"))
+            .unwrap()
+            .set_default(&sb.state, Kind::Processes, Scope::Shared)
+            .unwrap();
+    });
+    let repo = cx.sb.repo("group/api");
+    let file = repo.join(".detached/processes/check.toml");
+    let request =
+        json!({"action":"define","args":{"repo":repo,"name":"check","command":"fixture-check"}});
+    say(cx, &format!("act {request}"));
+    let i = index_of(cx, "asks to define a process");
+    assert_eq!(
+        label(cx, ("chat.ask.place", i)).unwrap(),
+        format!("Repository · {}", repo.display())
+    );
+    assert!(items(cx)[i].ends_with("waiting") && !file.exists());
+    cx.click(("chat.allow", i));
+    wait_until(cx, |cx| {
+        items(cx)[i].contains("Awaiting acceptance in Sharing.")
+    });
+    let card = &items(cx)[i];
+    let (_, receipt) = card.split_once("Allowed by the owner · ").unwrap();
+    let (when, saved) = receipt
+        .split_once(" · Saved the process check in ")
+        .unwrap();
+    assert!(!when.is_empty() && saved.starts_with(repo.to_str().unwrap()));
+    assert!(file.is_file());
 }
 
 #[gpui_kit::test]
@@ -5098,4 +5352,148 @@ fn a_trusted_subject_with_unaccepted_settings_offers_no_start_even_when_free(
         "agent settings are not accepted; ask the user to accept them in Council",
     );
     assert!(!council_shown(cx));
+}
+
+fn focus_composer_field(cx: &mut VisualTestContext) {
+    let b = composer(cx).bounds();
+    let origin = cx.find("chat.composer").unwrap().bounds().origin;
+    let p = point(b.left() + px(8.), b.top() + px(8.)) - origin;
+    cx.update(|w, cx| w.click_at("chat.composer", p, cx));
+    assert_eq!(
+        composer(cx).focused(),
+        Some(true),
+        "the composer must have focus before clicking the action"
+    );
+}
+
+#[gpui_kit::test]
+fn toggling_earlier_messages_preserves_composer_focus_and_the_other_chat(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| fake(sb, json!({"commands": ["clear"]})));
+    cx.simulate_resize(size(px(1100.), px(1020.)));
+    say(cx, "say the first chat stays visible");
+    wait_for_item(cx, "the first chat stays visible");
+    idle(cx);
+    new_chat(cx);
+    say(cx, "say the second chat hides this line");
+    wait_for_item(cx, "the second chat hides this line");
+    idle(cx);
+    say(cx, "/clear");
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("chat.earlier").is_some());
+    idle(cx);
+    let earlier = |cx: &mut VisualTestContext| {
+        items(cx)
+            .iter()
+            .any(|i| *i == "the second chat hides this line")
+    };
+    assert!(!earlier(cx));
+    focus_composer_field(cx);
+    cx.click("chat.earlier");
+    assert!(earlier(cx));
+    assert_eq!(composer(cx).focused(), Some(true));
+    cx.click("chat.earlier");
+    assert!(!earlier(cx));
+    assert_eq!(composer(cx).focused(), Some(true));
+    cx.press("ctrl-shift-k");
+    cx.input("the first chat stays visible");
+    wait_until(cx, |cx| {
+        label(cx, ("palette.row", 0usize))
+            .is_some_and(|row| row.contains("the first chat stays visible"))
+    });
+    cx.press("enter");
+    wait_for_item(cx, "the first chat stays visible");
+    assert!(cx.find("chat.earlier").is_none());
+}
+
+#[gpui_kit::test]
+fn neighboring_tool_groups_and_outputs_keep_composer_focus(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    cx.simulate_resize(size(px(1120.), px(1150.)));
+    say(cx, "tools");
+    wait_for_item(cx, "Run echo a ok");
+    idle(cx);
+    let first = index_of(cx, "Run echo a ok");
+    let solo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let run = chat.read(cx).current().unwrap().clone();
+        run.update(cx, |s, cx| {
+            s.items.push(Item::User("A second tool group".into()));
+            for (id, cmd, status, out) in [
+                ("fixture-b", "echo b", "completed", "b"),
+                ("fixture-b-next", "false", "failed", "exit 1"),
+                ("fixture-b-last", "echo done", "completed", "done"),
+            ] {
+                s.items.push(Item::Tool(Tool {
+                    id: id.to_owned(),
+                    title: Some(cmd.to_owned()),
+                    kind: Some("Bash".into()),
+                    status: Some(status.into()),
+                    input: Some(json!({"command":cmd})),
+                    output: Some(json!(out)),
+                    ..Tool::default()
+                }));
+            }
+            cx.notify();
+        });
+    });
+    let second = index_of(cx, "Run echo b ok");
+    assert_ne!(first, second);
+    let picked_group = ("chat.group", second);
+    assert_eq!(
+        label(cx, picked_group).as_deref(),
+        Some("3 actions · Run ×3")
+    );
+    focus_composer_field(cx);
+    cx.click(picked_group);
+    assert!(cx.find(("chat.item", second)).is_none());
+    assert!(cx.find(("chat.item", first)).is_some());
+    let group_focus = composer(cx).focused();
+    cx.click(picked_group);
+    assert!(cx.find(("chat.item", second)).is_some());
+    focus_composer_field(cx);
+    cx.click(("chat.item", second));
+    assert_eq!(label(cx, ("chat.output", second)).as_deref(), Some("b"));
+    assert!(cx.find(("chat.output", first)).is_none());
+    cx.click(("chat.item", second));
+    assert!(cx.find(("chat.output", second)).is_none());
+    let output_focus = composer(cx).focused();
+    println!(
+        "QA-07 tool group focus={group_focus:?}, output focus={output_focus:?}; neighboring call and group stayed independent"
+    );
+    assert_eq!(group_focus, Some(true));
+    assert_eq!(output_focus, Some(true));
+}
+
+#[gpui_kit::test]
+fn closing_a_chat_change_diff_restores_composer_typing(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let repo = cx.sb.solo();
+    say(cx, "write first-turn.txt first change");
+    wait_for_item(cx, "1 file changed");
+    idle(cx);
+    say(cx, EDIT);
+    let target = index_of(cx, "2 files changed");
+    idle(cx);
+    cx.click(("chat.files", target));
+    let file = SharedString::from(format!("chat.file.{target}.0"));
+    assert_eq!(label(cx, file.clone()).as_deref(), Some("README.md"));
+    let input = composer(cx).bounds();
+    let origin = cx.find("chat.composer").unwrap().bounds().origin;
+    let at = point(input.left() + px(8.), input.top() + px(8.)) - origin;
+    cx.update(|w, cx| w.click_at("chat.composer", at, cx));
+    assert_eq!(composer(cx).focused(), Some(true));
+    cx.click(file);
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Diff(d)) if d.path == "README.md"))
+    });
+    cx.press("secondary-w");
+    wait_until(cx, |cx| cx.find("chat.composer").is_some());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("first-turn.txt")).unwrap(),
+        "first change"
+    );
+    cx.input("typed immediately after closing diff");
+    let editor = composer(cx);
+    assert_eq!(editor.value(), Some("typed immediately after closing diff"));
 }

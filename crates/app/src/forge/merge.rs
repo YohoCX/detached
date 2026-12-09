@@ -2,7 +2,7 @@ use detached_core::types::{MergeMethod, MergeRequest, MrAction};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, PromptLevel,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 
@@ -85,7 +85,7 @@ impl MergeWidget {
         };
         let check = |id: &'static str, text: &'static str, on: bool, set: fn(&mut Self, bool)| {
             Checkbox::new(id).label(text).checked(on).on_hint_change(
-                true,
+                !busy,
                 cx.listener(move |p, on: &bool, _, cx| {
                     set(&mut p.merge, *on);
                     cx.notify();
@@ -93,6 +93,20 @@ impl MergeWidget {
             )
         };
         let action = self.action(mr);
+        let source = mr.source_branch.clone();
+        let target = mr.target_branch.clone();
+        let delete = self.can_delete(mr) && self.delete;
+        let plan = if auto {
+            "When CI succeeds"
+        } else {
+            "Merge now"
+        };
+        let fate = if delete {
+            "Delete source branch"
+        } else {
+            "Keep source branch"
+        };
+        let details = format!("{plan} · {source} → {target} · {fate}");
         let controls = div()
             .flex()
             .flex_wrap()
@@ -119,13 +133,54 @@ impl MergeWidget {
             })
             .child(div().flex_1())
             .child({
-                let label = if auto { "Set auto-merge" } else { "Merge" };
+                let label = match (auto, delete) {
+                    (true, true) => "Schedule merge and delete…",
+                    (true, false) => "Schedule merge",
+                    (false, true) => "Merge and delete…",
+                    (false, false) => "Merge",
+                };
+                let summary = details.clone();
                 ui::page::primary(
                     "merge.submit",
                     label,
                     !busy && (mr.blocking.is_none() || auto),
                     cx,
-                    move |p, _, cx| p.act(action.clone(), cx).detach(),
+                    move |p, window, cx| {
+                        if !delete {
+                            p.act(action.clone(), cx).detach();
+                            return;
+                        }
+                        let action = action.clone();
+                        let title = if auto {
+                            format!("Schedule merge and delete {source} after CI succeeds?")
+                        } else {
+                            format!("Merge and delete {source}?")
+                        };
+                        let prompt = window.prompt(
+                            PromptLevel::Warning,
+                            &title,
+                            Some(&summary),
+                            &[
+                                if auto {
+                                    "Schedule merge and delete"
+                                } else {
+                                    "Merge and delete"
+                                },
+                                "Cancel",
+                            ],
+                            cx,
+                        );
+                        let page = cx.weak_entity();
+                        window
+                            .spawn(cx, async move |cx| {
+                                if matches!(prompt.await, Ok(0)) {
+                                    let _ = cx.update(|_, cx| {
+                                        let _ = page.update(cx, |p, cx| p.act(action, cx).detach());
+                                    });
+                                }
+                            })
+                            .detach();
+                    },
                 )
             });
         div()
@@ -150,6 +205,15 @@ impl MergeWidget {
                     .child(ui::dot(dot))
                     .child(status),
             )
-            .when(!mr.auto_merge, |d| d.child(controls))
+            .when(!mr.auto_merge, |d| {
+                d.child(
+                    div()
+                        .id("merge.target")
+                        .test_support()
+                        .aria_label(details.clone())
+                        .child(details),
+                )
+                .child(controls)
+            })
     }
 }

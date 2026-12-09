@@ -20,12 +20,15 @@ use kernel::session::resources::Usage;
 use kernel::session::{self, Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
 use kernel::waiting::{Entry, Kind, Waiting};
+use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 
+use super::readiness;
+use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::ui::Signal;
 use crate::{chat, dock, sessions, util, waiting};
 
-/// Fast count of ready-to-accept sessions without borrowing `Chat` entities.
+/// Counts sessions ready for review without borrowing `Chat` entities.
 pub(crate) fn ready_count(cx: &App) -> usize {
     let w = Workspace::get(cx);
     let waiting = Waiting::get(cx);
@@ -46,15 +49,15 @@ pub(crate) fn ready_count(cx: &App) -> usize {
                 && set.members.iter().all(|m| {
                     m.state == MemberState::Ready
                         && !busy_cwds.contains(m.path.as_str())
-                        && Repo::get(cx, &m.path)
-                            .and_then(Repo::status)
+                        && CheckoutStatus::read(&m.path, cx)
+                            .checked()
                             .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
                 })
         })
         .count()
 }
 
-fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
+pub(super) fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
     set.members
         .iter()
         .any(|m| m.state.usable() && kernel::workset::has_commits_ahead(cx, m))
@@ -320,10 +323,17 @@ pub enum TurnTarget {
 }
 
 impl TurnTarget {
-    pub fn stop(&self, cx: &mut App) {
+    pub fn stop(&self, window: &mut Window, cx: &mut App) {
         match self {
-            TurnTarget::Chat(chat) => chat::stop(chat, cx),
-            TurnTarget::Worker(session) | TurnTarget::Fix { session, .. } => {
+            TurnTarget::Chat(chat) => chat::stop(chat, window, cx),
+            TurnTarget::Worker(session) => {
+                let run = session.read(cx);
+                let (scope, entry) = (run.workspace().clone(), run.entry_id().to_string());
+                chat::confirm_stop(session.clone(), window, cx, move |cx| {
+                    stop_agent(&scope, &entry, cx)
+                });
+            }
+            TurnTarget::Fix { session, .. } => {
                 let run = session.read(cx);
                 stop_agent(run.workspace(), run.entry_id(), cx);
             }
@@ -612,6 +622,7 @@ pub struct MissionCard {
     pub line2: String,
     pub foot_left: String,
     pub foot_right: String,
+    pub merge_summary: Option<String>,
 }
 
 fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
@@ -631,6 +642,7 @@ fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
         match plan.state {
             StepState::Paused(_) => return Some((Signal::Wait, "Plan paused".into())),
             StepState::Sleeping(_) => return Some((Signal::Wait, "Waiting for quota".into())),
+            StepState::Settled(_) => {}
             _ => working = true,
         }
     }
@@ -691,6 +703,7 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
             "clean".into()
         };
         let line2 = format!("{branch} · {repo_summary} · {status_part}");
+        let review_ahead = has_commits_ahead(set, cx);
         let foot_left = if ahead > 0 {
             format!("{ahead} commit{} ahead", if ahead == 1 { "" } else { "s" })
         } else if changed > 0 {
@@ -698,24 +711,23 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
                 "{changed} file{} touched",
                 if changed == 1 { "" } else { "s" }
             )
+        } else if review_ahead {
+            "Commits ahead of the review base".into()
         } else {
             "Up to date".into()
         };
         let foot_right = run_summary(cx, &set.id).unwrap_or_default();
+        let merge_summary = acceptance::loaded_preview(cx, set).map(readiness::summary);
 
-        if work.is_some() || problems || changed > 0 || !has_commits_ahead(set, cx) {
-            let (signal, pill_signal, pill_label) = if problems {
-                (Signal::Fail, Signal::Fail, "Needs attention".into())
-            } else if let Some((signal, label)) = work {
+        if work.is_some() || problems || changed > 0 || !review_ahead {
+            let (signal, pill_signal, pill_label) = if let Some((signal, label)) = work {
                 (signal, signal, label)
+            } else if problems {
+                (Signal::Fail, Signal::Fail, "Needs attention".into())
             } else if changed > 0 {
-                (
-                    Signal::Neutral,
-                    Signal::Neutral,
-                    "Uncommitted changes".into(),
-                )
+                (Signal::Neutral, Signal::Neutral, "Changes present".into())
             } else {
-                (Signal::Neutral, Signal::Neutral, "Idle".into())
+                (Signal::Neutral, Signal::Neutral, "No activity".into())
             };
             working.push(MissionCard {
                 session_id: set.id.clone(),
@@ -726,6 +738,7 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
                 line2,
                 foot_left,
                 foot_right,
+                merge_summary,
             });
         } else {
             ready.push(MissionCard {
@@ -733,10 +746,14 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
                 title: set.name.clone(),
                 signal: Signal::Ready,
                 pill_signal: Signal::Ready,
-                pill_label: "Review →".into(),
+                pill_label: "Ready for review".into(),
                 line2,
                 foot_left,
                 foot_right,
+                merge_summary: Some(
+                    merge_summary
+                        .unwrap_or_else(|| "Open Review to check merge availability".into()),
+                ),
             });
         }
     }
@@ -749,78 +766,113 @@ pub struct SessionRowMeta {
     pub sub_left: String,
     pub sub_right: String,
     pub sub_right_signal: Option<Signal>,
+    pub repository_detail: String,
     pub changed: usize,
 }
 
 pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta {
     let w = Workspace::get(cx);
     let work = session_work(set.map_or(MAIN, |s| &s.id), cx);
-    let Some(set) = set else {
-        let count = w.repos().iter().filter(|r| r.worktree_of.is_none()).count();
-        let changed: usize = w
-            .repos()
-            .iter()
-            .filter(|r| r.worktree_of.is_none())
-            .filter_map(|r| Repo::get(cx, &r.path).and_then(Repo::status))
-            .map(|s| s.changes.len())
-            .sum();
-        let sub_left = match count {
-            0 => "No repos".into(),
-            1 => "1 repo".into(),
-            n => format!("{n} repos"),
-        };
-        let sub_right = if changed > 0 {
-            format!("●{changed}")
-        } else {
-            "clean".into()
-        };
-        return SessionRowMeta {
-            signal: work.as_ref().map_or(Signal::Neutral, |(s, _)| *s),
-            sub_left,
-            sub_right_signal: work.as_ref().map(|(s, _)| *s),
-            sub_right: work.map_or(sub_right, |(_, label)| label),
-            changed,
-        };
-    };
-
-    let problems = set.members.iter().any(|m| {
-        m.state != MemberState::Ready
-            || Repo::get(cx, &m.path)
-                .and_then(Repo::status)
-                .is_some_and(|s| s.in_progress.is_some())
-    });
-    let usable = set.members.iter().filter(|m| m.state.usable()).count();
-    let changed: usize = set
-        .members
+    let main = if set.is_none() { w.repos() } else { &[] };
+    let main = main
         .iter()
-        .filter_map(|m| Repo::get(cx, &m.path).and_then(Repo::status))
-        .map(|s| s.changes.len())
-        .sum();
-    let repo_label = match usable {
-        0 => "No repos".into(),
+        .filter(|r| r.worktree_of.is_none())
+        .map(|r| (r.path.as_str(), MemberState::Ready));
+    let members = set
+        .into_iter()
+        .flat_map(|s| s.members.iter().map(|m| (m.path.as_str(), m.state)));
+    let mut seen = HashSet::new();
+    let (mut checked, mut changed) = (0, 0);
+    let (mut problems, mut failed, mut refreshing) = (false, false, false);
+    for (path, state) in main.chain(members) {
+        problems |= state != MemberState::Ready;
+        let key = Repo::get(cx, path).map_or(path, |r| r.path.as_str());
+        if !seen.insert(key) || !state.usable() {
+            continue;
+        }
+        match CheckoutStatus::read(path, cx) {
+            CheckoutStatus::Checked(s) => {
+                checked += 1;
+                changed += s.changes.len();
+                problems |= set.is_some() && s.in_progress.is_some();
+            }
+            CheckoutStatus::Failed(_) => failed = true,
+            CheckoutStatus::Refreshing(_) => refreshing = true,
+            _ => {}
+        }
+    }
+    let total = seen.len();
+    let repo_label = match total {
+        0 => listing_note(cx).unwrap_or("No repos").into(),
         1 => "1 repo".into(),
         n => format!("{n} repos"),
     };
-    let sub_left = match sessions::shared_branch(set).filter(|b| *b != set.name) {
-        Some(branch) => format!("{branch} · {repo_label}"),
-        None => repo_label,
-    };
-    let (signal, sub_right, sub_right_signal) = if problems {
-        (Signal::Fail, "problem".into(), Some(Signal::Fail))
-    } else if let Some((signal, label)) = work {
-        (signal, label, Some(signal))
-    } else if changed > 0 {
-        (Signal::Neutral, format!("●{changed}"), None)
-    } else if has_commits_ahead(set, cx) {
-        (Signal::Ready, "ready".into(), Some(Signal::Ready))
+    let mut sub_left = if let Some(branch) =
+        set.and_then(|s| sessions::shared_branch(s).filter(|b| *b != s.name))
+    {
+        format!("{branch} · {repo_label}")
     } else {
-        (Signal::Neutral, "clean".into(), None)
+        repo_label
+    };
+    let work = if problems {
+        Some((Signal::Fail, "problem".into()))
+    } else {
+        work
+    };
+    let location = sub_left.clone();
+    let partial = (checked > 0 && checked < total).then(|| format!("{checked}/{total} checked"));
+    let (sub_right, sub_right_signal) = if let Some(partial) = &partial {
+        let (state, signal) = if failed {
+            ("Unavailable", Signal::Fail)
+        } else if refreshing {
+            ("Refreshing…", Signal::Neutral)
+        } else {
+            ("Loading…", Signal::Neutral)
+        };
+        sub_left = if changed > 0 {
+            format!("●{changed} · {state}")
+        } else {
+            state.into()
+        };
+        (partial.clone(), Some(signal))
+    } else if total == 0 {
+        (String::new(), None)
+    } else if !w.scope().is_connected() {
+        ("Host offline".into(), None)
+    } else if failed {
+        ("Status unavailable".into(), Some(Signal::Fail))
+    } else if checked < total {
+        let label = if refreshing {
+            "Refreshing…"
+        } else {
+            "Loading status…"
+        };
+        (label.into(), None)
+    } else if changed > 0 {
+        (format!("●{changed}"), None)
+    } else if set.is_some_and(|s| has_commits_ahead(s, cx)) {
+        ("Ready for review".into(), Some(Signal::Ready))
+    } else {
+        ("clean".into(), None)
+    };
+    let repository_detail = if problems {
+        format!("{location} · Checkout problem")
+    } else if sub_right.is_empty() {
+        sub_left.clone()
+    } else {
+        format!("{sub_left} · {sub_right}")
+    };
+    let (sub_left, sub_right, sub_right_signal) = if let Some((signal, label)) = work {
+        (partial.unwrap_or(location), label, Some(signal))
+    } else {
+        (sub_left, sub_right, sub_right_signal)
     };
     SessionRowMeta {
-        signal,
+        signal: sub_right_signal.unwrap_or(Signal::Neutral),
         sub_left,
         sub_right,
         sub_right_signal,
+        repository_detail,
         changed,
     }
 }
@@ -906,6 +958,7 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
     let mut council_runs = 0usize;
     let mut gate_result = None;
     if let Some(set) = set {
+        let rows = acceptance::loaded_preview(cx, set);
         for m in set.members.iter().filter(|m| m.state.usable()) {
             let name = w.name_of(&m.repo);
             let name = if name == m.repo {
@@ -923,7 +976,9 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
             let files: Vec<String> = st
                 .map(|s| s.changes.iter().map(|c| c.path.clone()).collect())
                 .unwrap_or_default();
-            let status = if st.is_some_and(|s| s.in_progress.is_some()) {
+            let mut status = if st.is_none() {
+                "Checkout status unavailable".into()
+            } else if st.is_some_and(|s| s.in_progress.is_some()) {
                 "Operation in progress".into()
             } else if !files.is_empty() {
                 format!(
@@ -937,10 +992,17 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
                     }
                 )
             } else if ahead > 0 {
-                format!("Clean · ↑{ahead} ahead")
+                format!("Session checkout clean · ↑{ahead} ahead")
             } else {
-                "Clean".into()
+                "Session checkout clean".into()
             };
+            if let Some(row) = rows.and_then(|rows| rows.iter().find(|row| row.checkout == m.path))
+            {
+                for step in readiness::next_steps(row) {
+                    status.push_str(" · ");
+                    status.push_str(&step);
+                }
+            }
             if let Some(rd) = rounds(cx, &m.path) {
                 council_runs += rd.runs.len();
                 let gates = rd.records.values().filter_map(|round| {
@@ -1029,13 +1091,8 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
             asks,
             if asks == 1 { "" } else { "s" }
         )
-    } else if card.signal == Signal::Ready {
-        format!(
-            "Ready to accept · {} across {} repo{}.",
-            card.foot_left,
-            repos.len(),
-            if repos.len() == 1 { "" } else { "s" }
-        )
+    } else if let Some(summary) = &card.merge_summary {
+        summary.clone()
     } else {
         format!("In progress · {}.", card.foot_left)
     };
@@ -1056,7 +1113,7 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
     let primary_label = if has_asks {
         "Answer waiting ask".into()
     } else {
-        "Review acceptance".into()
+        "Open Review".into()
     };
 
     MissionPeekData {
@@ -1309,4 +1366,68 @@ pub(crate) fn compress_ci_log(raw: &str) -> String {
         .take(12)
         .collect();
     tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use detached_core::{api, git::testutil::Sandbox};
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn main_row_waits_for_every_checkout_before_reporting_clean(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let sb = Sandbox::new();
+        for repo in ["repos/a", "repos/b"] {
+            sb.git(sb.dir.path(), &["init", "-q", repo]);
+        }
+        let (id, repos) =
+            api::add_folder_in(&sb.state, None, sb.path("repos").display().to_string()).unwrap();
+        let a = repos[0].path.clone();
+        let b = repos[1].path.clone();
+        let clean = api::repo_status(&sb.state, &a).unwrap();
+        std::fs::write(std::path::Path::new(&a).join("draft"), "work").unwrap();
+        let dirty = api::repo_status(&sb.state, &a).unwrap();
+        cx.update(|cx| {
+            kernel::init(Arc::new(sb.state), cx);
+            let scope = Scope::remote("host".into(), id, std::future::pending);
+            let ws = Workspace::global(cx);
+            let listing = |repos, cx: &mut App| {
+                ws.update(cx, |w, cx| {
+                    w.project(scope.clone(), repos, Default::default(), vec![], cx);
+                })
+            };
+            let status = |path: &str, result, cx: &mut App| {
+                ws.update(cx, |w, cx| {
+                    w.project_status(scope.id(), path, result, cx);
+                })
+            };
+            let row = |cx: &App, left: &str, right: &str| {
+                let meta = session_signal(cx, None);
+                assert_eq!(
+                    (meta.sub_left.as_str(), meta.sub_right.as_str()),
+                    (left, right)
+                );
+            };
+            ws.update(cx, |w, cx| w.open_scope(scope.clone(), cx));
+            row(cx, "Loading repositories…", "");
+            listing(vec![], cx);
+            row(cx, "No repos", "");
+            listing(repos, cx);
+            row(cx, "2 repos", "Loading status…");
+            status(&a, Ok(dirty), cx);
+            row(cx, "●1 · Loading…", "1/2 checked");
+            status(&b, Err("Cannot read index".into()), cx);
+            row(cx, "●1 · Unavailable", "1/2 checked");
+            status(&a, Err("Cannot read index".into()), cx);
+            row(cx, "2 repos", "Status unavailable");
+            status(&a, Ok(clean.clone()), cx);
+            row(cx, "Unavailable", "1/2 checked");
+            status(&b, Ok(clean), cx);
+            row(cx, "2 repos", "clean");
+        });
+    }
 }

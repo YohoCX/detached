@@ -41,8 +41,20 @@ struct RunForm {
     branch: Entity<InputState>,
     workflows: Vec<Workflow>,
     workflow: usize,
-    vars: Vec<(Entity<InputState>, Entity<InputState>)>,
+    vars: Vec<RunVariable>,
     _branch: Subscription,
+}
+
+struct RunVariable {
+    key: Entity<InputState>,
+    value: Entity<InputState>,
+    _changes: [Subscription; 2],
+}
+
+impl RunVariable {
+    fn missing_key(&self, cx: &App) -> bool {
+        self.key.read(cx).value().trim().is_empty() && !self.value.read(cx).value().is_empty()
+    }
 }
 
 /// A repo's pipelines; with `mr`, that MR's, without the branch scope and Run Pipeline….
@@ -278,7 +290,13 @@ impl Pipelines {
         let key = cx.new(|cx| InputState::new(window, cx).placeholder("Key"));
         let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
         if let Some(f) = &mut self.run {
-            f.vars.push((key, value));
+            let changes = [&key, &value]
+                .map(|input| cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()));
+            f.vars.push(RunVariable {
+                key,
+                value,
+                _changes: changes,
+            });
         }
         cx.notify();
     }
@@ -302,10 +320,19 @@ impl Pipelines {
         menu.show(e.position(), window, cx);
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.run else { return };
+        if let Some(var) = f.vars.iter().find(|var| var.missing_key(cx)) {
+            var.key
+                .clone()
+                .update(cx, |field, cx| field.focus(window, cx));
+            return;
+        }
         let value = |s: &Entity<InputState>| s.read(cx).value().to_string();
-        let variables = f.vars.iter().map(|(k, v)| (value(k), value(v)));
+        let variables = f
+            .vars
+            .iter()
+            .map(|var| (value(&var.key), value(&var.value)));
         let input = RunPipeline {
             project: f.project.clone(),
             branch: value(&f.branch).trim().into(),
@@ -435,7 +462,8 @@ impl Pipelines {
     fn form(&self, f: &RunForm, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let blank = f.branch.read(cx).value().trim().is_empty();
-        let can_run = !self.busy && !blank && (!f.github || !f.workflows.is_empty());
+        let can_submit = !self.busy && !blank && (!f.github || !f.workflows.is_empty());
+        let has_invalid_key = f.vars.iter().any(|var| var.missing_key(cx));
         let field = |label: &'static str, e: AnyElement| {
             div()
                 .flex()
@@ -448,13 +476,35 @@ impl Pipelines {
             .workflows
             .get(f.workflow)
             .map_or("".into(), |w| w.name.clone().into());
-        let vars = f.vars.iter().enumerate().map(|(i, (k, v))| {
+        let vars = f.vars.iter().enumerate().map(|(i, var)| {
+            let missing = var.missing_key(cx);
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(ui::space::XS)
-                .child(Input::new(k).id(("run.key", i)).small().w(px(120.)))
-                .child(Input::new(v).id(("run.value", i)).small().w(px(120.)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(ui::space::XS)
+                        .child(Input::new(&var.key).id(("run.key", i)).small().w(px(120.)))
+                        .when(missing, |d| {
+                            d.child(
+                                div()
+                                    .id(("run.key.error", i))
+                                    .test_support()
+                                    .aria_label("Enter a key for this value")
+                                    .text_color(t.error)
+                                    .child("Key required"),
+                            )
+                        }),
+                )
+                .child(
+                    Input::new(&var.value)
+                        .id(("run.value", i))
+                        .small()
+                        .w(px(120.)),
+                )
                 .child(
                     ui::icon_button(("run.remove", i), Icon::Close.size(px(12.)), cx)
                         .test_support()
@@ -516,9 +566,12 @@ impl Pipelines {
             .child(
                 ui::primary_button("run.start", "Run", cx)
                     .test_support()
-                    .when(!can_run, |b| b.opacity(0.5))
-                    .when(can_run, |b| {
-                        b.on_hint_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                    .when(!can_submit || has_invalid_key, |b| b.opacity(0.5))
+                    .when(can_submit, |b| {
+                        b.tab_index(0)
+                            .on_hint_click(cx.listener(|this, _, window, cx| {
+                                this.start(window, cx);
+                            }))
                     }),
             )
             .child(
@@ -737,6 +790,15 @@ impl Pipelines {
                     .child("Loading…")
                     .into_any_element(),
             ],
+            (Some(stages), None) if stages.is_empty() => vec![
+                sub()
+                    .id(("jobs.empty", p.id))
+                    .test_support()
+                    .aria_label("No jobs yet")
+                    .text_color(t.muted)
+                    .child("No jobs yet")
+                    .into_any_element(),
+            ],
             (Some(stages), None) => stages
                 .iter()
                 .enumerate()
@@ -752,7 +814,8 @@ impl Pipelines {
                                 .text_color(color(&g.status, cx))
                                 .child(glyph(&g.status)),
                         )
-                        .child(g.name.clone());
+                        .child(g.name.clone())
+                        .when(g.jobs.is_empty(), |d| d.child("0 jobs"));
                     let jobs = g.jobs.iter().map(|j| self.job(p, j, cx).into_any_element());
                     std::iter::once(stage.into_any_element()).chain(jobs)
                 })

@@ -1,0 +1,233 @@
+use std::time::Duration;
+
+use kernel::session::Submission;
+
+use super::*;
+
+pub(super) struct QueueEdit {
+    pub(super) original: Submission,
+    input: Entity<TextareaState>,
+}
+
+fn title(prompt: &Prompt) -> String {
+    prompt
+        .text
+        .lines()
+        .next()
+        .filter(|line| !line.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            let chips = prompt.chips();
+            match chips.as_slice() {
+                [] => String::new(),
+                [first] => first.name.clone(),
+                [first, rest @ ..] => format!("{} +{}", first.name, rest.len()),
+            }
+        })
+}
+
+impl ChatView {
+    fn take_queued(&self, key: u64, removed: bool, cx: &mut Context<Self>) -> Option<Submission> {
+        let run = self.session.read(cx).current()?.clone();
+        run.update(cx, |run, cx| run.take_queued(key, removed, cx))
+    }
+
+    fn edit_queued(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_edit.is_some() {
+            return;
+        }
+        let Some(original) = self.take_queued(key, false, cx) else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .default_value(original.prompt.text.clone())
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.queue_edit = Some(QueueEdit { original, input });
+        cx.notify();
+    }
+
+    fn finish_queued(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.read(cx).can_requeue(cx) {
+            return super::super::say(
+                "The chat is unavailable. Your queued message is still here.",
+                cx,
+            );
+        }
+        let Some(mut edit) = self.queue_edit.take() else {
+            return;
+        };
+        if save {
+            let text = edit.input.read(cx).value().trim().to_owned();
+            if text.is_empty() && edit.original.prompt.parts.is_empty() {
+                self.queue_edit = Some(edit);
+                return super::super::say("Write a prompt or attach a file.", cx);
+            }
+            edit.original.prompt.text = text;
+        }
+        self.session
+            .update(cx, |chat, cx| chat.requeue(edit.original, cx));
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn remove_queued(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(removed) = self.take_queued(key, true, cx) else {
+            return;
+        };
+        self.queue_removed.push(removed);
+        let timeout = cx.background_executor().timer(Duration::from_secs(10));
+        cx.spawn(async move |this, cx| {
+            timeout.await;
+            _ = this.update(cx, |this, cx| {
+                this.queue_removed.retain(|row| row.queue_key != key);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn undo_queued(&mut self, key: u64, cx: &mut Context<Self>) {
+        if !self.session.read(cx).can_requeue(cx) {
+            return super::super::say("The chat is unavailable.", cx);
+        }
+        if let Some(index) = self
+            .queue_removed
+            .iter()
+            .position(|row| row.queue_key == key)
+        {
+            let row = self.queue_removed.remove(index);
+            self.session.update(cx, |chat, cx| chat.requeue(row, cx));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn queue_rows(&self, cx: &Context<Self>) -> Option<Div> {
+        let chat = self.session.read(cx);
+        if chat.is_mirror() {
+            return None;
+        }
+        let queue = chat.current().map(|run| &run.read(cx).queue);
+        if queue.is_none_or(|queue| queue.is_empty())
+            && self.queue_edit.is_none()
+            && self.queue_removed.is_empty()
+        {
+            return None;
+        }
+        let chips: Vec<_> = queue
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, submission)| {
+                let key = submission.queue_key;
+                let (open, remove) = (self.me.clone(), self.me.clone());
+                ui::chip(
+                    SharedString::from(format!("chat.queue.{i}")),
+                    title(&submission.prompt),
+                    Some(Icon::Up),
+                    Some("Edit queued message".into()),
+                    move |window, cx| {
+                        open.update(cx, |this, cx| this.edit_queued(key, window, cx))
+                            .ok();
+                    },
+                    move |_, cx| {
+                        remove
+                            .update(cx, |this, cx| this.remove_queued(key, cx))
+                            .ok();
+                    },
+                    cx,
+                )
+            })
+            .collect();
+        let t = theme(cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(size::GAP)
+                .children(chips)
+                .children(self.queue_edit.as_ref().map(|edit| {
+                    let files = edit
+                        .original
+                        .prompt
+                        .chips()
+                        .into_iter()
+                        .map(|chip| chip.name)
+                        .collect::<Vec<_>>();
+                    div()
+                        .id("chat.queue.editor")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap(space::SM)
+                        .p(space::SM)
+                        .rounded(radius::ITEM)
+                        .bg(t.card_inset)
+                        .child("Edit queued message")
+                        .child(Textarea::new(&edit.input))
+                        .when(!files.is_empty(), |d| {
+                            d.child(div().text_color(t.muted).child(files.join(", ")))
+                        })
+                        .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                            cx.stop_propagation();
+                            this.finish_queued(false, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(space::SM)
+                                .child(
+                                    ui::button("chat.queue.cancel", "Cancel", cx)
+                                        .test_support()
+                                        .tab_index(0)
+                                        .on_hint_click(cx.listener(|this, _, w, cx| {
+                                            this.finish_queued(false, w, cx)
+                                        })),
+                                )
+                                .child(
+                                    ui::primary_button(
+                                        "chat.queue.save",
+                                        "Save queued message",
+                                        cx,
+                                    )
+                                    .test_support()
+                                    .tab_index(0)
+                                    .on_hint_click(
+                                        cx.listener(|this, _, w, cx| {
+                                            this.finish_queued(true, w, cx)
+                                        }),
+                                    ),
+                                ),
+                        )
+                }))
+                .children(self.queue_removed.iter().map(|row| {
+                    let key = row.queue_key;
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("Removed: {}", title(&row.prompt))),
+                        )
+                        .child(
+                            ui::button(("chat.queue.undo", key as usize), "Undo", cx)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Undo")
+                                .tab_index(0)
+                                .on_hint_click(
+                                    cx.listener(move |this, _, _, cx| this.undo_queued(key, cx)),
+                                ),
+                        )
+                })),
+        )
+    }
+}

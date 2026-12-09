@@ -119,7 +119,7 @@ impl RemotePage {
             restarting: RestartPhase::Idle,
             was_online: false,
             relay_changed: false,
-            start_at_login: (!cfg!(target_os = "macos") || cx.is_test()).then_some(false),
+            start_at_login: cx.is_test().then_some(false),
             feedback: None,
             _info_task: None,
             _update_task: None,
@@ -128,8 +128,11 @@ impl RemotePage {
             _scope_subs: Vec::new(),
             _global_subs: global_subs,
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if page.start_at_login.is_none() {
+            #[cfg(target_os = "linux")]
+            let login = blocking::run(cx, crate::owner::service::starts_at_login);
+            #[cfg(target_os = "macos")]
             let login = blocking::run(cx, crate::owner::launchd::starts_at_login);
             cx.spawn(async move |this, cx| {
                 let result = login.await;
@@ -640,11 +643,15 @@ impl Render for RemotePage {
                     .aria_label(chip_text)
                     .into_any_element(),
             )
-        } else if !enabled {
+        } else {
             Some(
                 primary(
                     "settings.remote.setup",
-                    "Set up remote…",
+                    if enabled {
+                        "Review remote setup…"
+                    } else {
+                        "Set up remote…"
+                    },
                     true,
                     cx,
                     |_, w, cx| {
@@ -653,8 +660,6 @@ impl Render for RemotePage {
                 )
                 .into_any_element(),
             )
-        } else {
-            None
         };
 
         let about = if is_remote {
@@ -936,22 +941,29 @@ impl Render for RemotePage {
 
         // 3. Relays list card
         let active_relay_count = relays.owned.len() + usize::from(relays.public);
-        let fastest_url = fastest_relay_url(&relays, &latencies);
+        let live_relay = active.as_ref().and_then(|host| {
+            let path = live_path(&host.id, cx)?;
+            if host.state == LinkState::Online && path.kind == PathKind::Relayed {
+                live_route(&host.id, cx).filter(|route| route.parse::<RelayUrl>().is_ok())
+            } else {
+                None
+            }
+        });
         let paired_count = devices.as_ref().map_or(0, |d| d.paired.len());
         let mut relay_rows: Vec<AnyElement> = Vec::new();
         for (i, owned) in relays.owned.iter().enumerate() {
             let url_str = owned.url.to_string();
             let host = relay_display_name(&url_str);
             let fp = fingerprint_for(&owned.id.to_string()).join(" · ");
-            let is_fastest = fastest_url.as_deref() == Some(url_str.as_str())
-                || (fastest_url.is_none() && i == 0);
-            let ms_text = match latencies.get(&url_str).and_then(|ms| *ms) {
-                Some(ms) => format!("{ms} ms"),
-                None => "measuring…".into(),
+            let used = live_relay.as_deref() == Some(url_str.as_str());
+            let measured = match latencies.get(&url_str) {
+                Some(Some(ms)) => format!("Reachable · {ms} ms"),
+                Some(None) => "Unreachable in the last check".into(),
+                None => "Not measured".into(),
             };
-            let role = if is_fastest { "in use" } else { "standby" };
+            let live = if used { " · Current connection" } else { "" };
             let detail = format!(
-                "{fp} · {ms_text} · {role} · {paired_count} device{} allowed",
+                "{fp} · Configured · {measured}{live} · {paired_count} device{} allowed",
                 if paired_count == 1 { "" } else { "s" }
             );
             let remove_url = owned.url.clone();
@@ -975,11 +987,7 @@ impl Render for RemotePage {
                         .items_center()
                         .gap(space::SM)
                         .child(ui::signal_dot(
-                            if is_fastest {
-                                Signal::Ready
-                            } else {
-                                Signal::Neutral
-                            },
+                            if used { Signal::Ready } else { Signal::Neutral },
                             cx,
                         ))
                         .child(
@@ -1010,18 +1018,21 @@ impl Render for RemotePage {
         }
 
         let pub_ms = fastest_public_ms(&relays, &latencies);
-        let pub_in_use = relays.public
-            && (relays.owned.is_empty()
-                || fastest_url
-                    .as_deref()
-                    .is_some_and(|u| !relays.owned.iter().any(|r| r.url.as_str() == u)));
+        let public_in_use = relays.public
+            && live_relay
+                .as_deref()
+                .is_some_and(|url| !relays.owned.iter().any(|r| r.url.as_str() == url));
         let pub_detail = if !relays.public {
             "Off · switch on for public n0 relays".into()
         } else {
-            let role = if pub_in_use { "in use" } else { "fallback" };
+            let live = if public_in_use {
+                " · Current connection"
+            } else {
+                ""
+            };
             match pub_ms {
-                Some(ms) => format!("{ms} ms · {role}"),
-                None => format!("n0 public relays · {role}"),
+                Some(ms) => format!("Enabled · Reachable · {ms} ms{live}"),
+                None => format!("Enabled · No reachable public relay measured{live}"),
             }
         };
         let toggled_relays = Relays {
@@ -1053,7 +1064,7 @@ impl Render for RemotePage {
                     .items_center()
                     .gap(space::SM)
                     .child(ui::signal_dot(
-                        if pub_in_use {
+                        if public_in_use {
                             Signal::Ready
                         } else {
                             Signal::Neutral
@@ -1075,7 +1086,7 @@ impl Render for RemotePage {
         let relay_footer = if active_relay_count == 0 {
             "All relays are off — direct links only (same network or public IP). Turn Public relays on or add a server for anywhere access."
         } else {
-            "The fastest reachable relay is used; a dead or blocked one is skipped. Relays carry encrypted traffic on TCP 443 and see ciphertext only."
+            "Relay settings and measured availability are shown here. Only a live connection can identify its current route."
         };
         if self.relay_changed {
             relay_rows.push(
@@ -1109,9 +1120,7 @@ impl Render for RemotePage {
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.muted)
-                            .child(format!(
-                                "{active_relay_count} active · measured automatically"
-                            )),
+                            .child(format!("{active_relay_count} configured")),
                     ),
             )
             .child(button(
@@ -1121,6 +1130,30 @@ impl Render for RemotePage {
                 cx,
                 |this, w, cx| this.open_add_server(w, cx),
             ));
+        if let Some(route) = &live_relay {
+            relay_rows.insert(
+                0,
+                item(
+                    format!("Current connection via {}", relay_display_name(route)),
+                    None,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if latencies.is_empty() {
+            relay_rows.push(
+                item("Relay availability has not been measured", None, cx)
+                    .child(button(
+                        "settings.remote.relay.checkNetwork",
+                        "Test network",
+                        true,
+                        cx,
+                        |this, window, cx| this.open_net_check(window, cx),
+                    ))
+                    .into_any_element(),
+            );
+        }
         let relays_section = div()
             .id("settings.remote.relays")
             .test_support()
@@ -2143,14 +2176,8 @@ impl Render for NetCheckSheet {
                 && !relays.owned.iter().any(|relay| relay.url.as_str() == url))
             .then_some((url, path.latency_ms))
         });
-        let (verdict_signal, verdict_title, verdict_detail, suggest_relay) = network_verdict(
-            active.as_ref(),
-            self.local.as_ref(),
-            self.host.as_ref(),
-            &relays,
-            &latencies,
-            cx,
-        );
+        let (verdict_signal, verdict_title, verdict_detail, suggest_relay) =
+            network_verdict(active.as_ref(), self.local.as_ref(), self.host.as_ref(), cx);
         let unavailable = (
             "Unavailable",
             Signal::Neutral,
@@ -2169,7 +2196,11 @@ impl Render for NetCheckSheet {
                 Some(ms) => format!("{ms} ms"),
                 None => "not measured".into(),
             };
-            let role = if is_fast { "fastest" } else { "standby" };
+            let role = if is_fast {
+                "fastest measured"
+            } else {
+                "configured"
+            };
             let text_line = format!("{host} · {ms} · {role}");
             relay_rows.push(
                 ui::card_inset(div(), cx)
@@ -2216,9 +2247,9 @@ impl Render for NetCheckSheet {
                     .as_ref()
                     .is_some_and(|url| !relays.owned.iter().any(|relay| relay.url.as_str() == url));
                 let (role, signal) = if is_fast {
-                    ("fastest", Signal::Ready)
+                    ("fastest measured", Signal::Ready)
                 } else {
-                    ("standby", Signal::Neutral)
+                    ("enabled", Signal::Neutral)
                 };
                 (format!("Public relays (n0) · {ms} ms · {role}"), signal)
             } else {
@@ -2691,35 +2722,22 @@ fn nat_summary(ep: &NetEndpoint) -> (&'static str, Signal, &'static str) {
 }
 
 fn fastest_relay_url(relays: &Relays, latencies: &BTreeMap<String, Option<u32>>) -> Option<String> {
-    let mut best: Option<(u32, String)> = None;
-    let owned: Vec<String> = relays.owned.iter().map(|r| r.url.to_string()).collect();
-    for (url, ms) in latencies {
-        let Some(ms) = *ms else { continue };
-        let allowed = relays.public || owned.iter().any(|o| o == url);
-        if !allowed {
-            continue;
-        }
-        if best.as_ref().is_none_or(|(b, _)| ms < *b) {
-            best = Some((ms, url.clone()));
-        }
-    }
-    best.map(|(_, url)| url)
+    latencies
+        .iter()
+        .filter_map(|(url, ms)| {
+            let configured = relays.public || relays.owned.iter().any(|r| r.url.as_str() == url);
+            ms.filter(|_| configured).map(|ms| (ms, url))
+        })
+        .min()
+        .map(|(_, url)| url.clone())
 }
 
 fn network_verdict(
     active: Option<&HostView>,
     local: Option<&NetEndpoint>,
     host: Option<&NetEndpoint>,
-    relays: &Relays,
-    latencies: &BTreeMap<String, Option<u32>>,
     cx: &App,
 ) -> (Signal, String, String, bool) {
-    let fastest = fastest_relay_url(relays, latencies).map(|u| relay_display_name(&u));
-    let route = active
-        .and_then(|h| live_route(&h.id, cx))
-        .map(|u| relay_display_name(&u))
-        .or(fastest);
-    let via = route.as_deref().unwrap_or("relay");
     if let Some(h) = active
         && h.state == LinkState::Online
         && let Some(path) = live_path(&h.id, cx).or_else(|| h.path.clone())
@@ -2733,9 +2751,7 @@ fn network_verdict(
                 return (
                     Signal::Ready,
                     title,
-                    format!(
-                        "Started on {via}, then upgraded to direct UDP in the background. No router or firewall setup needed."
-                    ),
+                    "The current connection uses direct UDP with port prediction.".into(),
                     false,
                 );
             }
@@ -2753,6 +2769,10 @@ fn network_verdict(
                 );
             }
             PathKind::Relayed => {
+                let route = live_route(&h.id, cx)
+                    .filter(|route| route.parse::<RelayUrl>().is_ok())
+                    .map(|url| relay_display_name(&url));
+                let via = route.as_deref().unwrap_or("a relay");
                 let title = if local.is_some_and(|net| !net.udp_v4 && !net.udp_v6) {
                     format!("UDP is blocked here: using {via}.")
                 } else {
@@ -2782,8 +2802,8 @@ fn network_verdict(
     if !local_udp {
         (
             Signal::Neutral,
-            format!("UDP is blocked here: using {via}."),
-            "Add a relay near you for speed. Traffic stays encrypted on TCP 443.".into(),
+            "UDP is blocked on this device".into(),
+            "This check measured UDP availability. The connection has no observed route.".into(),
             true,
         )
     } else {

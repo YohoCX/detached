@@ -1,5 +1,7 @@
 //! Search Everywhere, Go to File, Find Action, VCS Operations and Recent Files.
 
+mod history;
+
 use std::ops::Range;
 use std::time::Duration;
 
@@ -7,10 +9,11 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::{
-    App, AppContext, BoxShadow, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollStrategy,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, px, uniform_list,
+    App, AppContext, BoxShadow, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, Modifiers, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
+    ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
+    UniformListScrollHandle, WeakFocusHandle, Window, div, prelude::FluentBuilder, px,
+    uniform_list,
 };
 
 use super::{Mode, Search, close, open, open_tabs};
@@ -25,7 +28,6 @@ use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
 use kernel::nav;
-use kernel::repo::Repo;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 
@@ -55,6 +57,13 @@ enum Item {
 }
 
 impl Item {
+    fn chat_key(&self, cx: &App) -> Option<history::ChatKey> {
+        match self {
+            Item::Chat(_, _, chat) => Some(history::ChatKey::new(chat, cx)),
+            _ => None,
+        }
+    }
+
     /// What the query matches.
     fn text(&self) -> &str {
         match self {
@@ -108,6 +117,10 @@ pub struct Palette {
     mode: Option<Mode>,
     input: Entity<InputState>,
     sel: usize,
+    history_selection: Option<history::Selection<history::ChatKey>>,
+    history_page: Option<history::Page>,
+    return_focus: Option<WeakFocusHandle>,
+    history_action_focus: FocusHandle,
     files: Vec<Row>,
     asked: Ask,
     seq: u64,
@@ -146,6 +159,10 @@ impl Palette {
             cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
                     this.sel = 0;
+                    this.history_selection = None;
+                    if this.in_chat_history(cx) {
+                        this.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
+                    }
                     this.search(cx);
                     this.search_mr(cx);
                     cx.notify();
@@ -178,6 +195,10 @@ impl Palette {
             mode: None,
             input,
             sel: 0,
+            history_selection: None,
+            history_page: None,
+            return_focus: None,
+            history_action_focus: cx.focus_handle().tab_stop(true),
             files: vec![],
             asked: None,
             seq: 0,
@@ -199,9 +220,23 @@ impl Palette {
     /// takes focus.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = cx.global::<Search>().mode;
+        if self.in_chat_history(cx) || (self.mode.is_none() && mode.is_some()) {
+            self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
+        } else if mode.is_none()
+            && let Some(trigger) = self.return_focus.take().and_then(|focus| focus.upgrade())
+        {
+            window.focus(&trigger, cx);
+        }
+        self.history_page = None;
+        self.history_selection = None;
         let previous = self.mode;
         if mode != self.mode {
-            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_))) {
+            if self.mode.is_none()
+                || matches!(
+                    mode,
+                    Some(Mode::Checkout(_) | Mode::Session | Mode::Tabs | Mode::Vcs)
+                )
+            {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();
                 self.branch_repo = None;
@@ -219,7 +254,7 @@ impl Palette {
                 self.sel = crate::dock::focused_tabs(cx).1;
             }
             let by = cx.global::<Search>().tab_step.take();
-            self.step(by, cx);
+            self.step(by, window, cx);
         }
         self.sync(window, cx);
     }
@@ -233,6 +268,8 @@ impl Palette {
         let w = Workspace::get(cx);
         if w.scope().id() != &self.scope {
             self.scope = w.scope().id().clone();
+            self.history_selection = None;
+            self.history_page = None;
             if cx.global::<Search>().chat_session.is_some() {
                 cx.global_mut::<Search>().chat_session = None;
             }
@@ -268,16 +305,7 @@ impl Palette {
             (Some(Mode::File), false, Some(repo)) => format!("Files in {}", w.name_of(repo)),
             (Some(Mode::File), _, _) => format!("File name in {}", w.session_name()),
             (Some(Mode::Everywhere), _, _) => format!("Search in {}", w.session_name()),
-            (Some(Mode::Session), _, _)
-                if let Some((_, id)) = &cx.global::<Search>().chat_session =>
-            {
-                let name = w
-                    .sessions()
-                    .iter()
-                    .find(|s| s.id == *id)
-                    .map_or("Main checkouts", |s| s.name.as_str());
-                format!("Search chats in {name}")
-            }
+            (Some(Mode::Session), _, _) if history_session(cx).is_some() => "Search chats".into(),
             (Some(Mode::Session), _, _) => "Search sessions, chats, tabs, or !123".into(),
             (Some(Mode::Tabs), _, _) => "Switch to a tab in this pane".into(),
             (Some(Mode::Checkout(_)), _, _) => "Search checkouts".into(),
@@ -295,12 +323,8 @@ impl Palette {
 
     fn ask(&self, cx: &App) -> Ask {
         let all = self.mode == Some(Mode::Everywhere) || cx.global::<Search>().all;
-        let w = Workspace::get(cx);
         let query = self.input.read(cx).value().to_string();
-        let repos: Vec<String> = match all {
-            true => w.session_repos().iter().map(|r| r.path.clone()).collect(),
-            false => w.session_current().into_iter().map(String::from).collect(),
-        };
+        let (repos, rev) = super::source(all, cx);
         let limit = match self.mode {
             Some(Mode::File) => 50,
             Some(Mode::Everywhere) => 10,
@@ -309,10 +333,6 @@ impl Palette {
         if query.is_empty() || repos.is_empty() {
             return None;
         }
-        // One repo browses its tree's ref; across repos, the working trees.
-        let rev = (repos.len() == 1)
-            .then(|| Repo::get(cx, &repos[0]).and_then(|r| r.tree_ref.clone()))
-            .flatten();
         Some((query, repos, rev, limit))
     }
 
@@ -407,7 +427,7 @@ impl Palette {
     fn search_mr(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
         let Some((_, number)) = w.id().zip(
-            (self.mode == Some(Mode::Session))
+            (self.mode == Some(Mode::Session) && cx.global::<Search>().chat_session.is_none())
                 .then(|| mr_number(&self.input.read(cx).value()))
                 .flatten(),
         ) else {
@@ -440,10 +460,10 @@ impl Palette {
         });
     }
 
-    fn rows(&self, cx: &App) -> Vec<Row> {
+    fn rows(&self, window: &Window, cx: &App) -> Vec<Row> {
         let query = self.input.read(cx).value();
         let actions = |vcs: bool| {
-            let all: Vec<Item> = actions::all(cx)
+            let all: Vec<Item> = actions::all_in(Some(window), cx)
                 .into_iter()
                 .filter(|(a, _)| !vcs || a.group == Group::Vcs && a.id != "vcs.popup")
                 .map(|(a, on)| Item::Action(a, on))
@@ -486,12 +506,7 @@ impl Palette {
             }
             Some(Mode::Session) => {
                 let w = Workspace::get(cx);
-                let filter = cx
-                    .global::<Search>()
-                    .chat_session
-                    .as_ref()
-                    .filter(|(scope, _)| scope == w.scope().id());
-                if let Some((_, id)) = filter {
+                if let Some(id) = history_session(cx) {
                     return session_hits(&chat_items(id, cx), query.trim(), cx);
                 }
                 if let Some(mr) = &self.mr {
@@ -549,7 +564,17 @@ impl Palette {
                         _ => true,
                     })
                     .cloned()
-                    .map(Item::Recent)
+                    .map(|mut tab| {
+                        if let Doc::Chat { repo, n } = &tab.doc
+                            && let Some(chat) =
+                                kernel::chat::find(w.scope().id(), &tab.session, repo, *n, cx)
+                            && let Some(title) =
+                                chat.read(cx).topic(cx).and_then(|t| t.lines().next())
+                        {
+                            tab.title = title.to_owned();
+                        }
+                        Item::Recent(tab)
+                    })
                     .collect();
                 rows.extend(hits(&tabs, ""));
                 let mut items = vec![Item::Session(
@@ -625,26 +650,33 @@ impl Palette {
         }
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.rows(cx).len().max(1) as isize;
+    fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
+        let n = self.rows(window, cx).len().max(1) as isize;
         self.sel = (self.sel as isize + by).rem_euclid(n) as usize;
+        self.history_selection = None;
         self.scroll
             .scroll_to_item(self.sel, ScrollStrategy::Nearest);
         cx.notify();
     }
 
     fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows(cx).into_iter().nth(i) else {
+        let Some(row) = self.rows(window, cx).into_iter().nth(i) else {
             return;
         };
         self.choose_item(row.item, window, cx);
     }
 
-    fn choose_item(&self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         if Workspace::get(cx).scope().id() != &self.scope {
             return;
         }
+        if matches!(&item, Item::Action(_, false)) {
+            self.input.update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+            return;
+        }
         let checkout = cx.global_mut::<Search>().checkout.take();
+        let return_focus = self.return_focus.take();
         close(cx);
         match item {
             Item::Checkout { path, .. } => {
@@ -685,7 +717,15 @@ impl Palette {
                 .detach();
             }
             Item::File(loc) => files::open(cx, loc),
-            Item::Action(a, _) => actions::dispatch(window, cx, a.id),
+            Item::Action(a, _) if a.id == "hints.open" => {
+                crate::shell::show_labels_after_palette(window, cx);
+            }
+            Item::Action(a, _) => {
+                actions::dispatch(window, cx, a.id);
+                if cx.global::<Search>().mode.is_some() {
+                    self.return_focus = return_focus;
+                }
+            }
             Item::Session(id, _) => crate::sessions::open_room(&id, window, cx),
             Item::Archived(id, _) => {
                 if let Some(set) = Workspace::get(cx)
@@ -737,10 +777,29 @@ impl Palette {
         }
     }
 
-    fn row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        i: usize,
+        row: &Row,
+        mixed_history_roles: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let label = if matches!(row.item, Item::Chat(..)) {
-            crate::util::clip(row.item.text().lines().next().unwrap_or_default(), 256)
+        let chat_row = matches!(
+            row.item,
+            Item::Chat(..)
+                | Item::Recent(RecentTab {
+                    doc: Doc::Chat { .. },
+                    ..
+                })
+        );
+        let label = if chat_row {
+            row.item
+                .text()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
         } else {
             row.item.text().to_owned()
         };
@@ -755,12 +814,15 @@ impl Palette {
             Item::Session(..) => ("Session".to_string(), false),
             Item::Archived(..) => ("Archived · Resume".to_string(), false),
             Item::Tab(..) => ("Tab".to_string(), false),
-            Item::Chat(_, owner, _) => (owner.clone(), false),
-            Item::Recent(tab) => {
-                let w = Workspace::get(cx);
-                let set = w.sessions().iter().find(|s| s.id == tab.session);
-                (set.map_or("Main checkouts", |s| &s.name).into(), false)
-            }
+            Item::Chat(_, owner, chat) => (
+                match mixed_history_roles {
+                    Some(false) => String::new(),
+                    Some(true) => chat_role(chat).into(),
+                    None => owner.clone(),
+                },
+                false,
+            ),
+            Item::Recent(tab) => (session_name(&tab.session, Workspace::get(cx)).into(), false),
             Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::NewSession { .. } => (String::new(), false),
             Item::Action(a, on) => (keymap::chord_for(a.id, cx), !on),
@@ -784,6 +846,12 @@ impl Palette {
         };
         let small = div()
             .flex_none()
+            .when(chat_row, |s| {
+                s.max_w(gpui_kit::relative(0.4))
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .when(detail.is_empty(), |s| s.hidden())
+            })
             .text_size(text::small())
             .text_color(t.muted);
         let jump = (i < 6
@@ -800,9 +868,19 @@ impl Palette {
         let item = row.item.clone();
         let base = div()
             .id(("palette.row", i))
+            .map(|d| {
+                if chat_row {
+                    ui::titled(d, label.clone())
+                } else {
+                    d.aria_label(label.clone())
+                }
+            })
             .role(Role::ListBoxOption)
-            .aria_label(label.clone())
-            .aria_description(detail.clone())
+            .aria_description(if off {
+                "Unavailable in this view. Open the area where this command applies.".to_string()
+            } else {
+                detail.clone()
+            })
             .aria_selected(on)
             .w_full()
             .flex()
@@ -815,21 +893,40 @@ impl Palette {
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 if this.mouse.replace(e.position) != Some(e.position) && this.sel != i {
                     this.sel = i;
+                    this.history_selection = None;
                     cx.notify();
                 }
             }))
             .on_hint_click(cx.listener(move |this, _, window, cx| {
+                if matches!(&item, Item::Action(_, false)) {
+                    this.sel = i;
+                }
                 this.choose_item(item.clone(), window, cx);
             }));
+        let scoped = self.in_chat_history(cx);
         let base = match &row.item {
+            Item::Chat(_, _, chat) if scoped => {
+                let key = history::ChatKey::new(chat, cx);
+                base.on_aux_click(cx.listener(
+                    move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        if event.is_secondary() {
+                            this.open_history_actions(&key, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            }
             Item::Chat(_, _, chat) => {
                 let chat = chat.clone();
-                base.on_aux_click(move |event, window, cx| {
-                    if event.is_secondary() {
-                        close(cx);
-                        chat.menu(cx).show(event.position(), window, cx);
-                    }
-                })
+                base.on_aux_click(cx.listener(
+                    move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        if event.is_secondary() {
+                            this.return_focus = None;
+                            close(cx);
+                            chat.menu(cx).show(event.position(), window, cx);
+                        }
+                    },
+                ))
             }
             _ => base,
         };
@@ -867,9 +964,38 @@ impl Palette {
                     Item::NewSession { .. } => Icon::Plus,
                     _ => Icon::Branch,
                 }))
-                .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
+                .child(if chat_row {
+                    ui::chat_title(&label, &row.indices, cx).flex_1()
+                } else {
+                    name(&label, &row.indices).flex_1().min_w_0().truncate()
+                })
                 .child(small.child(detail))
-                .children(jump),
+                .children(jump)
+                .when(scoped, |d| {
+                    let Some(key) = row.item.chat_key(cx) else {
+                        return d;
+                    };
+                    d.child(
+                        ui::titled(
+                            ui::icon_button(
+                                ("palette.chat.actions", i),
+                                Icon::More.size(theme::control::SMALL_ICON),
+                                cx,
+                            ),
+                            format!("Actions for {label} (Shift+F10)"),
+                        )
+                        .test_support()
+                        .tab_index(0)
+                        .tab_stop(on)
+                        .when(on, |b| b.track_focus(&self.history_action_focus))
+                        .on_hint_click(cx.listener(
+                            move |this, e: &gpui_kit::ClickEvent, window, cx| {
+                                this.open_history_actions(&key, e.is_keyboard(), window, cx);
+                                cx.stop_propagation();
+                            },
+                        )),
+                    )
+                }),
             Item::Waiting(_, entry) => base
                 .child(ui::signal_dot(crate::waiting::label(entry, cx).2, cx))
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
@@ -896,7 +1022,10 @@ impl Palette {
                         .truncate()
                         .when(off, |d| d.text_color(t.muted)),
                 )
-                .when(!detail.is_empty(), |r| {
+                .when(off && on, |r| {
+                    r.child(small.child("Unavailable in this view"))
+                })
+                .when(!(off && on) && !detail.is_empty(), |r| {
                     r.child(ui::kbd(detail, cx).text_color(t.muted))
                 }),
         };
@@ -947,6 +1076,17 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
     rows
 }
 
+fn history_session(cx: &App) -> Option<&str> {
+    let search = cx.global::<Search>();
+    search
+        .chat_session
+        .as_ref()
+        .filter(|(scope, _)| {
+            search.mode == Some(Mode::Session) && scope == Workspace::get(cx).scope().id()
+        })
+        .map(|(_, id)| id.as_str())
+}
+
 fn reveal_session(id: &str, cx: &mut App) {
     let key = Workspace::get(cx)
         .scope()
@@ -955,25 +1095,20 @@ fn reveal_session(id: &str, cx: &mut App) {
     kernel::ui_state::set(&key, true, cx);
 }
 
-fn chat_items(id: &str, cx: &App) -> Vec<Item> {
-    let w = Workspace::get(cx);
-    let owner = w
-        .sessions()
+fn session_name<'a>(id: &str, w: &'a Workspace) -> &'a str {
+    w.sessions()
         .iter()
         .find(|s| s.id == id)
-        .map_or("Main checkouts", |s| &s.name);
+        .map_or("Main checkouts", |s| &s.name)
+}
+
+fn chat_items(id: &str, cx: &App) -> Vec<Item> {
+    let w = Workspace::get(cx);
+    let owner = session_name(id, w);
     crate::chat::chats_of(w.scope().id(), id, cx)
         .into_iter()
         .map(|c| {
-            let role = if c.worker.is_some() {
-                "Worker"
-            } else if c.conductor {
-                "Conductor"
-            } else if c.past_only {
-                "Earlier chat"
-            } else {
-                "Chat"
-            };
+            let role = chat_role(&c);
             let title = c.topic(cx);
             let title = if title == "New chat" {
                 c.tab.place.clone()
@@ -983,6 +1118,18 @@ fn chat_items(id: &str, cx: &App) -> Vec<Item> {
             Item::Chat(title, format!("{owner} · {role}"), std::rc::Rc::new(c))
         })
         .collect()
+}
+
+fn chat_role(c: &crate::chat::SessionChat) -> &'static str {
+    if c.worker.is_some() {
+        "Worker"
+    } else if c.conductor {
+        "Conductor"
+    } else if c.past_only {
+        "Earlier chat"
+    } else {
+        "Chat"
+    }
 }
 
 fn mr_number(query: &str) -> Option<u64> {
@@ -1030,7 +1177,27 @@ impl Render for Palette {
         };
         let t = theme(cx);
         let all = cx.global::<Search>().all;
-        let n = self.rows(cx).len();
+        let rows = self.rows(window, cx);
+        let scoped = self.in_chat_history(cx);
+        if scoped {
+            self.restore_history_selection(&rows, window, cx);
+            if let Some(page) = &self.history_page
+                && let Some(row) = rows.get(self.sel)
+            {
+                return self.history_dialog(page, row, window, cx);
+            }
+        }
+        let source = matches!(mode, Mode::File | Mode::Everywhere).then(|| {
+            let (repos, revision) = super::source(all || mode == Mode::Everywhere, cx);
+            super::source_label(&repos, revision.as_deref(), cx)
+        });
+        let n = rows.len();
+        let title = match &cx.global::<Search>().chat_session {
+            Some((_, id)) if scoped => {
+                format!("Chat history · {}", session_name(id, Workspace::get(cx)))
+            }
+            _ => mode.title().to_owned(),
+        };
         let head = div()
             .flex()
             .items_center()
@@ -1041,9 +1208,12 @@ impl Render for Palette {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(mode.title()),
+                    .child(title.clone()),
             )
             .when(mode == Mode::File, |d| {
                 d.child(
@@ -1061,13 +1231,23 @@ impl Render for Palette {
             .text_size(text::title())
             .rounded(radius::FIELD)
             .bg(t.input);
+        let mixed_history_roles = scoped.then(|| {
+            let mut roles = rows.iter().filter_map(|row| match &row.item {
+                Item::Chat(_, _, chat) => Some(chat_role(chat)),
+                _ => None,
+            });
+            let first = roles.next();
+            roles.any(|role| Some(role) != first)
+        });
         let list = uniform_list(
             "palette.list",
             n,
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                let rows = this.rows(cx);
+            cx.processor(move |this, range: Range<usize>, _, cx| {
                 range
-                    .filter_map(|i| rows.get(i).map(|row| this.row(i, row, cx)))
+                    .filter_map(|i| {
+                        rows.get(i)
+                            .map(|row| this.row(i, row, mixed_history_roles, cx))
+                    })
                     .collect::<Vec<_>>()
             }),
         )
@@ -1102,11 +1282,11 @@ impl Render for Palette {
             .child(empty);
         let dialog = div()
             .id("palette")
-            .when(mode == Mode::Session && query_empty, |d| {
+            .when(mode == Mode::Session && !scoped && query_empty, |d| {
                 d.key_context(keymap::SWITCHER)
             })
             .capture_action(cx.listener(|this, jump: &actions::JumpRecent, w, cx| {
-                if let Some(row) = this.rows(cx).into_iter().nth(jump.0)
+                if let Some(row) = this.rows(w, cx).into_iter().nth(jump.0)
                     && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
                 {
                     this.choose_item(row.item, w, cx);
@@ -1122,10 +1302,38 @@ impl Render for Palette {
             ))
             .test_support()
             .role(Role::Dialog)
-            .aria_label(mode.title())
+            .aria_label(title)
             .flex()
             .flex_col()
             .max_h(window.viewport_size().height * 0.8)
+            .when(scoped, |d| {
+                d.capture_key_down(cx.listener(
+                    |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        let button = this.history_action_focus.is_focused(window);
+                        if history::menu_key(event)
+                            && let Some(key) =
+                                this.history_selection.as_ref().map(|s| s.key.clone())
+                        {
+                            this.open_history_actions(&key, button, window, cx);
+                        } else if event.keystroke.key == "tab"
+                            && [Modifiers::default(), Modifiers::shift()]
+                                .contains(&event.keystroke.modifiers)
+                        {
+                            if button || this.history_selection.is_none() {
+                                this.input.update(cx, |s, cx| s.focus(window, cx));
+                            } else {
+                                window.focus(&this.history_action_focus, cx);
+                            }
+                        } else if event.keystroke.key == "escape" {
+                            close(cx);
+                        } else {
+                            return;
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    },
+                ))
+            })
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
                 close(cx);
                 cx.stop_propagation();
@@ -1134,15 +1342,27 @@ impl Render for Palette {
                 this.choose(this.sel, window, cx);
                 cx.stop_propagation();
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.step(-1, cx);
+            .capture_action(cx.listener(|this, _: &MoveUp, w, cx| {
+                this.step(-1, w, cx);
                 cx.stop_propagation();
             }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.step(1, cx);
+            .capture_action(cx.listener(|this, _: &MoveDown, w, cx| {
+                this.step(1, w, cx);
                 cx.stop_propagation();
             }))
             .child(head)
+            .when_some(source, |d, source| {
+                d.child(
+                    div()
+                        .id("palette.source")
+                        .test_support()
+                        .aria_label(source.clone())
+                        .px(space::XL)
+                        .text_color(t.muted)
+                        .text_size(text::small())
+                        .child(source),
+                )
+            })
             .child(div().pt(space::XS).px(space::MD).pb(space::MD).child(query))
             .map(|d| {
                 if n == 0 {

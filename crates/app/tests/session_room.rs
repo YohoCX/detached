@@ -10,7 +10,7 @@ use detached_core::host::{SendAct, WatchAct};
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, point, px, size};
 use kernel::doc::Doc;
 use kernel::host::Identity;
 use kernel::inbox;
@@ -50,6 +50,72 @@ fn sleep_command() -> String {
     } else {
         "sleep 60".into()
     }
+}
+
+#[gpui_kit::test]
+fn the_room_shares_a_checkout_label_and_opens_chats_by_their_full_names(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let mut paths = Vec::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        paths = ["api", "web"]
+            .map(|r| worktree(sb, r, "topic").display().to_string())
+            .to_vec();
+        session = sessions::adopt(&sb.state, ws, "Review", &paths).unwrap().id;
+    });
+    app.simulate_resize(size(px(1440.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let add = |app: &mut VisualTestContext, repo: &str, n, title: &str| {
+        app.update(|_, cx| {
+            let w = kernel::workspace::Workspace::get(cx);
+            let chat = kernel::chat::local(
+                w.id().unwrap().into(),
+                session.clone(),
+                repo.into(),
+                n,
+                w.session_repos().to_vec(),
+                cx,
+            );
+            chat.update(cx, |c, cx| {
+                c.topic = Some(title.into());
+                cx.notify();
+            });
+        });
+    };
+    let prefix = "Обсуждение изменений в истории чата ".repeat(8);
+    let names = ["первая", "вторая"].map(|end| format!("{prefix}{end}"));
+    for (i, name) in names.iter().enumerate() {
+        add(app, &paths[0], i as u32, name);
+    }
+    wait_until(app, |cx| {
+        label(cx, "overview.chats.place").as_deref() == Some("api")
+    });
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(label(app, ("overview.chats.row", i)).as_ref(), Some(name));
+        assert!(app.find(("overview.chats.place", i)).is_none());
+    }
+    add(app, &paths[1], 0, &names[0]);
+    wait_until(app, |cx| cx.find("overview.chats.place").is_none());
+    for (i, place) in ["api", "api", "web"].into_iter().enumerate() {
+        assert_eq!(
+            label(app, ("overview.chats.place", i)).as_deref(),
+            Some(place)
+        );
+    }
+    app.click(("overview.chats.row", 1usize));
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: paths[0].clone(),
+            n: 1
+        })
+    );
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize)).is_some_and(|row| {
+            row.label() == Some(names[1].as_str()) && row.description() == Some("Review")
+        })
+    });
 }
 
 #[gpui_kit::test]
@@ -207,6 +273,15 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     app.click("room.notes.choose");
     wait_until(app, |cx| cx.find(("menu.item", 0usize)).is_some());
     app.click(("menu.item", 0usize));
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::SessionOverview)
+    );
+    assert_eq!(
+        label(app, "room.notes.send").as_deref(),
+        Some("Create chat and send 2 notes")
+    );
+    app.click("room.notes.send");
     let Some(Doc::Chat { repo, n }) = app.workspace(|w, _| w.shown().cloned()) else {
         panic!("Expected a new session chat");
     };
@@ -256,6 +331,8 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     app.click("room.notes.choose");
     wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
     app.click(("menu.item", 1usize));
+    assert_eq!(prompts(app).len(), 1);
+    app.click("room.notes.send");
     wait_until(app, |cx| prompts(cx).len() == 2);
     let second = &prompts(app)[1];
     assert!(second.contains("Explain the web change."));
@@ -754,7 +831,14 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     });
     let (ws, id) = owner;
     app.simulate_resize(size(px(1400.), px(900.)));
-    app.click(SharedString::from(format!("sessions.row.{id}")));
+    let row = SharedString::from(format!("sessions.row.{id}"));
+    let progress = SharedString::from(format!("sessions.row.{id}.tasks"));
+    let has_progress = |app: &mut VisualTestContext, summary: &str| {
+        app.find(row.clone())
+            .and_then(|row| row.description().map(String::from))
+            .is_some_and(|description| description.lines().any(|line| line == summary))
+    };
+    app.click(row.clone());
     assert!(app.find("tasks.progress").is_none());
     app.click("tasks.add");
     app.input("Write the parser");
@@ -763,14 +847,40 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
         label(app, "tasks.row.1").as_deref() == Some("Write the parser")
     });
     assert_eq!(label(app, "tasks.progress").as_deref(), Some("0/1"));
+    wait_until(app, |app| has_progress(app, "Tasks: 0 of 1 complete"));
     app.click("tasks.check.1");
     wait_until(app, |app| {
         label(app, "tasks.progress").as_deref() == Some("1/1")
     });
-    let progress = SharedString::from(format!("sessions.row.{id}.tasks"));
     app.click("rail.overview");
-    assert_eq!(label(app, progress.clone()).as_deref(), Some("1/1"));
-    app.click(SharedString::from(format!("sessions.row.{id}")));
+    wait_until(app, |app| has_progress(app, "Tasks: 1 of 1 complete"));
+    assert!(app.find(progress.clone()).is_none());
+    let summary = SharedString::from(format!("sessions.row.{id}.summary"));
+    assert!(app.find(summary.clone()).is_none());
+    let mut visited = Vec::new();
+    while app.find(summary.clone()).is_none() {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(
+            !visited.contains(&focus),
+            "Tab must reach the compact session row"
+        );
+        visited.push(focus);
+        app.press("tab");
+    }
+    assert_eq!(app.find(row.clone()).unwrap().focused(), Some(true));
+    let details = app.find(summary).expect("keyboard-focused status");
+    assert!(details.visible());
+    assert_eq!(
+        details.label().unwrap().lines().next(),
+        Some("Tasks: 1 of 1 complete")
+    );
+    let grip = app.find("grip.session.list").unwrap().bounds().center();
+    app.update(|w, cx| w.drag(grip, grip + point(px(60.), px(0.)), cx));
+    assert_eq!(
+        label(app, progress.clone()).as_deref(),
+        Some("Tasks: 1 of 1 complete")
+    );
+    app.click(row);
 
     let added = Edit {
         items: vec![Item {
@@ -785,6 +895,9 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     wait_until(app, |app| {
         label(app, "tasks.progress").as_deref() == Some("1/2")
     });
+    wait_until(app, |app| {
+        label(app, progress.clone()).as_deref() == Some("Tasks: 1 of 2 complete")
+    });
     let by = app.find("tasks.by.2").unwrap();
     assert_eq!(
         (by.label(), by.description()),
@@ -797,7 +910,7 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn the_worker_tree_and_paused_plan_open_their_own_conversations(cx: &mut TestAppContext) {
+fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestAppContext) {
     use detached_core::adapters::{self, CouncilStart};
     use detached_core::chat_settings::Preset;
     use kernel::session::plan_loop::{self, StepState};
@@ -841,6 +954,7 @@ fn the_worker_tree_and_paused_plan_open_their_own_conversations(cx: &mut TestApp
     app.click(room.clone());
     let plan = serde_json::json!({"action":"loop","args":{"repo":checkout,"branch":"topic","budget":50,
         "steps":[{"item":"fake: wait tree-worker; fail fixture","check":"check result"}]}});
+    approve_mission_fixture(app, std::slice::from_ref(&plan));
     app.click("room.prompt.input");
     app.input(&format!("act {}", plan.to_string().replace(';', r"\u003b")));
     app.click("room.prompt.send");
@@ -859,30 +973,21 @@ fn the_worker_tree_and_paused_plan_open_their_own_conversations(cx: &mut TestApp
         step(app).is_some_and(|p| p.step.worker.is_some())
     });
     let p = step(app).unwrap();
-    let worker = SharedString::from(format!(
-        "sessions.chat.{session}.{}",
-        p.step.worker.unwrap()
-    ));
+    let worker = p.step.worker.unwrap();
     app.click(SharedString::from(format!("sessions.expand.{session}")));
-    wait_until(app, |app| app.find(worker.clone()).is_some());
-    let Some(Doc::Chat { repo, n }) = &conductor else {
-        unreachable!()
-    };
-    let lead = app
-        .find(SharedString::from(format!(
-            "sessions.chat.{session}.{repo}.{n}"
+    assert!(
+        app.find(SharedString::from(format!(
+            "sessions.chat.{session}.{worker}"
         )))
-        .unwrap()
-        .bounds();
-    let nested = app.find(worker.clone()).unwrap().bounds();
-    assert!(nested.top() >= lead.bottom() && nested.left() > lead.left());
-    app.click(worker.clone());
+        .is_none()
+    );
+    app.click("chat.workers.open");
+    let conversation = SharedString::from(format!("chat.workers.conversation.{worker}"));
+    wait_until(app, |app| app.find(conversation.clone()).is_some());
+    app.click(conversation);
     wait_until(app, |app| {
         app.workspace(|w, _| w.shown().cloned()) != conductor
     });
-    let worker_doc = app.workspace(|w, _| w.shown().cloned());
-    app.click(worker);
-    assert_eq!(app.workspace(|w, _| w.shown().cloned()), worker_doc);
     app.click(room);
     let row = scope.ui_key("room.plan", &[&p.step.plan]);
     std::fs::write(app.sb.path("claude/tree-worker"), "").unwrap();

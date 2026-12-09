@@ -182,6 +182,12 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
 
     app.click("settings.remote.setup");
     assert!(app.find("remote.setup.sheet").is_some());
+    #[cfg(target_os = "linux")]
+    {
+        let switch = app.find("remote.setup.startAtLogin").unwrap();
+        assert!(switch.visible());
+        assert_eq!(switch.checked(), Some(true));
+    }
     app.click("remote.setup.next");
     wait_until(&mut app, |cx| {
         cx.find("remote.setup.relay.public").is_some()
@@ -216,18 +222,23 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     app.click("remote.setup.addOwn");
     wait_until(&mut app, |cx| cx.find("remote.setup.serverCode").is_some());
 
-    // Docker / .deb install command switch.
-    assert!(
-        label(&mut app, "remote.setup.install.cmd")
-            .unwrap_or_default()
-            .contains("docker run")
-    );
-    app.click("remote.setup.install.deb");
-    assert!(
-        label(&mut app, "remote.setup.install.cmd")
-            .unwrap_or_default()
-            .contains("apt install")
-    );
+    let copy = "remote.setup.install.copy";
+    let command = "remote.setup.install.cmd";
+    assert_eq!(app.find(copy).unwrap().disabled(), Some(true));
+    app.click("remote.setup.install.domain");
+    app.input("tashkent.example.dev");
+    for (format, tool) in [("docker", "docker run"), ("deb", "apt install")] {
+        app.click(format!("remote.setup.install.{format}"));
+        let shown = label(&mut app, command).unwrap();
+        assert!(shown.contains(tool) && shown.contains("tashkent.example.dev"));
+        assert_eq!(label(&mut app, copy).as_deref(), Some("Copy"));
+        app.click(copy);
+        assert_eq!(
+            app.read_from_clipboard().and_then(|c| c.text()),
+            Some(shown)
+        );
+        assert_eq!(label(&mut app, copy).as_deref(), Some("Copied"));
+    }
 
     // Paste one-time code, check fingerprint, enroll and add server.
     let code = enrollment_code("tashkent.example.dev", &[0x42; 32]);
@@ -288,7 +299,7 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     );
     assert_eq!(
         label(&mut app, "remote.setup.summaryDevices").as_deref(),
-        Some("Office MacBook Pro")
+        Some("1 device paired · Office MacBook Pro")
     );
     app.click("remote.setup.done");
     assert!(app.find("remote.setup.sheet").is_none());
@@ -967,5 +978,89 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
     assert_eq!(
         label(&mut app, "settings.remote.status").as_deref(),
         Some("On")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn reopen_remote_setup_and_skip_without_reapplying_access(cx: &mut TestAppContext) {
+    let mut app = open_app(cx);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let history = calls.clone();
+    app.update(|_, cx| {
+        remote::set_start_at_login_runner(
+            move |enabled| {
+                history.lock().unwrap().push(enabled);
+                Err(Error::Other("Fixture denied start at login".into()))
+            },
+            cx,
+        );
+        settings::open(cx, "remote");
+    });
+    wait_until(&mut app, |cx| cx.find("settings.remote.setup").is_some());
+    assert_eq!(
+        label(&mut app, "settings.remote.status").as_deref(),
+        Some("Off")
+    );
+    app.click("settings.remote.setup");
+    assert_eq!(
+        label(&mut app, "remote.setup.next").as_deref(),
+        Some("Enable remote access")
+    );
+    app.press("escape");
+    assert!(app.find("remote.setup.sheet").is_none());
+    assert!(calls.lock().unwrap().is_empty());
+    app.update(|_, cx| settings::open(cx, "remote"));
+    wait_until(&mut app, |cx| cx.find("settings.remote.setup").is_some());
+    assert_eq!(
+        label(&mut app, "settings.remote.status").as_deref(),
+        Some("Off")
+    );
+    app.click("settings.remote.setup");
+    app.click("remote.setup.next");
+    wait_until(&mut app, |cx| {
+        cx.find("remote.setup.relay.public").is_some()
+    });
+    assert!(app.update(|_, cx| devices::snapshot(cx).unwrap().enabled));
+    assert_eq!(*calls.lock().unwrap(), [true]);
+    // Skip after a real refusal from the synthetic login runner.
+    app.click("remote.setup.next");
+    wait_until(&mut app, |cx| cx.find("remote.setup.inviteCode").is_some());
+    app.click("remote.setup.skip");
+    assert!(
+        label(&mut app, "remote.setup.summaryLogin")
+            .unwrap()
+            .contains("Fixture denied start at login")
+    );
+    assert!(
+        label(&mut app, "remote.setup.summaryDevices")
+            .unwrap()
+            .contains("None yet")
+    );
+    app.click("remote.setup.done");
+    app.update(|_, cx| settings::open(cx, "remote"));
+    wait_until(&mut app, |cx| {
+        label(cx, "settings.remote.status").as_deref() == Some("On")
+    });
+    assert!(
+        app.find("settings.remote.setup").is_some(),
+        "Remote is enabled but Settings no longer offers a way to reopen the setup wizard"
+    );
+    app.click("settings.remote.setup");
+    wait_until(&mut app, |cx| {
+        cx.find("remote.setup.relay.public").is_some()
+    });
+    app.click("remote.setup.back");
+    assert!(app.find("remote.setup.next").is_some());
+    app.press("escape");
+    app.update(|_, cx| settings::open(cx, "remote"));
+    wait_until(&mut app, |cx| cx.find("settings.remote.setup").is_some());
+    app.click("settings.remote.setup");
+    wait_until(&mut app, |cx| {
+        cx.find("remote.setup.relay.public").is_some()
+    });
+    assert_eq!(*calls.lock().unwrap(), [true]);
+    assert!(
+        app.update(|_, cx| devices::snapshot(cx).is_some_and(|s| s.enabled && s.paired.is_empty()))
     );
 }

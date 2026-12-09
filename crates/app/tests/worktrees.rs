@@ -68,13 +68,40 @@ fn the_worktrees_page_creates_a_worktree_with_its_recipe_and_removes_it(cx: &mut
     assert!(cx.find("worktrees.path.1").is_none());
     wait_until(cx, |cx| cx.find("worktrees.remove.0").is_some());
     assert!(cx.find("worktrees.force.0").is_none());
+    let tree_arg = tree.to_str().unwrap();
+    cx.sb.git(Path::new(&main), &["worktree", "lock", tree_arg]);
+    cx.click("worktrees.remove.0");
+    wait_until(cx, |cx| {
+        cx.find("worktrees.remove.0")
+            .is_some_and(|button| button.label() == Some("Retry"))
+    });
+    assert!(
+        cx.find("worktrees.tree.0")
+            .unwrap()
+            .description()
+            .unwrap()
+            .contains("is locked")
+    );
+    assert!(cx.find("worktrees.force.0").is_none());
+    cx.sb
+        .git(Path::new(&main), &["worktree", "unlock", tree_arg]);
+
     fs::write(tree.join("draft.txt"), "wip").unwrap();
     cx.click("worktrees.remove.0");
     wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
-    let error = cx
-        .find("worktrees.error")
-        .and_then(|e| e.label().map(String::from));
-    assert!(error.unwrap_or_default().contains("has changes"));
+    assert!(
+        cx.find("worktrees.tree.0")
+            .unwrap()
+            .description()
+            .unwrap()
+            .contains("has changes")
+    );
+    assert_eq!(fs::read_to_string(tree.join("draft.txt")).unwrap(), "wip");
+    cx.click("worktrees.force.0");
+    wait_until(cx, |cx| cx.find("worktrees.confirm.0").is_some());
+    cx.click("worktrees.cancel.0");
+    assert!(cx.find("worktrees.confirm.0").is_none());
+    assert_eq!(fs::read_to_string(tree.join("draft.txt")).unwrap(), "wip");
     cx.click("worktrees.force.0");
     wait_until(cx, |cx| cx.find("worktrees.confirm.0").is_some());
     assert!(tree.join("draft.txt").exists());

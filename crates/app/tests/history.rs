@@ -302,7 +302,7 @@ fn no_repo_shows_no_repository(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_unborn_repo_shows_the_error_and_no_commits(cx: &mut TestAppContext) {
+fn an_unborn_repo_shows_a_distinct_empty_history(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let fresh = sb.path("repos/fresh");
         std::fs::create_dir(&fresh).unwrap();
@@ -310,9 +310,10 @@ fn an_unborn_repo_shows_the_error_and_no_commits(cx: &mut TestAppContext) {
     });
     toggle_log(cx);
     wait_until(cx, |cx| {
-        let error = label(cx, "log.message").is_some_and(|m| m.contains("'HEAD'"));
-        error && status(cx).as_deref() == Some("0 commits")
+        label(cx, "log.message").as_deref() == Some("No commits in this repository")
+            && status(cx).as_deref() == Some("0 commits")
     });
+    assert!(cx.find("log.clearFilters").is_none());
 }
 
 /// `repos/long` with the commits "commit 1" to "commit <n>" on main, one after the other.
@@ -1223,7 +1224,7 @@ fn copy_revision_number_copies_the_full_sha_of_the_row(cx: &mut TestAppContext) 
     wait_for_status(cx, "3 commits");
     click_row(cx, 0, Modifiers::none());
     click_row(cx, 1, cmd);
-    right_click(cx, 1, "Copy Revision Number");
+    right_click(cx, 1, &format!("Copy revision {}", &middle[..8]));
     assert_eq!(
         selection(cx, 3),
         [true, true, false],
@@ -1233,7 +1234,7 @@ fn copy_revision_number_copies_the_full_sha_of_the_row(cx: &mut TestAppContext) 
     assert_eq!(copied(cx).as_ref(), Some(&middle));
     assert_eq!(said(cx), Some((format!("Copied {middle}"), false)));
 
-    right_click(cx, 2, "Copy Revision Number");
+    right_click(cx, 2, &format!("Copy revision {}", &bottom[..8]));
     assert_eq!(
         selection(cx, 3),
         [false, false, true],
@@ -1250,7 +1251,7 @@ fn new_branch_without_checkout_creates_it_at_the_row_and_reloads(cx: &mut TestAp
     let repo = solo.display().to_string();
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
-    right_click(cx, 1, "New Branch…");
+    right_click(cx, 1, &format!("New branch from {}…", &sha[..8]));
     let at = format!("New branch at {}", &sha[..10]);
     assert_eq!(label(cx, "log.new"), Some(at));
     let focused = cx.find("log.branch").and_then(|e| e.focused());
@@ -1280,12 +1281,12 @@ fn the_new_branch_bar_cancels_on_escape_needs_a_name_and_creates_on_enter(cx: &m
     let head = cx.sb.git(&solo, &["rev-parse", "HEAD"]);
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
-    right_click(cx, 0, "New Branch…");
+    right_click(cx, 0, &format!("New branch from {}…", &head[..8]));
     cx.input("dropped");
     cx.press("escape");
     assert!(cx.find("log.new").is_none(), "Escape cancels");
 
-    right_click(cx, 0, "New Branch…");
+    right_click(cx, 0, &format!("New branch from {}…", &head[..8]));
     assert_eq!(value(cx, "log.branch").as_deref(), Some(""), "a fresh name");
     cx.click("log.create");
     assert!(
@@ -1299,7 +1300,7 @@ fn the_new_branch_bar_cancels_on_escape_needs_a_name_and_creates_on_enter(cx: &m
     cx.click("log.cancel");
     assert!(cx.find("log.new").is_none(), "Cancel closes the bar");
 
-    right_click(cx, 0, "New Branch…");
+    right_click(cx, 0, &format!("New branch from {}…", &head[..8]));
     cx.input("fix");
     cx.press("enter");
     assert!(cx.find("log.new").is_none());
@@ -1316,7 +1317,8 @@ fn a_taken_branch_name_raises_the_error_notice(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
-    right_click(cx, 1, "New Branch…");
+    let sha = cx.sb.git(&cx.sb.solo(), &["rev-parse", "HEAD~1"]);
+    right_click(cx, 1, &format!("New branch from {}…", &sha[..8]));
     cx.input("main");
     cx.press("enter");
     wait_until(cx, |cx| cx.activity(|s, _| !s.notices.is_empty()));
@@ -1330,13 +1332,33 @@ fn a_taken_branch_name_raises_the_error_notice(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_context_menu_keys_use_the_selected_commit(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let revision = cx.sb.git(&cx.sb.solo(), &["rev-parse", "HEAD~1"]);
+    toggle_log(cx);
+    wait_for_status(cx, "3 commits");
+    click_row(cx, 1, Modifiers::none());
+    let action = format!("Copy revision {}", &revision[..8]);
+    for key in ["shift-f10", "menu"] {
+        cx.press(key);
+        assert!(cx.update(|w, cx| menu::pick(&action, w, cx)), "{key}");
+        settle(cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|v| v.text()).as_ref(),
+            Some(&revision)
+        );
+        assert_eq!(selection(cx, 3), [false, true, false]);
+    }
+}
+
+#[gpui_kit::test]
 fn checkout_revision_detaches_head_at_the_row(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let solo = cx.sb.solo();
     let sha = cx.sb.git(&solo, &["rev-parse", "HEAD~1"]);
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
-    right_click(cx, 1, "Checkout Revision");
+    right_click(cx, 1, &format!("Checkout {}", &sha[..8]));
     let done = Some((format!("Checked out {}", &sha[..10]), false));
     wait_until(cx, |cx| said(cx) == done);
     assert_eq!(cx.sb.git(&solo, &["rev-parse", "HEAD"]), sha);
@@ -1380,7 +1402,17 @@ fn compare_with_local_shows_the_working_tree_changes_since_the_commit(cx: &mut T
         .unwrap();
     click_row(cx, 0, Modifiers::none());
     click_row(cx, n - 1, Modifiers::shift());
-    right_click(cx, i, "Compare with Local");
+    let sha = cx.sb.git(
+        &app,
+        &[
+            "log",
+            "--all",
+            "-1",
+            "--format=%H",
+            "--grep=^upstream change$",
+        ],
+    );
+    right_click(cx, i, &format!("Compare {} with local", &sha[..8]));
     let mut only = vec![false; n];
     only[i] = true;
     assert_eq!(selection(cx, n), only, "only that row");
@@ -1414,7 +1446,7 @@ fn open_in_browser_opens_the_commit_on_the_forge(cx: &mut TestAppContext) {
     set_current(cx, &gitlab);
     toggle_log(cx);
     wait_for_status(cx, "2 commits");
-    right_click(cx, 0, "Open in Browser");
+    right_click(cx, 0, &format!("Open {} in browser", &sha[..8]));
     let want = format!("{}/group/app/-/commit/{sha}", forge.gitlab());
     wait_until(cx, |cx| cx.opened_url().as_ref() == Some(&want));
 }
@@ -1424,7 +1456,8 @@ fn open_in_browser_without_a_forge_says_no_page_is_known(cx: &mut TestAppContext
     let cx = &mut open_app_with(cx, layout);
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
-    right_click(cx, 0, "Open in Browser");
+    let sha = cx.sb.git(&cx.sb.solo(), &["rev-parse", "HEAD"]);
+    right_click(cx, 0, &format!("Open {} in browser", &sha[..8]));
     let none = Some(("No web page is known for this repository".into(), true));
     wait_until(cx, |cx| said(cx) == none);
     assert_eq!(cx.opened_url(), None);
@@ -1492,10 +1525,10 @@ fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(
     cx.click(("details.file", 0usize));
     assert!(matches!(shown(cx), Some(Doc::Diff(d)) if d.repo == repo && d.path == "host.txt"));
 
-    right_click(cx, 0, "Open in Browser");
+    right_click(cx, 0, &format!("Open {} in browser", &sha[..8]));
     let want = format!("{url}/-/commit/{sha}");
     wait_until(cx, |cx| cx.opened_url().as_ref() == Some(&want));
-    right_click(cx, 0, "New Branch…");
+    right_click(cx, 0, &format!("New branch from {}…", &sha[..8]));
     cx.input("from-history");
     cx.press("enter");
     wait_until(cx, |cx| {

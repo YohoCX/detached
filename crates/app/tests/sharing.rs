@@ -128,6 +128,9 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "foreign").unwrap();
     });
+    let store = RepoStore::open(&cx.sb.state, &cx.sb.path("repos/main")).unwrap();
+    let local = store.list(&cx.sb.state, Kind::Modes).unwrap().remove(0);
+    assert!(!local.trusted);
     cx.update(|_, cx| settings::open(cx, "sharing"));
     wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Local.accept").is_some()
@@ -135,26 +138,47 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
     cx.click("sharing.modes.review.md.Local.move");
     assert!(cx.find("sharing.modes.review.md.Local.accept").is_some());
     cx.click("sharing.modes.review.md.Local.accept");
+    reveal_setting(cx, "sharing.modes.review.md.Local.confirm");
+    assert_sharing_preview(cx, "foreign");
+    cx.click("sharing.modes.review.md.Local.confirm");
     wait_until(cx, |cx| {
-        cx.find("sharing.modes.review.md.Local.accept").is_none()
+        cx.settings(|s| {
+            detached_core::store::accepted_items(s).get(&local.path.display().to_string())
+                == Some(&local.hash)
+        }) && cx.find("sharing.modes.review.md.Local.move").is_some()
+            && cx.find("sharing.modes.review.md.Local.accept").is_none()
     });
+    reveal_setting(cx, "sharing.refresh");
     cx.click("sharing.refresh");
     wait_until(cx, |cx| cx.find("sharing.loading").is_none());
     assert!(cx.find("sharing.modes.review.md.Local.accept").is_none());
+    reveal_setting(cx, "sharing.modes.review.md.Local.move");
     cx.click("sharing.modes.review.md.Local.move");
     wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Shared.move").is_some()
     });
     let path = cx.sb.path("repos/main/.detached/modes/review.md");
-    std::fs::write(path, "changed").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "foreign");
+    std::fs::write(&path, "changed").unwrap();
+    reveal_setting(cx, "sharing.refresh");
     cx.click("sharing.refresh");
     wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Shared.accept").is_some()
     });
+    reveal_setting(cx, "sharing.modes.review.md.Shared.accept");
     cx.click("sharing.modes.review.md.Shared.accept");
+    reveal_setting(cx, "sharing.modes.review.md.Shared.confirm");
+    assert_sharing_preview(cx, "changed");
+    cx.click("sharing.modes.review.md.Shared.confirm");
+    let core = cx.update(|_, cx| kernel::core(cx).clone());
     wait_until(cx, |cx| {
-        cx.find("sharing.modes.review.md.Shared.accept").is_none()
+        cx.find("sharing.modes.review.md.Shared.move").is_some()
+            && cx.find("sharing.modes.review.md.Shared.accept").is_none()
     });
+    let shared = store.list(&core, Kind::Modes).unwrap().remove(0);
+    assert_eq!(shared.path, path);
+    assert_ne!(shared.hash, local.hash);
+    assert!(shared.trusted);
 }
 
 #[gpui_kit::test]

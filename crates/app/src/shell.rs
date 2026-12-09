@@ -5,6 +5,7 @@ mod data;
 mod overview;
 pub(crate) mod popups;
 mod rails;
+mod readiness;
 mod remote_state;
 mod review;
 
@@ -40,6 +41,11 @@ use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{chat, dock, keymap, sessions};
 
 const MAC: bool = cfg!(target_os = "macos");
+
+struct SessionRowFocus {
+    handle: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopBar {
@@ -134,11 +140,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             Group::View,
             toggle_chat_only,
         ),
-        actions::register(
+        actions::register_with_context(
             cx,
             "peek.toggle",
             "Quick Look / Peek",
             Group::View,
+            |window, cx| window.is_none_or(|window| popups::can_peek(window, cx)),
             popups::peek_toggle,
         ),
         actions::register(
@@ -157,6 +164,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             },
         ),
     ]
+}
+
+pub(crate) fn show_labels_after_palette(window: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        shell.update(cx, |shell, cx| {
+            window.focus(&shell.focus, cx);
+            shell.labels_after_palette = true;
+            cx.notify();
+        });
+    }
 }
 
 /// Adds a view to the title bar's `slot`, placed by `order` in it.
@@ -274,6 +291,11 @@ impl Side {
         let (default, min, max) = self.limits();
         // A zero-width pane still receives drag events after folding.
         ui::pane(self.size_key(), self.edge(), default, min, max)
+            .named(match self {
+                Side::Sessions => "Sessions divider",
+                Side::Explorer => "Explorer divider",
+                Side::Right => "Activity divider",
+            })
             .with_size(size.clone(), width.unwrap_or_default(), width.is_some())
             .h_full()
     }
@@ -454,12 +476,18 @@ pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut A
 }
 
 fn open_review(window: &mut Window, cx: &mut App) {
-    let (ready, _) = data::mission_cards(cx);
-    show_review(
-        ready.first().map(|card| card.session_id.clone()),
-        window,
-        cx,
-    );
+    let retained =
+        shell(window, cx).is_some_and(|s| s.read(cx).review.read(cx).retained_selection(cx));
+    let initial = if retained {
+        None
+    } else {
+        data::mission_cards(cx)
+            .0
+            .into_iter()
+            .next()
+            .map(|card| card.session_id)
+    };
+    show_review(initial, window, cx);
 }
 
 fn show_review(id: Option<String>, window: &mut Window, cx: &mut App) {
@@ -517,6 +545,7 @@ pub(crate) fn toggle_side(side: Side, window: &mut Window, cx: &mut App) {
 
 pub struct Shell {
     labels: Labels,
+    labels_after_palette: bool,
     which_pending: bool,
     view: ShellView,
     chat_only: Option<((String, u32), Entity<chat::ChatView>)>,
@@ -531,6 +560,7 @@ pub struct Shell {
     overview_state: Entity<overview::OverviewState>,
     review: Entity<review::Review>,
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
+    review_previews: HashMap<EntityId, Interest<Vec<detached_core::sessions::acceptance::Row>>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
     tasks: Interest<kernel::workset::tasks::Tasks>,
@@ -656,8 +686,8 @@ impl Shell {
                     window.defer(cx, dock::restore);
                 }
             }),
-            cx.observe_window_bounds(window, |this, window, _| {
-                this.labels.clear();
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.labels.clear(cx);
                 window.refresh();
             }),
             cx.observe_window_appearance(window, |_, window, cx| ui::theme::sync(window, cx)),
@@ -669,7 +699,7 @@ impl Shell {
                         dock::sync_chat_visibility(cx);
                     });
                 } else {
-                    if this.labels.clear() {
+                    if this.labels.clear(cx) {
                         window.refresh();
                     }
                     invalidate::deactivated(cx);
@@ -697,6 +727,7 @@ impl Shell {
         let (center, right) = (bar(TopBar::Center), bar(TopBar::Right));
         Shell {
             labels: Labels::default(),
+            labels_after_palette: false,
             which_pending: false,
             view: ShellView::Overview,
             chat_only: None,
@@ -711,6 +742,7 @@ impl Shell {
             overview_state,
             review: cx.new(review::Review::new),
             review_bases: HashMap::new(),
+            review_previews: HashMap::new(),
             plugins: (plugin_scope, plugins_interest),
             quota,
             tasks,
@@ -779,6 +811,24 @@ impl Shell {
                 .or_insert_with(|| Interest::shared_view(base, cx));
         }
         self.review_bases.retain(|id, _| bases.contains(id));
+        let mut previews = HashSet::new();
+        if matches!(self.view, ShellView::Overview | ShellView::Review) && scope.is_connected() {
+            let sets: Vec<_> = Workspace::get(cx)
+                .sessions()
+                .iter()
+                .filter(|set| set.listed() && data::has_commits_ahead(set, cx))
+                .cloned()
+                .collect();
+            for set in sets {
+                let preview = kernel::workset::acceptance::preview(cx, scope.clone(), &set);
+                let id = preview.entity_id();
+                previews.insert(id);
+                self.review_previews
+                    .entry(id)
+                    .or_insert_with(|| Interest::shared_view(preview, cx));
+            }
+        }
+        self.review_previews.retain(|id, _| previews.contains(id));
         let repos = data::workspace_repos(cx);
         self.remote_rounds.retain(|(id, path), _| {
             id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)
@@ -1248,7 +1298,7 @@ impl Render for Shell {
         self.sync_watchers(cx);
         let review = self.view == ShellView::Review;
         if !review && self.review.read(cx).active() {
-            self.review.update(cx, |r, cx| r.select(None, cx));
+            self.review.update(cx, |r, cx| r.release(cx));
         }
         let creating = sessions::provision::page(cx).is_some();
         let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));
@@ -1295,6 +1345,39 @@ impl Render for Shell {
             Side::Sessions
                 .pane(list_size, list)
                 .when(list.is_some(), |pane| {
+                    let workspace = Workspace::get(cx);
+                    let scope = workspace.scope().id();
+                    let focus_keys = std::iter::once(detached_core::sessions::MAIN)
+                        .chain(
+                            workspace
+                                .sessions()
+                                .iter()
+                                .filter(|s| s.visible())
+                                .map(|s| s.id.as_str()),
+                        )
+                        .map(|id| (id.to_owned(), scope.ui_key("rail.session.focus", &[id])))
+                        .collect::<Vec<_>>();
+                    let row_focus = focus_keys
+                        .into_iter()
+                        .map(|(id, key)| {
+                            let state = window.use_keyed_state(key, cx, |window, cx| {
+                                let handle = cx.focus_handle().tab_index(0).tab_stop(true);
+                                SessionRowFocus {
+                                    _subscriptions: [
+                                        cx.on_focus_in(&handle, window, |_, _, cx| cx.notify()),
+                                        cx.on_focus_out(&handle, window, |_, _, _, cx| cx.notify()),
+                                    ],
+                                    handle,
+                                }
+                            });
+                            (id, state.read(cx).handle.clone())
+                        })
+                        .collect::<HashMap<_, _>>();
+                    let keyboard_row = window
+                        .last_input_was_keyboard()
+                        .then(|| row_focus.iter().find(|(_, focus)| focus.is_focused(window)))
+                        .flatten()
+                        .map(|(id, _)| id.as_str());
                     let plugins = self
                         .plugins
                         .1
@@ -1304,10 +1387,14 @@ impl Render for Shell {
                     pane.mr(space::MD).child(rails::full_left(
                         rails::LeftData {
                             view: self.view,
+                            explorer_open: files.is_some(),
+                            narrow: list.is_some_and(|width| width < theme::scale(px(245.))),
                             waiting_count,
                             waiting: &waiting,
                             attention: &attention,
                             overview: &self.overview_state,
+                            row_focus: &row_focus,
+                            keyboard_row,
                             ready_count,
                             plugins,
                             quota: self.quota.read(cx).value.as_ref(),
@@ -1409,6 +1496,17 @@ impl Render for Shell {
                 })
         });
 
+        if std::mem::take(&mut self.labels_after_palette) {
+            // Wait for the underlying controls to paint after the palette closes.
+            window.on_next_frame(|window, cx| actions::dispatch(window, cx, "hints.open"));
+        }
+        let label_scroll = cx.listener(|this, _, w, cx| {
+            if this.labels.clear(cx) {
+                w.refresh();
+            }
+        });
+        let labels = self.labels.render(window, cx, label_scroll);
+
         div()
             .key_context(if review {
                 keymap::REVIEW
@@ -1419,7 +1517,7 @@ impl Render for Shell {
             .on_key_down(cx.listener(Self::overview_key))
             .capture_any_mouse_down(cx.listener(|this, _, w, cx| {
                 keymap::DoubleShift::reset(cx);
-                if this.labels.clear() {
+                if this.labels.clear(cx) {
                     w.refresh();
                 }
             }))
@@ -1466,15 +1564,7 @@ impl Render for Shell {
             .children(self.overlays.iter().cloned())
             .child(self.overlay_layer.clone())
             .child(self.notices.clone())
-            .children(self.labels.render(
-                window,
-                cx,
-                cx.listener(|this, _, w, _| {
-                    if this.labels.clear() {
-                        w.refresh();
-                    }
-                }),
-            ))
+            .children(labels)
             .children(key_hints::which_key(window, cx))
     }
 }
@@ -1559,6 +1649,34 @@ mod tests {
         act(cx, w, |window, cx| window.render_frame(cx));
         act(cx, w, |window, cx| window.press("secondary-1", cx));
         assert_eq!(checked(cx, w, "tree.files"), Some(true));
+    }
+
+    #[gpui_kit::test]
+    fn a_status_error_opens_its_full_text_and_copies_without_dismissing(cx: &mut TestAppContext) {
+        let (_dir, w) = open_shell(cx);
+        let full = format!(
+            "Could not update the checkout: {}",
+            "Git detail. ".repeat(40)
+        );
+        activity(cx, |a, cx| a.say(full.clone(), true, cx));
+        act(cx, w, |window, cx| window.click("status.message", cx));
+        let (title, detail) = cx.pending_prompt().expect("error details");
+        assert_eq!(title, "Error details");
+        assert_eq!(detail, full);
+
+        activity(cx, |a, cx| a.say("A newer failure", true, cx));
+        cx.simulate_prompt_answer("Copy");
+        cx.run_until_parked();
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(full.as_str()));
+        assert_eq!(
+            activity(cx, |a, _| a.message.as_ref().map(|m| m.text.clone())).as_deref(),
+            Some("A newer failure")
+        );
+        act(cx, w, |window, cx| {
+            window.click("status.dismiss_message", cx)
+        });
+        assert!(activity(cx, |a, _| a.message.is_none()));
     }
 
     #[gpui_kit::test]

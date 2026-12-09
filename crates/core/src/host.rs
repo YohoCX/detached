@@ -47,6 +47,7 @@ pub enum Act {
     ReportStep(StepReport),
     Track(Edit),
     Name(NameAct),
+    Mission(crate::sessions::mission::Proposal),
 }
 
 impl Act {
@@ -73,6 +74,7 @@ impl Act {
             Act::ReportStep(_) => "report_step",
             Act::Track(_) => "track",
             Act::Name(_) => "name",
+            Act::Mission(_) => "mission",
         }
     }
 }
@@ -277,6 +279,8 @@ pub struct GateAct {
 pub struct WorkAct {
     pub repo: String,
     pub brief: String,
+    #[serde(default, rename = "requestId", skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
     #[serde(default, skip_serializing_if = "AgentChoice::is_empty")]
@@ -625,6 +629,9 @@ fn tools(role: Role) -> Value {
                 "effort": s("A reasoning effort of that model")}),
             &[],
         );
+        let request = s(
+            "Optional mission request ID. Reuse it for retries; use a new ID for a distinct launch within the approved scope.",
+        );
         let step = object(
             json!({"item": s("The change to make"), "check": s("The step's acceptance check"),
                 "paths": {"type": "array", "items": {"type": "string"},
@@ -634,13 +641,14 @@ fn tools(role: Role) -> Value {
         args.extend([
             object(
                 json!({"repo": s("The session worktree's absolute path"),
-                    "brief": s("Goal, allowed changes, expected result and check"), "scope": scope,
-                    "agent": agent}),
+                    "brief": s("Goal, allowed changes, expected result and check"),
+                    "agent": agent, "scope": scope, "requestId": request}),
                 &["repo", "brief"],
             ),
             object(
                 json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
                     "steps": {"type": "array", "items": step, "minItems": 1},
+                    "requestId": request,
                     "budget": {"type": "integer", "minimum": 1,
                         "description": "Reported input plus output tokens after which the plan pauses for approval"},
                     "agent": agent}),
@@ -666,7 +674,7 @@ fn tools(role: Role) -> Value {
         );
     }
     if role == Role::Mission {
-        actions.extend(["track", "name"]);
+        actions.extend(["track", "name", "mission"]);
         args.extend([
             object(
                 json!({"items": {"type": "array", "items": object(
@@ -677,24 +685,36 @@ fn tools(role: Role) -> Value {
                 &[],
             ),
             object(json!({"name": s("A few words, like a task title")}), &["name"]),
+            object(json!({
+                "brief": object(json!({
+                    "goal": s("What the owner wants"),
+                    "limits": s("What may change and what is excluded"),
+                    "acceptance": s("What counts as done"),
+                    "verification": s("How to check it"),
+                    "playbook": s("work, brainstorm, plan-review or loop"),
+                    "decisions": {"type": "array", "items": {"type": "string"}},
+                    "workers": {"type": "array", "items": {"type": "object"}, "description": "The exact work arguments for each assignment"},
+                    "loops": {"type": "array", "items": {"type": "object"}, "description": "The exact loop arguments for each plan"}
+                }), &[]),
+                "requestApproval": {"type": "boolean", "description": "Ask the owner to agree to the current brief"}
+            }), &["brief"]),
         ]);
         act_description.push_str(
-            " As the mission conductor, use the scope the owner agreed to. `track` keeps this \
+            " As the mission conductor, start with the steps in detached_read's `{ playbook(name: \"cookbook\") }` \
+             and use the scope the owner agreed to. Auto or Full may skip eligible action confirmations. \
+             The owner must approve the mission scope in every mode. Use `mission` to record the brief and obtain the owner's approval for the work or loop arguments. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
              session's task checklist: add items, tick them done, name who does one (`by`: a \
              worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
              moves. `name` names this mission once, while it is still \"New mission\"; the \
              owner's name stays.",
         );
         read_description.push_str(
-            " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
-             and how to check it. Before proposing a way of working, read its playbook, \
-             for example `{ playbook(name: \"work\") }`. Use work for one result, brainstorm for \
-             options, plan-review for a written plan, or loop for several independently checkable \
-             results. Pass `repo` with a session checkout's path for its override, or omit it for \
-             the built-in. Estimate scope only. Leave implementation to workers except for a small \
-             change the owner asks you to make directly. Write the agreed plan into `track` and \
-             tick each item as it finishes. Once the goal is agreed, name the mission with `name`: \
-             a few words in the owner's language, like a task title.",
+            " As the mission conductor, follow the short startup steps in \
+             `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
+             Clarify missing goals, limits, acceptance or verification before proposing work. \
+             Auto or Full may skip eligible action confirmations. The owner must approve the mission \
+             scope in every mode. Read the chosen playbook, for example `{ playbook(name: \"work\") }`. Pass `repo` with \
+             a session checkout's path for its override, or omit it for the built-in.",
         );
     }
     let act = object(
@@ -754,7 +774,15 @@ mod tests {
             serde_json::from_value::<Act>(call).unwrap_or_else(|e| panic!("{block}{e}"));
         }
         let read = listed["tools"][0]["description"].as_str().unwrap();
-        assert!(read.contains(r#"playbook(name: "cookbook")"#));
+        let act = listed["tools"][1]["description"].as_str().unwrap();
+        for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
+            assert!(entry.contains(r#"playbook(name: "cookbook")"#));
+            assert!(entry.contains("Auto or Full may skip eligible action confirmations."));
+            assert!(entry.contains("The owner must approve the mission scope in every mode."));
+        }
+        let opening = book.split("## Start a mission").next().unwrap();
+        assert!(opening.contains("Auto or Full may skip eligible action confirmations."));
+        assert!(opening.contains("The owner must approve the mission scope\nin every mode."));
     }
 
     #[test]

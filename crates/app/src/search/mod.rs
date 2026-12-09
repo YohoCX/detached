@@ -150,3 +150,32 @@ fn find(window: &mut Window, cx: &mut App) -> AnyView {
     cx.default_global::<Search>();
     cx.new(|cx| find::Find::new(window, cx)).into()
 }
+
+/// The checkouts quick search reads, and the historical tree when it reads a single checkout.
+fn source(all: bool, cx: &gpui_kit::App) -> (Vec<String>, Option<String>) {
+    let w = kernel::workspace::Workspace::get(cx);
+    let repos: Vec<_> = if all {
+        w.session_repos().iter().map(|r| r.path.clone()).collect()
+    } else {
+        w.session_current().into_iter().map(String::from).collect()
+    };
+    let revision = match repos.as_slice() {
+        [repo] => kernel::repo::Repo::get(cx, repo).and_then(|r| r.tree_ref.clone()),
+        _ => None,
+    };
+    (repos, revision)
+}
+
+fn source_label(repos: &[String], revision: Option<&str>, cx: &gpui_kit::App) -> String {
+    match repos {
+        [] => "No repository".into(),
+        [repo] => {
+            let name = kernel::workspace::Workspace::get(cx).name_of(repo);
+            revision.map_or_else(
+                || format!("{name} · Working tree"),
+                |rev| format!("{name} @ {rev}"),
+            )
+        }
+        _ => format!("Working trees · {} repositories", repos.len()),
+    }
+}

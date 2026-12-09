@@ -1,4 +1,6 @@
-use detached_core::types::{MergeRequest, MrFilter, MrState};
+use std::collections::{HashMap, HashSet};
+
+use detached_core::types::{MergeRequest, MrFilter, MrState, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::SearchableVec;
@@ -6,13 +8,13 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IndexPath, Sizable};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px, relative, transparent_black,
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder, px, relative, transparent_black,
 };
 
 use super::mr::{bare_title, location, number};
-use super::{color, name, note, now, setup_note};
+use super::{color, glyph, name, note, now, setup_note};
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, Icon, radius, text, theme};
 use crate::util::{ago, fuzzy};
@@ -39,12 +41,14 @@ pub struct MrList {
     query: Entity<InputState>,
     pick: Entity<SelectState<SearchableVec<&'static str>>>,
     mrs: Option<Interest<Listed>>,
+    row_focus: HashMap<u64, (FocusHandle, Subscription, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MrList {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Number, title, author or branch"));
         let labels = SearchableVec::new(FILTERS.map(|f| f.1).to_vec());
         let pick = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(0)), window, cx));
         let subscriptions = vec![
@@ -68,6 +72,7 @@ impl MrList {
             query,
             pick,
             mrs: None,
+            row_focus: HashMap::new(),
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -80,6 +85,7 @@ impl MrList {
         if scope.id() != &self.scope || repo != self.repo {
             self.scope = scope.id().clone();
             self.repo = repo;
+            self.row_focus.clear();
             self.watch(cx);
         }
     }
@@ -120,7 +126,14 @@ impl MrList {
             )
     }
 
-    fn row(&self, m: &MergeRequest, shown: bool, cx: &App) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        m: &MergeRequest,
+        shown: bool,
+        focus: &FocusHandle,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let t = theme(cx);
         let (num, title) = (number(m), bare_title(m).to_string());
         let state = match m.state {
@@ -133,28 +146,41 @@ impl MrList {
         let when = ago(m.updated, now());
         let draft = m.draft.then_some("Draft");
         let opt = |s: Option<&str>| s.map(|s| format!(" {s}")).unwrap_or_default();
+        let pipeline_status = m.pipeline.as_ref().map(|s| format!("CI {}", name(s)));
         let label = format!(
-            "{num} {title}{}{} {branch} {}{} {when}",
+            "{num} {title}{}{} {branch} {}{} {when}{}",
             opt(draft),
             opt(state.map(|s| s.0)),
             m.author,
-            opt(approvals.as_deref())
+            opt(approvals.as_deref()),
+            opt(pipeline_status.as_deref()),
         );
-        let (repo, n, tip) = (
-            self.repo.clone().unwrap_or_default(),
-            m.number,
-            m.title.clone(),
-        );
+        let (repo, n) = (self.repo.clone().unwrap_or_default(), m.number);
+        let tooltip = match &pipeline_status {
+            Some(status) => format!("{} · {status}", m.title),
+            None => m.title.clone(),
+        };
+        let explanation = match m.pipeline.as_ref() {
+            Some(PipelineStatus::Pending) => "The CI pipeline is waiting to start.",
+            Some(PipelineStatus::Running) => "The CI pipeline is running.",
+            Some(PipelineStatus::Success) => "The CI pipeline passed.",
+            Some(PipelineStatus::Failed) => "The CI pipeline failed.",
+            Some(PipelineStatus::Canceled) => "The CI pipeline was canceled.",
+            Some(PipelineStatus::Skipped) => "The CI pipeline was skipped.",
+            Some(PipelineStatus::Manual) => "The CI pipeline needs manual action.",
+            None => "No CI pipeline is reported for this merge request.",
+        };
         let approved = format!("Approved by {}", m.approved_by.join(", "));
-        let pipeline = m.pipeline.as_ref().map(|s| {
-            let tip = format!("Pipeline {}", name(s));
+        let pipeline = m.pipeline.as_ref().zip(pipeline_status).map(|(s, label)| {
             div()
                 .id("pipeline")
+                .test_support()
+                .aria_label(label.clone())
                 .flex_none()
-                .size(px(8.))
-                .rounded_full()
-                .bg(color(s, cx))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .text_color(color(s, cx))
+                .text_size(text::label())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{} {label}", glyph(s)))
         });
         let tag = |(text, ink, edge): (&'static str, Hsla, Hsla)| {
             div()
@@ -173,6 +199,9 @@ impl MrList {
             .test_support()
             .role(Role::ListItem)
             .aria_label(label)
+            .aria_description(explanation)
+            .track_focus(focus)
+            .focus_visible(|s| s.border_color(t.selected_ring))
             .aria_selected(shown)
             .flex_col()
             .items_stretch()
@@ -186,7 +215,7 @@ impl MrList {
             } else {
                 transparent_black()
             })
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_hint_click(move |_, w, cx| {
                 let loc = location(repo.clone(), n);
                 nav::visit(cx, &loc);
@@ -226,11 +255,25 @@ impl MrList {
                     }))
                     .child(div().flex_none().ml_auto().child(when)),
             )
+            .when(
+                focus.is_focused(window) && window.last_input_was_keyboard(),
+                |d| {
+                    d.child(
+                        div()
+                            .id("pipeline.explanation")
+                            .test_support()
+                            .aria_label(explanation)
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child(explanation),
+                    )
+                },
+            )
     }
 }
 
 impl Render for MrList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mrs = self.mrs.as_ref().map(|m| m.read(cx));
         let (value, error) = (
@@ -249,11 +292,19 @@ impl Render for MrList {
             (_, Some(Listed::Setup(s))) => setup_note("mrs.setup", "mrs.settings", s, cx),
             (_, None) => note("mrs.note", error.clone().unwrap_or_default(), t.error),
             (_, Some(Listed::Mrs(mrs))) => {
+                let numbers: HashSet<_> = mrs.iter().map(|mr| mr.number).collect();
+                self.row_focus.retain(|number, _| numbers.contains(number));
                 let keyed: Vec<_> = mrs
                     .iter()
                     .map(|m| {
-                        let text =
-                            format!("{} {} {} {}", m.number, m.title, m.author, m.source_branch);
+                        let text = format!(
+                            "{} {} {} {} {}",
+                            number(m),
+                            m.title,
+                            m.author,
+                            m.source_branch,
+                            m.target_branch
+                        );
                         (text, m)
                     })
                     .collect();
@@ -268,7 +319,15 @@ impl Render for MrList {
                         .overflow_y_scroll()
                         .children(hits.iter().map(|h| {
                             let m = h.item.1;
-                            self.row(m, shown == Some(m.number), cx)
+                            let (handle, _, _) =
+                                self.row_focus.entry(m.number).or_insert_with(|| {
+                                    let focus = cx.focus_handle().tab_stop(true);
+                                    let on = cx.on_focus(&focus, window, |_, _, cx| cx.notify());
+                                    let off = cx.on_blur(&focus, window, |_, _, cx| cx.notify());
+                                    (focus, on, off)
+                                });
+                            let handle = handle.clone();
+                            self.row(m, shown == Some(m.number), &handle, window, cx)
                         }))
                         .into_any_element(),
                 }

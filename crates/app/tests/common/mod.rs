@@ -18,7 +18,8 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, TestAppContext, VisualTestContext,
+    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, ScrollDelta, TestAppContext,
+    VisualTestContext, point, px,
 };
 use kernel::activity::Activity;
 use kernel::calls::Pipe;
@@ -553,6 +554,77 @@ pub fn settle(cx: &TestAppContext) {
 #[track_caller]
 pub fn wait_until(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
     wait_for(cx, Duration::from_secs(30), done);
+}
+
+pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
+    wait_until(cx, |cx| cx.find(id).is_some());
+    let bounds = cx.find(id).unwrap().bounds();
+    let body = cx.find("settings.body").unwrap().bounds();
+    // GPUI clicks the center. A clipped button can already have a visible edge.
+    if !body.contains(&bounds.center()) {
+        let scroll = body.center().y - bounds.center().y;
+        cx.update(|w, cx| {
+            w.scroll(
+                "settings.body",
+                ScrollDelta::Pixels(point(px(0.), scroll)),
+                cx,
+            );
+        });
+    }
+    wait_until(cx, |cx| {
+        cx.find(id)
+            .is_some_and(|control| control.visible() && body.contains(&control.bounds().center()))
+    });
+}
+
+pub fn assert_sharing_preview(cx: &mut VisualTestContext, expected: &str) {
+    let content = cx.find("sharing.preview.content").unwrap();
+    assert!(
+        content.visible(),
+        "The selected version's contents must be visible"
+    );
+    assert!(
+        content
+            .label()
+            .is_some_and(|label| label.contains(expected)),
+        "{content:?}"
+    );
+}
+
+pub fn mission_fixture(acts: &[serde_json::Value]) -> detached_core::sessions::mission::Brief {
+    use detached_core::host::Act;
+
+    let mut brief = detached_core::sessions::mission::Brief {
+        goal: "Exercise the synthetic assignment".into(),
+        limits: "Only use the attached fixture checkout".into(),
+        acceptance: "The assignment produces a result".into(),
+        verification: "Inspect the synthetic result and owner decisions".into(),
+        ..Default::default()
+    };
+    for act in acts {
+        match serde_json::from_value(act.clone()).unwrap() {
+            Act::Work(work) => brief.workers.push(work),
+            Act::Loop(plan) => brief.loops.push(plan),
+            act => panic!("Expected a worker or plan launch, got {act:?}"),
+        }
+    }
+    brief
+}
+
+pub fn approve_mission_fixture(cx: &mut TestApp, acts: &[serde_json::Value]) {
+    use detached_core::sessions::mission;
+
+    let owner = cx.workspace(|w, _| (w.scope().id().workspace.clone(), w.session_id().into()));
+    let draft = mission::propose(&cx.sb.state, &owner, mission_fixture(acts)).unwrap();
+    let agreed = mission::approve(
+        &cx.sb.state,
+        &owner,
+        draft.revision,
+        "fixture-owner".into(),
+        1,
+    )
+    .unwrap();
+    assert!(agreed.approved());
 }
 
 /// `wait_until` for what the OS's file events deliver, which a loaded machine can hold back.

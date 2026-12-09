@@ -610,6 +610,22 @@ pub(super) fn knock(
     cx.spawn(async move |_| receive.await.map_err(|_| crate::calls::closed())?)
 }
 
+pub(super) async fn withdraw_knock(id: &str, cx: &AsyncApp) {
+    let serial = cx.update(serial);
+    let _guard = serial.lock().await;
+    cx.update(|cx| {
+        let state = cx.global_mut::<Authority>();
+        if let Some(invite) = state
+            .invites
+            .values_mut()
+            .find(|invite| matches!(&invite.status, InviteStatus::Pending(knock) if knock.id == id))
+        {
+            invite.reply = None;
+            invite.status = InviteStatus::Waiting;
+        }
+    });
+}
+
 async fn knock_on_host(
     cx: &AsyncApp,
     endpoint: String,

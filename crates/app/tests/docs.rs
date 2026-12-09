@@ -16,7 +16,7 @@ fn label(cx: &mut TestApp, id: &str) -> String {
         .to_string()
 }
 
-fn shown(cx: &mut TestApp) -> Option<Doc> {
+fn shown(cx: &mut gpui_kit::VisualTestContext) -> Option<Doc> {
     cx.update(|_, cx| kernel::workspace::Workspace::get(cx).shown().cloned())
 }
 
@@ -114,15 +114,33 @@ fn a_repo_with_no_index_offers_a_chat_that_writes_one(cx: &mut gpui_kit::TestApp
     let bare = cx.sb.path("repos/bare");
     show_docs(cx, &bare);
     wait_until(cx, |cx| cx.find("docs.no-index").is_some());
-    cx.click("docs.write-index");
     let repo = bare.display().to_string();
+    cx.click("docs.write-index");
+    wait_until(cx, |cx| cx.find("docs.index-preview.task").is_some());
     assert_eq!(
-        shown(cx),
-        Some(Doc::Chat {
-            repo: repo.clone(),
-            n: 0
-        })
+        label(cx, "docs.index-preview.task"),
+        kernel::docs::WRITE_INDEX
     );
+    assert!(
+        cx.find("docs.index-preview.task")
+            .unwrap()
+            .bounds()
+            .size
+            .height
+            > gpui_kit::px(40.)
+    );
+    cx.click("docs.index-preview.cancel");
+    assert!(cx.update(|_, cx| chat::find(&repo, 0, cx).is_none()));
+    cx.click("docs.write-index");
+    wait_until(cx, |cx| cx.find("docs.index-preview.send").is_some());
+    cx.click("docs.index-preview.send");
+    wait_until(cx, |cx| {
+        shown(cx)
+            == Some(Doc::Chat {
+                repo: repo.clone(),
+                n: 0,
+            })
+    });
     // No claude here: the failed start puts the prompt back in the composer.
     wait_until(cx, |cx| {
         cx.update(|w, cx| {

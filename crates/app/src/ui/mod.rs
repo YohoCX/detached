@@ -3,6 +3,7 @@
 
 mod agent_resources;
 pub mod appearance;
+mod chat_title;
 pub mod chip;
 pub mod disabled;
 pub mod graph;
@@ -35,6 +36,7 @@ use gpui_kit::{
 };
 
 pub(crate) use agent_resources::agent_resources;
+pub(crate) use chat_title::chat_title;
 pub use chip::chip;
 pub use disabled::disabled;
 pub use grip::{Edge, pane};
@@ -434,10 +436,24 @@ pub fn hover_button(
 /// its `HOVER` group is hovered.
 // Visibility, not display: a group hover that changes layout can flip between prepaint and paint.
 pub fn hover_slot(marks: impl IntoElement, actions: impl IntoElement, ground: Hsla) -> Div {
+    hover_slot_pinned(marks, actions, ground, false)
+}
+
+pub(crate) fn hover_slot_pinned(
+    marks: impl IntoElement,
+    actions: impl IntoElement,
+    ground: Hsla,
+    action_focused: bool,
+) -> Div {
     let group = || div().flex().flex_none().items_center().gap(space::XS);
     group()
         .relative()
-        .child(group().group_hover(HOVER, |s| s.invisible()).child(marks))
+        .child(
+            group()
+                .when(action_focused, |s| s.invisible())
+                .group_hover(HOVER, |s| s.invisible())
+                .child(marks),
+        )
         .child(
             group()
                 .absolute()
@@ -446,7 +462,7 @@ pub fn hover_slot(marks: impl IntoElement, actions: impl IntoElement, ground: Hs
                 .right_0()
                 .pl(space::XS)
                 .bg(ground)
-                .invisible()
+                .when(!action_focused, |s| s.invisible())
                 .group_hover(HOVER, |s| s.visible())
                 .child(actions),
         )

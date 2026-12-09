@@ -1,5 +1,5 @@
 use detached_core::council::marks::{self, Council};
-use detached_core::store::{self, Kind, Scope};
+use detached_core::store::{self, Item, ItemPreview, Kind, Scope};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
@@ -33,6 +33,9 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
             busy: false,
             error: None,
             removing: None,
+            preview: None,
+            focus: None,
+            check: None,
             _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
             _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
         };
@@ -42,7 +45,24 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
-struct Page {
+#[derive(Clone)]
+pub(super) struct CheckLink {
+    pub(super) scope: ScopeId,
+    pub(super) repo: String,
+}
+
+#[derive(Clone)]
+pub(super) struct ItemFocus {
+    pub(super) name: String,
+    pub(super) scope: Scope,
+}
+
+struct Preview {
+    item: Item,
+    result: Option<Result<ItemPreview, String>>,
+}
+
+pub(super) struct Page {
     email: Entity<InputState>,
     limits: [Entity<InputState>; 3],
     form_machine: Machine,
@@ -51,6 +71,9 @@ struct Page {
     busy: bool,
     error: Option<(&'static str, String)>,
     removing: Option<String>,
+    preview: Option<Preview>,
+    focus: Option<ItemFocus>,
+    check: Option<CheckLink>,
     _workspace: Subscription,
     _settings: Subscription,
 }
@@ -77,8 +100,72 @@ impl Page {
                 .map(|repo| Interest::view(kernel::sharing::get(cx, scope, repo), cx));
             self.target = target;
             (self.error, self.removing) = (None, None);
+            self.preview = None;
+            self.focus = None;
+            self.check = None;
         }
         cx.notify();
+    }
+
+    pub(super) fn focus_item(&mut self, focus: ItemFocus, cx: &mut Context<Self>) {
+        self.follow(cx);
+        if let Some(data) = &self.data {
+            data.refresh(cx);
+        }
+        self.check = None;
+        self.focus = Some(focus);
+        self.preview = None;
+        cx.notify();
+    }
+
+    pub(super) fn focus_check(&mut self, check: CheckLink, cx: &mut Context<Self>) {
+        self.follow(cx);
+        if self.target.0 == check.scope && self.target.1.as_ref() == Some(&check.repo) {
+            self.focus = None;
+            self.preview = None;
+            self.check = Some(check);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear_check(&mut self, cx: &mut Context<Self>) {
+        if self.check.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn review_item(&mut self, item: Item, cx: &mut Context<Self>) {
+        let workspace = Workspace::get(cx);
+        let scope = workspace.scope();
+        let Some(repo) = self.target.1.clone() else {
+            return;
+        };
+        if self.busy || scope.id() != &self.target.0 || Some(repo.as_str()) != workspace.current() {
+            return;
+        }
+        let task = scope.preview_sharing(cx, repo, item.clone());
+        self.error = None;
+        self.preview = Some(Preview {
+            item: item.clone(),
+            result: None,
+        });
+        cx.notify();
+        let target = self.target.clone();
+        cx.spawn(async move |this, cx| {
+            let result = task.await.map_err(|e| e.to_string());
+            this.update(cx, |this, cx| {
+                if this.target == target
+                    && let Some(preview) = &mut this.preview
+                    && preview.item.path == item.path
+                    && preview.item.hash == item.hash
+                {
+                    preview.result = Some(result);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn edit_repo(&mut self, at: &'static str, cx: &mut Context<Self>, edit: RepoEdit) {
@@ -94,6 +181,11 @@ impl Page {
         if self.busy || scope.id() != &self.target.0 || work.current() != self.target.1.as_deref() {
             return;
         }
+        let accepted_recipe = matches!(
+            &edit,
+            SharingEdit::Repo { edit: RepoEdit::Accept(item), .. }
+                if item.kind == Kind::Recipes && item.name == detached_core::git::worktree::RECIPE
+        );
         let done = scope.edit_sharing(cx, edit);
         let target = self.target.clone();
         let data = self.data.as_ref().map(|i| i.resource().clone());
@@ -106,6 +198,12 @@ impl Page {
             }
             this.update(cx, |this, cx| {
                 this.busy = false;
+                if result.is_ok()
+                    && accepted_recipe
+                    && let Some(repo) = target.1.as_deref()
+                {
+                    crate::sessions::provision::recipe_accepted(&target.0, repo, cx);
+                }
                 if this.target == target {
                     this.error = result.err().map(|e| (at, e.to_string()));
                 }
@@ -133,6 +231,89 @@ impl Page {
 }
 
 impl Page {
+    fn item_review(&self, id: &str, entry: &Item, cx: &Context<Self>) -> Option<Div> {
+        let selected = self
+            .preview
+            .as_ref()
+            .filter(|p| p.item.path == entry.path && p.item.hash == entry.hash)?;
+        let t = theme(cx);
+        let mut review = div()
+            .flex()
+            .flex_col()
+            .gap(ui::space::SM)
+            .p(ui::space::MD)
+            .rounded(ui::radius::FIELD)
+            .bg(t.header_bg)
+            .child(
+                div()
+                    .text_size(text::small())
+                    .child(entry.path.display().to_string()),
+            )
+            .child(
+                div()
+                    .text_size(text::small())
+                    .child(format!("Version {}", entry.hash)),
+            );
+        match &selected.result {
+            None => review = review.child(muted("Loading the selected version…", cx)),
+            Some(Err(why)) => {
+                let item = entry.clone();
+                review = review
+                    .child(error("sharing.preview.error", why.clone(), cx))
+                    .child(button(
+                        "sharing.preview.retry",
+                        "Retry",
+                        !self.busy,
+                        cx,
+                        move |p, _, cx| p.review_item(item.clone(), cx),
+                    ));
+            }
+            Some(Ok(preview)) => {
+                let item = entry.clone();
+                review = review
+                    .when_some(preview.text.clone(), |d, text| {
+                        d.child(
+                            div()
+                                .id("sharing.preview.content")
+                                .test_support()
+                                .aria_label(text.clone())
+                                .max_h(px(240.))
+                                .overflow_y_scroll()
+                                .font_family(theme::mono(cx))
+                                .text_size(text::small())
+                                .child(text),
+                        )
+                    })
+                    .children(
+                        preview
+                            .members
+                            .iter()
+                            .map(|name| div().text_size(text::small()).child(name.clone())),
+                    )
+                    .when(preview.text.is_none() && preview.members.is_empty(), |d| {
+                        d.child(muted("No text preview is available for this item.", cx))
+                    })
+                    .child(primary(
+                        format!("{id}.confirm"),
+                        "Accept this version",
+                        !self.busy,
+                        cx,
+                        move |p, _, cx| p.edit_repo("items", cx, RepoEdit::Accept(item.clone())),
+                    ));
+            }
+        }
+        Some(review.child(button(
+            "sharing.preview.close",
+            "Close preview",
+            !self.busy,
+            cx,
+            |p, _, cx| {
+                p.preview = None;
+                cx.notify();
+            },
+        )))
+    }
+
     fn mark(
         &self,
         target: (&str, bool),
@@ -483,6 +664,21 @@ impl Render for Page {
             }
         }
         let mut page = layout("settings.sharing", "Sharing", about, refresh, cx);
+        let linked = self.check.as_ref().filter(|check| {
+            self.target.0 == check.scope && self.target.1.as_ref() == Some(&check.repo)
+        });
+        if let Some(check) = linked {
+            let name = Workspace::get(cx).name_of(&check.repo);
+            let back = button(
+                "sharing.backToReview",
+                "Back to Review",
+                true,
+                cx,
+                |_, _, cx| super::close(cx),
+            )
+            .tab_index(0);
+            page = page.child(item(format!("check.toml · {name}"), None, cx).child(back));
+        }
         let resource = self.data.as_ref().map(|d| d.read(cx));
         if let Some(error) = resource.and_then(|r| r.error.clone()) {
             page = page.child(labeled("sharing.error", error).text_color(theme(cx).error));
@@ -490,12 +686,68 @@ impl Render for Page {
         let value = resource.and_then(|r| r.value.as_ref());
         let remotes = value.map(|v| v.remotes.clone()).unwrap_or_default();
         let value = value.map(|v| (v.local.clone(), v.defaults.clone(), v.items.clone()));
+        if let Some(focus) = &self.focus {
+            let entry = value.as_ref().and_then(|(_, _, items)| {
+                items.iter().find(|i| {
+                    i.kind == Kind::Skills && i.name == focus.name && i.scope == focus.scope
+                })
+            });
+            let back = button(
+                "sharing.backToSkills",
+                "Back to Skills",
+                true,
+                cx,
+                |p, _, cx| {
+                    p.focus = None;
+                    p.preview = None;
+                    super::open(cx, "skills");
+                },
+            );
+            let row = item(format!("Skill {}", focus.name), None, cx).child(back);
+            page = page.child(match entry {
+                Some(entry) if !entry.trusted => {
+                    let id = format!("sharing.focus.{}.{:?}", entry.name, entry.scope);
+                    let item = entry.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(row.child(button(
+                            "sharing.focus.review",
+                            "Review version",
+                            !self.busy,
+                            cx,
+                            move |p, _, cx| p.review_item(item.clone(), cx),
+                        )))
+                        .children(self.item_review(&id, entry, cx))
+                }
+                Some(_) => div().child(row.child(state("accepted", Tone::Good, cx))),
+                None if value.is_none() => div().child(row),
+                None => div()
+                    .child(row.child(muted("Skill is no longer listed for this repository.", cx))),
+            });
+        }
         let global = [
             self.identities(&p, cx).into_any_element(),
             self.limits(cx).into_any_element(),
             self.accepted(cx).into_any_element(),
         ];
         let Some((local, defaults, items)) = value else {
+            if resource.is_some_and(|r| r.error.is_some()) {
+                return page
+                    .child(button(
+                        "sharing.retry",
+                        "Retry",
+                        !resource.is_some_and(|r| r.loading()),
+                        cx,
+                        |this, _, cx| {
+                            if let Some(data) = &this.data {
+                                data.refresh(cx);
+                            }
+                        },
+                    ))
+                    .children(self.marks(&p, &remotes, window, cx))
+                    .children(global);
+            }
             let (id, message) = if self.data.is_some() {
                 ("sharing.loading", "Loading repository sharing…")
             } else {
@@ -509,38 +761,7 @@ impl Render for Page {
                 .children(self.marks(&p, &remotes, window, cx))
                 .children(global);
         };
-        let store = item(
-            "Local items",
-            Some("Outside git, on the selected machine".into()),
-            cx,
-        )
-        .child(path("sharing.local", local, cx));
-        let about =
-            "Shared items appear in Changes; commit them when ready. Run records stay local.";
-        page = page.child(card(Some("Store"), Some(about.into()), [store], cx));
-        let defaults = Kind::ALL.map(|kind| {
-            let shared = defaults.get(&kind) == Some(&Scope::Shared);
-            let label = format!("Share new {}", kind.title().to_lowercase());
-            let id = SharedString::from(format!("sharing.default.{}", kind.dir()));
-            item(kind.title(), None, cx).child(toggle(id, shared, label, window, cx).when(
-                !self.busy,
-                |t| {
-                    t.on_click(cx.listener(move |this, _, _, cx| {
-                        let to = if shared { Scope::Local } else { Scope::Shared };
-                        this.edit_repo("defaults", cx, RepoEdit::Default(kind, to));
-                    }))
-                },
-            ))
-        });
-        let about = "New items of a kind turned on here go to the shared folder, in git.";
-        let defaults = defaults.into_iter().map(IntoElement::into_any_element);
-        page = page.child(card(
-            Some("Share new items"),
-            Some(about.into()),
-            defaults.chain(self.error("defaults", cx)),
-            cx,
-        ));
-        let items = items.iter().map(|entry| {
+        let render_item = |entry: &Item, cx: &Context<Self>| {
             let id = format!(
                 "sharing.{}.{}.{:?}",
                 entry.kind.dir(),
@@ -577,11 +798,11 @@ impl Render for Page {
                     )
                     .child(primary(
                         SharedString::from(format!("{id}.accept")),
-                        "Accept",
+                        "Review version",
                         !self.busy,
                         cx,
                         move |this, _, cx| {
-                            this.edit_repo("items", cx, RepoEdit::Accept(accept.clone()));
+                            this.review_item(accept.clone(), cx);
                         },
                     ));
             }
@@ -601,9 +822,78 @@ impl Render for Page {
                     },
                 ));
             }
-            line
+            let focused = self.focus.as_ref().is_some_and(|focus| {
+                entry.kind == Kind::Skills && entry.name == focus.name && entry.scope == focus.scope
+            });
+            div()
+                .flex()
+                .flex_col()
+                .child(line)
+                .when(!focused && !entry.trusted, |d| {
+                    d.children(self.item_review(&id, entry, cx))
+                })
+        };
+        let is_linked_check = |entry: &Item| {
+            linked.is_some()
+                && entry.kind == Kind::Processes
+                && entry.name == "check.toml"
+                && !entry.overridden
+        };
+        if linked.is_some() {
+            let entry = items.iter().find(|entry| is_linked_check(entry));
+            let reason = match entry {
+                Some(entry) if entry.trusted => Some("This definition is accepted.".into()),
+                Some(_) => None,
+                None => Some("The repository check definition is no longer available.".into()),
+            };
+            page = page.child(card(
+                Some("Repository check"),
+                reason,
+                entry
+                    .into_iter()
+                    .map(|entry| render_item(entry, cx))
+                    .map(IntoElement::into_any_element)
+                    .chain(self.error("items", cx)),
+                cx,
+            ));
+        }
+        let store = item(
+            "Local items",
+            Some("Outside git, on the selected machine".into()),
+            cx,
+        )
+        .child(path("sharing.local", local, cx));
+        let about =
+            "Shared items appear in Changes; commit them when ready. Run records stay local.";
+        page = page.child(card(Some("Store"), Some(about.into()), [store], cx));
+        let defaults = Kind::ALL.map(|kind| {
+            let shared = defaults.get(&kind) == Some(&Scope::Shared);
+            let label = format!("Share new {}", kind.title().to_lowercase());
+            let id = SharedString::from(format!("sharing.default.{}", kind.dir()));
+            item(kind.title(), None, cx).child(toggle(id, shared, label, window, cx).when(
+                !self.busy,
+                |t| {
+                    t.on_click(cx.listener(move |this, _, _, cx| {
+                        let to = if shared { Scope::Local } else { Scope::Shared };
+                        this.edit_repo("defaults", cx, RepoEdit::Default(kind, to));
+                    }))
+                },
+            ))
         });
-        let items: Vec<_> = items.map(IntoElement::into_any_element).collect();
+        let about = "New items of a kind turned on here go to the shared folder, in git.";
+        let defaults = defaults.into_iter().map(IntoElement::into_any_element);
+        page = page.child(card(
+            Some("Share new items"),
+            Some(about.into()),
+            defaults.chain(self.error("defaults", cx)),
+            cx,
+        ));
+        let items: Vec<_> = items
+            .iter()
+            .filter(|entry| !is_linked_check(entry))
+            .map(|entry| render_item(entry, cx))
+            .map(IntoElement::into_any_element)
+            .collect();
         if !items.is_empty() {
             let rows = items.into_iter().chain(self.error("items", cx));
             page = page.child(card(Some("Items"), None, rows, cx));

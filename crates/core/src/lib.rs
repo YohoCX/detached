@@ -25,6 +25,7 @@ pub mod playbooks;
 pub mod plugins;
 pub mod proc;
 pub mod processes;
+pub mod report;
 pub mod run_record;
 pub mod search;
 pub mod secrets;

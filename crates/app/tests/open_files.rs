@@ -7,20 +7,23 @@ use detached_app::{actions, dock, files, shell};
 use detached_core::os::canonical;
 use detached_core::sessions;
 use gpui_kit::base::test_support::texts;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
 use kernel::doc::Doc;
 use kernel::invalidate;
 
-/// The text of the file view's editor.
-fn editor_text(cx: &mut VisualTestContext) -> Option<String> {
+fn editor(cx: &mut VisualTestContext) -> Option<ElementSnapshot> {
     let code = ElementId::from("viewer.code");
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let all = w.find_all("input-state").into_iter();
-        let mut editors = all.filter(|e| e.path().contains(&code));
-        editors.next()?.value().map(Into::into)
+        w.find_all("input-state")
+            .into_iter()
+            .find(|e| e.visible() && e.path().contains(&code))
     })
+}
+
+fn editor_text(cx: &mut VisualTestContext) -> Option<String> {
+    editor(cx)?.value().map(String::from)
 }
 
 fn open(cx: &mut VisualTestContext, file: &Path) {
@@ -262,7 +265,10 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open_app(cx);
-    let file = opened(cx, "notes.txt", "first");
+    let file = cx.sb.path("notes.txt");
+    std::fs::write(&file, "first").unwrap();
+    open(cx, &file);
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("first"));
     let activate = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| invalidate::activated(cx));
         settle(cx);
@@ -276,9 +282,32 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     std::fs::write(&file, "third").unwrap();
     activate(cx);
     wait_until(cx, |cx| cx.find("code.changed").is_some());
-    assert_eq!(editor_text(cx).as_deref(), Some("Xsecond"));
+    let refused = |cx: &mut VisualTestContext| {
+        wait_until(cx, |cx| {
+            cx.activity(|a, _| {
+                a.message
+                    .as_ref()
+                    .is_some_and(|m| m.error && m.text.contains("changed on disk"))
+            })
+        });
+        assert!(changed(cx, &file) && cx.find("code.changed").is_some());
+        assert_eq!(std::fs::read(&file).unwrap(), b"third");
+        assert_eq!(editor_text(cx).as_deref(), Some("Xsecond"));
+        cx.activity(|a, cx| a.clear_message(cx));
+    };
+    cx.click("file.save");
+    refused(cx);
+    cx.press("secondary-s");
+    refused(cx);
+    close_tab(cx, &file);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    refused(cx);
+
+    std::fs::write(&file, "latest").unwrap();
     cx.click("code.reload");
-    assert_eq!(editor_text(cx).as_deref(), Some("third"));
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("latest"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"latest");
     assert!(!changed(cx, &file) && cx.find("code.changed").is_none());
 
     cx.input("Y");
@@ -290,8 +319,73 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     activate(cx);
     settle(cx);
     assert!(cx.find("code.changed").is_none());
-    assert_eq!(editor_text(cx).as_deref(), Some("Ythird"));
+    assert_eq!(editor_text(cx).as_deref(), Some("Ylatest"));
     assert!(changed(cx, &file));
+    assert_eq!(std::fs::read(&file).unwrap(), b"fourth");
+    cx.click("file.save");
+    wait_until(cx, |cx| !changed(cx, &file));
+    assert_eq!(editor_text(cx).as_deref(), Some("Ylatest"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"Ylatest");
+}
+
+#[gpui_kit::test]
+fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_draft(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        for name in ["api", "web"] {
+            let repo = repo(sb, name);
+            write(&repo, [("settings/config.json", name)]);
+        }
+    });
+    let api = app.sb.path("repos/api/settings/config.json");
+    let web = app.sb.path("repos/web/settings/config.json");
+    for (path, initial) in [(&api, "api"), (&web, "web")] {
+        open(app, path);
+        wait_until(app, |cx| editor_text(cx).as_deref() == Some(initial));
+        app.input("X");
+        wait_until(app, |cx| {
+            editor_text(cx).as_deref() == Some(&format!("X{initial}"))
+        });
+    }
+    let confirm = |cx: &mut VisualTestContext| {
+        assert!(!cx.simulate_close());
+        settle(cx);
+        let (title, detail) = cx
+            .pending_prompt()
+            .expect("both open drafts need a decision");
+        assert_eq!(title, "Save changes before closing?");
+        let mut listed: Vec<_> = detail.lines().collect();
+        listed.sort();
+        assert_eq!(listed, ["api · config.json", "web · config.json"]);
+    };
+    confirm(app);
+    app.simulate_prompt_answer("Cancel");
+    settle(app);
+    for (path, text) in [(&api, "Xapi"), (&web, "Xweb")] {
+        open(app, path);
+        wait_until(app, |cx| editor_text(cx).as_deref() == Some(text));
+    }
+    std::fs::write(&web, "external").unwrap();
+    confirm(app);
+    app.simulate_prompt_answer("Save");
+    wait_until(app, |cx| {
+        std::fs::read_to_string(&api).unwrap() == "Xapi" && cx.find("code.keep").is_some()
+    });
+    assert_eq!(editor_text(app).as_deref(), Some("Xweb"));
+    assert_eq!(std::fs::read_to_string(&web).unwrap(), "external");
+
+    open(app, &api);
+    wait_until(app, |cx| {
+        editor(cx).is_some_and(|e| e.focused() == Some(true) && e.value() == Some("Xapi"))
+    });
+    app.input("Y");
+    wait_until(app, |cx| editor_text(cx).as_deref() == Some("YXapi"));
+    confirm(app);
+    app.simulate_prompt_answer("Discard 2 files");
+    wait_until(app, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
+    assert_eq!(std::fs::read_to_string(api).unwrap(), "Xapi");
+    assert_eq!(std::fs::read_to_string(web).unwrap(), "external");
 }
 
 #[gpui_kit::test]
@@ -377,17 +471,20 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     cx.input("L");
     wait_until(&mut cx, |cx| changed(cx, &loose));
 
+    let scope = cx.workspace(|w, _| w.scope().id().clone());
+    let loose_draft = scope.draft_key(loose.clone());
+    let repo_draft = scope.draft_key(repo_file.clone());
+    let data = &sb.state.data_dir;
     drop(cx);
     first.quit();
     assert_eq!(std::fs::read_to_string(&repo_file).unwrap(), "repo text\n");
     assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose text");
+    assert_eq!(repo_draft.load(data).unwrap().text, "Rrepo text\n");
+    assert_eq!(loose_draft.load(data).unwrap().text, "Lloose text");
 
     std::fs::write(&loose, "loose on disk").unwrap();
     let mut second = TestAppContext::single();
     let mut cx = boot_app(&mut second, &sb);
-    let scope = cx.workspace(|w, _| w.scope().id().clone());
-    let loose_draft = scope.draft_key(loose.clone());
-    let repo_draft = scope.draft_key(repo_file);
     cx.click("sessions.row.main");
     cx.click(loose_id(&loose));
     wait_until(&mut cx, |cx| {
@@ -396,9 +493,23 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     assert!(changed(&mut cx, &loose));
     assert!(cx.find("code.changed").is_some());
     cx.press("secondary-s");
-    wait_until(&mut cx, |cx| !changed(cx, &loose));
+    wait_until(&mut cx, |cx| {
+        cx.activity(|a, _| {
+            a.message
+                .as_ref()
+                .is_some_and(|m| m.error && m.text.contains("changed on disk"))
+        })
+    });
+    assert!(changed(&mut cx, &loose));
+    assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose on disk");
+    assert_eq!(loose_draft.load(data).unwrap().text, "Lloose text");
+    cx.click("code.keep");
+    wait_until(&mut cx, |cx| cx.find("code.changed").is_none());
+    cx.press("secondary-s");
+    wait_until(&mut cx, |cx| {
+        !changed(cx, &loose) && loose_draft.load(data).is_none()
+    });
     assert_eq!(std::fs::read_to_string(&loose).unwrap(), "Lloose text");
-    assert_eq!(loose_draft.load(&sb.state.data_dir), None);
 
     cx.click("doc.file.a.txt");
     wait_until(&mut cx, |cx| {
@@ -410,8 +521,9 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     settle(&cx);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Discard");
-    wait_until(&mut cx, |_| repo_draft.load(&sb.state.data_dir).is_none());
+    wait_until(&mut cx, |_| repo_draft.load(data).is_none());
     assert!(!repo_dirty(&mut cx));
+    assert_eq!(std::fs::read_to_string(&repo_file).unwrap(), "repo text\n");
     drop(cx);
     second.quit();
 
@@ -427,6 +539,8 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
         editor_text(cx).as_deref() == Some("Lloose text")
     });
     assert!(!changed(&mut third, &loose));
+    assert_eq!(loose_draft.load(data), None);
+    assert_eq!(repo_draft.load(data), None);
 }
 
 #[gpui_kit::test]
@@ -482,4 +596,90 @@ fn explicit_quit_asks_about_live_chats_before_touching_unsaved_edits(cx: &mut Te
     cx.simulate_prompt_answer("Save");
     wait_until(cx, |cx| !changed(cx, &file));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xbefore");
+}
+
+#[gpui_kit::test]
+fn closing_second_editor_returns_keyboard_to_first_editor(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    let first = cx.sb.path("first-editor.txt");
+    let second = cx.sb.path("second-editor.txt");
+    std::fs::write(&first, "first local test file").unwrap();
+    std::fs::write(&second, "second local test file").unwrap();
+    open(cx, &first);
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("first local test file")
+    });
+    let doc = loose_id(&first);
+    cx.update(|w, cx| w.double_click(doc, cx));
+    let e = editor(cx).unwrap();
+    let editor_origin = cx.find("shell.center").unwrap().bounds().origin;
+    cx.update(|w, cx| w.click_at("shell.center", e.bounds().center() - editor_origin, cx));
+    assert_eq!(editor(cx).unwrap().focused(), Some(true));
+    open(cx, &second);
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("second local test file")
+    });
+    assert_eq!(editor(cx).unwrap().focused(), Some(true));
+    cx.press("secondary-w");
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("first local test file")
+    });
+    cx.input("typed after closing the neighboring editor");
+    let first_editor = editor(cx).unwrap();
+    println!(
+        "QA-07 ordinary editor return focus={:?}, value={:?}",
+        first_editor.focused(),
+        first_editor.value()
+    );
+    assert!(
+        first_editor
+            .value()
+            .is_some_and(|value| value.contains("typed after closing the neighboring editor"))
+    );
+}
+
+#[gpui_kit::test]
+fn closing_repository_file_tab_returns_keyboard_to_previous_editor(cx: &mut TestAppContext) {
+    let mut root = PathBuf::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        root = repo(sb, "editor-fixture");
+        sb.commit_files(
+            &root,
+            "editor fixtures",
+            [
+                ("alpha.txt", "alpha contents"),
+                ("beta.txt", "beta contents"),
+            ],
+        );
+    });
+    let open = |cx: &mut VisualTestContext, file: &str| {
+        let loc = kernel::doc::Location {
+            repo: root.display().to_string(),
+            rev: None,
+            path: file.to_owned(),
+            line: None,
+            doc: None,
+        };
+        cx.update(|_, cx| files::open(cx, loc));
+    };
+    open(cx, "alpha.txt");
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("alpha contents")
+    });
+    cx.update(|w, cx| w.double_click("doc.file.alpha.txt", cx));
+    open(cx, "beta.txt");
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("beta contents"));
+    assert_eq!(editor(cx).unwrap().focused(), Some(true));
+    cx.press("secondary-w");
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("alpha contents")
+    });
+    cx.input("editing the previous repository file");
+    assert!(
+        editor_text(cx).is_some_and(|value| value.contains("editing the previous repository file"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("alpha.txt")).unwrap(),
+        "alpha contents"
+    );
 }

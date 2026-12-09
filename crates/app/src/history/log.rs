@@ -265,7 +265,7 @@ impl Log {
             sel: HashSet::new(),
             jump: None,
             anchor: 0,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             comparison: CommitComparison::Range,
             details: None,
             branch: None,
@@ -424,6 +424,15 @@ impl Log {
         self.graph = graph;
     }
 
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.timers = Default::default();
+        let filters = self.edit_filters(cx);
+        filters.refs = LogRefs::All;
+        filters.fields = Default::default();
+        self.sync(window, cx);
+        self.focus.focus(window, cx);
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(repo) = self.filters.repo.clone() {
             Repo::update_in(cx, self.scope.id(), &repo, |r, cx| r.load_branch_names(cx));
@@ -525,6 +534,31 @@ impl Log {
         cx.notify();
     }
 
+    fn keyboard_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((index, row)) = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.sel.contains(&row.sha))
+            .min_by_key(|(index, _)| index.abs_diff(self.anchor))
+        else {
+            return;
+        };
+        let sha = row.sha.clone();
+        let at = {
+            let scroll = self.scroll.0.borrow();
+            let bounds = scroll.base_handle.bounds();
+            let height = theme::scale(px(ROW));
+            let center =
+                bounds.top() + scroll.base_handle.offset().y + height * (index as f32 + 0.5);
+            Point {
+                x: bounds.left() + space::MD,
+                y: center.clamp(bounds.top(), bounds.bottom()),
+            }
+        };
+        self.menu(&sha, at, window, cx);
+    }
+
     fn menu(&mut self, sha: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(repo), Some(i)) = (self.filters.repo.clone(), self.index(sha)) else {
             return;
@@ -533,6 +567,7 @@ impl Log {
             self.choose(i, Pick::One, false, cx);
         }
         let sha = sha.to_string();
+        let short: String = sha.chars().take(8).collect();
         let scope = self.scope.id().clone();
         let log = cx.weak_entity();
         let item = move |f: Item| {
@@ -548,17 +583,17 @@ impl Log {
             }
         };
         ui::Menu::default()
-            .item("Copy Revision Number", item(Self::copy))
-            .item("New Branch…", item(Self::new_branch))
-            .item("Checkout Revision", item(Self::checkout))
-            .item("Compare with Local", item(Self::compare))
+            .item(format!("Copy revision {short}"), item(Self::copy))
+            .item(format!("New branch from {short}…"), item(Self::new_branch))
+            .item(format!("Checkout {short}"), item(Self::checkout))
+            .item(format!("Compare {short} with local"), item(Self::compare))
             .item_if(
                 self.sel.len() == 2,
                 "Compare Selected Revisions",
                 item(Self::compare_selected),
             )
             .separator()
-            .item("Open in Browser", item(Self::browse))
+            .item(format!("Open {short} in browser"), item(Self::browse))
             .show(at, window, cx);
     }
 
@@ -886,7 +921,8 @@ impl Log {
                     )
                     .on_hint_click(cx.listener({
                         let sha = sha.clone();
-                        move |this, e: &ClickEvent, _, cx| {
+                        move |this, e: &ClickEvent, window, cx| {
+                            this.focus.focus(window, cx);
                             let m = e.modifiers();
                             let how = match (m.shift, m.secondary(cx)) {
                                 (true, _) => Pick::Range,
@@ -990,12 +1026,48 @@ impl Render for Log {
                     .test_support()
                     .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
+        let active_filters = match &self.filters.refs {
+            LogRefs::Head => Some("Revision: HEAD".into()),
+            LogRefs::Branch { name } => Some(format!("Branch: {name}")),
+            LogRefs::All => None,
+        }
+        .into_iter()
+        .chain(
+            FIELDS
+                .iter()
+                .zip(&self.filters.fields)
+                .filter_map(|((_, label, _), value)| {
+                    let value = value.trim();
+                    (!value.is_empty()).then(|| format!("{label}: {value}"))
+                }),
+        )
+        .collect::<Vec<_>>();
         let body: AnyElement = if let Some(e) = &self.error {
             message("log.message", e.clone(), t.error).into_any_element()
         } else if self.rows.is_empty() && self.loading {
             ui::loading(cx).id("log.loading").into_any_element()
+        } else if self.rows.is_empty() && active_filters.is_empty() {
+            message("log.message", "No commits in this repository", t.muted).into_any_element()
         } else if self.rows.is_empty() {
-            message("log.message", "No commits", t.muted).into_any_element()
+            let label = format!("No commits match · {}", active_filters.join(" · "));
+            div()
+                .track_focus(&self.focus)
+                .flex()
+                .flex_1()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(space::MD)
+                .child(message("log.message", label, t.muted))
+                .child(
+                    ui::button("log.clearFilters", "Clear filters", cx)
+                        .test_support()
+                        .tab_index(0)
+                        .on_hint_click(
+                            cx.listener(|this, _, window, cx| this.clear_filters(window, cx)),
+                        ),
+                )
+                .into_any_element()
         } else {
             let list = cx.processor(|this, range, window, cx| this.rows(range, window, cx));
             let this = cx.weak_entity();
@@ -1020,7 +1092,17 @@ impl Render for Log {
                 .child(canvas(measure, |_, _, _, _| {}).absolute().size_full())
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                     let m = &e.keystroke.modifiers;
-                    if e.keystroke.key == "space"
+                    let key = e.keystroke.key.as_str();
+                    if (key == "menu" || (key == "f10" && m.shift))
+                        && !m.control
+                        && !m.alt
+                        && !m.platform
+                    {
+                        this.keyboard_menu(w, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if key == "space"
                         && !m.control
                         && !m.alt
                         && !m.platform
@@ -1088,6 +1170,7 @@ impl Render for Log {
             None => message("log.select", "Select a commit", t.muted).into_any_element(),
         };
         let side = ui::pane("log.side", Edge::Left, 420., 260., 1000.)
+            .named("Commit details divider")
             .flex()
             .flex_col()
             .border_l_1()

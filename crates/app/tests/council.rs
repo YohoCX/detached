@@ -6,7 +6,10 @@ use std::path::Path;
 use common::*;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{
+    ClipboardItem, ElementId, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
+    px,
+};
 use kernel::doc::Doc;
 
 fn copy_round(repo: &Path, name: &str) {
@@ -1073,10 +1076,18 @@ fn a_live_finding_defers_reopens_and_is_dismissed_and_the_loop_runs_its_next_rou
     assert!(shown(&mut app, "council.row.fix.f1-1") && !shown(&mut app, "council.mark.f1-1"));
     app.click("council.row.dismiss.f1-1");
     wait_until(&mut app, |cx| cx.find("council.dismiss.confirm").is_some());
+    app.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("clipboard sentinel".into()))
+    });
     app.click("council.defer");
     wait_until(&mut app, |cx| {
         label(cx, "council.disposition").as_deref() == Some("new · deferred")
     });
+    assert_eq!(
+        app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("clipboard sentinel"),
+    );
+    app.click("council.defer.copy");
     assert_eq!(
         app.read_from_clipboard()
             .and_then(|c| c.text())
@@ -1159,18 +1170,37 @@ fn the_stats_page_shows_dispositions(cx: &mut TestAppContext) {
     wait_until(&mut app, |cx| cx.find("council.stats.role.bugs").is_some());
     assert_eq!(
         label(&mut app, "council.stats.role.bugs").as_deref(),
-        Some(
-            "bugs · 2 raised · 50% fixed · 50%, 1 confirmed by verify, most often \"the name is the API's\" dismissed · 1.5 M per fixed"
-        )
+        Some("bugs · 2 raised · 50% fixed · 50% dismissed"),
     );
     assert_eq!(
         label(&mut app, "council.stats.verifier.opus").as_deref(),
-        Some("opus · 2 judged · 0% fixed · 0% dismissed · – per fixed")
+        Some("opus · 2 judged · 0% fixed · 0% dismissed"),
     );
     assert_eq!(
         label(&mut app, "council.stats.suggestion").as_deref(),
         Some("No change to suggest: none has five findings or more behind it.")
     );
+    app.click("council.stats.role.bugs.details");
+    for (i, expected) in [
+        "0 deferred",
+        "0 open",
+        "0 set aside",
+        "1.5 M tokens per fix",
+        "1 confirmed by verify and then dismissed",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let metric = app.find(("council.stats.metric", i)).unwrap();
+        assert_eq!(metric.label(), Some(expected));
+    }
+    assert_eq!(
+        label(&mut app, "council.stats.reason").as_deref(),
+        Some("Most frequent dismissal reason: the name is the API's"),
+    );
+    app.click("council.stats.role.bugs.details");
+    assert!(app.find(("council.stats.metric", 3usize)).is_none());
+    assert!(app.find("council.stats.reason").is_none());
 }
 
 /// A live review's mode, the Fix's re-check mode, and roles whose text is the fake's script; the

@@ -69,8 +69,8 @@ impl Render for Sheet {
             .flex()
             .flex_col()
             .min_h_0()
-            .track_focus(&self.focus)
             .test_support()
+            .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(title)
             .capture_action(cx.listener(|s, _: &Escape, _, cx| {
@@ -962,11 +962,12 @@ impl Sheet {
                                 "Remove this worktree",
                                 Kind::Danger,
                                 true,
-                                move |_, cx| {
+                                move |window, cx| {
                                     manage(
                                         workspace.clone(),
                                         workset.clone(),
                                         Manage::Cleanup(Some(repo.clone())),
+                                        window,
                                         cx,
                                     );
                                 },

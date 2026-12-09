@@ -60,15 +60,19 @@ impl MissionPeek {
     }
 
     fn open_room(&self, window: &mut Window, cx: &mut App) {
-        let sid = self.session_id.clone();
+        let Some((_, _, peek)) = self.snapshot(window, cx) else {
+            return;
+        };
         crate::shell::close_overlay(window, cx);
-        sessions::open_room(&sid, window, cx);
+        sessions::open_room(&peek.card.session_id, window, cx);
     }
 
     fn rework(&self, window: &mut Window, cx: &mut App) {
-        let sid = self.session_id.clone();
+        let Some((_, _, peek)) = self.snapshot(window, cx) else {
+            return;
+        };
         crate::shell::close_overlay(window, cx);
-        data::rework_mission(&sid, window, cx);
+        data::rework_mission(&peek.card.session_id, window, cx);
     }
 
     fn accept(&self, window: &mut Window, cx: &mut App) {
@@ -244,6 +248,9 @@ impl Render for MissionPeek {
             )
             .child(
                 ui::card_inset(div(), cx)
+                    .id("mission.peek.gate")
+                    .test_support()
+                    .aria_label(peek.gate.clone())
                     .px(space::MD)
                     .py(space::SM)
                     .font_family(mono(cx))
@@ -430,10 +437,12 @@ impl Render for MissionPeek {
                     .child(
                         ui::primary_button(
                             "mission.peek.accept",
-                            SharedString::from(peek.primary_label),
+                            SharedString::from(peek.primary_label.clone()),
                             cx,
                         )
                         .test_support()
+                        .role(Role::Button)
+                        .aria_label(peek.primary_label)
                         .h(segment::height())
                         .px(space::LG)
                         .gap(space::XS)

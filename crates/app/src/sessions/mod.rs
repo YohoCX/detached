@@ -1,5 +1,6 @@
 mod archive;
 pub(crate) mod attention;
+pub(crate) mod finish;
 mod overview;
 pub(crate) mod provision;
 mod sheet;
@@ -24,21 +25,44 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "session-overview", overview::OverviewDoc);
     dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
     dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
-    [
+    let has_session = |cx: &App| {
+        let workspace = Workspace::get(cx);
+        workspace
+            .sessions()
+            .iter()
+            .any(|set| set.id == workspace.session_id())
+    };
+    let new_session = actions::register_when(
+        cx,
+        "session.new",
+        "New Session…",
+        Group::View,
+        |cx| Workspace::get(cx).id().is_some(),
+        provision::new,
+    );
+    let session_actions = [
         (
-            "mission.new",
-            "New mission",
-            crate::chat::new_mission as fn(&mut Window, &mut App),
+            "session.addRepo",
+            "Add Repository…",
+            provision::add as fn(&mut Window, &mut App),
         ),
-        ("session.new", "New Session…", provision::new),
-        ("session.adopt", "Adopt Worktrees…", sheet::adopt),
-        ("session.addRepo", "Add Repository…", provision::add),
         (
             "session.archiveCurrent",
             "Archive Session…",
             provision::archive,
         ),
         ("session.rename", "Rename Session…", sheet::rename),
+    ]
+    .map(|(id, title, handler)| {
+        actions::register_when(cx, id, title, Group::View, has_session, handler)
+    });
+    [
+        (
+            "mission.new",
+            "New mission",
+            crate::chat::new_mission as fn(&mut Window, &mut App),
+        ),
+        ("session.adopt", "Adopt Worktrees…", sheet::adopt),
         ("session.archive", "Session Archive", |w, cx| {
             provision::dismiss_new(cx);
             open_archive(w, cx);
@@ -49,6 +73,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     ]
     .into_iter()
     .map(|(id, title, f)| actions::register(cx, id, title, Group::View, f))
+    .chain([new_session])
+    .chain(session_actions)
     .collect()
 }
 
@@ -144,6 +170,17 @@ pub(crate) fn more(window: &mut Window, cx: &mut App) -> impl IntoElement + use<
                 actions::dispatch(w, cx, "session.archiveCurrent")
             });
         }
+    }
+    if !main {
+        let id = w.session_id().to_string();
+        let title = w
+            .sessions()
+            .iter()
+            .find(|set| set.id == id)
+            .map_or_else(|| id.clone(), |set| set.name.clone());
+        menu = menu.item(format!("Finish {title}…"), move |window, cx| {
+            finish::open(Some(id.clone()), window, cx);
+        });
     }
     menu.item("Session archive", open_archive).button(
         "session.actions",

@@ -294,7 +294,7 @@ fn ends(path: &Path) -> Option<Vec<u8>> {
 
 /// A session's history as a resume's first updates, each message ended by a `Break`: the chain of
 /// messages from the last one back to the start or the last compaction, sidechains and lines of
-/// unknown types aside. None when the transcript holds no message.
+/// unknown types aside. A read-only archive can hold just a saved title before its first message.
 pub(crate) fn history(bytes: &[u8], read_only: bool) -> Option<Vec<Update>> {
     let lines: Vec<Value> = lines(bytes).collect();
     let by_id: HashMap<&str, &Value> = lines
@@ -304,7 +304,16 @@ pub(crate) fn history(bytes: &[u8], read_only: bool) -> Option<Vec<Update>> {
     let message = |l: &&Value| {
         matches!(l["type"].as_str(), Some("user" | "assistant")) && l["isSidechain"] != true
     };
-    let leaf = lines.iter().rev().find(message)?;
+    let Some(leaf) = lines.iter().rev().find(message) else {
+        // A renamed conversation can have no message rows yet.
+        return (read_only
+            && lines.iter().any(|line| {
+                line["type"] == "custom-title"
+                    && line["sessionId"].is_string()
+                    && line["customTitle"].is_string()
+            }))
+        .then(Vec::new);
+    };
     // A compaction boundary has no parent; the bound keeps a cycle from looping.
     let chain = std::iter::successors(Some(leaf), |l| {
         by_id.get(l["parentUuid"].as_str()?).copied()

@@ -4,15 +4,16 @@ use std::sync::Once;
 
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
-use gpui_kit::base::TestSupportExt;
+use detached_core::types::Content;
+use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
 use gpui_kit::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
+    App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Role, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 
-use super::content::TabContent;
+use super::content::{self, Loaded, TabContent};
 use crate::dock::ViewPosition;
 use crate::keymap;
 use crate::ui::key_hints::HintClick;
@@ -22,6 +23,9 @@ use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
 use kernel::resource::Resource;
+
+const SAVE_CONFLICT: &str =
+    "The file changed on disk. Choose which version to keep in the file tab.";
 
 pub(super) struct Code {
     editor: Entity<EditorState>,
@@ -35,6 +39,7 @@ pub(super) struct Code {
     kept: Option<Draft>,
     disk: Option<String>,
     external: Option<Option<String>>,
+    reload_requested: bool,
     _change: Subscription,
 }
 
@@ -43,6 +48,7 @@ impl Code {
         let editor = cx.new(|cx| EditorState::new(window, cx));
         let change = cx.subscribe(&editor, |this, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) && this.editable {
+                this.reload_requested = false;
                 this.dirty = true;
                 cx.notify();
             }
@@ -58,11 +64,15 @@ impl Code {
             kept: None,
             disk: None,
             external: None,
+            reload_requested: false,
             _change: change,
         }
     }
 
     pub(super) fn set_file(&mut self, file: Option<(Scope, FileSource)>) {
+        if file.is_none() {
+            self.reload_requested = false;
+        }
         self.file = file;
     }
 
@@ -96,6 +106,7 @@ impl Code {
     }
 
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.reload_requested = false;
         if !self.dirty {
             return Task::ready(());
         }
@@ -110,7 +121,7 @@ impl Code {
         resource: Entity<Resource<TabContent>>,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
-        if self.saving {
+        if self.saving || self.reload_requested {
             return Task::ready(false);
         }
         if !self.dirty {
@@ -119,14 +130,13 @@ impl Code {
         let Some((scope, source)) = self.file.clone() else {
             return Task::ready(false);
         };
-        let remote = !scope.id().is_local();
-        if remote && self.external.is_some() {
-            say_save_error("The host file changed. Choose Reload or Keep mine.", cx);
+        if self.external.is_some() {
+            say_save_error(SAVE_CONFLICT, cx);
             return Task::ready(false);
         }
         self.saving = true;
         let text = self.text(cx);
-        let base = self.disk.as_deref().filter(|_| remote).map(text_version);
+        let base = self.disk.as_deref().map(text_version);
         let write = scope.save_file(cx, source, text.clone(), base);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -150,8 +160,9 @@ impl Code {
                         Ok(())
                     }
                     WriteOutcome::Confirmed(TextWrite::Conflict(current)) => {
+                        c.dirty = true;
                         c.external = Some(current);
-                        Err("The host file changed. Choose Reload or Keep mine.".into())
+                        Err(SAVE_CONFLICT.into())
                     }
                     WriteOutcome::Refused(e) => Err(e.to_string()),
                     WriteOutcome::Unknown => Err("The host did not confirm the save.".into()),
@@ -168,6 +179,37 @@ impl Code {
             }
             false
         })
+    }
+
+    pub(super) fn tab_value(
+        &mut self,
+        resource: &Entity<Resource<TabContent>>,
+        scope: &Scope,
+        cx: &mut Context<Self>,
+    ) -> Option<TabContent> {
+        let resource = resource.read(cx);
+        let value = content::tab_value(resource, scope)?;
+        if self.reload_requested
+            && (resource.error.is_some()
+                || !matches!(
+                    value.content,
+                    Ok(Loaded::File(
+                        Content::Text { .. } | Content::Conflicted { .. } | Content::Missing
+                    ))
+                ))
+        {
+            self.reload_requested = false;
+            Activity::global(cx).update(cx, |a, cx| {
+                a.say(
+                    "Could not reload the file. Your draft is still open.",
+                    true,
+                    cx,
+                )
+            });
+            cx.notify();
+            return None;
+        }
+        Some(value)
     }
 
     fn matches_disk(&self, text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
@@ -220,8 +262,14 @@ impl Code {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A deletion or recreation needs the choice that describes it.
+        let reload = std::mem::take(&mut self.reload_requested)
+            && self
+                .external
+                .as_ref()
+                .is_some_and(|disk| disk.is_some() == text.is_some());
         if self.dirty {
-            if !self.matches_disk(&self.text(cx), self.disk.as_deref(), text) {
+            if !reload && !self.matches_disk(&self.text(cx), self.disk.as_deref(), text) {
                 self.external = (text != self.disk.as_deref()).then(|| text.map(String::from));
                 cx.notify();
                 return;
@@ -243,7 +291,7 @@ impl Code {
             }
             let (at, scroll) = (e.cursor_position(), e.scroll_offset());
             e.set_value(text.to_string(), window, cx);
-            if keep {
+            if keep && !reload {
                 let i = e.text().position_to_offset(&at);
                 e.set_selected_range(i..i, cx);
                 e.set_scroll_offset(scroll, cx);
@@ -313,8 +361,121 @@ impl Code {
         }
     }
 
+    pub(super) fn input_focus(&self, cx: &App) -> gpui_kit::FocusHandle {
+        gpui_kit::Focusable::focus_handle(self.editor.read(cx), cx)
+    }
+
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
+    pub(super) fn save_button(
+        code: &Entity<Self>,
+        resource: &Entity<Resource<TabContent>>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<ObservedElement<Stateful<Div>>> {
+        let state = code.read(cx);
+        if !state.editable || !state.dirty || state.saving || state.reload_requested {
+            return None;
+        }
+        let resource = resource.clone();
+        Some(
+            ui::button("file.save", "Save", cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Save")
+                .on_hint_click(window.listener_for(code, move |c, _, _, cx| {
+                    c.save(resource.clone(), cx).detach();
+                })),
+        )
+    }
+
+    pub(super) fn conflict_bar(
+        code: &Entity<Self>,
+        resource: &Entity<Resource<TabContent>>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<ObservedElement<Stateful<Div>>> {
+        let state = code.read(cx);
+        if !state.editable || state.saving {
+            return None;
+        }
+        let disk = state.external.as_ref()?;
+        let (title, detail, reload_label) = if disk.is_some() {
+            (
+                "File changed on disk",
+                "Reload replaces your unsaved draft with the latest disk version. Keep the draft to overwrite the file on your next Save.",
+                "Reload from disk",
+            )
+        } else {
+            (
+                "File deleted on disk",
+                "Discard your unsaved draft to accept the deletion. Keep the draft to recreate the file on your next Save.",
+                "Discard draft",
+            )
+        };
+        let t = theme(cx);
+        let bar = div()
+            .id("code.changed")
+            .test_support()
+            .aria_label(title)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(ui::space::XS)
+            .px(ui::space::XL)
+            .py(ui::space::SM)
+            .bg(t.card)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(ui::space::SM)
+                    .child(ui::signal_dot(ui::Signal::Wait, cx))
+                    .child(title),
+            );
+        if state.reload_requested {
+            return Some(bar.child("Reading the disk version…"));
+        }
+        let keep = ui::primary_button("code.keep", "Keep draft", cx)
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Keep draft")
+            .on_hint_click(window.listener_for(code, |c, _, _, cx| {
+                if let Some(disk) = c.external.take() {
+                    c.disk = disk;
+                    cx.notify();
+                }
+            }));
+        let resource = resource.clone();
+        let reload = ui::button("code.reload", reload_label, cx)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(reload_label)
+            .on_hint_click(window.listener_for(code, move |c, _, _, cx| {
+                if c.external.is_some() {
+                    c.reload_requested = true;
+                    resource.update(cx, |r, cx| r.refresh(cx));
+                    cx.notify();
+                }
+            }));
+        Some(
+            bar.child(
+                div()
+                    .text_size(ui::text::small())
+                    .text_color(t.muted)
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(ui::space::SM)
+                    .child(keep)
+                    .child(reload),
+            ),
+        )
     }
 }
 
@@ -355,50 +516,12 @@ impl Render for Code {
                 None => window.request_animation_frame(),
             }
         }
-        let bar = (!self.saving && self.external.is_some()).then(|| {
-            let t = theme(cx);
-            let text = "Changed on disk";
-            let reload = ui::button("code.reload", "Reload", cx)
-                .test_support()
-                .on_hint_click(cx.listener(|this, _, window, cx| {
-                    let disk = this.external.take().flatten();
-                    let text = disk.clone().unwrap_or_default();
-                    this.editor
-                        .update(cx, |e, cx| e.set_value(text, window, cx));
-                    (this.dirty, this.disk) = (false, disk);
-                    this.remove_draft(cx).detach();
-                    cx.notify();
-                }));
-            let keep = ui::button("code.keep", "Keep mine", cx)
-                .test_support()
-                .on_hint_click(cx.listener(|this, _, _, cx| {
-                    this.disk = this.external.take().flatten();
-                    cx.notify();
-                }));
-            div()
-                .id("code.changed")
-                .test_support()
-                .aria_label(text)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(ui::space::MD)
-                .px(ui::space::XL)
-                .py(ui::space::SM)
-                .bg(t.conflict.opacity(0.14))
-                .border_b_1()
-                .border_color(t.line)
-                .child(div().flex_1().child(text))
-                .child(reload)
-                .child(keep)
-        });
         div()
             .id("viewer.code")
             .key_context(keymap::VIEWER)
             .flex()
             .flex_col()
             .size_full()
-            .children(bar)
             .child(
                 div().flex_1().min_h_0().child(
                     Editor::new(&self.editor)

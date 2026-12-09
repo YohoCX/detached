@@ -46,11 +46,12 @@ impl Viewer {
             register(cx, "diff.next", "Next Change", Group::Diff, none),
             register(cx, "diff.prev", "Previous Change", Group::Diff, none),
             register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, none),
-            register(
+            crate::actions::register_when(
                 cx,
                 "markdown.preview",
                 "Toggle Markdown Preview",
                 Group::View,
+                |_| false,
                 none,
             ),
             register(cx, "file.save", "Save", Group::View, none),
@@ -263,6 +264,14 @@ impl DocKind for ViewerDocs {
     fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
         if let Ok(v) = view.clone().downcast::<Viewer>() {
             v.read(cx).raise(cx);
+        }
+    }
+
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        let viewer = view.clone().downcast::<Viewer>().ok()?;
+        match &viewer.read(cx).shown {
+            Some(Shown::File(file)) => file.read(cx).input_focus(cx),
+            _ => None,
         }
     }
 

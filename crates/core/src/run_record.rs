@@ -439,6 +439,7 @@ mod tests {
             agent: Default::default(),
             repo: linked.display().to_string(),
             branch: "stage".into(),
+            request_id: None,
             budget: Some(500),
             steps: ["First change", "Second change"]
                 .map(|item| Step {

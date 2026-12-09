@@ -42,6 +42,107 @@ fn type_in(cx: &mut VisualTestContext, id: &str, text: &str) {
 }
 
 #[gpui_kit::test]
+fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and_sharing(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::store::{Kind, RepoStore, Scope};
+    use std::fs;
+
+    let cx = &mut open(cx, |sb, main| {
+        let web = main.join("web");
+        fs::create_dir(&web).unwrap();
+        fs::write(
+            web.join("package.json"),
+            r#"{"scripts":{"lint":"touch ran","test":"node --test"}}"#,
+        )
+        .unwrap();
+        fs::write(main.join("pnpm-lock.yaml"), "").unwrap();
+        RepoStore::open(&sb.state, main)
+            .unwrap()
+            .set_default(&sb.state, Kind::Processes, Scope::Shared)
+            .unwrap();
+    });
+    let repo = cx.sb.path("repos/main");
+    let path = repo.join(".detached/processes/check.toml");
+    wait_until(cx, |cx| {
+        cx.find(("processes.check.preview", 1usize)).is_some()
+    });
+    assert!(cx.find("processes.empty").is_some());
+    cx.click(("processes.check.preview", 0usize));
+    wait_label(cx, "processes.check.command", "pnpm run lint");
+    assert_eq!(
+        label(cx, "processes.check.folder"),
+        format!("Working directory · {}", repo.join("web").display())
+    );
+    assert_eq!(
+        label(cx, "processes.check.script"),
+        "Package script · touch ran"
+    );
+    cx.click("processes.check.cancel");
+    wait_until(cx, |cx| cx.find("processes.check.save").is_none());
+    assert!(!path.exists() && processes::list(&core(cx), &repo).unwrap().is_empty());
+    cx.click(("processes.check.preview", 0usize));
+    wait_label(cx, "processes.check.command", "pnpm run lint");
+    cx.click("processes.check.save");
+    wait_until(cx, |cx| cx.find("processes.untrusted").is_some());
+    assert!(label(cx, "processes.untrusted").contains("Sharing"));
+    assert!(cx.find("processes.check.missing").is_none());
+    let written = fs::read(&path).unwrap();
+    assert!(processes::get(&core(cx), &repo, "check").is_err());
+    cx.click("processes.sharing");
+    wait_until(cx, |cx| {
+        cx.find("sharing.processes.check.toml.Shared.accept")
+            .is_some()
+    });
+    cx.click("sharing.processes.check.toml.Shared.accept");
+    reveal_setting(cx, "sharing.processes.check.toml.Shared.confirm");
+    assert_sharing_preview(cx, "pnpm run lint");
+    cx.click("sharing.processes.check.toml.Shared.confirm");
+    wait_until(cx, |cx| processes::get(&core(cx), &repo, "check").is_ok());
+    assert_eq!(fs::read(&path).unwrap(), written);
+    let def = processes::get(&core(cx), &repo, "check").unwrap();
+    assert_eq!(
+        (def.command.as_str(), def.folder.as_str(), def.agents),
+        ("pnpm run lint", "web", Agents::Start)
+    );
+    assert!(!repo.join("web/ran").exists());
+}
+
+#[gpui_kit::test]
+fn a_failed_process_refresh_replaces_cached_empty_hints_and_retry_recovers(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx, |_, main| {
+        std::fs::write(
+            main.join("package.json"),
+            r#"{"scripts":{"test":"node --test"}}"#,
+        )
+        .unwrap();
+    });
+    wait_until(cx, |cx| {
+        cx.find(("processes.check.preview", 0usize)).is_some()
+    });
+    let repo = cx.sb.path("repos/main");
+    let store = detached_core::store::RepoStore::open(&core(cx), &repo).unwrap();
+    let local = store.local.join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    let invalid = local.join("processes");
+    std::fs::write(&invalid, "not a directory").unwrap();
+    cx.update(|_, cx| {
+        kernel::proc::definitions(cx, repo.to_str().unwrap()).update(cx, |d, cx| d.refresh(cx));
+    });
+    wait_until(cx, |cx| cx.find("processes.load.error").is_some());
+    assert!(cx.find("processes.empty").is_none() && cx.find("processes.check.missing").is_none());
+    assert!(cx.find(("processes.check.preview", 0usize)).is_none());
+    std::fs::remove_file(&invalid).unwrap();
+    cx.click("processes.retry");
+    wait_until(cx, |cx| {
+        cx.find(("processes.check.preview", 0usize)).is_some()
+    });
+    assert!(cx.find("processes.load.error").is_none());
+}
+
+#[gpui_kit::test]
 fn the_process_list_fits_a_narrow_split_and_keeps_its_saved_width(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| define(sb, "main", "web"));
     let repo = cx.sb.path("repos/main").display().to_string();
@@ -124,6 +225,104 @@ fn define(sb: &Sandbox, checkout: &str, name: &str) {
         ..Default::default()
     };
     processes::save(&sb.state, &repo(sb, checkout), &def).unwrap();
+}
+
+fn dev_process() -> Definition {
+    Definition {
+        name: "dev".into(),
+        command: "make serve".into(),
+        folder: "server".into(),
+        profile: Some("development".into()),
+        ready: Some("listening".into()),
+        agents: Agents::Read,
+    }
+}
+
+#[gpui_kit::test]
+fn a_duplicate_process_keeps_the_draft_for_a_different_name(cx: &mut TestAppContext) {
+    let original = dev_process();
+    let cx = &mut open(cx, |sb, main| {
+        processes::save(&sb.state, main, &original).unwrap();
+        secrets::save(&sb.state, "preview", &[("PORT".into(), "3001".into())]).unwrap();
+    });
+    let state = core(cx);
+    let main = cx.sb.path("repos/main");
+    wait_label(cx, "processes.row.dev", "dev · Stopped");
+    cx.click("processes.new");
+    type_in(cx, "processes.name", "dev");
+    type_in(cx, "processes.command", "make watch");
+    type_in(cx, "processes.folder", "client");
+    type_in(cx, "processes.ready", "watching");
+    cx.click("processes.profile");
+    cx.click("option:preview");
+    cx.click("processes.save");
+    wait_until(cx, |cx| cx.find("processes.edit-existing").is_some());
+    assert!(label(cx, "processes.name-conflict").contains("\"dev\" already exists"));
+    for (id, value) in [
+        ("processes.name", "dev"),
+        ("processes.command", "make watch"),
+        ("processes.folder", "client"),
+        ("processes.ready", "watching"),
+    ] {
+        assert_eq!(cx.find(id).unwrap().value(), Some(value));
+    }
+    assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
+
+    cx.click("processes.name");
+    cx.press("secondary-a");
+    cx.input("preview-dev");
+    assert!(cx.find("processes.name-conflict").is_none());
+    cx.click("processes.save");
+    wait_label(cx, "processes.row.preview-dev", "preview-dev · Stopped");
+    assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
+    assert_eq!(
+        processes::get(&state, &main, "preview-dev").unwrap(),
+        Definition {
+            name: "preview-dev".into(),
+            command: "make watch".into(),
+            folder: "client".into(),
+            profile: Some("preview".into()),
+            ready: Some("watching".into()),
+            agents: Agents::Off,
+        }
+    );
+}
+
+#[gpui_kit::test]
+fn edit_existing_opens_the_process_created_while_new_was_open(cx: &mut TestAppContext) {
+    let cx = &mut open(cx, |_, _| {});
+    let state = core(cx);
+    let main = cx.sb.path("repos/main");
+    cx.click("processes.new");
+    type_in(cx, "processes.name", "dev");
+    type_in(cx, "processes.command", "make watch");
+    let original = dev_process();
+    processes::create(&state, &main, &original).unwrap();
+    cx.click("processes.save");
+    wait_until(cx, |cx| cx.find("processes.edit-existing").is_some());
+    assert_eq!(
+        cx.find("processes.command").unwrap().value(),
+        Some("make watch")
+    );
+    assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
+    cx.click("processes.edit-existing");
+    wait_label(cx, "processes.editing", "dev");
+    assert_eq!(
+        cx.find("processes.command").unwrap().value(),
+        Some("make serve")
+    );
+    cx.click("processes.command");
+    cx.press("secondary-a");
+    cx.input("make test");
+    cx.click("processes.save");
+    wait_until(cx, |cx| cx.find("processes.save").is_none());
+    assert_eq!(
+        processes::get(&state, &main, "dev").unwrap(),
+        Definition {
+            command: "make test".into(),
+            ..original
+        }
+    );
 }
 
 #[gpui_kit::test]
@@ -250,9 +449,21 @@ fn letting_agents_start_a_process_says_it_runs_code_as_the_owner_with_the_profil
     });
     wait_until(cx, |cx| cx.find("processes.row.web").is_some());
     cx.click("processes.row.web");
-    assert!(cx.find("processes.warning").is_none());
+    let before = label(cx, "processes.warning");
+    assert!(
+        before.contains("Start access") && before.contains("outside its sandbox"),
+        "{before}"
+    );
+    let main = cx.sb.path("repos/main");
+    let state = core(cx);
+    assert_eq!(
+        processes::get(&state, &main, "web").unwrap().agents,
+        Agents::Off
+    );
     cx.update(|w, cx| w.within("processes.agents").click(2usize, cx));
-    wait_until(cx, |cx| cx.find("processes.warning").is_some());
+    wait_until(cx, |_| {
+        processes::get(&state, &main, "web").unwrap().agents == Agents::Start
+    });
     let said = label(cx, "processes.warning");
     assert!(
         said.contains("`npm run dev`")
@@ -261,9 +472,6 @@ fn letting_agents_start_a_process_says_it_runs_code_as_the_owner_with_the_profil
             && !said.contains("not-a-real-secret"),
         "{said}"
     );
-    let main = cx.sb.path("repos/main");
-    let def = processes::get(&core(cx), &main, "web").unwrap();
-    assert_eq!(def.agents, Agents::Start);
 }
 
 #[gpui_kit::test]
@@ -290,6 +498,7 @@ fn the_env_profiles_page_keeps_values_in_the_store_and_names_in_settings(cx: &mu
     let settings = std::fs::read_to_string(cx.sb.state.config_dir.join("settings.json")).unwrap();
     assert!(!settings.contains("not-a-real-secret"), "{settings}");
     cx.click("env.remove.dev");
+    cx.click("env.remove.confirm.dev");
     wait_until(cx, |cx| cx.find("env.profile.dev").is_none());
 }
 

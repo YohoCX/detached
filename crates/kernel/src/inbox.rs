@@ -11,7 +11,9 @@ use std::sync::Arc;
 use detached_core::backend;
 use detached_core::error::{Error, Result};
 use detached_core::host::{SendAct, WatchAct};
-use detached_core::inbox::{Dispatch, Saved, Store};
+use detached_core::inbox::{
+    Dispatch, ObservedActivity, ObservedStop, Saved, Store, WorkerOutcome, WorkerReport,
+};
 pub use detached_core::inbox::{Group, Inbox, Message};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -125,10 +127,17 @@ pub(crate) fn init(cx: &mut App) {
                         .cloned()
                         .collect();
                     for (worker, dispatch) in &saved.dispatches {
-                        let text = format!("Worker {worker} was interrupted before saving its report. Checkout: {}. Brief: {}", dispatch.checkout, dispatch.brief);
-                        let (worker, conductor) = (worker.clone(), dispatch.conductor.clone());
+                        let (worker, dispatch) = (worker.clone(), dispatch.clone());
+                        let core = crate::core(cx).clone();
                         cx.spawn(async move |cx| {
-                            save_report(cx, &worker, &conductor, text).await;
+                            let conductor = dispatch.conductor.clone();
+                            let text = cx.update(|cx| {
+                                let worker = worker.clone();
+                                blocking::run(cx, move || dispatch.report(
+                                    &core, &worker, "The worker was interrupted before it saved a final report; the cause is unknown.", detached_core::os::now(), true,
+                                ))
+                            }).await;
+                            save_report(cx, &worker, &conductor, text, WorkerOutcome::Failed).await;
                             cx.update(|cx| open_conductor(cx, conductor));
                         }).detach();
                     }
@@ -370,6 +379,24 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
     let mut plans: Vec<_> = plan_loop::plans(scope, cx).cloned().collect();
     plans.sort_unstable_by(|a, b| a.step.plan.cmp(&b.step.plan));
     ids.extend(plans.iter().map(|p| p.conductor.clone()));
+    let worksets = Workspace::get(cx).sessions_in(scope);
+    for workset in std::iter::once(detached_core::sessions::MAIN)
+        .chain(worksets.iter().map(|set| set.id.as_str()))
+    {
+        ids.extend(
+            crate::chat::placed(&scope.workspace, workset, cx)
+                .into_iter()
+                .map(|(id, ..)| id)
+                .filter(|id| {
+                    local
+                        .saved
+                        .inboxes
+                        .get(*id)
+                        .is_some_and(|i| i.messages.iter().any(|m| m.report))
+                })
+                .map(str::to_owned),
+        );
+    }
     for group in &local.saved.groups {
         if group.members.iter().any(|id| ids.contains(id)) {
             ids.extend(group.members.iter().cloned());
@@ -400,8 +427,14 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
         working: session::all(cx)
             .filter_map(|s| {
                 let s = s.read(cx);
-                (s.workspace() == scope && s.is_worker() && s.is_working())
-                    .then(|| (s.entry_id().into(), transcripts.capture("worker", s, cx)))
+                (s.workspace() == scope
+                    && s.is_worker()
+                    && (!matches!(
+                        s.state,
+                        State::Ended(session::End::Closed | session::End::Hibernated)
+                    ) || s.busy()
+                        || s.is_waiting()))
+                .then(|| (s.entry_id().into(), transcripts.capture("worker", s, cx)))
             })
             .collect(),
     }
@@ -492,6 +525,32 @@ pub(crate) fn dispatch(cx: &App, worker: String, dispatch: Dispatch) -> Task<Res
     )
 }
 
+pub(crate) fn dispatch_info(cx: &App, worker: &str) -> Option<Dispatch> {
+    Messages::get(cx).saved.dispatches.get(worker).cloned()
+}
+
+pub(crate) fn record_activity(cx: &App, worker: String, title: String) -> Task<Result<()>> {
+    let at = detached_core::os::now();
+    write(
+        cx,
+        move |saved| {
+            let Some(dispatch) = saved.dispatches.get_mut(&worker) else {
+                return Ok(false);
+            };
+            if dispatch
+                .activity
+                .as_ref()
+                .is_some_and(|activity| activity.title == title)
+            {
+                return Ok(false);
+            }
+            dispatch.activity = Some(ObservedActivity { title, at });
+            Ok(true)
+        },
+        None,
+    )
+}
+
 fn group_worker(saved: &mut Saved, conductor: String, worker: String, wake: bool) {
     leave(saved, &worker);
     // The conductor waits for the report, so the report wakes it.
@@ -572,6 +631,7 @@ fn send_checked(
             read: false,
             read_bytes: 0,
             report: false,
+            worker: None,
         },
         generation,
     );
@@ -706,11 +766,36 @@ pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> 
     report_as(cx, from, to, format!("report:{from}"), text)
 }
 
-pub(crate) async fn save_report(cx: &mut AsyncApp, worker: &str, conductor: &str, text: String) {
+pub(crate) async fn save_report(
+    cx: &mut AsyncApp,
+    worker: &str,
+    conductor: &str,
+    text: String,
+    outcome: WorkerOutcome,
+) {
     let mut warned = false;
     loop {
         let saved = cx
-            .update(|cx| report(cx, worker, conductor, text.clone()))
+            .update(|cx| {
+                deliver(
+                    cx,
+                    conductor.into(),
+                    Wake::Report,
+                    Message {
+                        id: format!("report:{worker}"),
+                        from: worker.into(),
+                        text: text.clone(),
+                        reply_to: None,
+                        read: false,
+                        read_bytes: 0,
+                        report: true,
+                        worker: Some(WorkerReport {
+                            brief: String::new(),
+                            outcome,
+                        }),
+                    },
+                )
+            })
             .await;
         let Err(e) = saved else { return };
         if !warned {
@@ -752,6 +837,7 @@ pub(crate) fn report_as(
             read: false,
             read_bytes: 0,
             report: true,
+            worker: None,
         },
     )
 }
@@ -771,6 +857,7 @@ fn deliver_checked(
     write_checked(
         cx,
         move |saved| {
+            let mut message = message;
             let from = &message.from;
             if why == Wake::Message
                 && (from == &to || !group(saved, from).is_some_and(|g| g.members.contains(&to)))
@@ -785,8 +872,10 @@ fn deliver_checked(
                     .dispatches
                     .get(from)
                     .is_some_and(|d| d.conductor == to)
+                && let Some(dispatch) = saved.dispatches.remove(from)
+                && let Some(worker) = &mut message.worker
             {
-                saved.dispatches.remove(from);
+                worker.brief = dispatch.brief;
             }
             let inbox = &mut Arc::make_mut(saved.inboxes.entry(to).or_default()).messages;
             if message.report
@@ -1011,6 +1100,80 @@ pub(crate) fn forget(cx: &mut App, id: String) -> Task<Result<()>> {
 
 /// The owner's Stop on `s`: every running turn of its group ends, and none is woken before a user
 /// turn.
+pub fn stop_preview(cx: &App, session: &Session) -> Vec<String> {
+    let Some(id) = session.id.as_deref() else {
+        return vec![];
+    };
+    let members = Messages::in_scope(session.workspace(), cx)
+        .and_then(|messages| messages.group(id))
+        .map(|group| group.members.clone())
+        .unwrap_or_default();
+    let included = |worker: &str| worker == id || members.iter().any(|member| member == worker);
+    let mut rows: Vec<_> = workers(session.workspace(), cx)
+        .filter_map(|agent| {
+            let agent = agent.read(cx);
+            let worker = agent.id.as_deref()?;
+            (agent.workspace() == session.workspace()
+                && agent.is_worker()
+                && included(worker)
+                && !matches!(agent.state, State::Ended(_)))
+            .then(|| format!("Worker {worker} · {}", agent.spec.repo))
+        })
+        .collect();
+    rows.extend(
+        session::plan_loop::plans(session.workspace(), cx)
+            .filter(|plan| {
+                included(&plan.conductor) || plan.step.worker.as_deref().is_some_and(included)
+            })
+            .map(|plan| {
+                format!(
+                    "Plan step {} · {} · {} · {:?}",
+                    plan.step.index + 1,
+                    plan.step.item,
+                    plan.repo,
+                    plan.state
+                )
+            }),
+    );
+    rows.sort();
+    rows.dedup();
+    rows
+}
+
+pub(crate) fn stop_for_finish(cx: &mut App, entity: &Entity<Session>) {
+    let id = entity.read(cx).id.clone();
+    if let Some(id) = id {
+        let at = detached_core::os::now();
+        write(
+            cx,
+            {
+                let id = id.clone();
+                move |saved| {
+                    let Some(dispatch) = saved.dispatches.get_mut(&id) else {
+                        return Ok(false);
+                    };
+                    if dispatch.stop.is_some() {
+                        return Ok(false);
+                    }
+                    dispatch.stop = Some(ObservedStop {
+                        initiator: "Finish work".into(),
+                        at,
+                    });
+                    Ok(true)
+                }
+            },
+            None,
+        )
+        .detach();
+        for worker in session::plan_loop::stop(cx, &[id]) {
+            if worker != *entity {
+                worker.update(cx, |run, cx| run.cancel_and_end(cx));
+            }
+        }
+    }
+    entity.update(cx, |run, cx| run.cancel_and_end(cx));
+}
+
 pub fn stop(cx: &mut App, s: &Entity<Session>) {
     let mut all = vec![s.clone()];
     if let Some(id) = s.read(cx).id.clone() {
@@ -1033,6 +1196,36 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
             }
         }
     }
+    let stopped: Vec<_> = all
+        .iter()
+        .filter_map(|worker| worker.read(cx).id.clone())
+        .collect();
+    let initiator = s
+        .read(cx)
+        .id
+        .clone()
+        .unwrap_or_else(|| s.read(cx).entry_id().to_string());
+    let at = detached_core::os::now();
+    write(
+        cx,
+        move |saved| {
+            let mut changed = false;
+            for worker in stopped {
+                if let Some(dispatch) = saved.dispatches.get_mut(&worker)
+                    && dispatch.stop.is_none()
+                {
+                    dispatch.stop = Some(ObservedStop {
+                        initiator: initiator.clone(),
+                        at,
+                    });
+                    changed = true;
+                }
+            }
+            Ok(changed)
+        },
+        None,
+    )
+    .detach();
     for s in all {
         s.update(cx, |s, cx| {
             if s.can_stop_tasks() && !s.is_worker() {
@@ -1190,6 +1383,7 @@ fn on_change<T: 'static>(
                 read: false,
                 read_bytes: 0,
                 report: false,
+                worker: None,
             },
         );
         save_in_background(cx, done);

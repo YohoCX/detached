@@ -105,8 +105,8 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
             d.on_aux_click(move |event, window, cx| {
                 let repo = repo.clone();
                 ui::Menu::default()
-                    .item("Remove from session…", move |_, cx| {
-                        crate::sessions::provision::remove_member(repo.clone(), cx)
+                    .item("Remove from session…", move |window, cx| {
+                        crate::sessions::provision::remove_member(repo.clone(), window, cx)
                     })
                     .show(event.position(), window, cx);
             })

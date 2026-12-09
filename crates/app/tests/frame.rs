@@ -373,6 +373,68 @@ fn the_overview_opens_branches_for_its_repository_beside_a_status_message(cx: &m
 }
 
 #[gpui_kit::test]
+fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestAppContext) {
+    use detached_app::ui::space;
+    use gpui_kit::base::test_support::snapshots;
+    use gpui_kit::point;
+    use kernel::doc::Doc;
+
+    let app = &mut open_app_with(cx, layout);
+    app.simulate_resize(size(px(1440.), px(900.)));
+    app.click("sessions.row.main");
+    let target = app.sb.repo("group/api").display().to_string();
+    let solo = app.sb.solo().display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(solo), cx));
+    let ix = app.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .position(|repo| repo.path == target)
+            .unwrap()
+    });
+    let choose = |app: &mut VisualTestContext, id: &'static str, name: &'static str| {
+        app.update(|w, cx| w.hover("overview.repositories", cx));
+        let action = app.find((id, ix)).unwrap().bounds();
+        app.press("f");
+        let code = app
+            .update(|w, cx| {
+                w.render_frame(cx);
+                snapshots(w).into_iter().find_map(|label| {
+                    let point = label.bounds().origin + point(space::LG, space::MD);
+                    if label.visible()
+                        && label.description() == Some(name)
+                        && action.contains(&point)
+                    {
+                        label.label().map(String::from)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or_else(|| panic!("missing keyboard label for {name} on {target}"));
+        for key in code.chars() {
+            app.press(&key.to_string());
+        }
+    };
+    choose(app, "overview.log", "Open repository log");
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            w.shown()
+                == Some(&Doc::Log {
+                    repo: target.clone(),
+                })
+        })
+    });
+
+    app.click("sessions.row.main");
+    choose(app, "overview.switch", "Switch branch");
+    wait_until(app, |app| app.find("branches.query").is_some());
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(target)
+    );
+}
+
+#[gpui_kit::test]
 fn the_overview_keeps_checkout_problems_visible_and_folds_only_verified_clean_ones(
     cx: &mut TestAppContext,
 ) {
@@ -589,32 +651,133 @@ fn painted(cx: &mut VisualTestContext, text: &str) -> Option<TextSnapshot> {
     })
 }
 
+fn event_rows(cx: &mut VisualTestContext) -> Vec<String> {
+    (0usize..)
+        .map_while(|i| label(cx, ("events.row", i)))
+        .collect()
+}
+
+fn filter_events(cx: &mut VisualTestContext, segment: usize) {
+    cx.update(|w, cx| w.within("events.filter").click(segment, cx));
+    settle(cx);
+}
+
 #[gpui_kit::test]
-fn events_filter_errors_and_warnings_and_hide_their_bar_when_empty(cx: &mut TestAppContext) {
-    use gpui_kit::test::TestWindowExt;
+fn events_clear_only_the_filtered_level_and_keep_unread_neighbors(cx: &mut TestAppContext) {
     use kernel::activity::Level;
-    let cx = &mut open_app(cx);
-    open_tab(cx, "bottom.Events");
-    assert!(cx.find("events.filter").is_none(), "no bar over nothing");
-    cx.activity(|s, cx| {
-        s.record(Level::Error, "bad", cx);
-        s.record(Level::Warn, "odd", cx);
+
+    let empty = "The event log is empty. It shows events from the current run.";
+    let app = &mut open_app(cx);
+    open_tab(app, "bottom.Events");
+    assert!(app.find("events.filter").is_none());
+    assert!(painted(app, empty).is_some());
+    app.activity(|a, cx| a.record(Level::Warn, "warning 1", cx));
+    filter_events(app, 2);
+    open_tab(app, "tab.repos");
+    app.activity(|a, cx| {
+        a.record(Level::Error, "error 1", cx);
+        a.record(Level::Warn, "warning 2", cx);
     });
-    let rows = |cx: &mut VisualTestContext| -> Vec<String> {
-        (0usize..)
-            .map_while(|i| cx.find(("events.row", i)))
-            .map(|e| e.label().unwrap_or_default().to_string())
-            .collect()
-    };
-    assert_eq!(rows(cx), ["odd", "bad"]);
-    let pick = |cx: &mut VisualTestContext, i: usize| {
-        cx.update(|w, cx| w.within("events.filter").click(i, cx));
-        settle(cx);
-    };
-    pick(cx, 1);
-    assert_eq!(rows(cx), ["bad"]);
-    pick(cx, 2);
-    assert_eq!(rows(cx), ["odd"]);
-    cx.click("events.clear");
-    assert!(cx.find("events.filter").is_none());
+    assert_eq!(
+        label(app, "status.events").as_deref(),
+        Some("Events: 2 new")
+    );
+    open_tab(app, "bottom.Events");
+    assert_eq!(event_rows(app), ["warning 2", "warning 1"]);
+    assert_eq!(
+        label(app, "status.events").as_deref(),
+        Some("Events: 1 new")
+    );
+    app.activity(|a, cx| {
+        a.record(Level::Error, "error 2", cx);
+        a.record(Level::Warn, "warning 3", cx);
+    });
+    assert_eq!(event_rows(app), ["warning 3", "warning 2", "warning 1"]);
+    assert!(painted(app, "Clear warnings (3)").is_some());
+    assert!(painted(app, "Clear all (5)…").is_some());
+    assert_eq!(
+        label(app, "status.events").as_deref(),
+        Some("Events: 2 new")
+    );
+    app.click("events.clear");
+    assert!(event_rows(app).is_empty());
+    assert!(painted(app, "No warnings. Other events are in All.").is_some());
+    assert_eq!(app.find("events.clear").unwrap().disabled(), Some(true));
+    app.click("events.clear");
+    assert_eq!(
+        label(app, "events.clear_all").as_deref(),
+        Some("Clear all (2)…")
+    );
+    app.click("events.clear_all");
+    cx.simulate_prompt_answer("Cancel");
+    settle(app);
+    assert_eq!(app.find("events.clear_all").unwrap().focused(), Some(true));
+    assert_eq!(
+        label(app, "status.events").as_deref(),
+        Some("Events: 2 new")
+    );
+
+    filter_events(app, 0);
+    assert_eq!(event_rows(app), ["error 2", "error 1"]);
+    assert_eq!(label(app, "status.events").as_deref(), Some("Events"));
+    assert!(app.find("events.clear_all").is_none());
+    filter_events(app, 1);
+    assert!(painted(app, "Clear errors (2)").is_some());
+    app.click("events.clear");
+    assert!(app.find("events.filter").is_none());
+    assert!(app.find("status.events").is_none());
+    assert!(painted(app, empty).is_some());
+
+    app.activity(|a, cx| a.record(Level::Warn, "another warning", cx));
+    assert!(painted(app, "No errors. Other events are in All.").is_some());
+    app.click("events.clear_all");
+    assert_eq!(cx.pending_prompt().unwrap().0, "Clear all events (1)?");
+    cx.simulate_prompt_answer("Clear all");
+    settle(app);
+    assert!(painted(app, empty).is_some());
+    assert!(app.find("status.events").is_none());
+}
+
+#[gpui_kit::test]
+fn events_confirm_clear_all_from_the_keyboard_and_keep_later_arrivals(cx: &mut TestAppContext) {
+    use kernel::activity::Level;
+
+    let app = &mut open_app(cx);
+    app.activity(|a, cx| {
+        a.record(Level::Warn, "same warning", cx);
+        a.record(Level::Error, "old error", cx);
+    });
+    open_tab(app, "bottom.Events");
+    filter_events(app, 2);
+    let mut visited = Vec::new();
+    while app.find("events.clear_all").unwrap().focused() != Some(true) {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(!visited.contains(&focus), "Tab must reach Clear all");
+        visited.push(focus);
+        app.press("tab");
+    }
+    app.press("enter");
+    let (title, detail) = cx.pending_prompt().expect("Clear all asks before removal");
+    assert_eq!(title, "Clear all events (2)?");
+    assert!(detail.contains("hidden by the filter"));
+    cx.simulate_prompt_answer("Cancel");
+    settle(app);
+    assert_eq!(app.find("events.clear_all").unwrap().focused(), Some(true));
+    assert_eq!(app.activity(|a, _| a.log.len()), 2);
+    assert_eq!(event_rows(app), ["same warning"]);
+
+    app.press("enter");
+    app.activity(|a, cx| {
+        a.record(Level::Warn, "same warning", cx);
+        a.record(Level::Error, "new error", cx);
+    });
+    cx.simulate_prompt_answer("Clear all");
+    settle(app);
+    assert_eq!(event_rows(app), ["same warning"]);
+    assert_eq!(
+        label(app, "status.events").as_deref(),
+        Some("Events: 1 new")
+    );
+    filter_events(app, 0);
+    assert_eq!(event_rows(app), ["new error", "same warning"]);
 }
