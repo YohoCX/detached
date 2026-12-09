@@ -491,7 +491,9 @@ mod tests {
             let edit = ForgeEdit::Review {
                 project,
                 number: 1,
-                action: MrAction::Approve,
+                action: MrAction::Approve {
+                    head_sha: home.1.head_sha.clone(),
+                },
             };
             let done = client.read(|cx| scope.edit_forge(cx, path.into(), edit));
             client.foreground_executor().block_test(done)

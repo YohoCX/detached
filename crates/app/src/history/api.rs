@@ -56,7 +56,7 @@ pub struct CommitDetails {
     repo: String,
     /// Newest first.
     shas: Vec<String>,
-    worktree: bool,
+    comparison: CommitComparison,
     /// None while loading.
     data: Option<Result<Box<CommitView>, String>>,
     /// None until asked for; an Err shows muted: "Searching…" or the error.
@@ -96,6 +96,16 @@ impl CommitDetails {
         } else {
             CommitComparison::Range
         };
+        Self::comparison(scope, repo, shas, comparison, cx)
+    }
+
+    pub(super) fn comparison(
+        scope: Scope,
+        repo: String,
+        shas: Vec<String>,
+        comparison: CommitComparison,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let job = scope.commit_details(cx, repo.clone(), shas.clone(), comparison);
         let load = cx.spawn(async move |this, cx| {
             let data = job.await;
@@ -109,7 +119,7 @@ impl CommitDetails {
             scope,
             repo,
             shas,
-            worktree,
+            comparison,
             data: None,
             branches: None,
             sel: None,
@@ -216,9 +226,15 @@ impl CommitDetails {
 
     /// The selected range: its count, then the oldest's first parent to the newest.
     fn range(&self, c: &types::CommitDetails, cx: &App) -> Div {
-        let parent = c.parents.first().map_or(EMPTY_TREE, String::as_str);
-        let range = format!("{} → {}", short(parent), short(&self.shas[0]));
-        let title = format!("{} commits", self.shas.len());
+        let (base, title) = if self.comparison == CommitComparison::Between {
+            (c.sha.as_str(), "Compare revisions".into())
+        } else {
+            (
+                c.parents.first().map_or(EMPTY_TREE, String::as_str),
+                format!("{} commits", self.shas.len()),
+            )
+        };
+        let range = format!("{} → {}", short(base), short(&self.shas[0]));
         div()
             .child(
                 selectable("details.subject", title)
@@ -386,7 +402,7 @@ impl Render for CommitDetails {
         };
         let n = d.files.len();
         let mut head = format!("{n} file{}", if n == 1 { "" } else { "s" });
-        if self.worktree {
+        if self.comparison == CommitComparison::Worktree {
             head += " changed since, in the working tree";
         }
         let list = cx.processor(|this, range, window, cx| this.rows(range, window, cx));

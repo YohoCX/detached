@@ -1104,6 +1104,10 @@ pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
     }
 }
 
+pub(crate) fn show_terminal_below(doc: Doc, w: &mut Window, cx: &mut App) {
+    panes::show_terminal_below(doc, w, cx);
+}
+
 pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
     crate::shell::enter_session(w, cx);
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));

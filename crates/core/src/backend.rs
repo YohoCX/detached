@@ -547,6 +547,52 @@ impl Spec {
             sandbox: None,
         }
     }
+
+    fn uses_agent_temp(&self) -> bool {
+        self.trusted
+            && self.kind == Kind::Chat
+            && self.sandbox.is_none()
+            && self.temporary_dir.is_none()
+            && self.wsl.is_none()
+    }
+
+    pub fn instructions(&self) -> Option<String> {
+        let temp = "Use TMPDIR for temporary files created by your commands.";
+        match (self.session_chat, self.uses_agent_temp()) {
+            (true, true) => Some(format!("{SESSION_CHAT_INSTRUCTIONS}\n{temp}")),
+            (true, false) => Some(SESSION_CHAT_INSTRUCTIONS.into()),
+            (false, true) => Some(temp.into()),
+            (false, false) => None,
+        }
+    }
+
+    /// Ordinary trusted local agents own their process scratch. Probes and sandboxed runs retain
+    /// their supplied directories.
+    pub fn agent_temp(
+        &self,
+        core: &AppState,
+        env: &mut Vec<(String, std::ffi::OsString)>,
+        claude: bool,
+    ) -> Result<Option<crate::proc::AgentTemp>> {
+        if !self.uses_agent_temp() {
+            return Ok(None);
+        }
+        let mode = Mode::parse(&self.mode);
+        crate::proc::toolchains(core, env, mode == Some(Mode::Full));
+        let mut temp = crate::proc::AgentTemp::new(&core.data_dir, env, claude)?;
+        if mode == Some(Mode::Auto) && !env.iter().any(|(key, _)| key == "GRADLE_USER_HOME") {
+            let dirs: Vec<_> = if self.session_chat {
+                self.extra_dirs.iter().map(String::as_str).collect()
+            } else {
+                vec![self.repo.as_str()]
+            };
+            if let Some(home) = crate::proc::scoped_gradle(core, &dirs)? {
+                env.push(("GRADLE_USER_HOME".into(), home.clone().into()));
+                temp.gradle_home = Some(home);
+            }
+        }
+        Ok(Some(temp))
+    }
 }
 
 pub enum Event {
@@ -871,6 +917,107 @@ pub struct Exit {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_gradle_scope_is_shared_by_worktrees_but_not_other_repositories() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let core = &sb.state;
+        let repo = sb.clone_pair("main");
+        let linked = sb.path("linked");
+        sb.git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                linked.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let other = sb.clone_pair("different");
+        let mut env = core.env.write().unwrap();
+        env.vars.retain(|(key, _)| key != "GRADLE_USER_HOME");
+        env.vars.push(("GRADLE_USER_HOME".into(), String::new()));
+        env.login = std::sync::Arc::new(vec![]);
+        drop(env);
+        let auto = |repo: &std::path::Path| {
+            let mut spec = super::Spec::new(
+                &crate::adapters::CODEX,
+                repo.to_str().unwrap(),
+                super::Kind::Chat,
+            );
+            spec.trusted = true;
+            spec.mode = super::Mode::Auto.as_str().into();
+            spec
+        };
+        let open = |spec: &super::Spec| spec.agent_temp(core, &mut vec![], false).unwrap().unwrap();
+        let first = open(&auto(&repo));
+        let second = open(&auto(&linked));
+        let different = open(&auto(&other));
+        assert_ne!(first.path(), second.path());
+        let cache = first.writable_gradle_home().unwrap().to_path_buf();
+        assert_eq!(Some(cache.as_path()), second.writable_gradle_home());
+        assert_ne!(Some(cache.as_path()), different.writable_gradle_home());
+        assert!(cache.starts_with(core.cache_dir.canonicalize().unwrap().join("gradle-auto")));
+        std::fs::write(cache.join("download"), "fixture").unwrap();
+        drop(first);
+        assert_eq!(
+            std::fs::read_to_string(cache.join("download")).unwrap(),
+            "fixture"
+        );
+        let mut room = auto(&sb.path("chat"));
+        room.session_chat = true;
+        room.extra_dirs = vec![linked.to_str().unwrap().into()];
+        assert_eq!(Some(cache.as_path()), open(&room).writable_gradle_home());
+        room.trusted = false;
+        assert!(room.agent_temp(core, &mut vec![], false).unwrap().is_none());
+    }
+
+    #[test]
+    fn trusted_chat_toolchain_env_preserves_owner_paths_without_creating_a_cache() {
+        let sandbox = crate::git::testutil::Sandbox::new();
+        let core = &sandbox.state;
+        let home = sandbox.path("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = core.env.write().unwrap();
+        env.vars.retain(|(key, _)| key != "HOME");
+        env.vars.extend([
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("GRADLE_USER_HOME".into(), String::new()),
+            ("ANDROID_HOME".into(), "/sdk".into()),
+            ("JAVA_HOME".into(), String::new()),
+        ]);
+        env.login = std::sync::Arc::new(vec![("JAVA_HOME".into(), "/jdk".into())]);
+        drop(env);
+        for provider in [&crate::adapters::CODEX, &crate::adapters::CLAUDE] {
+            let mut spec = super::Spec::new(provider, "/checkout", super::Kind::Chat);
+            let mut vars = vec![];
+            assert!(spec.agent_temp(core, &mut vars, false).unwrap().is_none());
+            assert!(vars.is_empty());
+            spec.trusted = true;
+            spec.mode = super::Mode::Auto.as_str().into();
+            let _auto = spec.agent_temp(core, &mut vars, false).unwrap().unwrap();
+            assert!(!vars.iter().any(|(key, _)| key == "GRADLE_USER_HOME"));
+            spec.mode = super::Mode::Full.as_str().into();
+            let _full = spec.agent_temp(core, &mut vars, false).unwrap().unwrap();
+            let get = |name: &str| {
+                vars.iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.as_os_str())
+            };
+            assert_eq!(get("JAVA_HOME"), Some(std::ffi::OsStr::new("/jdk")));
+            assert_eq!(get("ANDROID_HOME"), Some(std::ffi::OsStr::new("/sdk")));
+            let cache = core.cache_dir.join("gradle");
+            assert_eq!(get("GRADLE_USER_HOME"), Some(cache.as_os_str()));
+            assert!(!cache.exists());
+            spec.kind = super::Kind::Verifier;
+            assert!(spec.agent_temp(core, &mut vec![], false).unwrap().is_none());
+        }
+        std::fs::create_dir(home.join(".gradle")).unwrap();
+        let mut vars = vec![];
+        crate::proc::toolchains(core, &mut vars, true);
+        assert!(!vars.iter().any(|(key, _)| key == "GRADLE_USER_HOME"));
+    }
+
     use std::path::{Path, PathBuf};
 
     const WORDS: &[&str] = &[

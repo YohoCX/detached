@@ -17,7 +17,7 @@ use crate::git::{arg, status};
 use crate::state::AppState;
 use crate::types::{CompareBase, Content, FileChange, FileDiff, Side, WorkingLineCounts};
 
-const MAX_SIZE: u64 = 5 * 1024 * 1024;
+pub(super) const MAX_SIZE: u64 = 5 * 1024 * 1024;
 
 fn tree(side: &Side) -> Option<&str> {
     match side {

@@ -334,7 +334,7 @@ fn start_in(
     spec: &Spec,
     resume: Option<&str>,
     events: Events,
-    env: Vec<(String, OsString)>,
+    mut env: Vec<(String, OsString)>,
     (cli, has): (OsString, Version),
 ) -> Result<Live> {
     let p = spec.provider;
@@ -370,12 +370,19 @@ fn start_in(
     if let Some(dir) = &plugin {
         flags.extend(["--plugin-dir".into(), mounted(spec, dir.path())]);
     }
+    let temp = spec.agent_temp(core, &mut env, true)?;
+    if let Some(gradle) = temp
+        .as_ref()
+        .and_then(proc::AgentTemp::writable_gradle_home)
+    {
+        flags.extend(["--add-dir".into(), mounted(spec, gradle)]);
+    }
     let (program, args) = command(spec, cli, flags);
     let cwd = match spec.wsl {
         Some(_) => std::env::temp_dir(),
         None => spec.repo.clone().into(),
     };
-    let proc = Proc::spawn_guarded(
+    let proc = Proc::spawn_agent(
         &proc::Spec {
             program,
             args,
@@ -384,6 +391,7 @@ fn start_in(
             temporary_dir: spec.temporary_dir.clone(),
         },
         spec.exit_guard.clone(),
+        temp,
     )?;
     let live = Live::run(proc, spec, plugin)?;
     let mut init = json!({"subtype": "initialize"});
@@ -605,11 +613,8 @@ fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<V
         ]
         .map(String::from),
     );
-    if spec.session_chat {
-        a.extend([
-            "--append-system-prompt".into(),
-            backend::SESSION_CHAT_INSTRUCTIONS.into(),
-        ]);
+    if let Some(instructions) = spec.instructions() {
+        a.extend(["--append-system-prompt".into(), instructions]);
     }
     if spec.trusted {
         for dir in &spec.extra_dirs {

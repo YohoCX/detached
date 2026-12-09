@@ -504,6 +504,50 @@ fn file_history_opens_the_log_on_the_shown_files_path(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn line_history_from_the_editor_omits_changes_to_other_lines(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        let repo = sb.solo();
+        sb.commit(&repo, "lines.txt", "first\nsecond\nthird\n", "add lines");
+        sb.commit(
+            &repo,
+            "lines.txt",
+            "first\nnew second\nthird\n",
+            "change second",
+        );
+        sb.commit(
+            &repo,
+            "lines.txt",
+            "first\nnew second\nnew third\n",
+            "change third",
+        );
+    });
+    let repo = cx.sb.solo().display().to_string();
+    let loc = Location {
+        repo,
+        rev: None,
+        path: "lines.txt".into(),
+        line: Some(2),
+        doc: None,
+    };
+    cx.workspace(|workspace, cx| workspace.show(Doc::File(loc), cx));
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("input-state").iter().any(|e| {
+                e.path().contains(&ElementId::from("viewer.code"))
+                    && e.value().is_some_and(|v| v.contains("new second"))
+                    && e.focused() == Some(true)
+            })
+        })
+    });
+    cx.press("shift-end");
+    assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.lineHistory")));
+    wait_for_rows(cx, &["change second", "add lines"]);
+    assert_eq!(value(cx, "log.path").as_deref(), Some("lines.txt"));
+}
+
+#[gpui_kit::test]
 fn file_history_of_a_diff_moves_to_its_repo_and_keeps_refs_text_and_author(
     cx: &mut TestAppContext,
 ) {
@@ -1297,6 +1341,28 @@ fn checkout_revision_detaches_head_at_the_row(cx: &mut TestAppContext) {
     wait_until(cx, |cx| said(cx) == done);
     assert_eq!(cx.sb.git(&solo, &["rev-parse", "HEAD"]), sha);
     assert_eq!(cx.sb.git(&solo, &["branch", "--show-current"]), "");
+}
+
+#[gpui_kit::test]
+fn comparing_selected_revisions_uses_both_exact_commits(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let repo = cx.sb.solo();
+    let newest = cx.sb.git(&repo, &["rev-parse", "HEAD"]);
+    let oldest = cx.sb.git(&repo, &["rev-parse", "HEAD~1"]);
+    toggle_log(cx);
+    wait_for_status(cx, "3 commits");
+    click_row(cx, 0, Modifiers::none());
+    click_row(cx, 1, Modifiers::shift());
+    right_click(cx, 1, "Compare Selected Revisions");
+    let endpoints = format!("{} → {}", &oldest[..10], &newest[..10]);
+    wait_until(cx, |cx| {
+        label(cx, "details.range").as_deref() == Some(endpoints.as_str())
+    });
+    assert_eq!(
+        label(cx, "details.subject").as_deref(),
+        Some("Compare revisions")
+    );
+    assert_eq!(label(cx, "details.head").as_deref(), Some("2 files"));
 }
 
 #[gpui_kit::test]

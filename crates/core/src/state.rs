@@ -81,6 +81,7 @@ impl AppState {
         state.cache_dir = storage.cache;
         // A failed move is retried at the next boot.
         _ = crate::council::migrate::run(&state);
+        _ = crate::proc::agent_temp::reap(&state.data_dir);
         Ok(state)
     }
 

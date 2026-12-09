@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev rpm
 
-      # Every release is signed with the same "Detached Dev" identity, or Keychain access breaks on update.
+      # Keep the installed app’s designated requirement across releases.
       - name: Import signing identity
         if: runner.os == 'macOS'
         env:

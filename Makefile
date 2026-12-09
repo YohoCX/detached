@@ -1,4 +1,4 @@
-.PHONY: check app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign
+.PHONY: check check-linux-docker linux-stand app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign clean-build clean-runs
 
 # The tests' sandboxes go on the RAM disk when `make ramdisk` made one: a quarter faster. The build
 # runs first without it, so the linker's temp files stay off it.
@@ -10,6 +10,13 @@ check:
 # The product as shipped: no tests, no test-only features.
 	cargo clippy --workspace -- -D warnings
 	$(call TESTS,--workspace --no-fail-fast)
+
+# Run the Linux merge gate and smoke in a disposable container, as an unprivileged user.
+check-linux-docker:
+	./scripts/check-linux-docker.sh
+
+linux-stand:
+	./scripts/linux-stand.sh
 
 # Release speed, on the real config directory.
 app:
@@ -49,13 +56,22 @@ ramdisk:
 
 # Boots, draws one frame and exits, on a throwaway config directory.
 smoke:
-	DETACHED_CONFIG_DIR="$$(mktemp -d)" cargo run -p detached-app -- --smoke
+	@if [ "$$(uname -s)" = Linux ]; then \
+		./scripts/linux-stand.sh "$${LINUX_STAND_REPORT:-target/linux-qa/stand.txt}"; \
+	fi
+	@profile=$$(mktemp -d) || exit 1; \
+	trap 'rm -rf -- "$$profile"' 0; \
+	trap 'exit 1' HUP INT TERM; \
+	DETACHED_CONFIG_DIR="$$profile" cargo run -p detached-app -- --smoke
 
 # macOS: the app for an agent to drive, on a sandbox and a temp config directory; commands on
 # $(DRIVE)/sock, shots in $(DRIVE); repos=<n> seeds n repos (3), each with a diff.
 DRIVE = $(patsubst %/,%,$(or $(TMPDIR),/tmp))/detached-drive
 drive:
-	DETACHED_CONFIG_DIR="$$(mktemp -d)" DRIVE="$(DRIVE)" REPOS="$(or $(repos),3)" \
+	@profile=$$(mktemp -d) || exit 1; \
+	trap 'rm -rf -- "$$profile"' 0; \
+	trap 'exit 1' HUP INT TERM; \
+	DETACHED_CONFIG_DIR="$$profile" DRIVE="$(DRIVE)" REPOS="$(or $(repos),3)" \
 		cargo test -p detached-app --test drive
 
 fmt:
@@ -85,3 +101,10 @@ adapters-sign:
 # Tags v<version from Cargo.toml> once Check passed on HEAD; CI builds every platform and publishes it.
 release:
 	./scripts/release.sh
+
+# Optional DRY_RUN=1 lists eligible paths. AGE is mandatory.
+clean-build:
+	python3 scripts/clean-artifacts.py build
+
+clean-runs:
+	python3 scripts/clean-artifacts.py runs

@@ -75,6 +75,10 @@ const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// The prompt of a turn the host starts by itself after a crash or a limit's reset.
 pub const CONTINUE: &str = "Continue where you left off.";
 
+const CONTINUE_ASSEMBLY: &str = "The approved session assembly succeeded. Continue the task using \
+the session's current checkouts. Check what already completed before taking further actions. \
+Do not repeat the assembly or actions already performed.";
+
 pub const NO_DONE: &str = "The turn ended without `done`.";
 
 const RESTORE_STALE: &str =
@@ -239,6 +243,7 @@ struct PreparedTurn {
 
 pub struct Session {
     entry_id: String,
+    runtime_generation: Option<String>,
     mirrored_revision: u64,
     mirrored_queue: Vec<(String, Vec<Chip>)>,
     mirrored_worker: bool,
@@ -299,7 +304,8 @@ pub struct Session {
     picked: Vec<Setting>,
     /// Waiting asks by id, with their keys; dropped before `open`, so their answers go out first.
     replies: HashMap<String, (backend::Reply, Option<String>)>,
-    pub(crate) assembly: Option<blocking::QueryId>,
+    assembly: Option<AssemblyChange>,
+    assembly_resume: Option<Access>,
     gate_op: Option<blocking::QueryId>,
     /// Dropped, it closes on its backend.
     open: Option<Box<dyn backend::Session>>,
@@ -789,6 +795,36 @@ struct Access {
     repos: Option<Vec<RepoInfo>>,
 }
 
+struct AssemblyChange {
+    op: Option<blocking::QueryId>,
+    paths: Vec<String>,
+    interrupted: bool,
+}
+
+impl Access {
+    fn assembly_change(&self, found: &Self, paths: &[String], complete: bool) -> bool {
+        let existing = self.repos.as_deref().unwrap_or_default();
+        if paths.iter().any(|p| existing.iter().any(|r| r.path == *p)) {
+            return false;
+        }
+        let mut prior = found.clone();
+        let added = |path: &str| paths.iter().any(|p| p == path);
+        if complete
+            && paths
+                .iter()
+                .any(|p| !found.trees.iter().any(|(path, _)| path == p))
+        {
+            return false;
+        }
+        if let Some(repos) = &mut prior.repos {
+            repos.retain(|r| !added(&r.path));
+        }
+        prior.trees.retain(|(path, _)| !added(path));
+        prior.dirs.retain(|path| !added(path));
+        prior == *self
+    }
+}
+
 struct Room {
     owner: (String, String),
     worker: Option<Worker>,
@@ -903,6 +939,10 @@ impl Session {
 
     pub fn entry_id(&self) -> &str {
         &self.entry_id
+    }
+
+    pub(crate) fn runtime_generation(&self) -> Option<&str> {
+        self.runtime_generation.as_deref()
     }
 
     pub fn workspace(&self) -> &ScopeId {
@@ -1116,6 +1156,7 @@ impl Session {
         let (changed, changes) = mpsc::unbounded();
         Self {
             entry_id: backend::random(),
+            runtime_generation: None,
             mirrored_revision: 0,
             mirrored_queue: vec![],
             mirrored_worker: false,
@@ -1162,6 +1203,7 @@ impl Session {
             rules: vec![],
             replies: HashMap::new(),
             assembly: None,
+            assembly_resume: None,
             gate_op: None,
             turn: None,
             last_run: None,
@@ -1317,6 +1359,9 @@ impl Session {
             self.ready(cx);
         }
         cx.notify();
+        if matches!(self.state, State::Ended(_)) {
+            return;
+        }
         self._watch = s.watch;
         let Some(mut changes) = self.changes.take() else {
             return;
@@ -1421,10 +1466,22 @@ impl Session {
             let _ = self.set(setting);
         }
         let resume = take(&mut self.resume);
+        let assembly = self.assembly_resume.take();
+        if assembly
+            .as_ref()
+            .is_some_and(|expected| expected != &self.access)
+        {
+            self.return_queue();
+            self.close(End::Trust, cx);
+            return;
+        }
         if let Some(at) = self.resume_at {
             self.wait_for_reset(at, self.wake_due == Some(Wake::Retry), cx);
         } else if let Some(p) = self.queue.pop_front() {
             self.submit(p, cx);
+        } else if assembly.is_some() {
+            self.items.push(Item::User(CONTINUE_ASSEMBLY.into()));
+            self.prepare_prompt(Prompt::from(CONTINUE_ASSEMBLY).into(), true, cx);
         } else if resume {
             self.go_on(cx);
         }
@@ -1452,7 +1509,10 @@ impl Session {
     }
 
     fn recovering(&self) -> bool {
-        self.restart_at.is_some() || self.resume || self.resume_at.is_some()
+        self.restart_at.is_some()
+            || self.resume
+            || self.resume_at.is_some()
+            || self.assembly_resume.is_some()
     }
 
     /// The crashed agent's backoff is over: its chat or worker reopens the conversation.
@@ -1528,6 +1588,7 @@ impl Session {
             if s.restart_at.take().is_some() {
                 self.queue.append(&mut s.queue);
                 self.resume = take(&mut s.resume);
+                self.assembly_resume = s.assembly_resume.take();
                 self.resume_at = s.resume_at.take();
             }
             cx.notify();
@@ -1800,6 +1861,10 @@ impl Session {
     }
 
     fn begin(&mut self, prompt: Submission, cx: &mut Context<Self>) {
+        self.prepare_prompt(prompt, false, cx);
+    }
+
+    fn prepare_prompt(&mut self, prompt: Submission, assembly: bool, cx: &mut Context<Self>) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
         self.resume_at = None;
         self.hibernation = None;
@@ -1839,7 +1904,8 @@ impl Session {
         });
         self.task(cx, async move |this, cx| {
             let ready = ready.await;
-            this.update(cx, |s, cx| s.send(ready, prompt, cx)).ok();
+            this.update(cx, |s, cx| s.send(ready, prompt, assembly, cx))
+                .ok();
         });
         cx.notify();
     }
@@ -1849,8 +1915,13 @@ impl Session {
         &mut self,
         ready: Option<PreparedTurn>,
         submission: Submission,
+        assembly: bool,
         cx: &mut Context<Self>,
     ) {
+        if assembly && self.cancelled && self.ending.is_none() && ready.is_some() {
+            self.retract(&submission.prompt);
+            return self.wake_cancelled(cx);
+        }
         let end = match (ready, self.ending.take()) {
             (None, _) => Some(End::Trust),
             (Some(_), Some(end)) => Some(end),
@@ -1858,11 +1929,11 @@ impl Session {
             (Some(_), None) if self.woken && self.cancelled => {
                 return self.wake_cancelled(cx);
             }
-            (Some(ready), None) => return self.prompted(ready, submission, cx),
+            (Some(ready), None) => return self.prompted(ready, submission, assembly, cx),
         };
         if !self.woken && self.worker.is_none() {
             self.retract(&submission.prompt);
-            if let Some(prompt) = self.return_prompt(submission) {
+            if !assembly && let Some(prompt) = self.return_prompt(submission) {
                 (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
             }
         }
@@ -1898,6 +1969,7 @@ impl Session {
         &mut self,
         mut ready: PreparedTurn,
         submission: Submission,
+        assembly: bool,
         cx: &mut Context<Self>,
     ) {
         let prompt = &submission.prompt;
@@ -1947,7 +2019,9 @@ impl Session {
                 self.state = State::Idle;
                 if !self.woken {
                     self.retract(prompt);
-                    self.queue.push_front(submission);
+                    if !assembly {
+                        self.queue.push_front(submission);
+                    }
                 }
                 self.return_queue();
                 self.fail(format!("The prompt did not reach the agent: {e}"));
@@ -2000,6 +2074,8 @@ impl Session {
         }
         (self.wake_due, self.restart_at, self.resume_at) = (None, None, None);
         self.resume = false;
+        self.assembly_resume = None;
+        self.assembly = None;
         self.return_queue();
         cx.notify();
         let (Some(o), State::Running) = (&self.open, &self.state) else {
@@ -2075,6 +2151,39 @@ impl Session {
     /// Whether the turn that began at `at` still runs, uncancelled.
     pub(crate) fn same_turn(&self, at: Option<Instant>) -> bool {
         !self.cancelled && self.turn_at() == at
+    }
+
+    pub(crate) fn assembling(&self) -> bool {
+        self.assembly.is_some()
+    }
+
+    pub(crate) fn start_assembly(&mut self, op: blocking::QueryId, paths: Vec<String>) {
+        self.assembly = Some(AssemblyChange {
+            op: Some(op),
+            paths,
+            interrupted: false,
+        });
+    }
+
+    pub(crate) fn finish_assembly(&mut self, op: u64, at: Instant, succeeded: bool) {
+        if self
+            .assembly
+            .as_ref()
+            .and_then(|a| a.op.as_ref())
+            .map(|a| a.id)
+            != Some(op)
+        {
+            return;
+        }
+        if self.same_turn(Some(at))
+            && succeeded
+            && let Some(assembly) = &mut self.assembly
+        {
+            assembly.op = None;
+        } else {
+            self.assembly = None;
+        }
+        _ = self.changed.unbounded_send(());
     }
 
     fn step_active(&self) -> bool {
@@ -2253,6 +2362,7 @@ impl Session {
     fn close(&mut self, end: End, cx: &mut Context<Self>) {
         if matches!(self.state, State::Ended(_)) {
             if self.restart_at.take().is_some() {
+                self.assembly_resume = None;
                 self.resume = false;
                 self.resume_at = None;
                 self.wake_due = None;
@@ -2268,7 +2378,7 @@ impl Session {
             self.tools.clear();
             self.whole = 0;
         }
-        if end == End::Trust {
+        if end == End::Trust && self.assembly_resume.is_none() {
             let note = if self.spec.session_chat {
                 "The session's checkouts or agent settings changed. The next turn will reopen the chat."
             } else {
@@ -2277,9 +2387,11 @@ impl Session {
             self.note(note.into());
         }
         self.drop_replies(cx);
+        self.assembly = None;
         drop(self.spec.exit_guard.take());
         self.wake_pending = false;
         if self.restart_at.is_none() {
+            self.assembly_resume = None;
             self.wake_due = None;
             self.resume_at = None;
             self.resume = false;
@@ -2290,6 +2402,7 @@ impl Session {
             o.cancel();
         }
         match end {
+            End::Trust if self.assembly_resume.is_some() => {}
             End::Closed | End::Trust => {
                 if self.unsent.is_none() {
                     while let Some(p) = self.queue.pop_front() {
@@ -2332,10 +2445,34 @@ impl Session {
             }
             return;
         }
+        if found.is_none() && self.assembly.is_some() && self.ending.is_none() {
+            self.wind_up(End::Trust, cx);
+            return;
+        }
         let Some(found) = found.filter(|f| *f != self.access && self.ending.is_none()) else {
             return;
         };
         let was = &self.access;
+        if let Some(assembly) = &mut self.assembly
+            && was.assembly_change(&found, &assembly.paths, false)
+        {
+            if assembly.op.is_none()
+                && !assembly.interrupted
+                && was.assembly_change(&found, &assembly.paths, true)
+                && self.turn.is_some()
+                && let Some(open) = &self.open
+            {
+                assembly.interrupted = true;
+                self.cancelled = true;
+                open.cancel();
+                self.drop_replies(cx);
+            }
+            return;
+        }
+        if self.assembly.is_some() {
+            self.wind_up(End::Trust, cx);
+            return;
+        }
         if was.repos == found.repos
             && was.trees != found.trees
             && was.trees.len() == found.trees.len()
@@ -2363,6 +2500,7 @@ impl Session {
         let opened = matches!(e, Event::Opened(_));
         match e {
             Event::Opened(o) => {
+                self.runtime_generation = Some(backend::random());
                 self.id = Some(o.id);
                 (self.version, self.images) = (Some(o.version), o.images);
                 self.config = o.config;
@@ -2423,7 +2561,9 @@ impl Session {
             Event::Exited(x) => {
                 let said = crashed(&x);
                 self.fail(said.clone());
-                self.restart_later(self.state == State::Running, cx);
+                if self.assembly.is_none() {
+                    self.restart_later(self.state == State::Running, cx);
+                }
                 self.close(End::Crashed(said), cx);
             }
         }
@@ -2620,14 +2760,11 @@ impl Session {
             let all: Vec<_> = (starts.into_iter())
                 .map(|(r, start)| (changes(&r, start), r))
                 .collect();
-            let moved = match access(&core, &spec, accept.as_deref(), room.as_ref()) {
-                Ok(found) => found != was,
-                Err(_) => room.is_some(),
-            };
-            (all, moved)
+            let found = access(&core, &spec, accept.as_deref(), room.as_ref());
+            (all, found, was, room.is_some())
         });
         self.task(cx, async move |this, cx| {
-            let (all, trust_moved) = found.await;
+            let (all, found, was, named) = found.await;
             let reset = match reset {
                 Some(reset) => reset.await,
                 None => None,
@@ -2664,6 +2801,33 @@ impl Session {
                         )),
                         _ => {}
                     }
+                }
+                let trust_moved = match &found {
+                    Ok(found) => *found != was,
+                    Err(_) => named,
+                };
+                if s.ending.is_none()
+                    && !s.refused
+                    && trust_moved
+                    && let (Some(assembly), Ok(found)) = (s.assembly.as_ref(), found)
+                    && assembly.op.is_none()
+                    && (!s.cancelled || assembly.interrupted)
+                    && (matches!(
+                        stop,
+                        Some(
+                            StopReason::EndTurn
+                                | StopReason::MaxTokens
+                                | StopReason::MaxTurnRequests
+                        )
+                    ) || assembly.interrupted && stop == Some(StopReason::Cancelled))
+                    && was.assembly_change(&found, &assembly.paths, true)
+                {
+                    s.note("Reopening the chat with the assembled checkouts.".into());
+                    s.assembly_resume = Some(found);
+                    s.restart_at = Some(cx.background_executor().now());
+                }
+                if s.assembly.take().is_some() && trust_moved && s.assembly_resume.is_none() {
+                    s.return_queue();
                 }
                 match s.ending.take() {
                     Some(end) => s.close(end, cx),
@@ -2874,7 +3038,7 @@ impl Session {
     }
 
     fn drop_replies(&mut self, cx: &mut Context<Self>) {
-        if let Some(op) = &self.assembly {
+        if let Some(op) = self.assembly.as_ref().and_then(|a| a.op.as_ref()) {
             op.cancel();
         }
         if let Some(op) = &self.gate_op {

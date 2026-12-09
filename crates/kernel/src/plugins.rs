@@ -503,7 +503,12 @@ tui = ["sh", "-c", "read line"]
         let Sandbox { dir: _dir, state } = sandbox;
         host.update(|cx| {
             crate::init(Arc::new(state), cx);
-            Ptys::get(cx).set_emulator(|_| Ok(Box::new(|_| {})));
+            Ptys::get(cx).set_emulator(|_| {
+                Ok(crate::pty::Emulator {
+                    change: Box::new(|_| {}),
+                    snapshot: None,
+                })
+            });
         });
         let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
         let remote = host

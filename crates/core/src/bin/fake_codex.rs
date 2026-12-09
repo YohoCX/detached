@@ -302,8 +302,40 @@ impl Fake {
                 &format!("{} {} {}", self.model, self.effort, self.sandbox),
             ),
             "host" => {
-                self.host();
+                self.host(json!({"action":"done", "args":{"nothing_found":true}}));
                 self.end("completed", "called host");
+            }
+            s if s.starts_with("act ") => {
+                self.host(serde_json::from_str(&s[4..]).unwrap());
+                self.end("completed", "called host");
+            }
+            #[cfg(unix)]
+            "scratch environment" => {
+                let out = Command::new("/bin/sh")
+                    .args(["-c", r#"printf '%s\n' "$TMPDIR" "$TMP" "$TEMP" "$GRADLE_USER_HOME" "$ANDROID_HOME" "$JAVA_HOME""#])
+                    .current_dir(&self.cwd)
+                    .output().unwrap();
+                assert!(out.status.success());
+                self.end("completed", &String::from_utf8(out.stdout).unwrap());
+            }
+            #[cfg(unix)]
+            "gradle store" | "gradle load" => {
+                let script = if input[0]["text"] == "gradle store" {
+                    r#"printf 'cached' > "$GRADLE_USER_HOME/download""#
+                } else {
+                    r#"cat "$GRADLE_USER_HOME/download""#
+                };
+                let out = Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .current_dir(&self.cwd)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                self.end("completed", &String::from_utf8(out.stdout).unwrap());
             }
             "limit" => {
                 let error =
@@ -391,7 +423,7 @@ impl Fake {
         fs::write(self.home.join(format!("{}.json", self.id)), turns).unwrap();
     }
 
-    fn host(&self) {
+    fn host(&self, arguments: Value) {
         let url = self.server.as_ref().expect("host tools configured");
         let secret = url.rsplit('/').next().unwrap();
         assert!(!self.args.iter().any(|a| a.contains(secret)));
@@ -420,7 +452,7 @@ impl Fake {
             Some(session),
             "tools/call",
             json!({
-                "name":"detached_act", "arguments":{"action":"done", "args":{"nothing_found":true}}
+                "name":"detached_act", "arguments":arguments
             }),
         )
         .body_mut()

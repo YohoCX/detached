@@ -30,6 +30,20 @@ pub(crate) fn open_commit(repo: &str, sha: &str, window: &mut Window, cx: &mut A
     }
 }
 
+pub(crate) fn open_line_history(
+    repo: String,
+    path: String,
+    lines: detached_core::types::LogRefs,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(log) = dock::open_doc_view(Doc::Log { repo }, window, cx)
+        .and_then(|view| view.downcast::<Log>().ok())
+    {
+        log.update(cx, |log, cx| log.select_lines(path, lines, window, cx));
+    }
+}
+
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let log = AppSpec {
         name: "log",

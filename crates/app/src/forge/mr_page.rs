@@ -28,7 +28,9 @@ use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, Sco
 use kernel::forge;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
+use kernel::ui_state;
 use kernel::workspace::Workspace;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -55,6 +57,23 @@ enum Refs {
     Ready(MrComparison),
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct PendingReview {
+    project: types::Project,
+    base: String,
+    head: String,
+    comments: Vec<types::ReviewComment>,
+    #[serde(default)]
+    summary: String,
+    attempted: bool,
+}
+
+impl PendingReview {
+    fn matches(&self, mr: &MergeRequest) -> bool {
+        self.project == mr.target_project && self.base == mr.base_sha && self.head == mr.head_sha
+    }
+}
+
 pub struct MrPage {
     pub(super) read_only: bool,
     repo: String,
@@ -75,6 +94,8 @@ pub struct MrPage {
     threads: Vec<Entity<Thread>>,
     comment: Entity<Thread>,
     review: Entity<TextareaState>,
+    pending_review: Option<PendingReview>,
+    review_key: String,
     pub(super) merge: MergeWidget,
     pipelines: Option<Entity<Pipelines>>,
     refs: Refs,
@@ -118,10 +139,25 @@ impl MrPage {
     ) -> Self {
         let page = cx.weak_entity();
         let comment = cx.new(|cx| Thread::comment(page, window, cx));
-        let hint = "Review comment, required to request changes";
-        let review = cx.new(|cx| TextareaState::new(window, cx).rows(2).placeholder(hint));
-        let typed = cx.subscribe(&review, |_, _, _: &InputEvent, cx| cx.notify());
         let scope = Workspace::get(cx).scope().clone();
+        let review_key = scope
+            .id()
+            .ui_key("forge.review", &[&repo, &number.to_string()]);
+        let pending_review: Option<PendingReview> = if read_only {
+            None
+        } else {
+            ui_state::get(&review_key, cx)
+        };
+        let review = cx.new(|cx| {
+            let mut text = TextareaState::new(window, cx)
+                .rows(2)
+                .placeholder("Review summary");
+            if let Some(pending) = &pending_review {
+                text.set_value(&pending.summary, window, cx);
+            }
+            text
+        });
+        let typed = cx.subscribe(&review, |_, _, _: &InputEvent, cx| cx.notify());
         let remote = Settings::in_scope(cx, scope.id())
             .and_then(|s| s.mr_remotes.get(&repo))
             .cloned();
@@ -166,6 +202,8 @@ impl MrPage {
             threads: vec![],
             comment,
             review,
+            pending_review,
+            review_key,
             merge: MergeWidget::default(),
             pipelines: None,
             refs: Refs::Unresolved,
@@ -181,10 +219,10 @@ impl MrPage {
     }
 
     fn set(&mut self, m: MergeRequest, threads: Vec<types::Thread>, cx: &mut Context<Self>) {
-        let changed = self
-            .mr
-            .as_ref()
-            .is_none_or(|old| (&old.base_sha, &old.head_sha) != (&m.base_sha, &m.head_sha));
+        let changed = self.mr.as_ref().is_none_or(|old| {
+            (&old.base_sha, &old.start_sha, &old.head_sha)
+                != (&m.base_sha, &m.start_sha, &m.head_sha)
+        });
         if changed {
             self.refs = Refs::Unresolved;
         }
@@ -375,9 +413,21 @@ impl MrPage {
         let (Some(m), Refs::Ready(r), Some(f)) = (&self.mr, &self.refs, &self.file) else {
             return;
         };
-        let start = line_comment(is_gitlab(m), f, &r.head, side, line, other);
+        let start = line_comment(
+            is_gitlab(m),
+            f,
+            [&r.base, &r.start, &r.head],
+            side,
+            line,
+            other,
+        );
+        let queueable = !is_gitlab(m)
+            && self
+                .pending_review
+                .as_ref()
+                .is_none_or(|r| !r.attempted && r.matches(m));
         let page = cx.weak_entity();
-        let view = cx.new(|cx| Thread::draft(page, start, window, cx));
+        let view = cx.new(|cx| Thread::draft(page, start, queueable, window, cx));
         self.draft = Some((side, line, view));
         self.annotate(cx);
     }
@@ -453,6 +503,100 @@ impl MrPage {
             .ok();
             ok
         })
+    }
+
+    pub(super) fn queue_review_comment(
+        &mut self,
+        action: MrAction,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let MrAction::LineComment {
+            body,
+            path,
+            old_line,
+            new_line,
+            head_sha,
+            ..
+        } = action
+        else {
+            return false;
+        };
+        let Some(mr) = self
+            .mr
+            .as_ref()
+            .filter(|mr| !is_gitlab(mr) && mr.state == MrState::Open && mr.head_sha == head_sha)
+        else {
+            return false;
+        };
+        let (side, line) = match (old_line, new_line) {
+            (_, Some(line)) => (types::DiffSide::New, line),
+            (Some(line), None) => (types::DiffSide::Old, line),
+            _ => return false,
+        };
+        self.pending_review = ui_state::get(&self.review_key, cx);
+        let pending = self.pending_review.get_or_insert_with(|| PendingReview {
+            project: mr.target_project.clone(),
+            base: mr.base_sha.clone(),
+            head: head_sha,
+            comments: Vec::new(),
+            summary: String::new(),
+            attempted: false,
+        });
+        if pending.attempted || !pending.matches(mr) {
+            return false;
+        }
+        pending.comments.push(types::ReviewComment {
+            body,
+            path,
+            side,
+            line,
+        });
+        ui_state::set(&self.review_key, pending, cx);
+        cx.notify();
+        true
+    }
+
+    fn submit_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mr) = self.mr.as_ref().filter(|m| m.state == MrState::Open) else {
+            return;
+        };
+        self.pending_review = ui_state::get(&self.review_key, cx);
+        let Some(pending) = &mut self.pending_review else {
+            return;
+        };
+        let body = self.review.read(cx).value().trim().to_string();
+        if self.busy || pending.attempted || !pending.matches(mr) || body.is_empty() {
+            return;
+        }
+        let action = MrAction::ReviewComments {
+            base_sha: pending.base.clone(),
+            head_sha: pending.head.clone(),
+            body: body.clone(),
+            comments: pending.comments.clone(),
+        };
+        pending.attempted = true;
+        pending.summary = body;
+        let saved = pending.clone();
+        let key = self.review_key.clone();
+        ui_state::set(&key, &saved, cx);
+        let done = self.act(action, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if done.await {
+                cx.update(|_, cx| {
+                    if ui_state::get::<PendingReview>(&key, cx).as_ref() == Some(&saved) {
+                        ui_state::set(&key, None::<PendingReview>, cx);
+                    }
+                })
+                .ok();
+                this.update_in(cx, |this, window, cx| {
+                    this.pending_review = ui_state::get(&this.review_key, cx);
+                    this.review.update(cx, |s, cx| s.set_value("", window, cx));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn request_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -685,9 +829,23 @@ impl MrPage {
             .when(gitlab, |d| {
                 let (label, a) = match m.approved {
                     true => ("Unapprove", MrAction::Unapprove),
-                    false => ("Approve", MrAction::Approve),
+                    false => (
+                        "Approve",
+                        MrAction::Approve {
+                            head_sha: m.head_sha.clone(),
+                        },
+                    ),
                 };
                 d.child(button("mr.approve", label, !busy, cx, act(a)))
+                    .child(button(
+                        "mr.request_changes",
+                        "Request changes",
+                        !busy,
+                        cx,
+                        act(MrAction::RequestChanges {
+                            body: String::new(),
+                        }),
+                    ))
             })
             .child(button(
                 "mr.set_draft",
@@ -726,6 +884,7 @@ impl MrPage {
                         },
                     )),
             });
+        let open = m.state == MrState::Open;
         let blank = self.review.read(cx).value().trim().is_empty();
         let review = div()
             .flex()
@@ -735,17 +894,19 @@ impl MrPage {
                 div()
                     .id("mr.review")
                     .test_support()
-                    .child(Textarea::new(&self.review)),
+                    .child(Textarea::new(&self.review).disabled(!open)),
             )
-            .child(
-                row()
+            .when(open, |d| {
+                d.child(row()
                     .when(!m.approved, |d| {
                         d.child(button(
                             "mr.approve",
                             "Approve",
                             !busy,
                             cx,
-                            act(MrAction::Approve),
+                            act(MrAction::Approve {
+                                head_sha: m.head_sha.clone(),
+                            }),
                         ))
                     })
                     .child(button(
@@ -754,8 +915,46 @@ impl MrPage {
                         !busy && !blank,
                         cx,
                         |this, window, cx| this.request_changes(window, cx),
-                    )),
-            );
+                    )))
+            })
+            .when_some(self.pending_review.as_ref(), |d, pending| {
+                let stale = !pending.matches(m);
+                let count = pending.comments.len();
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(ui::space::SM)
+                        .child(format!("Inline comments in this review ({count})"))
+                        .children(pending.comments.iter().map(|c| {
+                            muted(format!("{}:{} · {}", c.path, c.line, c.body), cx)
+                        }))
+                        .when(pending.attempted && !busy, |d| {
+                            d.child("Check the pull request for the submitted review before starting a new one.")
+                        })
+                        .when(stale, |d| {
+                            d.child("These comments are on an earlier revision.")
+                        })
+                        .child(
+                            row()
+                                .child(button("mr.review.discard", "Discard review", !busy, cx, |this, window, cx| {
+                                    if ui_state::get::<PendingReview>(&this.review_key, cx) == this.pending_review {
+                                        ui_state::set(&this.review_key, None::<PendingReview>, cx);
+                                        this.review.update(cx, |s, cx| s.set_value("", window, cx));
+                                    }
+                                    this.pending_review = ui_state::get(&this.review_key, cx);
+                                    cx.notify();
+                                }))
+                                .child(button(
+                                    "mr.review.submit",
+                                    "Submit review",
+                                    open && !busy && !blank && !stale && !pending.attempted,
+                                    cx,
+                                    |this, window, cx| this.submit_review(window, cx),
+                                )),
+                        ),
+                )
+            });
         let threads = self.threads.iter().enumerate();
         let threads: Vec<_> = threads
             .map(|(i, v)| div().id(("thread", i)).child(v.clone()).into_any_element())
@@ -763,7 +962,6 @@ impl MrPage {
         let none = threads
             .is_empty()
             .then(|| div().text_color(t.muted).child("No comments yet."));
-        let open = m.state == MrState::Open;
         div()
             .id("mr.overview")
             .size_full()
@@ -788,10 +986,12 @@ impl MrPage {
                             .child(description),
                     )
                     .when(open && !self.read_only, |d| {
-                        d.child(self.merge.render(m, busy, cx))
-                            .child(actions)
-                            .when(!gitlab, |d| d.child(review))
+                        d.child(self.merge.render(m, busy, cx)).child(actions)
                     })
+                    .when(
+                        !gitlab && !self.read_only && (open || self.pending_review.is_some()),
+                        |d| d.child(review),
+                    )
                     .when(m.state == MrState::Closed && !self.read_only, |d| {
                         d.child(row().child(button(
                             "mr.reopen",
@@ -940,6 +1140,21 @@ impl MrPage {
                     .text_color(t.muted)
                     .child(head.to_uppercase()),
             )
+            .when_some(self.pending_review.as_ref(), |d, pending| {
+                d.child(
+                    div().px(ui::space::SM).child(
+                        ui::button(
+                            "mr.review.open",
+                            format!("Review ({})", pending.comments.len()),
+                            cx,
+                        )
+                        .test_support()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.set_tab(Tab::Overview, window, cx);
+                        })),
+                    ),
+                )
+            })
             .children(rows);
         let diff = match &self.diff {
             Some(d) => d.clone().into_any_element(),
@@ -1089,7 +1304,7 @@ fn in_hunks(hunks: &[Hunk], side: DiffSide, line: u32) -> bool {
 fn line_comment(
     gitlab: bool,
     f: &FileChange,
-    head: &str,
+    revision: [&str; 3],
     side: DiffSide,
     line: u32,
     other: Option<u32>,
@@ -1101,13 +1316,15 @@ fn line_comment(
     };
     let path = f.path.clone();
     let old_path = f.orig_path.clone().unwrap_or_else(|| path.clone());
-    let head = head.to_string();
+    let [base, start, head] = revision.map(str::to_owned);
     move |body| MrAction::LineComment {
         body,
         path: path.clone(),
         old_path: old_path.clone(),
         old_line,
         new_line,
+        base_sha: base.clone(),
+        start_sha: start.clone(),
         head_sha: head.clone(),
     }
 }
@@ -1198,7 +1415,7 @@ mod tests {
             change("src/new.ts", Some("src/old.ts")),
         );
         let sent = |gitlab, f, side, line, other| {
-            line_comment(gitlab, f, "head", side, line, other)("Hi".into())
+            line_comment(gitlab, f, ["base", "start", "head"], side, line, other)("Hi".into())
         };
         let lc = |path: &str, old_path: &str, old_line, new_line| MrAction::LineComment {
             body: "Hi".into(),
@@ -1206,6 +1423,8 @@ mod tests {
             old_path: old_path.into(),
             old_line,
             new_line,
+            base_sha: "base".into(),
+            start_sha: "start".into(),
             head_sha: "head".into(),
         };
         let (left, right) = (DiffSide::Original, DiffSide::Modified);

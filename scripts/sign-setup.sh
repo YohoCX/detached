@@ -1,6 +1,6 @@
 #!/bin/sh
-# Creates a self-signed "Detached Dev" code-signing identity once, so every build carries the
-# same signature and Keychain access survives rebuilds. Usage: scripts/sign-setup.sh [keychain]
+# Creates the "Detached Dev" identity for a stable designated requirement across builds.
+# Usage: scripts/sign-setup.sh [keychain]
 set -eu
 
 name="Detached Dev"

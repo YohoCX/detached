@@ -50,6 +50,10 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
 10. Remote: `capture` sends a scope its groups, the inboxes and wake of its conversations, plans and
     groupmates, its watches and working workers; `project` installs that as the mirror.
 
+- The owner socket delegates shell sends to the same message store. The sender must be active
+  in the authenticated terminal’s workspace and checkout. An optional generation checks the
+  recipient’s runtime before the durable write and again before waking it.
+
 ## Gotchas
 - Inboxes, groups and wake follow conversation IDs across tab closes and restarts; deleting a
   conversation (`forget`) clears its inbox, membership, wake and dispatch. Counts and watches are memory only.

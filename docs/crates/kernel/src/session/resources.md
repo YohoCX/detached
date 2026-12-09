@@ -18,7 +18,8 @@ Working now.
 
 - `Resources::global(cx)` is the entity the room, the right rail and the host feed observe.
 - `Session::resources(cx)` is the `Usage` of a working session (mirrored for a remote one);
-  `shared` says several open sessions use the same process tree.
+  `shared` says several open sessions use the same process tree. A `partial` reading means
+  an attributable process or CPU delta was unavailable.
 
 ## Flow
 
@@ -34,6 +35,9 @@ Working now.
 
 ## Gotchas
 
+- Accounting includes descendants and reparented members of a session or group owned by the
+  root. Membership in the host's session or group never attributes peers. The sampler visits
+  descendants of known unreadable nodes and deduplicates by process identity.
 - The first reading has memory only; CPU needs two samples and counts processes present in
   both. 100% is one logical core; a process that lives between samples is missed.
 - Linux sums resident bytes, so shared pages count more than once; macOS sums physical footprint.

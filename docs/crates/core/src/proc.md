@@ -22,8 +22,9 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
 - `Spec { program, args, cwd, env, temporary_dir }`: `env` is the whole env; the temp dir lives
   until the child is reaped.
 - `Proc::spawn(spec)`: a process in a group of its own, no supervisor (plugin commands).
-- `Proc::spawn_guarded(spec, exit_guard)`: the same under the leash on Linux and macOS;
-  `exit_guard` is dropped once the leash has reaped everything.
+- `Proc::spawn_guarded(spec, exit_guard)`: the same under the leash on Linux and macOS.
+- `Proc::spawn_agent(spec, exit_guard, temp)`: also retains an optional `AgentTemp` until reap.
+  The directory sets `TMPDIR`, `TMP` and `TEMP`, plus `CLAUDE_CODE_TMPDIR` for Claude.
 - `Proc`: `pid`, `process_tree`, `stdin`/`stdout`, `wait(timeout)`, `running`, `term`, `kill`,
   `stderr` (last 4,000 bytes), `stderr_after_exit` (waits up to 1 s for the reader).
 - `ExitGuard`: any `Arc<dyn Send + Sync>` held until the reap.
@@ -33,7 +34,9 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
 
 ## Flow
 1. `spawn_guarded` builds `<current exe> --detached-agent-leash <program> <env names…> "" <args>`
-   and puts the control pipe's read end on fd 3 (`proc/leash.rs:19`).
+   and puts the control pipe's read end on fd 3 (`proc/leash.rs`). A run with private scratch
+   also passes the leash its locked file descriptor. The agent inherits the temp paths through its
+   environment, and the leash retains the lock through descendant reaping.
 2. `Proc::start` clears the env, sets `spec.env`, pipes stdio and spawns, retrying a busy
    executable (`unbusy`); a thread keeps the stderr tail, another waits for the exit (`proc.rs:180`).
 3. `run_agent_leash` returns at once without the flag; with it, `run` clears the env, copies only
@@ -51,6 +54,15 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
 ## Gotchas
 - A guarded `Proc` is `running` until the leash exits, so until its last descendant is gone, not
   just the agent; `term`/`kill` write to the leash, never signal the group directly.
+- Trusted local chats get private scratch under `data/agent-tmp`. Startup takes the root lock
+  and removes only abandoned runs whose leases are available. Provider caches and the runtime
+  socket directory stay in their existing locations.
+- Trusted local chats keep configured `GRADLE_USER_HOME`, `GRADLE_RO_DEP_CACHE`,
+  `ANDROID_HOME` and `JAVA_HOME`. Auto chats without a Gradle home share an app-owned Gradle
+  directory keyed by their exact set of trusted Git common directories. Only that directory is
+  added to the backend's writable roots. Full-access chats with neither a configured Gradle home
+  nor an existing default home get the shared path `cache/gradle`. Detached starts no toolchain
+  installers.
 - The leash gets env names on its command line and values from its own env, then clears what
   its startup added; argv never carries a value.
 - Under tests the leash is `fake_agent_host`, as the test harness's `main` cannot dispatch it.
@@ -68,6 +80,8 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
   `display_env_overrides_display_variables_for_agents`,
   `a_temporary_directory_stays_until_the_child_exits`,
   `a_busy_program_is_spawned_again_and_another_error_is_not`.
+- `crates/core/src/proc/agent_temp.rs`: independent scratch, cleanup on exit and an orphaned
+  run whose lease stays held until its supervisor exits.
 - The leash, through Claude, in `crates/core/src/claude/tests.rs`:
   `a_close_with_a_command_in_front_leaves_nothing_and_signals_term_before_kill`,
   `a_close_kills_a_command_deaf_to_term_once_the_grace_is_over`,

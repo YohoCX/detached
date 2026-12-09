@@ -59,6 +59,11 @@ pub const ACTIONS: &[Action] = &[
     a("panel.mergeRequests", "Merge Requests", Group::View),
     a("panel.pipelines", "Pipelines", Group::View),
     a("vcs.fileHistory", "Show History for File", Group::Vcs),
+    a(
+        "vcs.lineHistory",
+        "Show History for Selected Lines",
+        Group::Vcs,
+    ),
     a("mr.create", "Create Merge Request…", Group::Vcs),
     a("pipeline.run", "Run Pipeline…", Group::Vcs),
     a("markdown.preview", "Toggle Markdown Preview", Group::View),

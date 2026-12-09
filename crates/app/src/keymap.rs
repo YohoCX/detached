@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 use detached_core::state::AppState;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Global, InteractiveElement, IntoElement, KeyBinding,
-    KeyBindingContextPredicate, Keystroke, Modifiers, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    AnyView, App, AppContext, Context, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 use crate::actions::{self, Run};
-use crate::ui::page::{card, item, layout, path};
+use crate::ui::page::{button, card, item, layout, path};
 use crate::ui::{self, space, text, theme, theme::mono};
 use kernel::blocking;
 
@@ -328,7 +329,7 @@ impl DoubleShift {
 
 impl Global for DoubleShift {}
 
-struct Bound(Vec<(&'static str, Chord)>);
+struct Bound(Vec<(&'static str, Chord)>, BTreeMap<String, String>);
 
 impl Global for Bound {}
 
@@ -407,9 +408,25 @@ pub fn load(core: Arc<AppState>, cx: &mut App) -> Task<()> {
     })
 }
 
-/// Binds the defaults with `overrides`; once per app.
+/// Replaces Detached's bindings and keeps the kit's and the switcher's.
 pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     let bound = bindings(overrides, MAC);
+    let reloading = cx.try_global::<Bound>().is_some();
+    if reloading {
+        let other: Vec<_> = cx
+            .key_bindings()
+            .borrow()
+            .bindings()
+            .filter(|binding| {
+                let action = binding.action().as_any();
+                !action.is::<Run>() && !action.is::<actions::JumpRecent>()
+            })
+            .cloned()
+            .collect();
+        cx.clear_key_bindings();
+        cx.bind_keys(other);
+        DoubleShift::reset(cx);
+    }
     // Bound after the kit's, so in the viewer they beat its editor's Outdent, Indent and Replace.
     let viewer = format!("{VIEWER} > Input");
     let contexts =
@@ -465,48 +482,232 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
             .ok(),
         );
     }
-    cx.bind_keys(keys);
-    cx.intercept_keystrokes(|e, w, cx| crate::shell::label_key(&e.keystroke, w, cx))
-        .detach();
-    if let Some(&(id, _)) = bound.iter().find(|(_, c)| *c == Chord::DoubleShift) {
+    if !reloading {
+        cx.intercept_keystrokes(|e, w, cx| crate::shell::label_key(&e.keystroke, w, cx))
+            .detach();
         cx.observe_keystrokes(move |e, window, cx| {
             let now = cx.background_executor().now();
-            if cx.default_global::<DoubleShift>().key(&e.keystroke, now) {
+            if cx.default_global::<DoubleShift>().key(&e.keystroke, now)
+                && let Some(&(id, _)) = cx
+                    .try_global::<Bound>()
+                    .and_then(|b| b.0.iter().find(|(_, c)| *c == Chord::DoubleShift))
+            {
                 actions::dispatch(window, cx, id);
             }
         })
         .detach();
     }
-    cx.set_global(Bound(bound));
+    cx.bind_keys(keys);
+    cx.set_global(Bound(bound, overrides.clone()));
 }
 
 pub(crate) const SWITCHER: &str = "SessionSwitcher";
 
-/// The Keymap page of Settings: every action by group, with its id and chord.
-pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| Page).into()
+fn strokes(chord: &Chord) -> Vec<String> {
+    match chord {
+        Chord::Keys(key) => vec![key.keystroke()],
+        Chord::Sequence(keys) => keys.iter().map(Keys::keystroke).collect(),
+        Chord::DoubleShift => vec!["Double Shift".into()],
+    }
 }
 
-struct Page;
+fn conflict(candidate: &Chord, existing: &Chord) -> bool {
+    let a = strokes(candidate);
+    let b = strokes(existing);
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// The Keymap page of Settings.
+pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx: &mut Context<Page>| {
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |e, window, cx| {
+            let took = this.update(cx, |page, cx| page.record(&e.keystroke, window, cx));
+            if matches!(took, Ok(true)) {
+                cx.stop_propagation();
+            }
+        });
+        Page {
+            capture: cx.focus_handle(),
+            return_focus: None,
+            editing: None,
+            recorded: Vec::new(),
+            shift: DoubleShift::default(),
+            saving: false,
+            error: None,
+            _keys: keys,
+        }
+    })
+    .into()
+}
+
+struct Page {
+    capture: FocusHandle,
+    return_focus: Option<FocusHandle>,
+    editing: Option<&'static str>,
+    recorded: Vec<String>,
+    shift: DoubleShift,
+    saving: bool,
+    error: Option<String>,
+    _keys: Subscription,
+}
+
+impl Page {
+    fn start(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_none() {
+            self.return_focus = window.focused(cx);
+        }
+        self.editing = Some(id);
+        self.recorded.clear();
+        self.error = None;
+        self.shift.last = None;
+        DoubleShift::reset(cx);
+        self.capture.focus(window, cx);
+        cx.notify();
+    }
+
+    fn record(&mut self, k: &Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.editing.is_none() || self.saving || !self.capture.is_focused(window) {
+            return false;
+        }
+        let now = cx.background_executor().now();
+        if self.shift.key(k, now) {
+            self.recorded = vec!["Double Shift".into()];
+        } else if let Some(key) = key_name(&k.key) {
+            let m = k.modifiers;
+            let keys = Keys {
+                ctrl: m.control,
+                alt: m.alt,
+                shift: m.shift,
+                meta: m.platform,
+                label: key.clone(),
+                key,
+            };
+            if self.recorded == ["Double Shift"] {
+                self.recorded.clear();
+            }
+            self.recorded.push(format_key(&keys, false));
+        }
+        self.error = None;
+        cx.notify();
+        true
+    }
+
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.error = None;
+        if let Some(focus) = self.return_focus.take() {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, unbind: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.editing.filter(|_| !self.saving) else {
+            return;
+        };
+        let current = cx
+            .try_global::<Bound>()
+            .map_or_else(BTreeMap::new, |b| b.1.clone());
+        let chord = if unbind {
+            String::new()
+        } else {
+            self.recorded.join(" ")
+        };
+        if !unbind {
+            let Some(candidate) = parse(&chord, MAC) else {
+                return;
+            };
+            if MAC
+                && ["Cmd+Q", "Cmd+H", "Alt+Cmd+H", "Cmd+M"]
+                    .iter()
+                    .filter_map(|s| parse(s, MAC))
+                    .any(|other| conflict(&candidate, &other))
+            {
+                self.error = Some("This shortcut is reserved by the macOS menu.".into());
+                cx.notify();
+                return;
+            }
+            if let Some((other, other_chord)) = bindings(&current, MAC)
+                .into_iter()
+                .find(|(other, keys)| *other != id && conflict(&candidate, keys))
+            {
+                let title = actions::find(other).map_or(other, |a| a.title);
+                self.error = Some(format!(
+                    "Conflicts with {title} ({})",
+                    format(&other_chord, MAC)
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        let core = kernel::core(cx).clone();
+        let saved = blocking::run(cx, move || core.write_keymap_override(&current, id, &chord));
+        self.saving = true;
+        cx.notify();
+        let window = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = saved.await;
+            cx.update(|cx| {
+                if let Ok(overrides) = &result {
+                    bind(overrides, cx);
+                }
+                let _ = cx.update_window(window, |_, window, cx| {
+                    let _ = this.update(cx, |page, cx| {
+                        page.saving = false;
+                        match result {
+                            Ok(_) => page.finish(window, cx),
+                            Err(error) => page.error = Some(error.to_string()),
+                        }
+                        cx.notify();
+                    });
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let core = kernel::core(cx).clone();
+        let loaded = blocking::run(cx, move || core.read_keymap());
+        self.saving = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = loaded.await;
+            if let Ok(overrides) = &result {
+                cx.update(|cx| bind(overrides, cx));
+            }
+            this.update(cx, |page, cx| {
+                page.saving = false;
+                page.error = result.err().map(|e| e.error);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use actions::Group::*;
         let t = theme(cx);
         let file = kernel::core(cx).config_dir.join("keymap.json");
-        let note = format!(
-            "To change a chord, map the action's id to one in {}, such as \"file.goto\": \"Cmd+P\"; an empty one unbinds it. Read at launch.",
-            file.display()
-        );
         let custom = item(
             "Custom chords",
-            Some("`\"file.goto\": \"Cmd+P\"` rebinds an action; an empty chord unbinds it".into()),
+            Some("Record a chord or sequence, or reload changes from the file.".into()),
             cx,
         )
         .id("settings.keymapNote")
         .test_support()
-        .aria_label(note)
-        .child(path("settings.keymapFile", file.display().to_string(), cx));
+        .child(path("settings.keymapFile", file.display().to_string(), cx))
+        .child(button(
+            "keymap.reload",
+            "Reload",
+            !self.saving,
+            cx,
+            |page, _, cx| page.reload(cx),
+        ));
         let all = actions::all(cx);
         let groups = [Search, Navigate, Vcs, Diff, View, Plugins].map(|g| {
             let rows = all
@@ -536,6 +737,65 @@ impl Render for Page {
                                 .w(px(90.))
                                 .when(!chord.is_empty(), |d| d.child(ui::kbd(chord, cx))),
                         )
+                        .map(|row| {
+                            if self.editing == Some(a.id) {
+                                row.child(
+                                    div()
+                                        .id("keymap.capture")
+                                        .test_support()
+                                        .track_focus(&self.capture)
+                                        .aria_label("Record shortcut")
+                                        .child(if self.recorded.is_empty() {
+                                            "Press a shortcut".into()
+                                        } else {
+                                            self.recorded.join(" ")
+                                        }),
+                                )
+                                .child(button(
+                                    "keymap.save",
+                                    "Save",
+                                    !self.recorded.is_empty() && !self.saving,
+                                    cx,
+                                    |page, window, cx| page.save(false, window, cx),
+                                ))
+                                .child(button(
+                                    "keymap.unbind",
+                                    "Unbind",
+                                    !self.saving,
+                                    cx,
+                                    |page, window, cx| page.save(true, window, cx),
+                                ))
+                                .child(button(
+                                    "keymap.cancel",
+                                    "Cancel",
+                                    !self.saving,
+                                    cx,
+                                    |page, window, cx| page.finish(window, cx),
+                                ))
+                                .when_some(
+                                    self.error.as_ref(),
+                                    |row, error| {
+                                        row.child(
+                                            div()
+                                                .id("keymap.error")
+                                                .test_support()
+                                                .aria_label(error.clone())
+                                                .text_color(t.error)
+                                                .child(error.clone()),
+                                        )
+                                    },
+                                )
+                            } else {
+                                let id = a.id;
+                                row.child(button(
+                                    "keymap.record",
+                                    "Record",
+                                    !self.saving,
+                                    cx,
+                                    move |page, window, cx| page.start(id, window, cx),
+                                ))
+                            }
+                        })
                 });
             let title = match g {
                 Vcs => "Version control".to_string(),
@@ -543,10 +803,19 @@ impl Render for Page {
             };
             card(Some(&title), None, rows, cx)
         });
-        let about = "Every action and its chord. Changes to keymap.json are read at launch.";
-        layout("settings.keymap", "Keymap", about, None, cx)
-            .child(card(None, None, [custom], cx))
-            .children(groups)
+        layout(
+            "settings.keymap",
+            "Keymap",
+            "Shortcuts by action.",
+            None,
+            cx,
+        )
+        .child(card(None, None, [custom], cx))
+        .when_some(
+            self.error.as_ref().filter(|_| self.editing.is_none()),
+            |page, error| page.child(div().text_color(t.error).child(error.clone())),
+        )
+        .children(groups)
     }
 }
 
@@ -692,6 +961,16 @@ mod tests {
         };
         assert_eq!(format(&popup(true).unwrap().1, true), "⌃V");
         assert_eq!(format(&popup(false).unwrap().1, false), "Alt+`");
+    }
+
+    #[test]
+    fn conflicts_include_normalized_chords_and_prefixes() {
+        let parsed = |s| parse(s, false).unwrap();
+        assert!(conflict(&parsed("Cmd+G"), &parsed("Ctrl+G")));
+        assert!(conflict(&parsed("Ctrl+G"), &parsed("Ctrl+G R")));
+        assert!(conflict(&parsed("Ctrl+G R"), &parsed("Ctrl+G")));
+        assert!(!conflict(&parsed("Ctrl+G R"), &parsed("Ctrl+G O")));
+        assert!(!conflict(&parsed("Double Shift"), &parsed("Shift+F7")));
     }
 
     #[test]

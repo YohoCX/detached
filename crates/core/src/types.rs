@@ -351,6 +351,12 @@ pub enum LogRefs {
     Branch {
         name: String,
     },
+    Lines {
+        revision: String,
+        start: u32,
+        end: u32,
+        text_version: [u8; 32],
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -512,6 +518,8 @@ pub struct MergeRequest {
     pub target_branch: String,
     /// GitLab's `diff_refs.base_sha`; on GitHub the target branch's head.
     pub base_sha: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_sha: String,
     pub head_sha: String,
     pub labels: Vec<String>,
     pub reviewers: Vec<String>,
@@ -603,22 +611,37 @@ pub enum MrAction {
     },
     /// GitLab takes both lines for an unchanged line; GitHub uses `new_line` when set (RIGHT),
     /// else `old_line` (LEFT). `head_sha` is the head the diff was shown at.
+    #[serde(rename = "lineCommentAt", alias = "lineComment")]
     LineComment {
         body: String,
         path: String,
         old_path: String,
         old_line: Option<u32>,
         new_line: Option<u32>,
+        #[serde(default)]
+        base_sha: String,
+        #[serde(default)]
+        start_sha: String,
         head_sha: String,
+    },
+    ReviewComments {
+        base_sha: String,
+        head_sha: String,
+        body: String,
+        comments: Vec<ReviewComment>,
     },
     Resolve {
         thread_id: String,
         resolved: bool,
     },
-    Approve,
+    #[serde(rename = "approveAt", alias = "approve")]
+    Approve {
+        #[serde(default)]
+        head_sha: String,
+    },
     /// GitLab only.
     Unapprove,
-    /// GitHub only; needs a text.
+    /// GitHub needs a review body; GitLab records the review state.
     RequestChanges {
         body: String,
     },
@@ -633,6 +656,15 @@ pub enum MrAction {
     },
     Close,
     Reopen,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewComment {
+    pub body: String,
+    pub path: String,
+    pub side: DiffSide,
+    pub line: u32,
 }
 
 /// What an MR created from the current branch would be.

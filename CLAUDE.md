@@ -27,6 +27,8 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
 ```sh
 make check    # the merge gate: fmt, clippy -D warnings and cargo test over the whole workspace
               # (core, unit tests, UI tests)
+make check-linux-docker # Linux merge gate and smoke in Docker, with logs in target/linux-qa
+make linux-stand # report the active Linux graphics and input setup
 make app      # the client at release speed, on the real config directory (the owner's only)
 make ui-test  # the UI tests only; t=repos runs tests/repos.rs alone
 make agent-test  # your `claude` on a fake Messages API, through the direct backend
@@ -34,9 +36,11 @@ make codex-live  # the owner's, never CI's: Codex's live rows on his own `codex`
                  # model turns
 make agent-login # the owner's, never an agent's: `detached --session` on his own `claude` and login,
                  # a temp repo and config directory; prompt=, args="--past|--resume <id>|--delete <id>"
+make clean-build AGE=7d DRY_RUN=1 # list old Cargo incremental units; omit DRY_RUN to clean
+make clean-runs AGE=7d DRY_RUN=1  # list old target/runs outputs of committed completed plans
 make warm     # macOS, in a new worktree: clones target/debug of the worktree that built last
 make ramdisk  # macOS, once per boot: the tests' sandboxes go on a RAM disk, a quarter faster
-make smoke    # build and run `--smoke` on a temp config directory
+make smoke    # build and run `--smoke` on a temp config directory, recording the stand on Linux
 make drive    # macOS: the app for an agent to drive, headless over temp repos and the fake Claude;
               # repos=<n>, DRIVE=<dir> (default $TMPDIR/detached-drive); usage below
 make fmt      # cargo fmt over the workspace

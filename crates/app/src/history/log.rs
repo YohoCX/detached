@@ -31,7 +31,7 @@ use crate::ui::{self, Edge, Icon, radius, space, text, theme};
 use crate::util::{ago, now, when};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking::QueryId;
-use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId};
+use kernel::calls::{BranchEdit, BranchResult, CommitComparison, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::invalidate;
 use kernel::repo::Repo;
@@ -178,10 +178,9 @@ pub struct Log {
     /// Where Shift ranges and the arrows start.
     anchor: usize,
     focus: FocusHandle,
-    /// Whether the side panel compares the selected commit with the working tree.
-    worktree: bool,
-    /// The side panel's commits, newest first, its worktree flag and the view.
-    details: Option<(Vec<String>, bool, Entity<CommitDetails>)>,
+    comparison: CommitComparison,
+    /// The side panel's commits, newest first, its comparison and the view.
+    details: Option<(Vec<String>, CommitComparison, Entity<CommitDetails>)>,
     branch: Option<NewBranch>,
     name: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -267,7 +266,7 @@ impl Log {
             jump: None,
             anchor: 0,
             focus: cx.focus_handle(),
-            worktree: false,
+            comparison: CommitComparison::Range,
             details: None,
             branch: None,
             name,
@@ -311,9 +310,16 @@ impl Log {
             f.fields[PATH].clear();
         }
         let f = f.clone();
-        if let Some(names) = names {
-            let items = choices(&names);
-            self.names = names;
+        let ranged = matches!(&f.refs, LogRefs::Lines { .. });
+        let was_ranged = matches!(&self.filters.refs, LogRefs::Lines { .. });
+        if names.is_some() || ranged != was_ranged || (ranged && f.refs != self.filters.refs) {
+            if let Some(names) = names {
+                self.names = names;
+            }
+            let mut items = choices(&self.names);
+            if ranged {
+                items.push(Refs("Selected lines".into(), f.refs.clone()));
+            }
             self.refs.update(cx, |r, cx| {
                 r.set_items(items, window, cx);
                 r.set_selected_value(&f.refs, window, cx);
@@ -359,10 +365,15 @@ impl Log {
             let v = v.trim();
             (!v.is_empty()).then(|| v.to_string())
         });
-        let graph = text.is_none() && author.is_none();
+        let ranged = matches!(&f.refs, LogRefs::Lines { .. });
+        let graph = !ranged && text.is_none() && author.is_none();
         let query = LogQuery {
             refs: f.refs.clone(),
-            path,
+            path: if ranged {
+                Some(f.fields[PATH].clone())
+            } else {
+                path
+            },
             text,
             author,
         };
@@ -424,10 +435,24 @@ impl Log {
         self.rows.iter().position(|r| r.sha == sha)
     }
 
+    pub(super) fn select_lines(
+        &mut self,
+        path: String,
+        refs: LogRefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.timers = Default::default();
+        let filters = self.edit_filters(cx);
+        filters.refs = refs;
+        filters.fields[PATH] = path;
+        self.sync(window, cx);
+    }
+
     pub(super) fn select_commit(&mut self, sha: &str, cx: &mut Context<Self>) {
         self.sel = HashSet::from([sha.into()]);
         self.jump = Some(sha.into());
-        self.worktree = false;
+        self.comparison = CommitComparison::Range;
         self.reveal_commit();
         self.show(cx);
         cx.notify();
@@ -447,7 +472,11 @@ impl Log {
         if how != Pick::Range {
             self.anchor = i;
         }
-        self.worktree = worktree;
+        self.comparison = if worktree {
+            CommitComparison::Worktree
+        } else {
+            CommitComparison::Range
+        };
         self.show(cx);
     }
 
@@ -478,17 +507,20 @@ impl Log {
         if shas.is_empty() {
             shas.extend(self.jump.iter().cloned());
         }
-        let worktree = self.worktree;
-        let same = |d: &(Vec<String>, bool, _)| d.0 == shas && d.1 == worktree;
+        if shas.len() != 2 && self.comparison == CommitComparison::Between {
+            self.comparison = CommitComparison::Range;
+        }
+        let comparison = self.comparison;
+        let same = |d: &(Vec<String>, CommitComparison, _)| d.0 == shas && d.1 == comparison;
         if self.details.as_ref().map_or(shas.is_empty(), same) {
             return;
         }
         let repo = self.filters.repo.clone().unwrap_or_default();
         self.details = (!shas.is_empty()).then(|| {
             let view = cx.new(|cx| {
-                CommitDetails::in_scope(self.scope.clone(), repo, shas.clone(), worktree, cx)
+                CommitDetails::comparison(self.scope.clone(), repo, shas.clone(), comparison, cx)
             });
-            (shas, worktree, view)
+            (shas, comparison, view)
         });
         cx.notify();
     }
@@ -520,6 +552,11 @@ impl Log {
             .item("New Branch…", item(Self::new_branch))
             .item("Checkout Revision", item(Self::checkout))
             .item("Compare with Local", item(Self::compare))
+            .item_if(
+                self.sel.len() == 2,
+                "Compare Selected Revisions",
+                item(Self::compare_selected),
+            )
             .separator()
             .item("Open in Browser", item(Self::browse))
             .show(at, window, cx);
@@ -555,6 +592,13 @@ impl Log {
     fn compare(&mut self, _: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.index(sha) {
             self.choose(i, Pick::One, true, cx);
+        }
+    }
+
+    fn compare_selected(&mut self, _: &str, _: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sel.len() == 2 {
+            self.comparison = CommitComparison::Between;
+            self.show(cx);
         }
     }
 
@@ -900,10 +944,12 @@ impl Render for Log {
             field(Select::new(&self.refs).id("log.refs"), cx),
             &self.refs,
         );
-        let inputs =
-            self.inputs.iter().zip(FIELDS).map(|(input, (id, _, w))| {
-                field(Input::new(input).id(id), cx).flex_none().w(px(w))
-            });
+        let inputs = self.inputs.iter().zip(FIELDS).map(|(input, (id, _, w))| {
+            let ranged = matches!(&self.filters.refs, LogRefs::Lines { .. });
+            field(Input::new(input).id(id).disabled(ranged), cx)
+                .flex_none()
+                .w(px(w))
+        });
         let bar = ui::band(div(), cx)
             .flex()
             .flex_none()
@@ -914,6 +960,13 @@ impl Render for Log {
             .text_size(text::small())
             .child(div().flex_none().w(px(180.)).child(refs))
             .children(inputs)
+            .when_some(
+                match &self.filters.refs {
+                    LogRefs::Lines { start, end, .. } => Some(format!("Lines {start}–{end}")),
+                    _ => None,
+                },
+                |bar, range| bar.child(div().text_color(t.muted).child(range)),
+            )
             .child(div().flex_1())
             .child(
                 div()

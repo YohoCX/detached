@@ -31,7 +31,10 @@ fn spec(cwd: &Path) -> proc::Spec {
 
 fn start(cwd: &Path) -> (Adapter, Receiver<Event>, String) {
     let (tx, rx) = mpsc::channel();
-    let adapter = Adapter::start(&CODEX, &spec(cwd), None, None, move |e| _ = tx.send(e)).unwrap();
+    let adapter = Adapter::start(&CODEX, &spec(cwd), None, None, None, move |e| {
+        _ = tx.send(e)
+    })
+    .unwrap();
     let options = Options {
         cwd: cwd.into(),
         ..Default::default()
@@ -269,9 +272,18 @@ fn sandbox() -> Sandbox {
 
 /// A chat on `acp` in the sandbox, `past` resumed when given, and its stream.
 fn open(acp: &Acp, sb: &Sandbox, past: Option<&str>) -> (Open, Receiver<backend::Event>) {
+    open_kind(acp, sb, past, Kind::Chat)
+}
+
+fn open_kind(
+    acp: &Acp,
+    sb: &Sandbox,
+    past: Option<&str>,
+    kind: Kind,
+) -> (Open, Receiver<backend::Event>) {
     let (tx, rx) = mpsc::channel();
     let repo = sb.dir.path().display().to_string();
-    let mut spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let mut spec = Spec::new(&CODEX, &repo, kind);
     spec.trusted = true;
     let open = acp.start(&sb.state, &spec, past, Box::new(move |e| _ = tx.send(e)));
     (open.unwrap(), rx)
@@ -299,8 +311,8 @@ fn closed(rx: &Receiver<backend::Event>) {
 #[test]
 fn after_a_session_s_close_the_backend_holds_no_event_for_its_id() {
     let (acp, sb) = (Acp::default(), sandbox());
-    let (other, _rx) = open(&acp, &sb, None);
-    let (loaded, rx) = open(&acp, &sb, Some("past"));
+    let (other, _rx) = open_kind(&acp, &sb, None, Kind::Verifier);
+    let (loaded, rx) = open_kind(&acp, &sb, Some("past"), Kind::Verifier);
     let replay = until(&rx, |e| match e {
         backend::Event::Update(Update::Text(t)) => Some(t),
         _ => None,
@@ -308,7 +320,7 @@ fn after_a_session_s_close_the_backend_holds_no_event_for_its_id() {
     assert_eq!(replay, "replayed");
     drop(loaded);
     closed(&rx);
-    let (held, rx) = open(&acp, &sb, None);
+    let (held, rx) = open_kind(&acp, &sb, None, Kind::Verifier);
     held.prompt(&"hold-close".into()).unwrap();
     said(&rx);
     drop(held);
@@ -321,7 +333,7 @@ fn after_a_session_s_close_the_backend_holds_no_event_for_its_id() {
 }
 
 #[test]
-fn a_tracked_session_waits_for_its_adapter_to_exit_while_the_shared_adapter_stays() {
+fn a_tracked_session_waits_for_its_adapter_to_exit_while_the_other_adapter_stays() {
     let (acp, sb) = (Acp::default(), sandbox());
     let (other, rx) = open(&acp, &sb, None);
     let (guard, exit) = mpsc::channel::<()>();
@@ -406,6 +418,21 @@ fn an_adapter_s_exit_ends_only_its_own_sessions_and_a_shutdown_quietly() {
 }
 
 #[test]
+fn trusted_chats_have_separate_adapters_and_scratch() {
+    let (acp, sb) = (Acp::default(), sandbox());
+    let (first, _rx) = open(&acp, &sb, None);
+    let (second, _rx) = open(&acp, &sb, None);
+    assert_ne!(first.live.adapter.pid, second.live.adapter.pid);
+    assert!(acp.adapters.lock().unwrap().is_empty());
+    let scratches = std::fs::read_dir(sb.state.data_dir.join("agent-tmp"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().join("scratch").is_dir())
+        .count();
+    assert_eq!(scratches, 2);
+}
+
+#[test]
 fn a_capability_probe_uses_a_private_adapter() {
     let (acp, sb) = (Acp::default(), sandbox());
     let (chat, _rx) = open(&acp, &sb, None);
@@ -417,7 +444,7 @@ fn a_capability_probe_uses_a_private_adapter() {
     let probe = acp.start(&sb.state, &spec, None, Box::new(|_| {})).unwrap();
     let (next, _rx) = open(&acp, &sb, None);
     assert!(!Arc::ptr_eq(&chat.live, &probe.live));
-    assert!(Arc::ptr_eq(&chat.live, &next.live));
+    assert!(!Arc::ptr_eq(&chat.live, &next.live));
 }
 
 /// A chat with the host's tools, which record each call, and its tools' URL as its agent got it.
@@ -1255,7 +1282,7 @@ fn antigravity_chat_and_council_full_use_separate_processes_and_refuse_live_full
     assert_eq!(option(&untrusted_opened.config, "mode"), Mode::Ask.as_str());
     untrusted.prompt(&"skip-perms".into()).unwrap();
     assert_eq!(said(&untrusted_rx), "false");
-    assert_eq!(untrusted.live.adapter.pid, chat.live.adapter.pid);
+    assert_ne!(untrusted.live.adapter.pid, chat.live.adapter.pid);
 }
 
 #[test]

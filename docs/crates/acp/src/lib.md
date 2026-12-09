@@ -28,13 +28,14 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
    chat (`wants_full_flag`).
 3. Codex: an untrusted participant gets a `CODEX_HOME` of its own; otherwise `CODEX_CONFIG`
    turns off each MCP server of the user's and the project's config by name (`mcp_off`).
-4. A session with a deadline or exit guard gets a private adapter; others share one per
-   executable, args and env (`lib.rs:301`).
+4. Trusted local chats get private adapters with per-run scratch. A session with a deadline or
+   exit guard also gets a private adapter. Other sessions share by executable, args and env.
 5. `Adapter::start` spawns it, runs the connection on thread `acp-<pid>` and sends `initialize`,
    keeping the version, prompt capabilities and system-prompt support.
 6. `Acp::start` refuses an untrusted chat for a provider with `RepoTrust::RequireTrust`, opens the
    host tools' loopback route as `detached-host-<random>`, then `session/new` or `session/load`
-   with that server, the extra dirs and, for a session chat, the system prompt (`lib.rs:130`).
+   with that server, the extra dirs and, when supported, the system prompt. Trusted local chats
+   get the scratch guidance in that prompt.
 7. `configure` sets mode, model and effort from `config_of`; a refused one fails the open and
    closes the session, unless `validate_choices` lets model or effort stay at the default.
 8. `Demux` routes the adapter's events to each session's sink; events before the open's answer
@@ -68,7 +69,8 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
 ## Tests
 `crates/acp/src/tests.rs` on `fake_acp` (`crates/acp/src/bin/fake_acp.rs`): e.g.
 `a_turn_streams_its_text_and_ends_after_its_updates`,
-`a_tracked_session_waits_for_its_adapter_to_exit_while_the_shared_adapter_stays`,
+`trusted_chats_have_separate_adapters_and_scratch`,
+`a_tracked_session_waits_for_its_adapter_to_exit_while_the_other_adapter_stays`,
 `a_second_initialize_ends_the_session_and_refuses_its_tools_after`,
 `a_codex_prompt_uses_a_model_switch_still_waiting_for_its_ack`,
 `antigravity_chat_and_council_full_use_separate_processes_and_refuse_live_full_switch`,

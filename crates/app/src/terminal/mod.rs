@@ -1,6 +1,7 @@
 //! Shells in live session tabs.
 
 mod ghostty;
+mod ime;
 mod keys;
 mod session;
 mod view;
@@ -135,7 +136,7 @@ impl Terminals {
         self.subscriptions.remove(&session.entity_id());
         if let Some(i) = self.docked.iter().position(|s| s == session) {
             self.docked.remove(i);
-            dock::close_terminal(session.entity_id().as_u64(), window, cx);
+            dock::close_terminal(document_id(session, cx), window, cx);
             cx.notify();
         }
     }
@@ -147,7 +148,7 @@ pub fn run(line: &str, window: &mut Window, cx: &mut App) {
     if let Some(cwd) = cwd
         && let Some(session) = open_local_tab(cwd, window, cx)
     {
-        session.update(cx, |s, _| s.write(format!("{line}\r").into_bytes()));
+        session.update(cx, |s, cx| s.write(format!("{line}\r").into_bytes(), cx));
     }
 }
 
@@ -170,6 +171,17 @@ fn open_hosted(
     window: &mut Window,
     cx: &mut App,
     start: impl FnOnce(&Scope, &App, PathBuf) -> Task<WriteOutcome<HostedPty>> + 'static,
+) {
+    open_hosted_at(scope, cwd, window, cx, start, false);
+}
+
+fn open_hosted_at(
+    scope: Scope,
+    cwd: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+    start: impl FnOnce(&Scope, &App, PathBuf) -> Task<WriteOutcome<HostedPty>> + 'static,
+    below: bool,
 ) {
     let workset = Workspace::get(cx).session_id().to_owned();
     let window = window.window_handle();
@@ -197,7 +209,18 @@ fn open_hosted(
                 let session =
                     Session::attach_hosted(PathBuf::from(&cwd), scope.clone(), pty.clone(), cx)?;
                 Terminals::global(cx).update(cx, |t, cx| t.track(&session, window, cx));
-                show_tab(&session, cwd, window, cx);
+                if below {
+                    dock::show_terminal_below(
+                        Doc::Terminal {
+                            id: document_id(&session, cx),
+                            cwd,
+                        },
+                        window,
+                        cx,
+                    );
+                } else {
+                    show_tab(&session, cwd, window, cx);
+                }
                 Ok(())
             });
             match shown {
@@ -229,7 +252,11 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
     let cwd = cwd.or_else(|| dock::bound_repo(cx));
     if scope.id().is_local() {
         if let Some(cwd) = cwd.or_else(home) {
-            open_local_tab(cwd, window, cx);
+            if Ptys::get(cx).broker_available() {
+                open_hosted(scope, Some(cwd), window, cx, Scope::open_pty);
+            } else {
+                open_local_tab(cwd, window, cx);
+            }
         }
     } else {
         let cwd = cwd.or_else(|| workspace_folders(scope.id(), cx).first().cloned());
@@ -258,8 +285,17 @@ pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
         .find(|path| std::path::Path::new(path).is_dir())
         .or_else(home);
     if let Some(cwd) = cwd {
-        open_local_tab(cwd, window, cx);
+        if w.scope().id().is_local() && Ptys::get(cx).broker_available() {
+            open_hosted(w.scope().clone(), Some(cwd), window, cx, Scope::open_pty);
+        } else {
+            open_local_tab(cwd, window, cx);
+        }
     }
+}
+
+pub(crate) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    open_hosted_at(scope, Some(cwd), window, cx, Scope::open_pty, true);
 }
 
 fn workspace_folders<'a>(id: &ScopeId, cx: &'a App) -> &'a [String] {
@@ -308,10 +344,17 @@ pub(crate) async fn run_command(
     shown.map_err(|e| e.to_string())
 }
 
+fn document_id(session: &Entity<Session>, cx: &App) -> u64 {
+    session
+        .read(cx)
+        .durable_doc
+        .unwrap_or_else(|| session.entity_id().as_u64())
+}
+
 fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mut App) {
     dock::open_doc(
         Doc::Terminal {
-            id: session.entity_id().as_u64(),
+            id: document_id(session, cx),
             cwd,
         },
         true,
@@ -352,17 +395,68 @@ fn docked_session(id: u64, cx: &App) -> Option<&Entity<Session>> {
         .read(cx)
         .docked
         .iter()
-        .find(|s| s.entity_id().as_u64() == id)
+        .find(|s| document_id(s, cx) == id || s.entity_id().as_u64() == id)
 }
 
 pub(crate) fn is_hosted(id: u64, cx: &App) -> bool {
-    docked_session(id, cx).is_some_and(|s| s.read(cx).host_target().is_some())
+    docked_session(id, cx).is_some_and(|s| {
+        s.read(cx)
+            .host_target()
+            .is_some_and(|(scope, _)| !scope.id().is_local())
+    })
+}
+
+type Palette = std::sync::Arc<parking_lot::Mutex<ghostty::Colors>>;
+
+fn register_emulator(cx: &mut App) -> Palette {
+    let colors = std::sync::Arc::new(parking_lot::Mutex::new(ghostty::Colors::get(cx)));
+    if let Some(ptys) = cx.try_global::<Ptys>().cloned() {
+        let active = colors.clone();
+        ptys.set_snapshot_version(ghostty::snapshot_version());
+        ptys.set_emulator(move |input| ghostty::host_emulator(input, active.clone()));
+    }
+    colors
+}
+
+#[cfg(target_os = "linux")]
+fn broadcast_palette(colors: ghostty::Colors, cx: &App) {
+    if let Some(ptys) = cx.try_global::<Ptys>().cloned()
+        && ptys.broker_available()
+        && let Ok(palette) = serde_json::to_vec(&colors)
+    {
+        kernel::blocking::run(cx, move || ptys.update_broker_palette(palette)).detach();
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn run_broker(dir: PathBuf) {
+    use gpui_kit::{QuitMode, WindowingRequest};
+
+    gpui_kit::application()
+        .with_windowing(WindowingRequest::Headless)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            kernel::pty::init(cx);
+            let colors = register_emulator(cx);
+            kernel::pty::run_broker(dir, cx, move |data| {
+                if let Ok(palette) = serde_json::from_slice(data) {
+                    *colors.lock() = palette;
+                }
+            });
+        });
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    if let Some(ptys) = cx.try_global::<Ptys>() {
-        ptys.set_emulator(ghostty::host_emulator);
-    }
+    let colors = register_emulator(cx);
+    #[cfg(target_os = "linux")]
+    broadcast_palette(*colors.lock(), cx);
+    cx.observe_global::<gpui_kit::component::Theme>(move |cx| {
+        let theme = ghostty::Colors::get(cx);
+        *colors.lock() = theme;
+        #[cfg(target_os = "linux")]
+        broadcast_palette(theme, cx);
+    })
+    .detach();
     dock::register_doc(cx, "terminal", TerminalDocs);
     vec![
         actions::register(cx, "panel.terminal", "Terminal", Group::View, open_default),
@@ -387,15 +481,28 @@ impl DocKind for TerminalDocs {
         let Doc::Terminal { id, cwd } = doc else {
             unreachable!()
         };
+        let scope = Workspace::get(cx).scope().clone();
+        let cwd = PathBuf::from(&*cwd);
         let session = match docked_session(*id, cx) {
             Some(s) => Some(s.clone()),
-            None if Workspace::get(cx).scope().id().is_local() => Terminals::global(cx)
-                .update(cx, |t, cx| t.open_docked(PathBuf::from(&*cwd), window, cx)),
+            None if scope.id().is_local() => {
+                let durable = kernel::pty::Id::from_durable_id(*id)
+                    .filter(|&id| Ptys::get(cx).can_restore(&scope.id().workspace, id));
+                if let Some(id) = durable {
+                    let session = Session::attach_hosted(cwd, scope, HostedPty::local(id), cx).ok();
+                    if let Some(session) = &session {
+                        Terminals::global(cx).update(cx, |t, cx| t.track(session, window, cx));
+                    }
+                    session
+                } else {
+                    Terminals::global(cx).update(cx, |t, cx| t.open_docked(cwd, window, cx))
+                }
+            }
             None => None,
         };
         match session {
             Some(s) => {
-                *id = s.entity_id().as_u64();
+                *id = document_id(&s, cx);
                 s.into()
             }
             None => cx.new(|_| UnavailableTerminal).into(),
@@ -427,7 +534,10 @@ impl DocKind for TerminalDocs {
             return None;
         };
         let session = docked_session(*id, cx)?.read(cx);
-        let (name, number, slow) = match session.host_target() {
+        let (name, number, slow) = match session
+            .host_target()
+            .filter(|(scope, _)| !scope.id().is_local())
+        {
             Some((scope, pty)) => {
                 let Machine::Host(host) = &scope.id().machine else {
                     return None;

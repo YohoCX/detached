@@ -134,6 +134,53 @@ fn reloading_messages_keeps_groups_wake_and_ordered_inboxes(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_generation_precondition_refuses_stale_sends_and_keeps_the_conversation(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx);
+    let (_receiver, to) = open(&f, "default", "fake: say ready", cx);
+    group(&["sender", &to], &[], cx);
+    let text = SendAct {
+        to: to.clone(),
+        text: "deliver".into(),
+        reply_to: None,
+    };
+    let stale = cx.update(|cx| {
+        send_checked(
+            cx,
+            "sender",
+            &text,
+            Some(Generation {
+                conversation: to.clone(),
+                runtime: "old instance".into(),
+            }),
+        )
+    });
+    assert!(
+        finish(cx, stale)
+            .unwrap_err()
+            .to_string()
+            .contains("runtime changed")
+    );
+    assert!(inbox_of(&to, cx).is_empty());
+
+    let valid = cx.update(|cx| {
+        let generation = shell_generation(cx, &to).unwrap();
+        send_checked(
+            cx,
+            "sender",
+            &text,
+            Some(Generation {
+                conversation: to.clone(),
+                runtime: generation,
+            }),
+        )
+    });
+    finish(cx, valid).unwrap();
+    assert_eq!(inbox_of(&to, cx)[0].text, "deliver");
+}
+
+#[gpui::test]
 fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (s, y) = open(

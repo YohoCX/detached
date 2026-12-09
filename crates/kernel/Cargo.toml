@@ -22,6 +22,9 @@ serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 detached-acp = { workspace = true, features = ["testutil"] }
 detached-core = { workspace = true, features = ["testutil", "e2e"] }

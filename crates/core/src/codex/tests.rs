@@ -391,10 +391,7 @@ fn a_session_chat_passes_writable_roots_when_starting_resuming_and_prompting() {
             .map(|f| &f["params"])
     };
     let start = params("thread/start").next().unwrap();
-    assert_eq!(
-        start["developerInstructions"],
-        seam::SESSION_CHAT_INSTRUCTIONS
-    );
+    assert_eq!(start["developerInstructions"], spec.instructions().unwrap());
     assert_eq!(
         start["config"]["sandbox_workspace_write"]["writable_roots"],
         json!([sb.path("api"), sb.path("web")])

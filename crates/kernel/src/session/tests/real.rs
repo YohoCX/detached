@@ -419,6 +419,102 @@ fn a_settings_hook_written_mid_turn_never_runs_and_the_session_ends_with_its_tur
     assert!(!Path::new(&f.repo).join("pre-settings").exists());
 }
 
+#[gpui::test]
+#[ignore = "make agent-test"]
+fn a_real_claude_continues_after_approved_assembly(cx: &mut TestAppContext) {
+    let repo = Sandbox::new();
+    let path = repo.dir.path().join("checkout");
+    std::fs::create_dir(&path).unwrap();
+    repo.git(&path, &["init", "-q"]);
+    repo.commit(&path, "README.md", "hi\n", "init");
+    let path = path.canonicalize().unwrap();
+    let call = json!({
+        "tool": "mcp__detached-host__detached_act",
+        "input": {"action": "assemble", "args": {"repos": [{"repo": path}]}},
+    });
+    let (f, api) = boot(cx, json!([[call], text("continued")]));
+    f.core
+        .add_folder(None, path.to_str().unwrap().into())
+        .unwrap();
+    cx.update(crate::invalidate::rescan);
+    wait_for(cx, START, |cx| !crate::invalidate::rescanning(cx));
+    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let request = sessions::Request {
+        repo: path.to_str().unwrap().into(),
+        branch: "mission/continue".into(),
+        base: None,
+    };
+    let set = sessions::begin(
+        &f.core,
+        &ws,
+        "Continue",
+        &request.branch,
+        std::slice::from_ref(&request),
+    )
+    .unwrap();
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
+    let chat = cx.update(|cx| {
+        crate::chat::local(
+            ws,
+            set.id.clone(),
+            cwd.to_str().unwrap().into(),
+            1,
+            vec![],
+            cx,
+        )
+    });
+    chat.update(cx, |c, cx| {
+        assert!(c.send("Set up the checkout and continue.", cx))
+    });
+    let first = chat.read_with(cx, |c, _| c.current().unwrap().clone());
+    let assembly_card = |cx: &App| {
+        first.read(cx).items.iter().find_map(|item| match item {
+            Item::Ask {
+                id, tool, answer, ..
+            } if tool.kind.as_deref() == Some("assemble") => Some((id.clone(), *answer)),
+            _ => None,
+        })
+    };
+    wait_for(cx, START, |cx| {
+        let s = first.read(cx);
+        assembly_card(cx).is_some()
+            || matches!(s.state, State::Ended(_))
+            || s.items.iter().any(|i| matches!(i, Item::End { .. }))
+    });
+    let (id, approval) = cx.read(|cx| {
+        assembly_card(cx).unwrap_or_else(|| {
+            panic!(
+                "Assembly approval missing after {} API requests: {:?}",
+                api.requests().len(),
+                first.read(cx).items
+            )
+        })
+    });
+    match approval {
+        Answer::Waiting => {
+            chat.update(cx, |c, cx| c.answer(&id, Answer::Once, cx).unwrap());
+        }
+        Answer::Auto => {}
+        approval => panic!("Unexpected assembly approval: {approval:?}"),
+    }
+    wait_for(cx, START, |cx| {
+        let current = chat.read(cx).current().unwrap();
+        current != &first && current.read(cx).state == State::Idle
+    });
+    chat.read_with(cx, |c, cx| {
+        let current = c.current().unwrap().read(cx);
+        assert_eq!(current.id, first.read(cx).id);
+        assert_eq!(current.repos(cx), vec![set.members[0].path.clone()]);
+    });
+    assert!(
+        api.requests()
+            .iter()
+            .any(|r| r.to_string().contains(CONTINUE_ASSEMBLY))
+    );
+}
+
 /// A real `claude` reads a repo's status through the host's tools, on the session's own pipes: no
 /// listener, nothing in argv. Pre-allowed, the call does not ask; under an ask rule, which beats the
 /// pre-allow as its absence would, it asks, and the model gets the answer both times.

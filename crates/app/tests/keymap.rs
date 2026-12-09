@@ -100,3 +100,40 @@ fn labels_follow_the_visible_sheet_and_escape_only_cancels_the_labels(cx: &mut T
     app.press("escape");
     assert!(app.find("overlay.panel").is_none());
 }
+
+#[gpui_kit::test]
+fn recording_rejects_a_conflict_and_replaces_the_active_shortcut(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    let record = |app: &mut VisualTestContext| {
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.within("keymap.file.goto").click("keymap.record", cx);
+        });
+        settle(app);
+        assert!(app.find("keymap.capture").is_some());
+    };
+    app.update(|_, cx| detached_app::settings::open(cx, "keymap"));
+    record(app);
+    app.press("secondary-shift-a");
+    app.click("keymap.save");
+    assert!(app.find("keymap.error").is_some());
+    assert!(!app.sb.state.config_dir.join("keymap.json").exists());
+
+    app.click("keymap.cancel");
+    record(app);
+    app.press("ctrl-f12");
+    app.click("keymap.save");
+    wait_until(app, |app| app.find("keymap.capture").is_none());
+    let overrides = app.sb.state.read_keymap().unwrap();
+    assert_eq!(
+        overrides.get("file.goto").map(String::as_str),
+        Some("Ctrl+f12")
+    );
+
+    app.press("escape");
+    assert!(app.find("settings.keymap").is_none());
+    app.press("secondary-shift-o");
+    assert!(app.find("palette.query").is_none());
+    app.press("ctrl-f12");
+    assert!(app.find("palette.query").is_some());
+}

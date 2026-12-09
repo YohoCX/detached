@@ -1,5 +1,5 @@
-//! Ordinary ACP sessions share adapters by executable and environment. Tracked sessions and
-//! deadline-bound probes start private adapters. Each connection runs on its own thread.
+//! Trusted chats, tracked sessions and deadline-bound probes have private adapters. Other
+//! ACP sessions share adapters by executable and environment. Each connection has its own thread.
 //! Only the blocking backend interface leaves this crate.
 
 use std::collections::{HashMap, VecDeque};
@@ -99,7 +99,7 @@ impl Backend for Acp {
         if spec.provider.id == ANTIGRAVITY.id {
             return Ok(());
         }
-        let (live, _) = self.adapter(core, spec)?;
+        let (live, _, _) = self.adapter(core, spec)?;
         live.adapter
             .call(DeleteSessionRequest::new(id.to_string()))
             .map(drop)
@@ -144,7 +144,7 @@ impl Acp {
                 p.name
             )));
         }
-        let (live, note) = self.adapter(core, spec)?;
+        let (live, note, gradle) = self.adapter(core, spec)?;
         if let Some(s) = &spec.sandbox
             && codex
             && spec.kind == Kind::Untrusted
@@ -174,8 +174,13 @@ impl Acp {
         let full_by_flag = wants_full_flag(spec).is_some();
         let options = Options {
             cwd: spec.repo.clone().into(),
-            extra_dirs: spec.extra_dirs.iter().map(PathBuf::from).collect(),
-            session_chat: spec.session_chat,
+            extra_dirs: spec
+                .extra_dirs
+                .iter()
+                .map(PathBuf::from)
+                .chain(gradle)
+                .collect(),
+            instructions: spec.instructions(),
             config: config_of(spec),
             server,
             validate_choices: spec.validate_choices,
@@ -218,7 +223,11 @@ impl Acp {
     }
 
     /// Selects an adapter or built-in ACP CLI and checks its CLI.
-    fn adapter(&self, core: &AppState, spec: &Spec) -> Result<(Arc<Live>, Option<String>)> {
+    fn adapter(
+        &self,
+        core: &AppState,
+        spec: &Spec,
+    ) -> Result<(Arc<Live>, Option<String>, Option<PathBuf>)> {
         let p = spec.provider;
         let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
         let env = core.env();
@@ -288,28 +297,36 @@ impl Acp {
                 vars.push(("CODEX_CONFIG".into(), off.into()));
             }
         }
+        let temp = spec.agent_temp(core, &mut vars, false)?;
+        let gradle = temp
+            .as_ref()
+            .and_then(proc::AgentTemp::writable_gradle_home)
+            .map(Path::to_path_buf);
+        let cwd = temp
+            .as_ref()
+            .map(proc::AgentTemp::path)
+            .or_else(|| spec.temporary_dir.as_ref().map(|dir| dir.path()))
+            .map_or_else(std::env::temp_dir, Path::to_path_buf);
         let spec_proc = proc::Spec {
             program,
             args,
-            cwd: spec
-                .temporary_dir
-                .as_ref()
-                .map_or_else(std::env::temp_dir, |dir| dir.path().into()),
+            cwd,
             env: vars,
             temporary_dir: spec.temporary_dir.clone(),
         };
-        let live = if spec.open_deadline.is_some() || spec.exit_guard.is_some() {
+        let live = if temp.is_some() || spec.open_deadline.is_some() || spec.exit_guard.is_some() {
             Arc::new(Live::start(
                 p,
                 &spec_proc,
                 spec.open_deadline,
                 None,
                 spec.exit_guard.clone(),
+                temp,
             )?)
         } else {
             self.live(p, spec_proc)?
         };
-        Ok((live, note))
+        Ok((live, note, gradle))
     }
 
     /// The adapter running `spec`'s program, or a new one.
@@ -323,7 +340,7 @@ impl Acp {
             return Ok(live);
         }
         let entry = (Arc::downgrade(&self.adapters), key);
-        let live = Arc::new(Live::start(provider, &spec, None, Some(entry), None)?);
+        let live = Arc::new(Live::start(provider, &spec, None, Some(entry), None, None)?);
         *slot = Arc::downgrade(&live);
         Ok(live)
     }
@@ -411,10 +428,11 @@ impl Live {
         deadline: Option<Instant>,
         entry: Option<(Weak<Adapters>, Key)>,
         exit_guard: Option<proc::ExitGuard>,
+        temp: Option<proc::AgentTemp>,
     ) -> Result<Self> {
         let demux = Arc::new(Mutex::new(Demux::new(provider)));
         let to = demux.clone();
-        let adapter = Adapter::start(provider, spec, deadline, exit_guard, move |e| {
+        let adapter = Adapter::start(provider, spec, deadline, exit_guard, temp, move |e| {
             to.lock().unwrap().got(e);
         })?;
         Ok(Self {
@@ -954,7 +972,7 @@ const OUTPUT: usize = 64 * 1024;
 struct Options {
     cwd: PathBuf,
     extra_dirs: Vec<PathBuf>,
-    session_chat: bool,
+    instructions: Option<String>,
     config: Vec<(String, String)>,
     /// The host's tools: a name and its URL.
     server: Option<(String, String)>,
@@ -1006,9 +1024,10 @@ impl Adapter {
         spec: &proc::Spec,
         deadline: Option<Instant>,
         exit_guard: Option<proc::ExitGuard>,
+        temp: Option<proc::AgentTemp>,
         on_event: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Adapter> {
-        let mut proc = Proc::spawn_guarded(spec, exit_guard.clone())?;
+        let mut proc = Proc::spawn_agent(spec, exit_guard.clone(), temp)?;
         let pid = proc.pid();
         let tree = proc.process_tree();
         let (stdin, stdout) = (proc.stdin.take(), proc.stdout.take());
@@ -1199,11 +1218,10 @@ impl Adapter {
     }
 
     fn session_prompt(&self, o: &Options) -> Option<SystemPrompt> {
-        (self.system_prompt && o.session_chat).then(|| {
-            SystemPrompt::new(vec![ContentBlock::Text(TextContent::new(
-                backend::SESSION_CHAT_INSTRUCTIONS,
-            ))])
-        })
+        let text = o.instructions.as_deref().filter(|_| self.system_prompt)?;
+        Some(SystemPrompt::new(vec![ContentBlock::Text(
+            TextContent::new(text),
+        )]))
     }
 
     /// Sets the session's mode, model and effort, leaving unavailable preset models and efforts at default.

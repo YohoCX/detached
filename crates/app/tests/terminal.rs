@@ -69,6 +69,42 @@ fn a_terminal_tab_runs_what_is_typed(cx: &mut TestAppContext) {
     assert!(cx.find("terminal").is_some());
     run(cx, ANSWER);
     wait_for_line(cx, "answer-42");
+    let terminal = cx.find("terminal").unwrap();
+    assert_eq!(terminal.role(), Some(Role::Terminal));
+    assert!(
+        terminal
+            .value()
+            .unwrap()
+            .lines()
+            .any(|line| line.trim() == "answer-42")
+    );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_terminal_ime_commit_is_typed_without_bracketed_paste(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+
+    let cx = &mut open(cx);
+    run(
+        cx,
+        concat!(
+            r"stty -echo -icanon min 1 time 0; printf '\033[?2004hime-%s\n' ready; ",
+            r#"value=$(dd bs=1 count=3 2>/dev/null); stty echo icanon; "#,
+            r#"test "$value" = "日" && printf 'ime-%s\n' committed"#,
+        ),
+    );
+    wait_for_line(cx, "ime-ready");
+    cx.update(|window, cx| {
+        let session = Terminals::global(cx).read(cx).docked[0].clone();
+        session.update(cx, |session, cx| {
+            session.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            assert_eq!(session.marked_text_range(window, cx), Some(0..1));
+            session.replace_text_in_range(None, "日", window, cx);
+            assert!(session.marked_text_range(window, cx).is_none());
+        });
+    });
+    wait_for_line(cx, "ime-committed");
 }
 
 #[cfg(unix)]
@@ -156,9 +192,13 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_shell_starts_in_the_current_repo(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    run(cx, "pwd -P");
     let solo = cx.sb.solo().canonicalize().unwrap();
-    wait_for_line(cx, &solo.display().to_string());
+    let shell_path = solo.to_string_lossy().replace('\'', "'\\''");
+    run(
+        cx,
+        &format!("test \"$(pwd -P)\" = '{shell_path}' && printf 'cwd-%s\\n' match"),
+    );
+    wait_for_line(cx, "cwd-match");
 }
 
 #[gpui_kit::test]
@@ -633,6 +673,18 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
                 })
         })
     });
+    executor
+        .block_test(driver.send(Control::TakeControl))
+        .unwrap();
+    send(
+        &mut driver,
+        concat!(
+            r"stty -echo -icanon min 1 time 0; printf '\033[?996n'; ",
+            r#"scheme=$(dd bs=1 count=9 2>/dev/null); stty echo icanon; "#,
+            r#"case "$scheme" in "$(printf '\033[?997;1n')"|"$(printf '\033[?997;2n')") printf 'scheme-%s\n' replied;; esac"#,
+        ),
+    );
+    wait_for_line(cx, "scheme-replied");
     send(&mut driver, "printenv SHELL");
     wait_for_line(cx, &detached_core::os::login_shell());
     send(&mut driver, POSIX_SHELL);
@@ -750,8 +802,10 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     );
     assert!(cx.find("terminal.host-status").is_none());
 
+    cx.click("terminal.take-control");
+    wait_until(cx, |cx| cx.find("terminal.take-control").is_none());
     cx.update(|_, cx| {
-        reattached.update(cx, |s, _| {
+        reattached.update(cx, |s, cx| {
             // Block before the shell can emit the next prompt's modes.
             s.write(
                 concat!(
@@ -760,6 +814,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
                 )
                 .as_bytes()
                 .to_vec(),
+                cx,
             );
         });
     });

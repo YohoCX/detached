@@ -1,4 +1,5 @@
 #include <ghostty/vt.h>
+#include <ghostty/vt/snapshot.h>
 #include <stddef.h>
 
 #define L(T) sizeof(T), _Alignof(T)
@@ -41,4 +42,16 @@ const size_t *detached_ghostty_layout(size_t index) {
           O(GhosttySelectionGestureGeometry, screen_height) },
     };
     return index < sizeof(layouts) / sizeof(layouts[0]) ? layouts[index] : NULL;
+}
+
+GhosttyResult detached_ghostty_restore(const uint8_t *bytes, size_t len,
+                                      size_t continuation, GhosttyTerminal *terminal) {
+    GhosttySnapshotDecoder decoder = NULL;
+    GhosttyResult result = ghostty_snapshot_decoder_new_buf(NULL, &decoder, bytes, len);
+    if (result != GHOSTTY_SUCCESS) return result;
+    result = ghostty_snapshot_decoder_set(
+        decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_CONTINUATION_BYTES, &continuation);
+    if (result == GHOSTTY_SUCCESS) result = ghostty_snapshot_decoder_decode(decoder, terminal);
+    ghostty_snapshot_decoder_free(decoder);
+    return result;
 }

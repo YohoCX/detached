@@ -910,6 +910,15 @@ pub fn sync(window: &mut Window, cx: &mut App) {
     sync_kit(cx);
 }
 
+pub fn sync_headless(cx: &mut App) {
+    match mode(cx) {
+        Mode::System => {}
+        Mode::Light => Kit::change(ThemeMode::Light, None, cx),
+        Mode::Dark => Kit::change(ThemeMode::Dark, None, cx),
+    }
+    sync_kit(cx);
+}
+
 fn sync_kit(cx: &mut App) {
     if !cx.has_global::<Kit>() {
         return;

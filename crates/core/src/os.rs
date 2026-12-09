@@ -7,6 +7,8 @@ use crate::error::Result;
 
 mod process;
 mod sleep;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod terminal_session;
 pub use process::{ProcessSampler, ProcessTree, ProcessUsage};
 pub use sleep::{IdleSleepInhibitor, KeepAwake};
 
@@ -261,6 +263,8 @@ pub fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// A terminal shell's processes, the shell and what it starts, for the memory they use.
 pub struct Session {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    shutdown: terminal_session::Shutdown,
     #[cfg(unix)]
     sid: libc::pid_t,
     #[cfg(windows)]
@@ -271,6 +275,8 @@ impl Session {
     /// `pid` leads its own session on Unix; on Windows it joins a new job, and so do its children.
     pub fn new(pid: u32) -> Session {
         Session {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            shutdown: terminal_session::Shutdown::default(),
             #[cfg(unix)]
             sid: pid as libc::pid_t,
             #[cfg(windows)]
@@ -286,14 +292,14 @@ impl Session {
         self.job.holds(pid)
     }
 
+    pub fn before_reap(&self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.shutdown.before_reap(self.sid);
+    }
+
     pub fn terminate(&self) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if self.sid > 0 {
-            for pid in session_pids(self.sid) {
-                // SAFETY: the PID belongs to this terminal session.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
+        self.shutdown.terminate(self.sid);
         #[cfg(windows)]
         self.job.terminate();
     }

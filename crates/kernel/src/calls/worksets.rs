@@ -698,7 +698,12 @@ mod tests {
             use detached_core::proc::pty::CommandBuilder;
 
             let ptys = host.read(crate::pty::Ptys::get);
-            ptys.set_emulator(|_| Ok(Box::new(|_| {})));
+            ptys.set_emulator(|_| {
+                Ok(crate::pty::Emulator {
+                    change: Box::new(|_| {}),
+                    snapshot: None,
+                })
+            });
             let registry = ptys.clone();
             let workspace = scope.id().workspace.clone();
             let cwd = Path::new(&assembled.members[0].path).to_path_buf();

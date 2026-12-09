@@ -73,7 +73,7 @@ fn a_session_chat_passes_its_checkout_flags_at_open_and_resume() {
         assert_eq!(after(&args, "--setting-sources"), Some("user,project"));
         assert_eq!(
             after(&args, "--append-system-prompt"),
-            Some(backend::SESSION_CHAT_INSTRUCTIONS)
+            spec.instructions().as_deref()
         );
     }
     spec.trusted = false;

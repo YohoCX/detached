@@ -32,8 +32,8 @@ Text size is read here too; see [appearance](../../app/src/ui/appearance.md).
 2. A file that is not JSON is hard-linked to `settings.json.bad[.N]` and removed; load returns
    defaults with `file_problem()` set. The kernel shows it once through `Activity::config_problem`.
 3. A writer calls `update(f)`, which takes `sessions::lock` (`.sessions.lock` in the config dir).
-4. `update_locked` re-reads the file when it exists, so another process's saves survive; else it
-   starts from memory (`settings.rs:271`).
+4. `update_locked` reads the current file under the lock so another process's latest valid
+   changes survive. A missing or unreadable file falls back to the in-memory settings.
 5. `f` edits the copy; an error leaves file, memory and revision as they were.
 6. `save` writes pretty JSON through `store::atomic`, putting `recovery.invalid` values back as
    they were (`settings.rs:228`).
@@ -47,8 +47,8 @@ Text size is read here too; see [appearance](../../app/src/ui/appearance.md).
   `T::default()` plus the edit.
 - `invalid_blocks` lists only the blocks registered in it; a new module block must add a `check!`.
 - When the file has a problem with no backup (unreadable, could not move aside), every save fails.
-- A file broken while the app runs is moved aside on the next write, which then saves defaults plus
-  that change: the in-memory settings are not reused.
+- If the file becomes malformed while the app runs, the next write preserves the broken file
+  and applies the edit to the last loaded settings. A failure to back up the file blocks the write.
 - `Workspace.active` is still written for older builds; one workspace shows at a time.
 - `remove_workspace` keeps the folders on disk. `add_folder(None, …)` makes `Default` when empty.
 - `save` is private: a save outside `update` does not compile (the doc test).
@@ -60,6 +60,7 @@ Text size is read here too; see [appearance](../../app/src/ui/appearance.md).
   `lists_one_workspace_s_repos_or_all_once_and_a_delete_keeps_the_folder`,
   `ids_are_given_once_and_active_and_unknown_fields_are_kept`,
   `invalid_file_is_kept_aside_not_overwritten`, `malformed_blocks_are_reported_and_kept_until_edited`,
+  `saving_after_file_corruption_preserves_the_last_loaded_settings`,
   `failed_save_leaves_memory_unchanged`, `the_0_5_0_file_loads_and_saves_unchanged`
   (`crates/core/tests/fixtures/settings-0.5.0.json`),
   `each_writer_changes_only_its_keys_and_keeps_a_block_it_does_not_know`,

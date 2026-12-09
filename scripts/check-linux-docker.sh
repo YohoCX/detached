@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+    echo "Start Docker and make its server available to run the Linux check." >&2
+    exit 1
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+out="$root/target/linux-qa"
+log=${LINUX_CHECK_LOG:-"$out/check-docker.log"}
+mkdir -p "$out" "$(dirname "$log")"
+archive=$(mktemp "$out/source.XXXXXX")
+transcript=
+finish() {
+    rm -f -- "$archive"
+    if [[ -n "$transcript" ]]; then
+        mv -f -- "$transcript" "$log"
+    fi
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+transcript=$(mktemp "$log.XXXXXX")
+
+git -C "$root" ls-files -z --cached --others --exclude-standard -- . ':!target' |
+    while IFS= read -r -d '' path; do
+        if [[ -e "$root/$path" || -L "$root/$path" ]]; then
+            printf '%s\0' "$path"
+        fi
+    done |
+    COPYFILE_DISABLE=1 tar -C "$root" --no-xattrs --null -T - -cf "$archive"
+
+image=docker.io/library/ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+set -- --rm --init -i -e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" \
+    -e "RUST_TEST_THREADS=${RUST_TEST_THREADS:-3}"
+if [[ -n "${DOCKER_PLATFORM:-}" ]]; then
+    set -- "$@" --platform "$DOCKER_PLATFORM"
+fi
+
+printf 'Checking worktree at %s in %s (%s). Log %s\n' \
+    "$(git -C "$root" rev-parse HEAD)" "$image" "${DOCKER_PLATFORM:-native architecture}" "$log" |
+    tee "$transcript"
+
+docker run "$@" "$image" bash -euc '
+    useradd -m -s /bin/bash detached-check
+    install -d -o detached-check -g detached-check /src
+    cd /src
+    tar -xf - --no-same-owner --no-same-permissions
+    chown -R detached-check:detached-check /src
+
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends build-essential ca-certificates curl git jq \
+        libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev \
+        libvulkan1 mesa-utils mesa-vulkan-drivers pciutils pkg-config vulkan-tools \
+        x11-utils x11-xserver-utils xauth xvfb xz-utils zsh
+
+    runuser -u detached-check -- bash scripts/check-linux.sh
+' <"$archive" 2>&1 | tee -a "$transcript"

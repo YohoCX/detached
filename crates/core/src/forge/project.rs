@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::accounts::{self, RemoteUrl};
 use crate::env::Env;
@@ -52,15 +53,15 @@ impl Remote {
 
 fn ssh_host(env: &Env, host: &str) -> Option<String> {
     let ssh = crate::env::which("ssh", &env.path)?;
-    let o = crate::os::group(
-        Command::new(ssh)
-            .args(["-G", "--", host])
-            .env("PATH", &env.path)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null()),
-    )
-    .output()
-    .ok()?;
+    let mut cmd = Command::new(ssh);
+    crate::os::group(&mut cmd)
+        .args(["-G", "--", host])
+        .env("PATH", &env.path)
+        .stdin(Stdio::null());
+    let o = crate::proc::probe_output(&mut cmd, Duration::from_secs(3)).ok()?;
+    if !o.status.success() {
+        return None;
+    }
     let text = String::from_utf8_lossy(&o.stdout);
     let h = text.lines().find_map(|l| l.strip_prefix("hostname "))?;
     Some(h.trim().to_ascii_lowercase())

@@ -107,6 +107,8 @@ pub struct Activity {
     pub log: Vec<Logged>,
     /// Log entries since the Events app was last on screen.
     pub unread: usize,
+    #[cfg(unix)]
+    event_seq: u64,
     op_scopes: HashMap<u64, ScopeId>,
     host_ops: HashMap<ScopeId, (String, Vec<Op>)>,
     last_notice: u64,
@@ -193,6 +195,10 @@ impl Activity {
 
     /// Keeps an error or warning for the Events app.
     pub fn record(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        {
+            self.event_seq += 1;
+        }
         self.log.push(Logged {
             at: detached_core::os::now(),
             level,
@@ -203,6 +209,46 @@ impl Activity {
         }
         self.unread += 1;
         cx.notify();
+    }
+
+    #[cfg(unix)]
+    pub fn events(
+        &self,
+        epoch: &str,
+        after: Option<detached_core::owner::EventCursor>,
+    ) -> detached_core::owner::EventPage {
+        use detached_core::owner::{EVENTS_PER_PAGE, EventCursor, EventPage, EventRecord};
+
+        let floor = self.event_seq - self.log.len() as u64;
+        let after = after.filter(|c| c.epoch == epoch && (floor..=self.event_seq).contains(&c.seq));
+        let start = after.as_ref().map_or(floor, |c| c.seq);
+        let entries: Vec<_> = self
+            .log
+            .iter()
+            .skip((start - floor) as usize)
+            .take(EVENTS_PER_PAGE)
+            .enumerate()
+            .map(|(i, item)| EventRecord {
+                seq: start + i as u64 + 1,
+                at: item.at,
+                level: match item.level {
+                    Level::Info => "info",
+                    Level::Warn => "warn",
+                    Level::Error => "error",
+                }
+                .into(),
+                text: item.text[..item.text.floor_char_boundary(3072)].into(),
+                truncated: item.text.len() > 3072,
+            })
+            .collect();
+        EventPage {
+            cursor: EventCursor {
+                epoch: epoch.into(),
+                seq: entries.last().map_or(start, |e| e.seq),
+            },
+            reset: after.is_none(),
+            entries,
+        }
     }
 
     pub fn read_log(&mut self, cx: &mut Context<Self>) {
@@ -540,6 +586,30 @@ mod tests {
             a.notices.iter().map(|n| n.id).collect::<Vec<_>>()
         });
         assert_eq!(ids, [warn]);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn event_pages_reset_expired_and_foreign_cursors(cx: &mut TestAppContext) {
+        use detached_core::owner::{EVENTS_PER_PAGE, EventCursor};
+        let (_dir, activity) = boot(cx);
+        record(LOG + 2, &activity, cx);
+        activity.read_with(cx, |a, _| {
+            let expired = EventCursor {
+                epoch: "host".into(),
+                seq: 1,
+            };
+            let page = a.events("host", Some(expired));
+            assert!(page.reset);
+            assert_eq!(page.entries.len(), EVENTS_PER_PAGE);
+            assert_eq!(page.entries[0].seq, 3);
+            let next = a.events("host", Some(page.cursor.clone()));
+            assert!(!next.reset);
+            assert_eq!(next.entries[0].seq, page.cursor.seq + 1);
+            let other = a.events("next host", Some(page.cursor));
+            assert!(other.reset);
+            assert_eq!(other.entries[0].seq, 3);
+        });
     }
 
     #[gpui::test]

@@ -21,6 +21,8 @@ use crate::state::Cancel;
 
 #[cfg(any(target_os = "linux", test))]
 pub mod deb;
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
+mod mac;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
 
@@ -244,13 +246,13 @@ impl Install {
     }
 
     /// Puts the verified package in place and has the new version start once this process exits,
-    /// which must be at once: the old bundle is gone when this returns.
+    /// which must happen immediately after this returns successfully.
     pub fn apply(&self, package: &Path) -> Result<()> {
         match self {
-            Install::Mac(app) => {
-                replace_app(app, package)?;
-                relaunch(&["open".as_ref(), app.as_os_str()])
-            }
+            #[cfg(target_os = "macos")]
+            Install::Mac(app) => mac::apply(app, package),
+            #[cfg(not(target_os = "macos"))]
+            Install::Mac(_) => Err(Error::Other("macOS updates require macOS".into())),
             Install::AppImage(image) => {
                 replace_file(image, package)?;
                 relaunch(&[image.as_os_str()])
@@ -268,28 +270,11 @@ impl Install {
     }
 }
 
-/// Swaps `app` for the bundle in `zip` after the checks install.sh makes; `app` comes back if the
-/// swap fails.
-fn replace_app(app: &Path, zip: &Path) -> Result<()> {
-    let dir = app
-        .parent()
-        .ok_or_else(|| Error::Other("a bundle lies in a folder".into()))?;
-    let tmp = tempfile::Builder::new()
-        .prefix(".detached-update")
-        .tempdir_in(dir)?;
-    let [new, old] = ["Detached.app", "old.app"].map(|n| tmp.path().join(n));
-    run(Command::new("ditto")
-        .args(["-x", "-k"])
-        .arg(zip)
-        .arg(tmp.path()))?;
-    run(Command::new("codesign")
-        .args(["--verify", "--deep", "--strict"])
-        .arg(&new))?;
-    fs::rename(app, &old)?;
-    fs::rename(&new, app).inspect_err(|_| {
-        fs::rename(&old, app).ok();
-    })?;
-    Ok(())
+/// Repairs an interrupted bundle update. The executable to restart if this invocation
+/// had already loaded the rejected bundle.
+#[cfg(target_os = "macos")]
+pub fn recover_running_app() -> Result<Option<PathBuf>> {
+    mac::recover_running_app()
 }
 
 /// Copies `package` next to `path` and renames it over `path`, executable.
@@ -314,6 +299,7 @@ fn relaunch(cmd: &[&OsStr]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn run(cmd: &mut Command) -> Result<()> {
     let out = cmd.output()?;
     if out.status.success() {

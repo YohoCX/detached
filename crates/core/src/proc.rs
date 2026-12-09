@@ -1,5 +1,8 @@
 pub mod pty;
 
+pub(crate) mod agent_temp;
+pub use agent_temp::AgentTemp;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod leash;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -8,13 +11,13 @@ pub use leash::run_agent_leash;
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::PathBuf;
-use std::process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::env::Env;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::os::ProcessTree;
 
 /// What every agent process gets when set: what a shell, a CLI and their toolchains need.
@@ -83,6 +86,146 @@ pub fn parent(env: &Env) -> impl Fn(&str) -> Option<OsString> + '_ {
     }
 }
 
+pub(crate) fn toolchains(
+    core: &crate::state::AppState,
+    vars: &mut Vec<(String, OsString)>,
+    shared_cache: bool,
+) {
+    let env = core.env();
+    let get = parent(&env);
+    for key in [
+        "GRADLE_USER_HOME",
+        "GRADLE_RO_DEP_CACHE",
+        "ANDROID_HOME",
+        "JAVA_HOME",
+    ] {
+        let configured = get(key).filter(|value| !value.is_empty()).or_else(|| {
+            env.login
+                .iter()
+                .find_map(|(name, value)| (name == key && !value.is_empty()).then(|| value.into()))
+        });
+        if let Some(value) = configured {
+            vars.retain(|(name, _)| name != key);
+            vars.push((key.into(), value));
+        }
+    }
+    let existing = get("HOME")
+        .or_else(|| get("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(".gradle"));
+    if shared_cache
+        && !vars.iter().any(|(name, _)| name == "GRADLE_USER_HOME")
+        && existing.is_none_or(|dir| {
+            dir.symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        })
+    {
+        vars.push((
+            "GRADLE_USER_HOME".into(),
+            core.cache_dir.join("gradle").into(),
+        ));
+    }
+}
+
+/// The Auto cache is writable only within a single exact set of trusted repositories.
+pub(crate) fn scoped_gradle(
+    core: &crate::state::AppState,
+    checkouts: &[&str],
+) -> Result<Option<PathBuf>> {
+    use sha2::{Digest, Sha256};
+
+    let env = core.env();
+    let mut roots = std::collections::BTreeSet::new();
+    for path in checkouts {
+        let common = crate::git::runner::out(
+            &env,
+            std::path::Path::new(path),
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            crate::git::runner::Kind::Read,
+        );
+        let Ok(common) = common else { return Ok(None) };
+        roots.insert(std::fs::canonicalize(common.trim())?);
+    }
+    if roots.is_empty() {
+        return Ok(None);
+    }
+    let mut hash = Sha256::new();
+    for root in roots {
+        hash.update(root.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+    }
+    let root = crate::store::real_root(&core.cache_dir)?;
+    std::fs::create_dir_all(&root)?;
+    let mut scope = root;
+    let mut dirs = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dirs.mode(0o700);
+    }
+    for name in ["gradle-auto".to_owned(), hex::encode(hash.finalize())] {
+        scope.push(name);
+        match dirs.create(&scope) {
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists
+                    && scope.symlink_metadata()?.is_dir() => {}
+            other => other?,
+        }
+    }
+    Ok(Some(scope))
+}
+
+/// Runs a process-group probe with a deadline for its output and exit.
+pub(crate) fn probe_output(cmd: &mut Command, timeout: Duration) -> Result<Output> {
+    let until = Instant::now() + timeout;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    let mut child = cmd.spawn()?;
+    #[cfg(windows)]
+    let (mut child, job) = job::Job::spawn(cmd)?;
+    let stdout = probe_pipe(child.stdout.take().unwrap());
+    let stderr = probe_pipe(child.stderr.take().unwrap());
+    let result = (|| -> Result<Output> {
+        let recv = |rx: mpsc::Receiver<io::Result<Vec<u8>>>| {
+            rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+                .map_err(|e| Error::Other(e.to_string()))?
+                .map_err(Error::from)
+        };
+        let (stdout, stderr) = (recv(stdout)?, recv(stderr)?);
+        // Keep the group leader unreaped while a descendant might still hold a pipe.
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::Other("Command probe timed out".into()));
+            }
+            thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    })();
+    if result.is_err() {
+        #[cfg(unix)]
+        crate::os::kill(child.id(), false);
+        #[cfg(windows)]
+        job.kill();
+        thread::spawn(move || _ = child.wait());
+    }
+    result
+}
+
+fn probe_pipe(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = tx.send(pipe.read_to_end(&mut bytes).map(|_| bytes));
+    });
+    rx
+}
+
 pub struct Spec {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -113,7 +256,7 @@ pub struct Proc {
 
 impl Proc {
     pub fn spawn(spec: &Spec) -> Result<Proc> {
-        Self::start(spec, Self::command(spec), None, None)
+        Self::start(spec, Self::command(spec), None, None, None)
     }
 
     fn command(spec: &Spec) -> Command {
@@ -124,13 +267,21 @@ impl Proc {
 
     /// The guard and temporary directory outlive the agent and its commands.
     pub fn spawn_guarded(spec: &Spec, exit_guard: Option<ExitGuard>) -> Result<Proc> {
+        Self::spawn_agent(spec, exit_guard, None)
+    }
+
+    pub fn spawn_agent(
+        spec: &Spec,
+        exit_guard: Option<ExitGuard>,
+        temp: Option<AgentTemp>,
+    ) -> Result<Proc> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let (cmd, control) = leash::command(spec)?;
-            Self::start(spec, cmd, Some(control), exit_guard)
+            let (cmd, control) = leash::command(spec, temp.as_ref().map(|dir| &dir.lease))?;
+            Self::start(spec, cmd, Some(control), exit_guard, temp)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Self::start(spec, Self::command(spec), None, exit_guard)
+        Self::start(spec, Self::command(spec), None, exit_guard, temp)
     }
 
     fn start(
@@ -138,6 +289,7 @@ impl Proc {
         mut cmd: Command,
         _control: Option<io::PipeWriter>,
         exit_guard: Option<ExitGuard>,
+        temp: Option<AgentTemp>,
     ) -> Result<Proc> {
         cmd.current_dir(&spec.cwd)
             .env_clear()
@@ -187,6 +339,7 @@ impl Proc {
                 }
             }
             drop(temporary_dir);
+            drop(temp);
             let (lock, cvar) = &*done;
             *lock.lock().unwrap() = Some(status.unwrap_or_else(|_| failed()));
             cvar.notify_all();

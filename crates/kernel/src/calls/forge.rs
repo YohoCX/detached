@@ -113,6 +113,8 @@ pub struct PipelineRunOptions {
 #[derive(Serialize, Deserialize)]
 pub struct MrComparison {
     pub base: String,
+    #[serde(default)]
+    pub start: String,
     pub head: String,
     pub moved: bool,
     pub commits: Vec<CommitSummary>,
@@ -368,6 +370,7 @@ fn comparison(core: &AppState, repo: &str, mr: &MergeRequest, head: String) -> R
     Ok(ForgeView::Comparison(
         MrComparison {
             base,
+            start: mr.start_sha.clone(),
             head,
             moved,
             commits,

@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-09
 covers:
   - crates/core/src/forge
 ---
@@ -38,7 +38,8 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
 6. `open` reads the token from the token store and builds `http::Api`, then `GitHub` or `GitLab`.
 7. `Api::call` refuses while the API base is rate-limited. 429, or 403 with no remaining quota or
    a `Retry-After`, sets until when: `retry-after`, a reset header, else 60 s (`http.rs:65`).
-8. GitHub GETs send `If-None-Match`; a 304 returns the cached reply.
+8. GitHub GETs with a cached ETag send `If-None-Match`. A 304 reuses the saved reply.
+   Job-log downloads bypass this cache. A fresh 200 without an ETag clears the previous entry.
 9. No redirect is followed: it would carry the token. A GitHub job log's redirect to an https
    blob (loopback in tests) is fetched once without the token.
 10. Lists follow up to 50 pages: GitHub's `Link: rel="next"` only on the same API base, GitLab's
@@ -53,15 +54,16 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
 
 ## Gotchas
 - Requests time out after 10 s; a log after 10 s to connect or answer and 120 s per read.
-- Rate-limit state is per API base, so every account on it waits; ETags and replies stay for the
-  process's life.
-- `ssh -G` runs per ssh remote on every `project::remotes`, outside `git::runner`.
+- Rate limits apply to every account on the same API base. The GitHub response cache keys by
+  account and URL and evicts least recently used replies at 256 entries or 16 MiB.
+- `ssh -G` gets three seconds per ssh remote on each `project::remotes` call. Failed or timed-out
+  lookups keep the hostname from the remote URL.
 - GitLab's GraphQL list leaves description, SHAs, labels and reviewers empty; `get_mr` is full.
 - GitLab picks `auto_merge` from 17.11 by `/version`, `merge_when_pipeline_succeeds` before.
 - GitHub serves a job log only once the job completed; GitLab's is complete when the job is not
   active or canceling.
-- Unsupported: GitHub Unapprove and single-job cancel or play; GitLab Request changes and
-  workflows (empty list).
+- GitLab submits Request changes through GraphQL. GitHub lacks Unapprove and single-job
+  cancel or play. GitLab returns an empty workflows list.
 - GitHub's merge deletes the source branch through the API only with push access there and while
   it is still at the merged SHA; auto-merge with branch deletion is refused.
 - A missing scope is named only from the provider's signal (GitHub's accepted vs granted scopes,
@@ -79,4 +81,8 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
   `account_order_with_ambiguous_and_unknown_hosts`, `remote_urls_resolve_ssh_aliases_and_strip_the_base_sub_path`,
   `session_mr_search_matches_the_upstream_branch_and_fork`.
 - The UI tests use `crates/forge-fake`; see [kernel forge.md](../../kernel/src/forge.md).
+- `etags_evict_the_least_recently_used_reply_by_bytes`,
+  `github_drops_stale_etag_when_the_next_response_has_none`,
+  `gitlab_request_changes_reports_graphql_errors` and
+  `github_submits_one_pinned_review_with_inline_comments` cover eviction and review writes.
 - Run: `cargo test -p detached-core forge`.

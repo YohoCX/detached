@@ -304,7 +304,7 @@ fn gitlab_mr_maps_to_shared_types() {
             "provider": "gitlabSelfHosted", "number": 1, "title": "Draft: Add feature",
             "description": "Adds it.", "state": "open", "draft": true, "author": "alice",
             "sourceProject": p, "sourceBranch": "feature", "targetProject": p, "targetBranch": "main",
-            "baseSha": "aaa", "headSha": "bbb", "labels": ["backend"], "reviewers": ["bob"],
+            "baseSha": "aaa", "startSha": "sss", "headSha": "bbb", "labels": ["backend"], "reviewers": ["bob"],
             "approvedBy": ["me"], "approved": true, "blocking": "not approved",
             "mergeMethods": ["merge", "squash"], "canDeleteSourceBranch": true, "autoMerge": false,
             "pipeline": "running", "webUrl": format!("{base}/gitlab/group/app/-/merge_requests/1"),
@@ -319,7 +319,7 @@ fn gitlab_mr_maps_to_shared_types() {
 #[test]
 fn gitlab_threads_follow_pages_and_skip_system_notes() {
     let pos = |old: Value, new: Value, head: &str, path: &str| {
-        json!({"position_type": "text", "base_sha": "aaa", "start_sha": "aaa", "head_sha": head,
+        json!({"position_type": "text", "base_sha": "aaa", "start_sha": "sss", "head_sha": head,
                "old_path": path, "new_path": path, "old_line": old, "new_line": new})
     };
     let page1 = json!([
@@ -330,9 +330,11 @@ fn gitlab_threads_follow_pages_and_skip_system_notes() {
     ]);
     let mut system = gl_note(31, "added 1 commit", Value::Null);
     system["system"] = json!(true);
+    let mut stale = pos(json!(5), Value::Null, "bbb", "b.rs");
+    stale["start_sha"] = json!("earlier target");
     let page2 = json!([
         {"id": "d3", "individual_note": true, "notes": [system]},
-        {"id": "d4", "individual_note": false, "notes": [gl_note(41, "Old", pos(json!(5), Value::Null, "old", "b.rs"))]},
+        {"id": "d4", "individual_note": false, "notes": [gl_note(41, "Old", stale)]},
     ]);
     let d = format!("GET {GL}/merge_requests/1/discussions?per_page=100");
     let t = gitlab(vec![
@@ -413,6 +415,29 @@ fn gitlab_line_comment_positions_and_write_bodies() {
     for v in ["17.11.2-ee", "16.5.1-ee"] {
         routes.push(get("/gitlab/api/v4/version", json!({ "version": v })));
     }
+    let pos = |extra: Value| {
+        let mut p = json!({"position_type": "text", "base_sha": "aaa", "start_sha": "sss", "head_sha": "bbb",
+                           "old_path": "src/old.rs", "new_path": "src/new.rs"});
+        p.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"body": "Here", "position": p})
+    };
+    let mr = format!("{GL}/merge_requests/1");
+    let (d, m) = (format!("{mr}/discussions"), format!("{mr}/merge"));
+    for extra in [
+        json!({"new_line": 3}),
+        json!({"old_line": 5}),
+        json!({"old_line": 7, "new_line": 8}),
+    ] {
+        routes.push(route(
+            &format!("POST {d}"),
+            201,
+            json!({
+                "notes": [{"position": pos(extra)["position"]}]
+            }),
+        ));
+    }
     let t = gitlab(routes);
     let act = |a: MrAction| mr_action(&t.sb.state, &t.repo, 1, &a).unwrap();
     for (old_line, new_line) in [(None, Some(3)), (Some(5), None), (Some(7), Some(8))] {
@@ -422,6 +447,8 @@ fn gitlab_line_comment_positions_and_write_bodies() {
             old_path: "src/old.rs".into(),
             old_line,
             new_line,
+            base_sha: "aaa".into(),
+            start_sha: "sss".into(),
             head_sha: "bbb".into(),
         });
     }
@@ -434,7 +461,9 @@ fn gitlab_line_comment_positions_and_write_bodies() {
         thread_id: "d2".into(),
         resolved: true,
     });
-    act(MrAction::Approve);
+    act(MrAction::Approve {
+        head_sha: "bbb".into(),
+    });
     act(MrAction::Unapprove);
     let merge = |auto_merge| MrAction::Merge {
         method: MergeMethod::Squash,
@@ -446,16 +475,6 @@ fn gitlab_line_comment_positions_and_write_bodies() {
     act(merge(true));
     act(MrAction::SetDraft { draft: false });
     act(MrAction::Close);
-    let pos = |extra: Value| {
-        let mut p = json!({"position_type": "text", "base_sha": "aaa", "start_sha": "sss", "head_sha": "bbb",
-                           "old_path": "src/old.rs", "new_path": "src/new.rs"});
-        p.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        json!({"body": "Here", "position": p})
-    };
-    let mr = format!("{GL}/merge_requests/1");
-    let (d, m) = (format!("{mr}/discussions"), format!("{mr}/merge"));
     let w = |m: &str, p: &str, b: Value| (m.to_string(), p.to_string(), b);
     let merged = |key: &str| {
         let mut b = json!({"squash": true, "should_remove_source_branch": true, "sha": "bbb"});
@@ -471,7 +490,7 @@ fn gitlab_line_comment_positions_and_write_bodies() {
             w("POST", &format!("{mr}/notes"), json!({"body": "Hi"})),
             w("POST", &format!("{d}/d2/notes"), json!({"body": "Ok"})),
             w("PUT", &format!("{d}/d2"), json!({"resolved": true})),
-            w("POST", &format!("{mr}/approve"), json!({})),
+            w("POST", &format!("{mr}/approve"), json!({"sha":"bbb"})),
             w("POST", &format!("{mr}/unapprove"), json!({})),
             w("PUT", &m, merged("auto_merge")),
             w("PUT", &m, merged("merge_when_pipeline_succeeds")),
@@ -479,9 +498,111 @@ fn gitlab_line_comment_positions_and_write_bodies() {
             w("PUT", &mr, json!({"state_event": "close"})),
         ]
     );
-    let no = MrAction::RequestChanges { body: "No".into() };
-    let e = err(mr_action(&t.sb.state, &t.repo, 1, &no));
-    assert!(e.contains("not supported"), "{e}");
+}
+
+#[test]
+fn gitlab_line_comment_rejects_stale_and_retargeted_positions() {
+    let discussions = format!("{GL}/merge_requests/1/discussions");
+    let t = gitlab(vec![
+        get(&format!("{GL}/merge_requests/1"), gl_mr(1, 7)),
+        route(
+            &format!("POST {discussions}"),
+            201,
+            json!({
+                "id": "shifted",
+                "notes": [{"position": {"base_sha": "aaa", "start_sha": "sss", "head_sha": "new",
+                                        "old_path": "src.rs", "new_path": "src.rs", "new_line": 2}}]
+            }),
+        ),
+    ]);
+    let comment = |base: &str, start: &str, head: &str| MrAction::LineComment {
+        body: "Here".into(),
+        path: "src.rs".into(),
+        old_path: "src.rs".into(),
+        old_line: None,
+        new_line: Some(2),
+        base_sha: base.into(),
+        start_sha: start.into(),
+        head_sha: head.into(),
+    };
+    let act = |action: MrAction| err(mr_action(&t.sb.state, &t.repo, 1, &action));
+    assert!(act(comment("aaa", "sss", "old")).contains("diff revision changed"));
+    assert!(act(comment("aaa", "old-start", "bbb")).contains("diff revision changed"));
+    assert!(t.fake.writes().is_empty());
+    assert!(act(comment("aaa", "sss", "bbb")).contains("unexpected position (discussion shifted)"));
+    assert_eq!(t.fake.writes().len(), 1);
+}
+
+#[test]
+fn gitlab_approval_keeps_the_reviewed_head_on_conflict() {
+    let path = format!("{GL}/merge_requests/1/approve");
+    let t = gitlab(vec![route(
+        &format!("POST {path}"),
+        409,
+        json!({"message": "SHA does not match HEAD of source branch"}),
+    )]);
+    let act = |action: MrAction| err(mr_action(&t.sb.state, &t.repo, 1, &action));
+    let legacy = serde_json::from_value(json!({"kind": "approve"})).unwrap();
+    assert!(act(legacy).contains("Refresh"));
+    assert!(t.fake.writes().is_empty());
+    assert!(
+        act(MrAction::Approve {
+            head_sha: "reviewed".into()
+        })
+        .contains("SHA does not match HEAD")
+    );
+    assert_eq!(
+        t.fake.writes(),
+        [("POST".into(), path, json!({"sha": "reviewed"}))]
+    );
+}
+
+#[test]
+fn gitlab_request_changes_reports_graphql_errors() {
+    let path = "/gitlab/api/graphql";
+    let payload = |errors: Value, mr: Value| {
+        json!({
+            "data": {"mergeRequestRequestChanges": {"errors": errors, "mergeRequest": mr}},
+        })
+    };
+    let t = gitlab(vec![
+        route(
+            &format!("POST {path}"),
+            200,
+            payload(json!([]), json!({"iid": "1"})),
+        ),
+        route(
+            &format!("POST {path}"),
+            200,
+            payload(json!(["Reviewer required"]), Value::Null),
+        ),
+        route(
+            &format!("POST {path}"),
+            200,
+            json!({
+                "errors": [{"message": "Field 'mergeRequestRequestChanges' does not exist"}],
+            }),
+        ),
+    ]);
+    let a = MrAction::RequestChanges {
+        body: String::new(),
+    };
+    let act = || mr_action(&t.sb.state, &t.repo, 1, &a);
+    act().unwrap();
+    assert!(err(act()).contains("Reviewer required"));
+    assert!(err(act()).contains("does not exist"));
+    let writes = t.fake.writes();
+    assert_eq!(writes.len(), 3);
+    assert!(
+        writes[0].2["query"]
+            .as_str()
+            .unwrap()
+            .contains("mergeRequestRequestChanges")
+    );
+    assert_eq!(
+        writes[0].2["variables"],
+        json!({"input": {"projectPath": "group/app", "iid": "1"}})
+    );
 }
 
 #[test]
@@ -812,6 +933,61 @@ fn github_pr_maps_to_shared_types() {
 }
 
 #[test]
+fn github_submits_one_pinned_review_with_inline_comments() {
+    let pr = format!("{GH}/pulls/1");
+    let reviews = format!("{pr}/reviews");
+    let t = github(vec![
+        get(
+            &pr,
+            json!({"base": {"sha": "base"}, "head": {"sha": "head"}}),
+        ),
+        route(
+            &format!("POST {reviews}"),
+            200,
+            json!({
+                "id": 42, "state": "COMMENTED", "commit_id": "head",
+            }),
+        ),
+    ]);
+    let comment = |side, line| ReviewComment {
+        body: "Check this".into(),
+        path: "README.md".into(),
+        side,
+        line,
+    };
+    let act = |base: &str| {
+        mr_action(
+            &t.sb.state,
+            &t.repo,
+            1,
+            &MrAction::ReviewComments {
+                base_sha: base.into(),
+                head_sha: "head".into(),
+                body: "Review summary".into(),
+                comments: vec![comment(DiffSide::Old, 2), comment(DiffSide::New, 3)],
+            },
+        )
+    };
+    assert!(err(act("old base")).contains("revision changed"));
+    assert!(t.fake.writes().is_empty());
+    act("base").unwrap();
+    assert_eq!(
+        t.fake.writes(),
+        [(
+            "POST".into(),
+            reviews,
+            json!({
+                "commit_id": "head", "event": "COMMENT", "body": "Review summary",
+                "comments": [
+                    {"body": "Check this", "path": "README.md", "line": 2, "side": "LEFT"},
+                    {"body": "Check this", "path": "README.md", "line": 3, "side": "RIGHT"},
+                ],
+            })
+        )]
+    );
+}
+
+#[test]
 fn github_threads_from_graphql_comments_and_reviews() {
     let thread = |id: &str, line: Value, side: &str, outdated: bool, db: u64, min: u8| {
         let at = format!("2026-10-01T10:0{min}:00Z");
@@ -903,6 +1079,8 @@ fn github_write_bodies() {
             old_path: "src/a.rs".into(),
             old_line,
             new_line,
+            base_sha: "aaa".into(),
+            start_sha: "sss".into(),
             head_sha: "bbb".into(),
         });
     }
@@ -915,7 +1093,9 @@ fn github_write_bodies() {
         thread_id: "PRRT_1".into(),
         resolved: true,
     });
-    act(MrAction::Approve);
+    act(MrAction::Approve {
+        head_sha: "bbb".into(),
+    });
     act(MrAction::RequestChanges { body: "No".into() });
     let merge = |auto_merge| MrAction::Merge {
         method: MergeMethod::Squash,
@@ -947,7 +1127,10 @@ fn github_write_bodies() {
     assert!(query(5).contains("resolveReviewThread(input:{threadId:$id})"));
     assert_eq!(w[5].2["variables"], json!({"id": "PRRT_1"}));
     let reviews = format!("{pr}/reviews");
-    assert_eq!(w[6], post(&reviews, json!({"event": "APPROVE"})));
+    assert_eq!(
+        w[6],
+        post(&reviews, json!({"event": "APPROVE", "commit_id": "bbb"}))
+    );
     assert_eq!(w[7].2, json!({"event": "REQUEST_CHANGES", "body": "No"}));
     let merge = json!({"merge_method": "squash", "sha": "bbb"});
     assert_eq!(w[8], ("PUT".into(), format!("{pr}/merge"), merge));
@@ -1254,7 +1437,12 @@ fn scopes_are_named_only_from_the_providers_signal() {
     let act = |a: &MrAction| err(mr_action(&t.sb.state, &t.repo, 1, a));
     let e = err(get_mr(&t.sb.state, &t.repo, 1));
     assert_eq!(e, "403: the token lacks the api scope");
-    assert_eq!(act(&MrAction::Approve), "401 Unauthorized");
+    assert_eq!(
+        act(&MrAction::Approve {
+            head_sha: "bbb".into()
+        }),
+        "401 Unauthorized"
+    );
     let blank = MrAction::Comment { body: "".into() };
     assert_eq!(act(&blank), r#"400 {"note":["can't be blank"]}"#);
 
@@ -1305,6 +1493,28 @@ fn github_polling_sends_if_none_match() {
     let r = t.fake.reqs();
     assert_eq!(r[0].header("if-none-match"), None);
     assert_eq!(r[1].header("if-none-match").as_deref(), Some("W/\"abc\""));
+}
+
+#[test]
+fn github_drops_stale_etag_when_the_next_response_has_none() {
+    let path = format!("GET {GH}/actions/workflows");
+    let workflows_json = json!({"total_count": 1, "workflows": [
+        {"id": 3, "name": "CI", "path": ".github/workflows/ci.yml", "state": "active"},
+    ]});
+    let t = github(vec![
+        route(&path, 200, workflows_json.clone()).with("ETag", "W/\"old\""),
+        route(&path, 200, workflows_json),
+    ]);
+    let p = t.project("owner/app");
+    for _ in 0..3 {
+        workflows(&t.sb.state, &t.repo, &p).unwrap();
+    }
+    let calls = t.fake.reqs();
+    assert_eq!(
+        calls[1].header("if-none-match").as_deref(),
+        Some("W/\"old\"")
+    );
+    assert_eq!(calls[2].header("if-none-match"), None);
 }
 
 #[test]
@@ -1487,6 +1697,26 @@ fn remote_urls_resolve_ssh_aliases_and_strip_the_base_sub_path() {
         ambiguous: true,
     };
     assert!(err(none.project()).contains("Several accounts fit x.example"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stalled_ssh_config_lookup_falls_back_to_the_remote_host() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = dir.path().join("ssh");
+    std::fs::write(&ssh, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = crate::env::Env {
+        path: dir.path().to_string_lossy().into(),
+        ..Default::default()
+    };
+    let started = Instant::now();
+    let resolved = super::project::resolve_url(&env, "git@alias:org/repo.git").unwrap();
+    assert_eq!(resolved.host, "alias");
+    assert!(started.elapsed() < crate::testutil::scaled(Duration::from_secs(10)));
 }
 
 #[test]

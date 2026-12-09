@@ -145,19 +145,30 @@ mod combined {
 
         pub fn get(&self, id: &str) -> Result<Option<String>> {
             reserved(id)?;
-            {
+            let load_error = {
                 let mut cache = self.items.lock().unwrap();
-                if cache.is_none() {
-                    *cache = Some(self.load()?);
-                }
+                let error = if cache.is_none() {
+                    match self.load() {
+                        Ok(items) => {
+                            *cache = Some(items);
+                            None
+                        }
+                        Err(error) => Some(error),
+                    }
+                } else {
+                    None
+                };
                 if let Some(token) = cache.as_ref().and_then(|items| items.get(id)) {
                     return Ok(Some(token.clone()));
                 }
-            }
-            let Some(token) = self.keys.read(id)? else {
-                return Ok(None);
+                error
             };
-            if let Err(e) = self.change(|items| drop(items.insert(id.into(), token.clone()))) {
+            let Some(token) = self.keys.read(id)? else {
+                return load_error.map_or(Ok(None), Err);
+            };
+            if load_error.is_none()
+                && let Err(e) = self.change(|items| drop(items.insert(id.into(), token.clone())))
+            {
                 eprintln!("Keychain: {e}");
             }
             Ok(Some(token))
@@ -397,6 +408,19 @@ mod tests {
         fake.deny("b", false);
         assert_eq!(store.get("b").unwrap().as_deref(), Some("tb"));
         assert_eq!(fake.all().len(), 2);
+    }
+
+    #[test]
+    fn a_denied_combined_item_leaves_readable_legacy_items_available() {
+        let fake = Fake::default();
+        fake.write("a", "ta").unwrap();
+        fake.write(ALL, r#"{"a":"ta","b":"tb"}"#).unwrap();
+        fake.deny(ALL, true);
+        let store = Combined::new(fake.clone());
+        assert_eq!(store.get("a").unwrap().as_deref(), Some("ta"));
+        assert!(store.get("b").is_err());
+        fake.deny(ALL, false);
+        assert_eq!(store.get("b").unwrap().as_deref(), Some("tb"));
     }
 
     #[test]
