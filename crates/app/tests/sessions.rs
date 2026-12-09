@@ -148,11 +148,8 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     refresh(app, &api.path);
     wait_until(app, |app| {
         label(app, ("overview.changeSync", 0usize)).as_deref() == Some("↑1 ahead of origin/topic")
+            && label(app, "overview.changeNote").as_deref() == Some("No changes")
     });
-    assert_eq!(
-        label(app, "overview.changeNote").as_deref(),
-        Some("No changes")
-    );
     std::fs::write(
         std::path::Path::new(&api.repo).join("api-main.txt"),
         "Other checkout\n",

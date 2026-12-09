@@ -257,9 +257,18 @@ fn restart_now_installs_the_package_and_a_failure_shows_on_the_page(cx: &mut Tes
     let (text, buttons) = page(cx);
     assert!(!text.is_empty());
     assert_eq!(buttons, ["check", "download"]);
-    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-    assert_eq!(left.len(), 1, "the app and no package or temp folder");
     assert!(app.is_dir());
+    let expected = if cfg!(target_os = "macos") {
+        vec![dir.path().join(".Detached.app.update.lock"), app]
+    } else {
+        vec![app]
+    };
+    let mut left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    left.sort();
+    assert_eq!(left, expected, "unexpected files after the failed update");
 }
 
 fn editor_text(cx: &mut VisualTestContext) -> Option<String> {

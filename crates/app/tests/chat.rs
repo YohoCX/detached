@@ -5394,7 +5394,12 @@ fn toggling_earlier_messages_preserves_composer_focus_and_the_other_chat(cx: &mu
     cx.click("chat.earlier");
     assert!(!earlier(cx));
     assert_eq!(composer(cx).focused(), Some(true));
-    cx.press("ctrl-shift-k");
+    cx.press(if cfg!(target_os = "macos") {
+        "secondary-k"
+    } else {
+        "ctrl-shift-k"
+    });
+    assert!(cx.find("palette.query").is_some());
     cx.input("the first chat stays visible");
     wait_until(cx, |cx| {
         label(cx, ("palette.row", 0usize))
