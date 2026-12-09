@@ -1824,6 +1824,81 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
 }
 
 #[gpui_kit::test]
+fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
+    let mut named = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let linked = checkout(sb, "api");
+        named = sessions::adopt(
+            &sb.state,
+            &workspace(sb),
+            "Review",
+            &[linked.display().to_string()],
+        )
+        .unwrap()
+        .id;
+    });
+    let show_file = |app: &mut TestApp, repo: &str, path: &str| {
+        let doc = Doc::File(Location {
+            repo: app.sb.path(repo).display().to_string(),
+            path: path.into(),
+            rev: None,
+            line: None,
+            doc: None,
+        });
+        app.workspace(|w, cx| w.show_tab(doc.clone(), true, cx));
+        doc
+    };
+    let assert_active = |app: &mut TestApp, session: &str, doc: &Doc, tab| {
+        wait_until(app, |app| {
+            app.workspace(|w, _| w.session_id() == session && w.shown() == Some(doc))
+                && app.find(tab).is_some_and(|e| e.checked() == Some(true))
+        });
+    };
+    app.click("sessions.row.main");
+    let main = show_file(app, "repos/api", "api-main.txt");
+    assert_active(app, sessions::MAIN, &main, "doc.file.api-main.txt");
+
+    let row = SharedString::from(format!("sessions.row.{named}"));
+    app.click(row.clone());
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.session_id() == named && w.shown() == Some(&Doc::SessionOverview))
+    });
+    let topic = show_file(app, "api-topic", "api-topic.txt");
+    assert_active(app, &named, &topic, "doc.file.api-topic.txt");
+
+    app.click("sessions.row.main");
+    assert_active(app, sessions::MAIN, &main, "doc.file.api-main.txt");
+    app.click(row);
+    assert_active(app, &named, &topic, "doc.file.api-topic.txt");
+
+    app.press("secondary-2");
+    app.click("rail.session.main");
+    assert_active(app, sessions::MAIN, &main, "doc.file.api-main.txt");
+    app.click(SharedString::from(format!("rail.session.{named}")));
+    assert_active(app, &named, &topic, "doc.file.api-topic.txt");
+
+    app.press("secondary-2");
+    app.click("sessions.row.main");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
+    app.input("Review");
+    let hit = ("palette.row", 0usize);
+    wait_until(app, |app| label(app, hit).as_deref() == Some("Review"));
+    app.press("enter");
+    assert_active(app, &named, &topic, "doc.file.api-topic.txt");
+
+    app.click("sessions.row.main");
+    app.click("rail.overview");
+    app.press("down");
+    app.press("enter");
+    assert_active(app, &named, &topic, "doc.file.api-topic.txt");
+
+    session_menu(app, "Session room");
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.shown() == Some(&Doc::SessionOverview))
+    });
+}
+
+#[gpui_kit::test]
 fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mut TestAppContext) {
     let mut named = String::new();
     let mut app = open_app_with(cx, |sb| {

@@ -926,10 +926,7 @@ impl Shell {
             "enter" => {
                 if let Some(i) = idx {
                     let sid = cards[i].session_id.clone();
-                    window.defer(cx, move |w, cx| {
-                        sessions::select(&sid, w, cx);
-                        dock::open_doc(Doc::SessionOverview, true, w, cx);
-                    });
+                    window.defer(cx, move |w, cx| sessions::resume(&sid, w, cx));
                     cx.stop_propagation();
                 }
             }

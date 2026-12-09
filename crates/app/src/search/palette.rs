@@ -726,7 +726,7 @@ impl Palette {
                     self.return_focus = return_focus;
                 }
             }
-            Item::Session(id, _) => crate::sessions::open_room(&id, window, cx),
+            Item::Session(id, _) => crate::sessions::resume(&id, window, cx),
             Item::Archived(id, _) => {
                 if let Some(set) = Workspace::get(cx)
                     .sessions()

@@ -333,6 +333,41 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
 }
 
 #[gpui_kit::test]
+fn an_empty_mission_opens_its_first_chat_and_restores_the_active_chat(cx: &mut TestAppContext) {
+    let mut id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        id = sessions::new_mission(&sb.state, None).unwrap().1.id;
+    });
+    let row = SharedString::from(format!("sessions.row.{id}"));
+    app.click(row.clone());
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    let first = app.workspace(|w, _| w.shown().cloned().unwrap());
+    app.click("chat.composer");
+    app.input("Keep the first chat as a draft");
+    let button = SharedString::from(format!("sessions.newChat.{id}"));
+    app.update(|w, cx| {
+        use gpui_kit::test::TestWindowExt;
+        w.hover(row.clone(), cx);
+        w.click(button, cx);
+    });
+    wait_until(app, |app| {
+        app.workspace(|w, _| matches!(w.shown(), Some(doc @ Doc::Chat { .. }) if doc != &first))
+    });
+    let second = app.workspace(|w, cx| {
+        let active = w.shown().cloned().unwrap();
+        // The dock still has its selected chat if the separate workspace selection is absent.
+        w.set_shown(None, cx);
+        active
+    });
+    app.click("sessions.row.main");
+    app.click(row);
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.session_id() == id && w.shown() == Some(&second))
+    });
+}
+
+#[gpui_kit::test]
 fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");

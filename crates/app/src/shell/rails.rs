@@ -507,7 +507,7 @@ pub(super) fn slim_left(
                 .shadow(vec![ui::marker(cx)])
         })
         .when_some(signal, |b, sig| b.child(pip(sig, cx)))
-        .on_hint_click(move |_, w, cx| sessions::open_room(&id, w, cx))
+        .on_hint_click(move |_, w, cx| sessions::select_from_rail(&id, w, cx))
     });
 
     let archive = ui::icon_button("sessions.archive", Icon::Archive.size(rail::ICON), cx)
@@ -1348,7 +1348,7 @@ fn session_row(
                         cx.stop_propagation();
                     }
                 })
-                .on_hint_click(move |_, window, cx| sessions::open_room(&id, window, cx))
+                .on_hint_click(move |_, window, cx| sessions::select_from_rail(&id, window, cx))
                 .on_aux_click(move |e, window, cx| {
                     if !e.is_secondary() {
                         return;

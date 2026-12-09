@@ -93,7 +93,7 @@ fn step(by: isize, window: &mut Window, cx: &mut App) {
         .position(|id| *id == w.session_id())
         .unwrap_or_default();
     let next = ids[(ix as isize + by).rem_euclid(ids.len() as isize) as usize].to_string();
-    select(&next, window, cx);
+    resume(&next, window, cx);
 }
 
 fn toggle(window: &mut Window, cx: &mut App) {
@@ -112,6 +112,34 @@ pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
         dock::show(Doc::SessionOverview, window, cx);
     } else {
         Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
+    }
+}
+
+pub(crate) fn select_from_rail(id: &str, window: &mut Window, cx: &mut App) {
+    if Workspace::get(cx).session_id() == id
+        && shell::current_view(window, cx) == Some(shell::ShellView::Session)
+    {
+        open_room(id, window, cx);
+    } else {
+        resume(id, window, cx);
+    }
+}
+
+pub(crate) fn resume(id: &str, window: &mut Window, cx: &mut App) {
+    select(id, window, cx);
+    let w = Workspace::get(cx);
+    if w.session_id() == id && w.session_tab_only() {
+        let scope = w.scope().id().clone();
+        let id = id.to_owned();
+        window.defer(cx, move |window, cx| {
+            let w = Workspace::get(cx);
+            if *w.scope().id() == scope && w.session_id() == id && w.session_tab_only() {
+                let area = dock::area(window, cx);
+                if dock::docs(area.read(cx)).is_empty() {
+                    open_room(&id, window, cx);
+                }
+            }
+        });
     }
 }
 
