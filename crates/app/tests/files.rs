@@ -1430,11 +1430,10 @@ fn copying_a_tree_path_uses_the_clicked_checkout_and_keeps_selection(cx: &mut Te
     let current = app.workspace(|w, _| w.session_current().map(String::from));
     let selected = selected_row(app);
     for (i, root) in rows.into_iter().zip(&roots) {
-        let expected = root.join(filename);
-        assert_eq!(
-            copy_tree_path(app, ("tree.row", i)),
-            expected.to_string_lossy()
-        );
+        let copied = copy_tree_path(app, ("tree.row", i));
+        // macOS lists the temp dir as /var, a link to /private/var.
+        let copied = detached_core::os::canonical(Path::new(&copied)).unwrap();
+        assert_eq!(copied, root.join(filename));
     }
     assert_eq!(
         app.workspace(|w, _| w.session_current().map(String::from)),
