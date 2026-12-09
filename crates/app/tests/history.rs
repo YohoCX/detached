@@ -546,6 +546,7 @@ fn line_history_from_the_editor_omits_changes_to_other_lines(cx: &mut TestAppCon
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.lineHistory")));
     wait_for_rows(cx, &["change second", "add lines"]);
     assert_eq!(value(cx, "log.path").as_deref(), Some("lines.txt"));
+    assert_eq!(label(cx, "log.lineRange").as_deref(), Some("Lines 2–2"));
 }
 
 #[gpui_kit::test]

@@ -326,6 +326,7 @@ mod tests {
             repo: "/fixture".into(),
             brief: brief.into(),
             request_id: request_id.map(str::to_owned),
+            agent: Default::default(),
             scope: None,
         })
     }

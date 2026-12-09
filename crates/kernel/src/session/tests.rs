@@ -1311,10 +1311,7 @@ fn assembly_does_not_continue_after_an_independent_trust_change(cx: &mut TestApp
     });
     chat.update(cx, |c, cx| {
         assert!(c.submit(
-            Submission {
-                prompt: Prompt::from("owner's next prompt"),
-                receipt: Some("owner".into())
-            },
+            Submission::new(Prompt::from("owner's next prompt"), Some("owner".into())),
             cx
         ));
     });

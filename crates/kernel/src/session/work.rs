@@ -194,13 +194,17 @@ pub(super) fn start(
         Ok(spec) => spec,
         Err(e) => return Task::ready(Err(e)),
     };
+    let same_provider = asked.provider.id == s.spec.provider.id;
     let model = s
         .turn
         .as_ref()
-        .filter(|turn| turn.model_choice == asked.model)
+        .filter(|turn| same_provider && turn.model_choice == asked.model)
         .and_then(|turn| turn.metrics.model.clone())
         .or_else(|| {
             let id = asked.model.as_deref().filter(|id| !id.is_empty())?;
+            if !same_provider {
+                return Some(id.into());
+            }
             let resolved = Model::find(&s.models, id).and_then(|m| m.resolved.as_deref());
             Some(resolved.unwrap_or(id).into())
         });

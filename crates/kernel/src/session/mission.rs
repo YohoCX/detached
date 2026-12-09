@@ -100,12 +100,14 @@ pub(super) fn authorize(run: &Session, act: &Act, cx: &App) -> Result<Option<u64
             approved.repo == work.repo
                 && approved.brief == work.brief
                 && approved.scope == work.scope
+                && approved.agent == work.agent
         }),
         Act::Loop(plan) => current.brief.loops.iter().any(|approved| {
             approved.repo == plan.repo
                 && approved.branch == plan.branch
                 && approved.steps == plan.steps
                 && approved.budget == plan.budget
+                && approved.agent == plan.agent
         }),
         _ => false,
     };

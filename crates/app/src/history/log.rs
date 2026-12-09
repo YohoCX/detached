@@ -980,8 +980,12 @@ impl Render for Log {
             field(Select::new(&self.refs).id("log.refs"), cx),
             &self.refs,
         );
+        let range = match &self.filters.refs {
+            LogRefs::Lines { start, end, .. } => Some(format!("Lines {start}–{end}")),
+            _ => None,
+        };
+        let ranged = range.is_some();
         let inputs = self.inputs.iter().zip(FIELDS).map(|(input, (id, _, w))| {
-            let ranged = matches!(&self.filters.refs, LogRefs::Lines { .. });
             field(Input::new(input).id(id).disabled(ranged), cx)
                 .flex_none()
                 .w(px(w))
@@ -996,13 +1000,16 @@ impl Render for Log {
             .text_size(text::small())
             .child(div().flex_none().w(px(180.)).child(refs))
             .children(inputs)
-            .when_some(
-                match &self.filters.refs {
-                    LogRefs::Lines { start, end, .. } => Some(format!("Lines {start}–{end}")),
-                    _ => None,
-                },
-                |bar, range| bar.child(div().text_color(t.muted).child(range)),
-            )
+            .when_some(range.clone(), |bar, range| {
+                bar.child(
+                    div()
+                        .id("log.lineRange")
+                        .test_support()
+                        .aria_label(range.clone())
+                        .text_color(t.muted)
+                        .child(range),
+                )
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -1029,6 +1036,7 @@ impl Render for Log {
         let active_filters = match &self.filters.refs {
             LogRefs::Head => Some("Revision: HEAD".into()),
             LogRefs::Branch { name } => Some(format!("Branch: {name}")),
+            LogRefs::Lines { .. } => range,
             LogRefs::All => None,
         }
         .into_iter()
@@ -1036,8 +1044,13 @@ impl Render for Log {
             FIELDS
                 .iter()
                 .zip(&self.filters.fields)
-                .filter_map(|((_, label, _), value)| {
-                    let value = value.trim();
+                .enumerate()
+                .filter_map(|(i, ((_, label, _), value))| {
+                    let value = match (ranged, i) {
+                        (true, PATH) => value.as_str(),
+                        (true, _) => return None,
+                        (false, _) => value.trim(),
+                    };
                     (!value.is_empty()).then(|| format!("{label}: {value}"))
                 }),
         )
