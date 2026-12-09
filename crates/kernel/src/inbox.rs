@@ -96,9 +96,15 @@ pub enum MessageAction {
 
 type Edit = Box<dyn FnOnce(&mut Saved) -> Result<bool>>;
 
+struct Arrival {
+    to: String,
+    id: String,
+    why: Wake,
+}
+
 struct Write {
     edit: Edit,
-    arrival: Option<(String, Wake)>,
+    arrival: Option<Arrival>,
     generation: Option<Generation>,
     reply: oneshot::Sender<Result<()>>,
 }
@@ -184,7 +190,7 @@ async fn commit(
     m: &Entity<Messages>,
     store: &Store,
     edit: Edit,
-    arrival: Option<(String, Wake)>,
+    arrival: Option<Arrival>,
     generation: Option<Generation>,
 ) -> Result<()> {
     let mut saved = cx.update(|cx| {
@@ -214,7 +220,7 @@ async fn commit(
             m.local.saved = saved;
             cx.notify();
         });
-        if let Some((to, why)) = arrival
+        if let Some(Arrival { to, id, why }) = arrival
             && generation
                 .as_ref()
                 .is_none_or(|expected| expected.matches(cx))
@@ -230,7 +236,16 @@ async fn commit(
                     );
                 });
             }
-            wake(cx, &to, why);
+            let suppressed = why == Wake::Report
+                && m.read(cx)
+                    .local
+                    .inbox(&to)
+                    .iter()
+                    .find(|message| message.id == id)
+                    .is_some_and(report_wake_suppressed);
+            if !suppressed {
+                wake(cx, &to, why);
+            }
         }
     });
     Ok(())
@@ -239,7 +254,7 @@ async fn commit(
 fn write(
     cx: &App,
     edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
-    arrival: Option<(String, Wake)>,
+    arrival: Option<Arrival>,
 ) -> Task<Result<()>> {
     write_checked(cx, edit, arrival, None)
 }
@@ -247,7 +262,7 @@ fn write(
 fn write_checked(
     cx: &App,
     edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
-    arrival: Option<(String, Wake)>,
+    arrival: Option<Arrival>,
     generation: Option<Generation>,
 ) -> Task<Result<()>> {
     let (reply, done) = oneshot::channel();
@@ -792,6 +807,7 @@ pub(crate) async fn save_report(
                         worker: Some(WorkerReport {
                             brief: String::new(),
                             outcome,
+                            wake_suppressed: false,
                         }),
                     },
                 )
@@ -853,7 +869,11 @@ fn deliver_checked(
     message: Message,
     generation: Option<Generation>,
 ) -> Task<Result<()>> {
-    let arrival = Some((to.clone(), why));
+    let arrival = Some(Arrival {
+        to: to.clone(),
+        id: message.id.clone(),
+        why,
+    });
     write_checked(
         cx,
         move |saved| {
@@ -876,6 +896,9 @@ fn deliver_checked(
                 && let Some(worker) = &mut message.worker
             {
                 worker.brief = dispatch.brief;
+                worker.wake_suppressed = dispatch
+                    .stop
+                    .is_some_and(|stop| stop.initiator == FINISH_WORK);
             }
             let inbox = &mut Arc::make_mut(saved.inboxes.entry(to).or_default()).messages;
             if message.report
@@ -1007,11 +1030,16 @@ fn open_conductor(cx: &App, id: String) {
     .detach();
 }
 
+fn report_wake_suppressed(message: &Message) -> bool {
+    message.worker.as_ref().is_some_and(|w| w.wake_suppressed)
+}
+
 fn has_report(saved: &Saved, id: &str) -> bool {
-    saved
-        .inboxes
-        .get(id)
-        .is_some_and(|i| i.messages.iter().any(|m| m.report && !m.read))
+    saved.inboxes.get(id).is_some_and(|i| {
+        i.messages
+            .iter()
+            .any(|m| m.report && !m.read && !report_wake_suppressed(m))
+    })
 }
 
 pub(crate) fn pending_report(cx: &App, id: &str) -> bool {
@@ -1140,6 +1168,8 @@ pub fn stop_preview(cx: &App, session: &Session) -> Vec<String> {
     rows
 }
 
+const FINISH_WORK: &str = "Finish work";
+
 pub(crate) fn stop_for_finish(cx: &mut App, entity: &Entity<Session>) {
     let id = entity.read(cx).id.clone();
     if let Some(id) = id {
@@ -1156,7 +1186,7 @@ pub(crate) fn stop_for_finish(cx: &mut App, entity: &Entity<Session>) {
                         return Ok(false);
                     }
                     dispatch.stop = Some(ObservedStop {
-                        initiator: "Finish work".into(),
+                        initiator: FINISH_WORK.into(),
                         at,
                     });
                     Ok(true)

@@ -8,7 +8,7 @@ use std::path::Path;
 use common::*;
 use detached_app::{dock, files};
 use detached_core::adapters::{self, CLAUDE, CouncilStart};
-use detached_core::backend::{Kind, Mode, Spec};
+use detached_core::backend::{Mode, Setting};
 use detached_core::inbox::{Message, Store, WorkerOutcome};
 use detached_core::sessions::finish::{self, Job, Outcome, Target};
 use detached_core::store::{Kind as ItemKind, RepoStore};
@@ -17,7 +17,7 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
-use kernel::session::{Session, State};
+use kernel::session::State;
 use serde_json::json;
 
 const PROCESS: &str = "finish-scope-probe";
@@ -173,27 +173,35 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     let scratch = sessions::chat_root(&app.sb.state, &ws, &busy.id)
         .unwrap()
         .join("conductor");
-    let mut spec = Spec::new(&CLAUDE, scratch.to_str().unwrap(), Kind::Chat);
-    spec.mode = Mode::Auto.as_str().into();
-    let conductor = app.update(|_, cx| Session::open_in_workset(spec, None, vec![], owner, cx));
-    wait_until(&mut app, |app| {
-        app.update(|_, cx| conductor.read(cx).state == State::Idle)
-    });
-    let conductor_id = app.update(|_, cx| conductor.read(cx).id.clone().unwrap());
-    app.update(|_, cx| {
-        conductor.update(cx, |run, cx| {
-            run.prompt(
+    let conductor = app.update(|_, cx| {
+        let chat = kernel::chat::local(
+            ws.clone(),
+            busy.id.clone(),
+            scratch.to_str().unwrap().into(),
+            0,
+            vec![],
+            cx,
+        );
+        chat.update(cx, |chat, cx| {
+            chat.set_provider(&CLAUDE, cx);
+            chat.set(Setting::Mode(Mode::Auto.as_str().into()), cx)
+                .unwrap();
+            assert!(chat.send(
                 format!("act {}", request.to_string().replace(';', r"\u003b")),
                 cx,
-            )
-        });
+            ));
+            chat.current().cloned().unwrap()
+        })
     });
     let worker = |app: &mut VisualTestContext| {
         app.update(|_, cx| kernel::inbox::workers(&scope, cx).find(|run| run.read(cx).busy()))
     };
     wait_until(&mut app, |app| {
-        worker(app).is_some() && running(app, &scope, checkout_path)
+        worker(app).is_some()
+            && running(app, &scope, checkout_path)
+            && app.update(|_, cx| conductor.read(cx).state == State::Idle)
     });
+    let conductor_id = app.update(|_, cx| conductor.read(cx).id.clone().unwrap());
     let worker = worker(&mut app).unwrap();
     let (worker_id, entry) = app.update(|_, cx| {
         let worker = worker.read(cx);
@@ -329,10 +337,16 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     app.foreground_executor().block_test(stopped).unwrap();
     switch_workspace(&mut app, "Default", &ws);
     let before_restart = report().unwrap();
-    assert_eq!(
-        before_restart.worker.as_ref().unwrap().outcome,
-        WorkerOutcome::Cancelled
-    );
+    let worker_report = before_restart.worker.as_ref().unwrap();
+    assert_eq!(worker_report.outcome, WorkerOutcome::Cancelled);
+    assert!(worker_report.wake_suppressed);
+    assert!(app.update(|_, cx| {
+        conductor
+            .read(cx)
+            .items
+            .iter()
+            .all(|item| !matches!(item, kernel::session::Item::Woken))
+    }));
     assert!(
         before_restart
             .text

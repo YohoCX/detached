@@ -29,6 +29,8 @@ pub struct Message {
 pub struct WorkerReport {
     pub brief: String,
     pub outcome: WorkerOutcome,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake_suppressed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

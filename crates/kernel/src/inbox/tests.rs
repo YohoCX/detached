@@ -267,6 +267,62 @@ fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn finish_report_stays_unread_without_waking_its_conductor(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (conductor, to) = open(&f, "default", "fake: say ready\nfake-wake: say woke", cx);
+    let (worker, from) = open(&f, "default", "say ready", cx);
+
+    // An earlier unread report must not make the Finish report wake the conductor.
+    let earlier = cx.update(|cx| report(cx, "earlier", &to, "Earlier report".into()));
+    finish(cx, earlier).unwrap();
+    let dispatched = cx.update(|cx| {
+        dispatch(
+            cx,
+            from.clone(),
+            Dispatch {
+                conductor: to.clone(),
+                ..Dispatch::default()
+            },
+        )
+    });
+    finish(cx, dispatched).unwrap();
+    let saved = cx.update(|cx| {
+        stop_for_finish(cx, &worker);
+        let from = from.clone();
+        let to = to.clone();
+        cx.spawn(async move |cx| {
+            save_report(cx, &from, &to, "Stopped".into(), WorkerOutcome::Cancelled).await;
+        })
+    });
+    finish(cx, saved);
+    let messages = inbox_of(&to, cx);
+    assert_eq!(messages.len(), 2);
+    assert!(messages.iter().all(|message| !message.read));
+    assert!(report_wake_suppressed(&messages[1]));
+    cx.read(|cx| {
+        assert!(pending_report(cx, &to));
+        assert_eq!(conductor.read(cx).state, State::Idle);
+        assert_eq!(woken(&conductor, cx), 0);
+    });
+
+    let read_earlier = cx.update(|cx| {
+        mark_read(
+            cx,
+            to.clone(),
+            HashMap::from([(messages[0].id.clone(), messages[0].text.len())]),
+        )
+    });
+    finish(cx, read_earlier).unwrap();
+    assert!(!cx.read(|cx| pending_report(cx, &to)));
+    assert!(!inbox_of(&to, cx)[1].read);
+
+    let ordinary = cx.update(|cx| report(cx, "ordinary", &to, "Normal report".into()));
+    finish(cx, ordinary).unwrap();
+    wait_until(cx, |cx| woken(&conductor, cx) == 1);
+    settled(&[&conductor], cx);
+}
+
+#[gpui::test]
 fn resuming_a_closed_receiver_wakes_it_for_the_kept_report(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (s, id) = open(
