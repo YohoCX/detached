@@ -6,10 +6,9 @@ covers:
 ---
 # Desktop 0.9.0 UI acceptance
 
-**Status (2026-12-09).** The polish is on the local branch `qa/desktop-090-candidate`,
-tip `9aa712ddc56394711fc6e5b99020585eb8f944ff`. The 0.8.6 patch on main includes
-Copy Absolute Path. The session navigation, prompt delivery and Finish work changes described
-below are for 0.9.0.
+**Status (2026-12-09).** The desktop QA candidate, originally planned for 0.9.0, was integrated
+for 0.8.8 in `f67f9cef`. Its source branch was `qa/desktop-090-candidate` at
+`9aa712ddc56394711fc6e5b99020585eb8f944ff`. The Linux results below refer to the earlier QA run.
 
 ## What Linux covered
 

@@ -45,8 +45,8 @@ Acceptance and assembly have their own docs
 ## Gotchas
 - `blocker` with `repos = None` means the whole session: a chat owning the session blocks even
   when it works elsewhere. With `repos`, only work in those members counts.
-  The [0.9.0 Finish work decision](../../../decisions/2026-12-09-finish-work.md) describes
-  how the candidate handles active work before archiving and records the outcome.
+  The [Finish work decision](../../../decisions/2026-12-09-finish-work.md) describes
+  how Detached handles active work before archiving and records the outcome.
 - An `Activity` op blocks by repo too, so a fetch of the main repo blocks removing its worktree.
 - `plan_started` returns no ids when the written list does not hold exactly the steps' count.
 - `has_commits_ahead` is false until `compare_base` has loaded; it never starts a load.

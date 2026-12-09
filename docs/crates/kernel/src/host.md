@@ -80,8 +80,8 @@ mission playbooks ([playbooks](../../core/src/playbooks.md)).
 - Read scope binds the host tools only; provider file and shell access follow the chat's mode.
   `ask_action` allows at once in Auto or Full mode
   ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).
-  The [0.9.0 mission decision](../../../decisions/2026-12-09-conductor-scope.md) adds a separate
-  owner approval for the brief and exact assignments in the candidate.
+  The [mission decision](../../../decisions/2026-12-09-conductor-scope.md) adds a separate
+  owner approval for the brief and exact assignments.
 
 ## Tests
 - `crates/kernel/src/host/exec.rs`: `every_sdl_field_has_a_resolver_and_every_resolver_a_field`,
