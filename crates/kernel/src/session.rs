@@ -2570,26 +2570,31 @@ impl Session {
                 None
             }
         };
-        let (ms, record, starts) = match self.turn.take() {
+        let (run, starts) = match self.turn.take() {
             Some(mut turn) => {
                 let starts = std::mem::take(&mut turn.starts);
                 turn.metrics.tokens = tokens.or(turn.metrics.tokens);
                 turn.metrics.model = turn.metrics.model.or_else(|| config.model.clone());
                 let outcome = stop.map_or(TurnOutcome::Failed, TurnOutcome::Stopped);
-                let (ms, record) = self.finish_run(turn, outcome, config.effort.clone(), cx);
-                (ms, record, starts)
+                (
+                    Some(self.finish_run(turn, outcome, config.effort.clone(), cx)),
+                    starts,
+                )
             }
-            None => (0, None, vec![]),
+            None => (None, vec![]),
         };
         if self.who.can.contains(&"done") && !self.done {
             self.note(NO_DONE.into());
         }
-        self.items.push(Item::End {
-            stop,
-            ms,
-            config,
-            record,
-        });
+        // A turn the agent ran on its own, as on a task notification, has nothing to time.
+        if let Some((ms, record)) = run {
+            self.items.push(Item::End {
+                stop,
+                ms,
+                config,
+                record,
+            });
+        }
         let core = crate::core(cx).clone();
         let (spec, was) = (self.spec.clone(), self.access.clone());
         let (accept, room) = (self.accept(), self.room());
