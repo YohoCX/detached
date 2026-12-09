@@ -14,7 +14,9 @@ pub(crate) fn agent_resources(
     cx: &App,
 ) -> impl IntoElement {
     let bytes = usage.process.memory_bytes;
-    let memory = if bytes >= 1 << 30 {
+    let memory = if bytes == 0 && usage.process.partial {
+        "unavailable".into()
+    } else if bytes >= 1 << 30 {
         format!("{:.1} GiB", bytes as f64 / (1_u64 << 30) as f64)
     } else if bytes > 0 && bytes < 1 << 20 {
         "<1 MiB".into()
@@ -22,14 +24,22 @@ pub(crate) fn agent_resources(
         format!("{:.0} MiB", bytes as f64 / (1_u64 << 20) as f64)
     };
     let shared = if usage.shared { "Shared · " } else { "" };
-    let label = match usage.process.cpu_percent {
-        Some(cpu) => format!("{shared}CPU {cpu}% · Memory {memory}"),
-        None => format!("{shared}Memory {memory}"),
-    };
-    let tip = if usage.shared {
-        "Shared adapter process tree · 100% CPU equals one core"
+    let partial = if usage.process.partial {
+        "Partial · "
     } else {
-        "Agent process tree · 100% CPU equals one core"
+        ""
+    };
+    let label = match usage.process.cpu_percent {
+        Some(cpu) => format!("{partial}{shared}CPU {cpu}% · Memory {memory}"),
+        None => format!("{partial}{shared}Memory {memory}"),
+    };
+    let tip = match (usage.shared, usage.process.partial) {
+        (true, true) => {
+            "Shared adapter process tree · Some processes or CPU counters were unavailable"
+        }
+        (false, true) => "Agent process tree · Some processes or CPU counters were unavailable",
+        (true, false) => "Shared adapter process tree · 100% CPU equals one core",
+        (false, false) => "Agent process tree · 100% CPU equals one core",
     };
     div()
         .id(id)

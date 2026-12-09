@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -16,8 +17,17 @@ static HUP: AtomicBool = AtomicBool::new(false);
 #[cfg(any(test, feature = "testutil"))]
 static HOST_ENTRY: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn command(spec: &Spec) -> io::Result<(Command, io::PipeWriter)> {
+pub(super) fn command(spec: &Spec, lease: Option<&File>) -> io::Result<(Command, io::PipeWriter)> {
     let (reader, writer) = io::pipe()?;
+    let lease = lease
+        .map(|lease| {
+            let fd = unsafe { libc::fcntl(lease.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 4) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(unsafe { File::from_raw_fd(fd) })
+        })
+        .transpose()?;
     let mut cmd = Command::new(std::env::current_exe()?);
     #[cfg(any(test, feature = "testutil"))]
     if !HOST_ENTRY.load(Ordering::Relaxed) {
@@ -27,8 +37,11 @@ pub(super) fn command(spec: &Spec) -> io::Result<(Command, io::PipeWriter)> {
             HOST.get_or_init(|| crate::testutil::bin("detached-core", "fake_agent_host")),
         );
     }
-    cmd.arg(FLAG)
-        .arg(&spec.program)
+    cmd.arg(FLAG);
+    if let Some(lease) = &lease {
+        cmd.arg("--lease-fd").arg(lease.as_raw_fd().to_string());
+    }
+    cmd.arg(&spec.program)
         .args(spec.env.iter().map(|(name, _)| name))
         .arg("")
         .args(&spec.args);
@@ -36,6 +49,11 @@ pub(super) fn command(spec: &Spec) -> io::Result<(Command, io::PipeWriter)> {
         cmd.pre_exec(move || {
             // dup2 leaves CLOEXEC set when the pipe already occupies fd 3.
             if libc::dup2(reader.as_raw_fd(), 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if let Some(lease) = &lease
+                && libc::fcntl(lease.as_raw_fd(), libc::F_SETFD, 0) < 0
+            {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -65,7 +83,21 @@ pub fn run_agent_leash() {
 }
 
 fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<ExitStatus> {
-    let program = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut program = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+    let _lease = if program == "--lease-fd" {
+        let fd: libc::c_int = args
+            .next()
+            .and_then(|arg| arg.to_str()?.parse().ok())
+            .filter(|fd| *fd >= 4)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        program = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+        Some(unsafe { File::from_raw_fd(fd) })
+    } else {
+        None
+    };
     let mut cmd = Command::new(program);
     // Frameworks can add variables during supervisor startup.
     cmd.env_clear();

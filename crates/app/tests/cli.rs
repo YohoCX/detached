@@ -350,6 +350,43 @@ fn q_answers_in_a_terminal_tab_and_nowhere_else(cx: &mut TestAppContext) {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn events_follow_reads_only_from_a_terminal_tab(cx: &mut TestAppContext) {
+    use detached_core::owner::EventPage;
+    use kernel::activity::{Activity, Level};
+
+    let (mut app, _) = open(cx);
+    let mut cmd = Command::new(CLI);
+    cmd.args(["events", "--follow"]);
+    assert!(outside(&mut app, cmd).contains(REFUSED));
+    let report = app.sb.root().join("events.jsonl");
+    cli_in_tab(
+        &mut app,
+        &format!("events --follow >'{}' & events_pid=$!", report.display()),
+    );
+    let pages = || {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<EventPage>(line).ok())
+            .collect::<Vec<_>>()
+    };
+    wait_until(&mut app, |_| pages().first().is_some_and(|page| page.reset));
+    app.update(|_, cx| {
+        Activity::global(cx).update(cx, |activity, cx| {
+            activity.record(Level::Info, "isolated test event", cx);
+        })
+    });
+    wait_until(&mut app, |_| {
+        pages()
+            .iter()
+            .any(|p| !p.reset && p.entries.iter().any(|e| e.text == "isolated test event"))
+    });
+    app.input(r#"kill "$events_pid""#);
+    app.press("enter");
+}
+
 /// Leaves its session: forks, then calls setsid and runs the command.
 #[cfg(unix)]
 const SETSID: &str = "perl -MPOSIX -e 'fork ? wait : (POSIX::setsid(), exec @ARGV)'";

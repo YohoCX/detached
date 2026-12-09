@@ -40,6 +40,13 @@ fn main() {
         }));
     }
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "linux")]
+    if let [_, flag, dir] = args.as_slice()
+        && flag == "--pty-broker"
+    {
+        detached_app::terminal::run_broker(dir.into());
+        return;
+    }
     // Before GPUI starts any thread: the self-test sets environment variables.
     #[cfg(unix)]
     if let Some(dest) = args.iter().skip_while(|a| *a != "--self-test").nth(1) {
@@ -78,6 +85,18 @@ fn main() {
     } else {
         None
     };
+    #[cfg(target_os = "macos")]
+    if bound.is_some()
+        && let Some(exe) = detached_core::update::recover_running_app().unwrap_or_else(|e| fail(e))
+    {
+        use std::os::unix::process::CommandExt;
+        drop(bound);
+        fail(
+            std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .exec(),
+        );
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if bound.is_some()
         && let Ok(dir) = detached_core::paths::config_dir()
@@ -108,6 +127,19 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--session") {
         session_cli::run(core, &args[i + 1..]);
     }
+    #[cfg(target_os = "linux")]
+    let terminal_broker = if bound.is_some()
+        && let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
+        && let Ok(program) = std::env::current_exe()
+    {
+        let ptys = kernel::pty::Ptys::default();
+        ptys.configure_broker(runtime.into(), core.config_dir.clone(), program, service)
+            .map(|()| ptys)
+            .map_err(|e| e.to_string())
+            .map(Some)
+    } else {
+        Ok(None)
+    };
     let (ui, ui_problem) = ui_state::load(&core.config_dir);
     let text_size = core.get_settings().text_size();
     let mut app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
@@ -132,11 +164,27 @@ fn main() {
         ui_state::install(ui, cx);
         detached_app::ui::theme::seed_text_size(text_size, cx);
         kernel::init(core.clone(), cx);
+        #[cfg(target_os = "linux")]
+        match terminal_broker {
+            Ok(Some(ptys)) => cx.set_global(ptys),
+            Err(problem) => kernel::activity::Activity::global(cx).update(cx, |a, cx| {
+                a.say(
+                    format!("Persistent terminal setup failed: {problem}"),
+                    true,
+                    cx,
+                );
+            }),
+            Ok(None) => {}
+        }
         if let Some(problem) = ui_problem {
             kernel::activity::Activity::config_problem(&problem, cx);
         }
         let keys = keymap::load(core, cx);
         kernel::invalidate::watch(cx);
+        if headless {
+            detached_app::ui::theme::init(&kernel::core(cx).config_dir.clone(), cx);
+            detached_app::ui::theme::sync_headless(cx);
+        }
         detached_app::register(cx);
         if !smoke {
             detached_app::remote::install(service, cx);

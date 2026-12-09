@@ -19,6 +19,7 @@ pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum CommitComparison {
     Range,
+    Between,
     Worktree,
     Preview,
 }
@@ -152,12 +153,16 @@ pub(super) fn details(
     let (Some(oldest), Some(newest)) = (shas.last(), shas.first()) else {
         return Err(Error::Other("No commits selected".into()));
     };
+    if comparison == CommitComparison::Between && shas.len() != 2 {
+        return Err(Error::Other("Select two revisions to compare".into()));
+    }
     let commit = api::commit_details(core, repo, oldest)?;
     let rev = |rev: &str| Side::Rev { rev: rev.into() };
     let parent = || rev(commit.parents.first().map_or(EMPTY_TREE, String::as_str));
     let (left, right) = match comparison {
         CommitComparison::Worktree => (rev(&commit.sha), Side::Worktree),
         CommitComparison::Range => (parent(), rev(newest)),
+        CommitComparison::Between => (rev(&commit.sha), rev(newest)),
         CommitComparison::Preview => (parent(), rev(&commit.sha)),
     };
     let files = api::list_changes(core, repo, &left, &right);

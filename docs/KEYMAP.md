@@ -1,16 +1,16 @@
 # Default keymap
 
 JetBrains macOS keymap. On Linux, Cmd maps to Ctrl and `Meta` names the Super key.
-Override chords by action id in `keymap.json` in the config directory
+Record chords in Settings → Keymap. To edit by action id, open `keymap.json` in the config directory
 (`~/Library/Application Support/com.w-devs.detached`, `~/.config/com.w-devs.detached` or
-`DETACHED_CONFIG_DIR`), read at launch. For example, `{"file.goto": "Cmd+Shift+N"}` changes Go to
+`DETACHED_CONFIG_DIR`) and choose Reload in Keymap to apply changes. For example, `{"file.goto": "Cmd+Shift+N"}` changes Go to
 File. An empty or invalid override unbinds the action; an unknown id is ignored. Cmd+Alt+Z is kept
 free of defaults for rollback, which is not an action yet. The Owner column names the vertical
 that owns an action ([verticals](decisions/2026-12-07-vertical-contracts.md)). On macOS the menu
 keeps Cmd+Q, Cmd+H, Alt+Cmd+H and Cmd+M; they cannot be overridden.
 
 Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<action>` while
-the tab is active. Bind either form in `keymap.json` and restart. Installed plugins supply no
+the tab is active. Bind either form in `keymap.json` and reload. Installed plugins supply no
 default chords.
 
 From navigation, press Cmd+Shift+Space (Ctrl+Shift+Space on Linux) to see the which-key hint.
@@ -62,6 +62,7 @@ press, scrolling or a focus change dismisses the labels.
 | `panel.mergeRequests` | Merge Requests app | | M2 | V5 |
 | `panel.pipelines` | Pipelines app | | M2 | F |
 | `vcs.fileHistory` | History of the open file | | M2 | V4 |
+| `vcs.lineHistory` | History of selected lines in the file editor | | | V4 |
 | `mr.create` | Create a merge request from the current branch | | M2 | V5 |
 | `pipeline.run` | Run a pipeline for a branch | | M2 | V5 |
 | `markdown.preview` | Toggle the preview of an open markdown file | | M2 | V2 |

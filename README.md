@@ -110,6 +110,20 @@ confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.m
 
 [What's new in 0.8.6](docs/releases/0.8.6.md)
 
+In a Detached terminal on macOS or Linux, `detached-cli events --follow` writes JSON pages from
+the Events log. Resume with `--after <epoch>:<seq>` using the last page’s cursor. A page marked
+`reset` starts a fresh snapshot when that cursor has expired or the owner has restarted.
+
+`detached-cli msg peers` shows the conversations this terminal can send from, their group peers,
+and a generation for each running recipient. Send with
+`detached-cli msg <from> <to> -- "message text"`. Add `--generation <id>` before `--` when the
+message is for that particular live runtime. Without it, the recipient’s conversation keeps the
+message even while its agent is offline.
+
+The control commands return 69 when the owner is absent, 75 on a temporary connection failure,
+and 74 when the owner’s answer could not be confirmed. Inspect the recipient before repeating a
+send that exited with 74.
+
 ## License
 
 [GPL-3.0-or-later](LICENSE). The license does not cover the Detached name and icon; forks should use their own.
@@ -137,9 +151,10 @@ make release     # tags v<version in Cargo.toml>; CI builds every platform and p
 
 `DETACHED_CONFIG_DIR` points the app at another config directory; the tests use temp ones.
 
-`.github/workflows/release.yml` signs the macOS build with the same "Detached Dev" identity, or
-Keychain access breaks on update. Once, export it from Keychain Access (My Certificates, Detached
-Dev, Export, `.p12` with an empty password), store it and delete the file:
+`.github/workflows/release.yml` signs the macOS build with the same "Detached Dev" identity so
+each release satisfies the installed app’s signing requirement. The macOS login Keychain may still
+ask to authorize a new build. Once, export the certificate and key from Keychain Access
+(My Certificates, Detached Dev, Export, `.p12` with an empty password), store it and delete the file:
 
 ```sh
 base64 -i Detached.p12 | gh secret set MACOS_CERTIFICATE

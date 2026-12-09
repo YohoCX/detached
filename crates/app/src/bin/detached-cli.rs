@@ -13,9 +13,11 @@ use std::time::Duration;
 #[cfg(unix)]
 use detached_app::remote::{fingerprint_for, pair::Invitation};
 use detached_core::error::{Error, Result};
-#[cfg(unix)]
-use detached_core::owner::Recovery;
 use detached_core::owner::{self, Ask};
+#[cfg(unix)]
+use detached_core::owner::{
+    ControlError, EVENTS_PER_PAGE, EventCursor, EventPage, Recovery, ShellMessage,
+};
 #[cfg(unix)]
 use detached_core::store::Tiers;
 #[cfg(unix)]
@@ -27,7 +29,10 @@ const USAGE: &str = "usage: detached-cli q <query>
        detached-cli --version";
 
 #[cfg(unix)]
-const RECOVERY_USAGE: &str = "       detached-cli devices
+const RECOVERY_USAGE: &str = "       detached-cli events --follow [--after <epoch:seq>]
+       detached-cli msg peers [<from>]
+       detached-cli msg <from> <to> [--generation <id>] -- <message>
+       detached-cli devices
        detached-cli pair
        detached-cli revoke <device name or endpoint>
        detached-cli remote on";
@@ -56,6 +61,46 @@ fn main() -> ExitCode {
             println!("{v:#}");
             ExitCode::SUCCESS
         }),
+        #[cfg(unix)]
+        ["events", "--follow"] => return control_exit(follow(None)),
+        #[cfg(unix)]
+        ["events", "--follow", "--after", cursor] => {
+            let parsed = cursor
+                .split_once(':')
+                .and_then(|(epoch, seq)| {
+                    Some(EventCursor {
+                        epoch: epoch.into(),
+                        seq: seq.parse().ok()?,
+                    })
+                })
+                .filter(|c| !c.epoch.is_empty());
+            let Some(cursor) = parsed else {
+                eprintln!("detached-cli: a cursor needs an epoch and sequence separated by ':'");
+                return ExitCode::from(2);
+            };
+            return control_exit(follow(Some(cursor)));
+        }
+        #[cfg(unix)]
+        ["msg", "peers"] => {
+            return control_exit(control(Ask::Peers { from: None }).and_then(print_json));
+        }
+        #[cfg(unix)]
+        ["msg", "peers", from] => {
+            return control_exit(
+                control(Ask::Peers {
+                    from: Some((*from).into()),
+                })
+                .and_then(print_json),
+            );
+        }
+        #[cfg(unix)]
+        ["msg", from, to, "--", text] => {
+            return control_exit(shell_message(from, to, text, None));
+        }
+        #[cfg(unix)]
+        ["msg", from, to, "--generation", generation, "--", text] => {
+            return control_exit(shell_message(from, to, text, Some(generation)));
+        }
         ["env", "run", profile, "--", cmd, rest @ ..] => run(profile, cmd, rest),
         #[cfg(unix)]
         ["devices"] => recover(devices),
@@ -89,6 +134,89 @@ fn ask(ask: Ask) -> Result<Value> {
     let socket =
         std::env::var_os(owner::SOCKET_VAR).ok_or_else(|| Error::Other(owner::REFUSED.into()))?;
     owner::ask(&PathBuf::from(socket), &ask)
+}
+
+#[cfg(unix)]
+fn control(ask: Ask) -> std::result::Result<Value, ControlError> {
+    let socket = std::env::var_os(owner::SOCKET_VAR)
+        .ok_or_else(|| ControlError::Refused(owner::REFUSED.into()))?;
+    owner::control(&PathBuf::from(socket), &ask)
+}
+
+#[cfg(unix)]
+fn control_exit(result: std::result::Result<(), ControlError>) -> ExitCode {
+    let Err(error) = result else {
+        return ExitCode::SUCCESS;
+    };
+    let code = match error {
+        ControlError::Unavailable(_) => 69,
+        ControlError::Temporary(_) => 75,
+        ControlError::Unconfirmed(_) => 74,
+        ControlError::Refused(_) => 1,
+    };
+    _ = std::io::stderr().write_all(format!("detached-cli: {error}\n").as_bytes());
+    ExitCode::from(code)
+}
+
+#[cfg(unix)]
+fn print_json(value: Value) -> std::result::Result<(), ControlError> {
+    let result = (|| -> Result<()> {
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        serde_json::to_writer(&mut out, &value)?;
+        writeln!(out)?;
+        out.flush()?;
+        Ok(())
+    })();
+    result.map_err(|e| ControlError::Refused(e.to_string()))
+}
+
+#[cfg(unix)]
+fn follow(mut after: Option<EventCursor>) -> std::result::Result<(), ControlError> {
+    let mut connected = false;
+    let mut lost = 0;
+    loop {
+        let value = match control(Ask::Events {
+            after: after.clone(),
+        }) {
+            Ok(value) => value,
+            Err(ControlError::Unavailable(_) | ControlError::Temporary(_))
+                if connected && lost < 5 =>
+            {
+                lost += 1;
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        connected = true;
+        lost = 0;
+        let page: EventPage = serde_json::from_value(value.clone())
+            .map_err(|e| ControlError::Unconfirmed(e.to_string()))?;
+        if page.reset || !page.entries.is_empty() {
+            print_json(value)?;
+        }
+        after = Some(page.cursor);
+        if page.entries.len() < EVENTS_PER_PAGE {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn shell_message(
+    from: &str,
+    to: &str,
+    text: &str,
+    generation: Option<&str>,
+) -> std::result::Result<(), ControlError> {
+    let value = control(Ask::Message(ShellMessage {
+        from: from.into(),
+        to: to.into(),
+        text: text.into(),
+        generation: generation.map(String::from),
+    }))?;
+    print_json(value)
 }
 
 #[cfg(unix)]

@@ -400,6 +400,15 @@ pub struct HostedPty {
     boot: String,
 }
 
+impl HostedPty {
+    pub fn local(id: pty::Id) -> Self {
+        Self {
+            id,
+            boot: String::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum AttachError {
     Disconnected,
@@ -408,32 +417,102 @@ pub enum AttachError {
 
 pub struct PtyLink {
     pipe: Pipe,
-    connection: Connection,
+    connection: Option<Connection>,
     input: PtyInput,
     _send: Task<()>,
+    _serve: Option<Task<Result<()>>>,
     next: u64,
     ready: bool,
+    restored: bool,
+    reports_leader: bool,
 }
 
 #[derive(Clone)]
 pub struct PtyInput {
-    tx: mpsc::UnboundedSender<Vec<u8>>,
-    connection: Connection,
+    tx: mpsc::UnboundedSender<(Vec<u8>, pty::Charge)>,
+    budget: pty::Budget,
+    connection: Option<Connection>,
 }
 
 impl PtyInput {
-    pub fn try_send(&mut self, control: pty::Control) -> bool {
-        self.connection.lost.clone().now_or_never().is_none()
-            && encode(&control).is_ok_and(|frame| self.tx.unbounded_send(frame).is_ok())
+    pub fn try_send(&mut self, control: pty::Control) -> Result<()> {
+        if self
+            .connection
+            .as_ref()
+            .is_some_and(|conn| conn.lost.clone().now_or_never().is_some())
+        {
+            return Err(closed());
+        }
+        let bytes = match &control {
+            pty::Control::Input(bytes) => bytes.len().max(64),
+            pty::Control::Resize(_) | pty::Control::TakeControl => 64,
+        };
+        let charge = self.budget.reserve(bytes, pty::INPUT_BYTES)?;
+        let frame = encode(&control)?;
+        self.tx
+            .unbounded_send((frame, charge))
+            .map_err(|_| closed())
     }
 }
 
 impl PtyLink {
+    async fn attach(
+        mut pipe: Pipe,
+        connection: Option<Connection>,
+        serve: Option<Task<Result<()>>>,
+        offset: u64,
+        cx: &AsyncApp,
+    ) -> std::result::Result<Self, AttachError> {
+        let response = within(
+            cx,
+            OPEN_TIMEOUT,
+            pipe.recv::<std::result::Result<Option<bool>, String>>(),
+        );
+        let reports_leader = until_disconnect(connection.as_ref(), response)
+            .await
+            .and_then(std::convert::identity)
+            .map_err(|_| AttachError::Disconnected)?
+            .map_err(AttachError::Unavailable)?
+            .unwrap_or(false);
+        let (tx, mut queued) = mpsc::unbounded();
+        let mut outgoing = pipe.tx.clone();
+        let connected = connection.clone();
+        let send = cx.spawn(async move |_| {
+            _ = until_disconnect(connected.as_ref(), async move {
+                while let Some((frame, _charge)) = queued.next().await {
+                    if outgoing.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
+        });
+        Ok(Self {
+            pipe,
+            input: PtyInput {
+                tx,
+                budget: pty::Budget::default(),
+                connection: connection.clone(),
+            },
+            connection,
+            _send: send,
+            _serve: serve,
+            next: offset,
+            ready: false,
+            restored: false,
+            reports_leader,
+        })
+    }
+
     pub async fn send(&mut self, control: pty::Control) -> Result<()> {
         if !self.ready {
             return Err(Error::Other("Terminal replay is still in progress".into()));
         }
-        until_disconnect(Some(&self.connection), self.pipe.send(&control)).await?
+        until_disconnect(self.connection.as_ref(), self.pipe.send(&control)).await?
+    }
+
+    pub fn reports_leader(&self) -> bool {
+        self.reports_leader
     }
 
     pub fn input(&self) -> Option<PtyInput> {
@@ -442,7 +521,7 @@ impl PtyLink {
 
     pub async fn recv(&mut self) -> Result<pty::Event> {
         let event: pty::Event =
-            until_disconnect(Some(&self.connection), self.pipe.recv()).await??;
+            until_disconnect(self.connection.as_ref(), self.pipe.recv()).await??;
         match &event {
             pty::Event::Changed {
                 change: pty::Change::Resize(size),
@@ -451,8 +530,19 @@ impl PtyLink {
                 return Err(invalid());
             }
             pty::Event::Changed { offset, .. } if *offset == self.next => self.next += 1,
+            pty::Event::Snapshot { next, size, bytes }
+                if !self.ready
+                    && !self.restored
+                    && size.valid()
+                    && bytes.len() <= pty::SNAPSHOT_BYTES
+                    && *next > self.next =>
+            {
+                self.next = *next;
+                self.restored = true;
+            }
             pty::Event::Ready { next } if !self.ready && *next == self.next => self.ready = true,
-            pty::Event::Exited if self.ready => {}
+            pty::Event::Exited | pty::Event::InputRefused(_) | pty::Event::Leader(_)
+                if self.ready => {}
             _ => return Err(invalid()),
         }
         Ok(event)
@@ -899,6 +989,12 @@ impl Scope {
     }
 
     pub(crate) fn open_hosted_pty(&self, cx: &App, call: Call) -> Task<WriteOutcome<HostedPty>> {
+        if self.id.is_local() {
+            return self.write_call(cx, None, call, |reply| match reply {
+                Reply::PtyOpened(id) => Ok(HostedPty::local(id)),
+                _ => Err(invalid()),
+            });
+        }
         let Some(Some(ticket)) = self.stamp() else {
             return Task::ready(WriteOutcome::Refused(offline()));
         };
@@ -910,7 +1006,12 @@ impl Scope {
     }
 
     pub fn close_pty(&self, cx: &App, pty: &HostedPty) -> Task<WriteOutcome<()>> {
-        self.write_call(cx, Some(&pty.boot), Call::ClosePty { pty: pty.id }, written)
+        self.write_call(
+            cx,
+            (!self.id.is_local() && !pty.id.durable()).then_some(&pty.boot),
+            Call::ClosePty { pty: pty.id },
+            written,
+        )
     }
 
     pub fn attach_pty(
@@ -919,10 +1020,22 @@ impl Scope {
         pty: &HostedPty,
         offset: u64,
     ) -> Task<std::result::Result<PtyLink, AttachError>> {
+        let snapshot_version = pty::Ptys::get(cx).snapshot_version();
+        if self.id.is_local() {
+            let (client, server) = Pipe::pair();
+            let workspace = self.id.workspace.clone();
+            let id = pty.id;
+            let serve = cx.spawn(async move |cx| {
+                pty::serve(server, workspace, id, offset, snapshot_version, true, cx).await
+            });
+            return cx.spawn(async move |cx| {
+                PtyLink::attach(client, None, Some(serve), offset, cx).await
+            });
+        }
         let Ok(Some(connection)) = self.connection() else {
             return Task::ready(Err(AttachError::Disconnected));
         };
-        if connection.ticket.boot != pty.boot {
+        if connection.ticket.boot != pty.boot && !pty.id.durable() {
             return Task::ready(Err(AttachError::Unavailable(
                 "The host restarted and this terminal ended".into(),
             )));
@@ -934,43 +1047,20 @@ impl Scope {
             ticket: connection.ticket.clone(),
             pty: pty.id,
             offset,
+            snapshot_version,
+            controls: true,
         };
         cx.spawn(async move |cx| {
             let open = within(cx, OPEN_TIMEOUT, async {
                 let mut pipe = scope.open().await?;
                 pipe.send(&request).await?;
-                let response = pipe.recv::<std::result::Result<(), String>>().await?;
-                Ok((pipe, response))
+                Ok(pipe)
             });
-            let (pipe, response) = until_disconnect(Some(&connection), open)
+            let pipe = until_disconnect(Some(&connection), open)
                 .await
                 .and_then(std::convert::identity)
                 .map_err(|_| AttachError::Disconnected)?;
-            response.map_err(AttachError::Unavailable)?;
-            let (tx, mut queued) = mpsc::unbounded();
-            let mut outgoing = pipe.tx.clone();
-            let connected = connection.clone();
-            let send = cx.spawn(async move |_| {
-                _ = until_disconnect(Some(&connected), async move {
-                    while let Some(frame) = queued.next().await {
-                        if outgoing.send(frame).await.is_err() {
-                            break;
-                        }
-                    }
-                })
-                .await;
-            });
-            Ok(PtyLink {
-                pipe,
-                input: PtyInput {
-                    tx,
-                    connection: connection.clone(),
-                },
-                connection,
-                _send: send,
-                next: offset,
-                ready: false,
-            })
+            PtyLink::attach(pipe, Some(connection), None, offset, cx).await
         })
     }
 
@@ -1138,6 +1228,10 @@ pub(crate) enum Request {
         ticket: Ticket,
         pty: pty::Id,
         offset: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot_version: Option<String>,
+        #[serde(default)]
+        controls: bool,
     },
 }
 
@@ -1328,6 +1422,8 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             ticket,
             pty,
             offset,
+            snapshot_version,
+            controls,
         } => {
             let scope = ScopeId::local(workspace.clone());
             if let Err(access) = check() {
@@ -1339,7 +1435,8 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             if let Some(connection) = connection
                 && version == Version::current()
             {
-                let attachment = pty::serve(pipe, workspace, pty, offset, cx);
+                let attachment =
+                    pty::serve(pipe, workspace, pty, offset, snapshot_version, controls, cx);
                 return until_disconnect(Some(&connection), attachment).await?;
             }
             return Err(offline());
@@ -1863,7 +1960,12 @@ mod tests {
         let (remote, scope) = connect(cx);
         let started = host.read(|cx| {
             let ptys = Ptys::get(cx);
-            ptys.set_emulator(|_| Ok(Box::new(|_| {})));
+            ptys.set_emulator(|_| {
+                Ok(crate::pty::Emulator {
+                    change: Box::new(|_| {}),
+                    snapshot: None,
+                })
+            });
             let workspace = workspace.clone();
             let cwd = host_dir.path().to_path_buf();
             blocking::run(cx, move || {
@@ -1911,6 +2013,68 @@ mod tests {
             foreground.block_test(link.recv()).unwrap(),
             pty::Event::Ready { next: 0 }
         ));
+        assert!(matches!(
+            foreground.block_test(link.recv()).unwrap(),
+            pty::Event::Leader(true)
+        ));
+        let oversized = || pty::Control::Input(vec![b'x'; pty::INPUT_BYTES + 1]);
+        assert!(link.input().unwrap().try_send(oversized()).is_err());
+        foreground.block_test(link.send(oversized())).unwrap();
+        assert!(matches!(
+            foreground.block_test(link.recv()).unwrap(),
+            pty::Event::InputRefused(error) if error.contains("input queue is full")
+        ));
+        let mut viewer = attach(cx, &scope, 0);
+        assert!(matches!(
+            foreground.block_test(viewer.recv()).unwrap(),
+            pty::Event::Ready { next: 0 }
+        ));
+        assert!(matches!(
+            foreground.block_test(viewer.recv()).unwrap(),
+            pty::Event::Leader(false)
+        ));
+        foreground
+            .block_test(viewer.send(pty::Control::Input(b"observer\n".to_vec())))
+            .unwrap();
+        assert!(matches!(
+            foreground.block_test(viewer.recv()).unwrap(),
+            pty::Event::InputRefused(error) if error.contains("Another viewer")
+        ));
+        foreground
+            .block_test(viewer.send(pty::Control::TakeControl))
+            .unwrap();
+        assert!(matches!(
+            foreground.block_test(viewer.recv()).unwrap(),
+            pty::Event::Leader(true)
+        ));
+        assert!(matches!(
+            foreground.block_test(link.recv()).unwrap(),
+            pty::Event::Leader(false)
+        ));
+        drop(viewer);
+        assert!(matches!(
+            foreground.block_test(link.recv()).unwrap(),
+            pty::Event::Leader(true)
+        ));
+        let mut legacy = foreground.block_test(scope.open()).unwrap();
+        let request = Request::AttachPty {
+            workspace: workspace.clone(),
+            version: Version::current(),
+            ticket: scope.connection().unwrap().unwrap().ticket,
+            pty: pty.id,
+            offset: 0,
+            snapshot_version: None,
+            controls: false,
+        };
+        foreground.block_test(legacy.send(&request)).unwrap();
+        foreground
+            .block_test(legacy.recv::<std::result::Result<(), String>>())
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            foreground.block_test(legacy.recv::<pty::Event>()).unwrap(),
+            pty::Event::Ready { next: 0 }
+        ));
         let size = PtySize {
             rows: 31,
             cols: 92,
@@ -1918,13 +2082,18 @@ mod tests {
             pixel_height: 496,
         };
         foreground.block_test(link.send(size.into())).unwrap();
+        assert!(matches!(
+            foreground.block_test(legacy.recv::<pty::Event>()).unwrap(),
+            pty::Event::Changed { offset: 0, .. }
+        ));
+        drop(legacy);
         let send_and_read = |cx: &mut TestAppContext,
                              mut link: PtyLink,
                              input: &'static str,
                              expected: &'static str| {
             let mut writer = link.input().unwrap();
             for byte in input.bytes() {
-                assert!(writer.try_send(pty::Control::Input(vec![byte])));
+                writer.try_send(pty::Control::Input(vec![byte])).unwrap();
             }
             let done = Rc::new(Cell::new(false));
             let finished = done.clone();
@@ -1994,6 +2163,9 @@ mod tests {
                 }
                 pty::Event::Changed { offset, .. } => assert!(offset >= next),
                 pty::Event::Exited => panic!("PTY exited during replay"),
+                pty::Event::InputRefused(error) => panic!("{error}"),
+                pty::Event::Leader(_) => {}
+                pty::Event::Snapshot { .. } => panic!("unexpected snapshot"),
             }
         }
         let mut link = send_and_read(cx, link, "beta\n", "reply 2 beta 31 92");
@@ -2007,6 +2179,9 @@ mod tests {
                 pty::Event::Exited => break,
                 pty::Event::Changed { .. } => {}
                 pty::Event::Ready { .. } => panic!("unexpected replay boundary"),
+                pty::Event::InputRefused(error) => panic!("{error}"),
+                pty::Event::Leader(_) => {}
+                pty::Event::Snapshot { .. } => panic!("unexpected snapshot"),
             }
         }
         let invalid = cx.read(|cx| scope.open_pty(cx, host_dir.path().join("missing")));

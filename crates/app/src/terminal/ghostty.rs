@@ -1,12 +1,12 @@
 //! libghostty-vt, the emulator: its C API and the screen, modes and selection on top of it.
 
-use std::ffi::{c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 
 use futures::channel::mpsc;
-use kernel::pty::{self, Change, Control, Input};
+use kernel::pty::{self, Change, Input};
 
 use super::session::{Event, GRID, Grid, SCROLLBACK};
 
@@ -16,7 +16,7 @@ mod layout;
 type Handle = *mut c_void;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -159,6 +159,19 @@ struct Geometry {
 
 // Linked by build.rs, whose library name differs per OS.
 unsafe extern "C" {
+    fn ghostty_version() -> *const c_char;
+    fn ghostty_snapshot_encode_alloc(
+        t: Handle,
+        alloc: *const c_void,
+        bytes: *mut *mut u8,
+        len: *mut usize,
+    ) -> c_int;
+    fn detached_ghostty_restore(
+        bytes: *const u8,
+        len: usize,
+        continuation: usize,
+        terminal: *mut Handle,
+    ) -> c_int;
     fn ghostty_terminal_new(alloc: *const c_void, out: *mut Handle, cols: u16, rows: u16) -> c_int;
     fn ghostty_terminal_free(t: Handle);
     fn ghostty_terminal_resize(t: Handle, cols: u16, rows: u16, w: u32, h: u32) -> c_int;
@@ -215,6 +228,7 @@ unsafe extern "C" {
 }
 
 const OK: c_int = 0;
+const CONTINUATION_BYTES: usize = 512 * 1024;
 
 /// Keys of the getters and setters, named as in the C headers.
 mod opt {
@@ -222,17 +236,21 @@ mod opt {
     pub const USERDATA: c_int = 1;
     pub const WRITE_PTY: c_int = 2;
     pub const TITLE_CHANGED: c_int = 6;
+    pub const COLOR_SCHEME: c_int = 8;
     pub const COLOR_FOREGROUND: c_int = 12;
     pub const COLOR_BACKGROUND: c_int = 13;
     pub const COLOR_PALETTE: c_int = 15;
     pub const SELECTION: c_int = 22;
     pub const CLIPBOARD_WRITE: c_int = 27;
     pub const SCROLLBACK_MAX_LINES: c_int = 29;
+    pub const CONTINUATION_MAX_BYTES: c_int = 32;
     pub const MODE_DEFAULT: c_int = 34;
 }
 
 mod data {
     use std::ffi::c_int;
+    pub const COLS: c_int = 1;
+    pub const ROWS: c_int = 2;
     pub const ACTIVE_SCREEN: c_int = 6;
     pub const TITLE: c_int = 12;
     pub const SELECTION: c_int = 31;
@@ -319,6 +337,7 @@ pub struct Mode {
     pub sgr_mouse: bool,
     pub alt_screen: bool,
     pub alt_scroll: bool,
+    pub focus_events: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -332,6 +351,7 @@ struct Listener {
     input: Option<Input>,
     events: Option<mpsc::UnboundedSender<Event>>,
     replaying: std::cell::Cell<bool>,
+    dark: std::cell::Cell<Option<bool>>,
 }
 
 pub struct Term {
@@ -364,6 +384,7 @@ impl Term {
             input,
             events,
             replaying: std::cell::Cell::new(false),
+            dark: std::cell::Cell::new(None),
         });
         let mut term = Term {
             t: null_mut(),
@@ -394,28 +415,98 @@ impl Term {
             ))?;
             check(ghostty_render_state_row_cells_new(null(), &mut term.cells))?;
             check(ghostty_selection_gesture_new(null(), &mut term.gesture))?;
-            let t = term.t;
-            let ud: *const Listener = &*term.listener;
-            ghostty_terminal_set(t, opt::USERDATA, ud.cast());
-            if term.listener.input.is_some() {
-                ghostty_terminal_set(t, opt::WRITE_PTY, write_pty as *const c_void);
-            }
-            if term.listener.events.is_some() {
-                ghostty_terminal_set(t, opt::CLIPBOARD_WRITE, clipboard_write as *const c_void);
-                if term.listener.input.is_some() {
-                    ghostty_terminal_set(t, opt::TITLE_CHANGED, title_changed as *const c_void);
-                }
-            }
-            ghostty_terminal_set(t, opt::SCROLLBACK_MAX_LINES, ptr(&SCROLLBACK));
+        }
+        term.install_callbacks();
+        // SAFETY: the terminal is live and retains the option values by copy.
+        unsafe {
             // Grapheme clusters (mode 2027) on, as in Ghostty: 👍🏽 is one wide cell, not two.
             let clusters = ModeConfig {
                 mode: 2027,
                 value: true,
             };
-            ghostty_terminal_set(t, opt::MODE_DEFAULT, ptr(&clusters));
+            ghostty_terminal_set(term.t, opt::MODE_DEFAULT, ptr(&clusters));
+            if term.listener.input.is_some() {
+                ghostty_terminal_set(
+                    term.t,
+                    opt::CONTINUATION_MAX_BYTES,
+                    ptr(&CONTINUATION_BYTES),
+                );
+            }
         }
         term.apply(&Change::Resize(pty::INITIAL_SIZE.into()), false);
         Ok(term)
+    }
+
+    fn install_callbacks(&self) {
+        // SAFETY: the boxed listener outlives the terminal and every callback uses the C ABI.
+        unsafe {
+            let t = self.t;
+            let ud: *const Listener = &*self.listener;
+            ghostty_terminal_set(t, opt::USERDATA, ud.cast());
+            if self.listener.input.is_some() {
+                ghostty_terminal_set(t, opt::WRITE_PTY, write_pty as *const c_void);
+                ghostty_terminal_set(t, opt::COLOR_SCHEME, color_scheme as *const c_void);
+            }
+            if self.listener.events.is_some() {
+                ghostty_terminal_set(t, opt::CLIPBOARD_WRITE, clipboard_write as *const c_void);
+                if self.listener.input.is_some() {
+                    ghostty_terminal_set(t, opt::TITLE_CHANGED, title_changed as *const c_void);
+                }
+            }
+            ghostty_terminal_set(t, opt::SCROLLBACK_MAX_LINES, ptr(&SCROLLBACK));
+        }
+    }
+
+    fn snapshot(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = null_mut();
+        let mut len = 0;
+        // SAFETY: the terminal is live and the default allocator owns the returned bytes.
+        unsafe {
+            check(ghostty_snapshot_encode_alloc(
+                self.t,
+                null(),
+                &mut bytes,
+                &mut len,
+            ))?;
+            let snapshot = std::slice::from_raw_parts(bytes, len).to_vec();
+            ghostty_free(null(), bytes, len);
+            Ok(snapshot)
+        }
+    }
+
+    pub(super) fn restore(&mut self, bytes: &[u8], size: pty::Size) -> io::Result<()> {
+        let mut replacement = Self::new(self.listener.input.clone(), self.listener.events.clone())?;
+        let mut restored = null_mut();
+        // SAFETY: the snapshot slice is borrowed during decoding. Success returns an owned terminal.
+        unsafe {
+            check(detached_ghostty_restore(
+                bytes.as_ptr(),
+                bytes.len(),
+                CONTINUATION_BYTES,
+                &mut restored,
+            ))?;
+            ghostty_terminal_free(replacement.t);
+            replacement.t = restored;
+        }
+        let (mut cols, mut rows) = (0u16, 0u16);
+        // SAFETY: these data keys write u16 and the restored terminal is live.
+        unsafe {
+            check(ghostty_terminal_get(restored, data::COLS, out(&mut cols)))?;
+            check(ghostty_terminal_get(restored, data::ROWS, out(&mut rows)))?;
+        }
+        if (cols, rows) != (size.cols, size.rows) {
+            return Err(io::Error::other(
+                "Terminal snapshot grid differs from its recorded size",
+            ));
+        }
+        replacement.install_callbacks();
+        replacement.grid = Grid {
+            cols: cols.into(),
+            rows: rows.into(),
+        };
+        replacement.mode = replacement.modes();
+        *self = replacement;
+        Ok(())
     }
 
     pub(super) fn apply(&mut self, change: &Change, replaying: bool) {
@@ -471,6 +562,7 @@ impl Term {
             sgr_mouse: on(1006),
             alt_screen: screen == 1,
             alt_scroll: on(1007),
+            focus_events: on(1004),
         }
     }
 
@@ -740,7 +832,9 @@ extern "C" fn write_pty(_: Handle, ud: *mut c_void, data: *const u8, len: usize)
         && !listener.replaying.get()
     {
         let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-        input.send(Control::Input(bytes.to_vec()));
+        if let Err(error) = input.reply(bytes.to_vec()) {
+            eprintln!("Terminal reply refused: {error}");
+        }
     }
 }
 
@@ -798,7 +892,86 @@ extern "C" fn clipboard_write(_: Handle, ud: *mut c_void, w: *const ClipboardWri
     }
 }
 
-pub(super) fn host_emulator(input: Input) -> io::Result<pty::Emulator> {
-    let mut term = Term::new(Some(input), None)?;
-    Ok(Box::new(move |change| term.apply(change, false)))
+extern "C" fn color_scheme(_: Handle, ud: *mut c_void, scheme: *mut c_int) -> bool {
+    // SAFETY: userdata and the output pointer are borrowed for this callback.
+    let Some(dark) = unsafe { &*ud.cast::<Listener>() }.dark.get() else {
+        return false;
+    };
+    unsafe { *scheme = c_int::from(dark) };
+    true
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(super) struct Colors {
+    ansi: [Rgb; 16],
+    fg: Rgb,
+    bg: Rgb,
+    dark: bool,
+}
+
+impl Colors {
+    pub(super) fn get(cx: &gpui_kit::App) -> Self {
+        use crate::ui::theme::{is_dark, theme};
+
+        let t = theme(cx);
+        let rgb = super::view::rgb_of;
+        Self {
+            ansi: t.ansi.map(rgb),
+            fg: rgb(t.fg),
+            bg: rgb(t.panel_bg),
+            dark: is_dark(cx),
+        }
+    }
+
+    pub(super) fn apply(self, term: &mut Term) {
+        term.listener.dark.set(Some(self.dark));
+        term.set_colors(self.ansi, self.fg, self.bg);
+    }
+}
+
+pub(super) fn host_emulator(
+    input: Input,
+    colors: std::sync::Arc<parking_lot::Mutex<Colors>>,
+) -> io::Result<pty::Emulator> {
+    let term = std::sync::Arc::new(parking_lot::Mutex::new(Term::new(Some(input), None)?));
+    let snapshots = term.clone();
+    Ok(pty::Emulator {
+        change: Box::new(move |change| {
+            let colors = *colors.lock();
+            let mut term = term.lock();
+            colors.apply(&mut term);
+            term.apply(change, false);
+        }),
+        snapshot: Some(Box::new(move || snapshots.lock().snapshot())),
+    })
+}
+
+pub(super) fn snapshot_version() -> String {
+    // SAFETY: the library returns a static null-terminated version string.
+    unsafe { CStr::from_ptr(ghostty_version()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_restores_cells_modes_and_unfinished_sequences() {
+        let mut host = Term::new(Some(pty::Io::new().input()), None).unwrap();
+        host.advance(b"history\x1b[?1049h\x1b[?2004h\x1b[2;4Hrestored\x1b[5;");
+        let snapshot = host.snapshot().unwrap();
+        let mut viewer = Term::new(None, None).unwrap();
+        viewer.restore(&snapshot, pty::INITIAL_SIZE.into()).unwrap();
+        assert!(viewer.mode().alt_screen && viewer.mode().bracketed_paste);
+        viewer.advance(b"9HX");
+        let mut restored = false;
+        let mut cursor_move = false;
+        viewer.screen(|cell| {
+            restored |= cell.row == 1 && cell.col == 3 && cell.text == "r";
+            cursor_move |= cell.row == 4 && cell.col == 8 && cell.text == "X";
+        });
+        assert!(restored && cursor_move);
+    }
 }

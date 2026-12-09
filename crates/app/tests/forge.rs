@@ -527,7 +527,8 @@ fn the_gitlab_list_row_opens_the_mr(cx: &mut TestAppContext) {
 
     let (core, repo) =
         cx.workspace(|w, cx| (kernel::core(cx).clone(), w.current().unwrap().to_string()));
-    api::mr_action(&core, &repo, 1, &MrAction::Approve).unwrap();
+    let head_sha = api::get_mr(&core, &repo, 1).unwrap().head_sha;
+    api::mr_action(&core, &repo, 1, &MrAction::Approve { head_sha }).unwrap();
     cx.click("mrs.refresh");
     wait_until(cx, |cx| label(cx, row).unwrap().contains(" tester ✓1 "));
 }
@@ -761,7 +762,11 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         label(cx, "mr.approve").as_deref() == Some("Unapprove")
     });
-    assert!(wrote(&forge, &format!("{GL_MR}/approve"), None));
+    assert!(wrote(
+        &forge,
+        &format!("{GL_MR}/approve"),
+        Some(json!({"sha": head}))
+    ));
     let approved = label(cx, "mr.approved");
     assert_eq!(approved.as_deref(), Some("Approved by tester"));
 
@@ -789,6 +794,32 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     wait_until(cx, |_| sent(&forge, "PUT", &path, merge.clone()));
     wait_until(cx, |cx| label(cx, "mr.state").as_deref() == Some("merged"));
     assert!(cx.find("merge.submit").is_none() && cx.find("mr.close").is_none());
+}
+
+#[gpui_kit::test]
+fn gitlab_reviewer_can_request_changes_without_posting_a_note(cx: &mut TestAppContext) {
+    let (mut app, forge, mut seed) = open_forge(cx);
+    seed.projects[0].mrs[0].author = "author".into();
+    forge.reset(seed);
+    let cx = &mut app;
+    open_mr(cx, "gitlab");
+    cx.click("mr.approve");
+    wait_until(cx, |cx| {
+        label(cx, "mr.approve").as_deref() == Some("Unapprove")
+    });
+    cx.click("mr.request_changes");
+    wait_until(cx, |cx| {
+        label(cx, "mr.approve").as_deref() == Some("Approve")
+    });
+    let writes = forge.writes();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[1].path, "/gitlab/api/graphql");
+    assert_eq!(
+        writes[1].body["variables"],
+        json!({
+            "input": {"projectPath": "group/app", "iid": "1"}
+        })
+    );
 }
 
 #[gpui_kit::test]
@@ -823,7 +854,7 @@ fn github_request_changes_needs_text_approve_merge(cx: &mut TestAppContext) {
         &forge,
         "POST",
         &reviews,
-        json!({ "event": "APPROVE" })
+        json!({ "event": "APPROVE", "commit_id": head })
     ));
     assert_eq!(
         posted(&forge),
@@ -856,6 +887,8 @@ fn replies_and_resolves_a_gitlab_thread(cx: &mut TestAppContext) {
         old_path: "README.md".into(),
         old_line: None,
         new_line: Some(3),
+        base_sha: seed.projects[0].mrs[0].base_sha.clone(),
+        start_sha: seed.projects[0].mrs[0].base_sha.clone(),
         head_sha: seed.projects[0].mrs[0].head_sha.clone(),
     };
     api::mr_action(&core, &repo, 1, &comment).unwrap();
@@ -1024,6 +1057,8 @@ fn the_changes_tab_lists_files_by_path_with_thread_badges(cx: &mut TestAppContex
         old_path: "README.md".into(),
         old_line,
         new_line,
+        base_sha: seed.projects[0].mrs[0].base_sha.clone(),
+        start_sha: seed.projects[0].mrs[0].base_sha.clone(),
         head_sha: head.clone(),
     };
     for c in [comment(None, Some(3)), comment(Some(5), Some(5))] {
@@ -1201,6 +1236,48 @@ fn github_takes_line_comments_inside_its_hunks_only(cx: &mut TestAppContext) {
     });
     wait_until(cx, |_| {
         sent(&forge, "POST", &format!("{GH_PR}/comments"), body.clone())
+    });
+}
+
+#[gpui_kit::test]
+fn github_submits_inline_comments_in_one_review(cx: &mut TestAppContext) {
+    let (mut app, forge, seed) = open_forge(cx);
+    let cx = &mut app;
+    let head = &seed.projects[1].mrs[0].head_sha;
+    open_mr(cx, "github");
+
+    open_file(cx, 1);
+    wait_until(cx, |cx| plus_at(cx, "new", 3));
+    comment_at(cx, "new", 3, "Verify the link");
+    click_in(cx, "mr.diff", "thread.queue");
+    open_file(cx, 2);
+    wait_until(cx, |cx| plus_at(cx, "old", 8));
+    comment_at(cx, "old", 8, "Keep this context");
+    click_in(cx, "mr.diff", "thread.queue");
+    assert!(forge.writes().is_empty());
+
+    cx.click("mr.review.open");
+    assert!(cx.find("mr.review.submit").is_some());
+    cx.press("secondary-w");
+    assert_eq!(shown_mr(cx), None);
+    open_mr(cx, "github");
+    assert!(cx.find("mr.review.submit").is_some());
+    type_into(cx, "mr.review", "Two comments");
+    cx.click("mr.review.submit");
+    let body = json!({
+        "event": "COMMENT", "commit_id": head, "body": "Two comments",
+        "comments": [
+            {"body": "Verify the link", "path": "README.md", "line": 3, "side": "RIGHT"},
+            {"body": "Keep this context", "path": "src/new.ts", "line": 8, "side": "LEFT"},
+        ],
+    });
+    wait_until(cx, |_| {
+        sent(&forge, "POST", &format!("{GH_PR}/reviews"), body.clone())
+    });
+    wait_until(cx, |cx| cx.find("mr.review.submit").is_none());
+    assert_eq!(forge.writes().len(), 1);
+    wait_until(cx, |cx| {
+        label_in(cx, ("thread", 1usize), "thread.where").is_some()
     });
 }
 

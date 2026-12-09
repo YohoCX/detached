@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-09
 covers:
   - crates/app/src/keymap.rs
   - crates/app/src/ui/key_hints.rs
@@ -25,7 +25,8 @@ draws which-key and the two-letter navigation labels (`ui/key_hints.rs`).
 
 ## Flow
 
-1. `bind` registers each chord in reverse so GPUI, which tries the latest binding first, picks the
+1. `bind` replaces Detached’s bindings while retaining the kit’s. It registers each chord in
+   reverse so GPUI, which tries the latest binding first, picks the
    first one listed. `review.*` ids bind in the Review context, the rest in `Detached` and `Viewer > Input`.
 2. The leader is Cmd+Shift+Space followed by O, R, S, T or F (`LEADER_DEFAULTS`).
 3. Which-key (`which_key`) reads GPUI's pending input and lists the remaining strokes of
@@ -35,6 +36,9 @@ draws which-key and the two-letter navigation labels (`ui/key_hints.rs`).
 5. The first letter filters the badges; the second invokes the control after rechecking its path,
    bounds and name. `HintClick::on_hint_click` shares the control's click handler with its label.
 6. In the session switcher, `secondary-1`..`secondary-6` jump to recent sessions.
+7. The Keymap recorder checks exact and prefix conflicts against the effective chords. Saving
+   atomically replaces the selected entry in `keymap.json` and applies the updated bindings.
+   Reload reads changes made to the file outside Settings.
 
 ## Gotchas
 
@@ -51,5 +55,6 @@ draws which-key and the two-letter navigation labels (`ui/key_hints.rs`).
 
 - Unit tests in `crates/app/src/keymap.rs`: parsing, override precedence, labels, and the
   contract against `docs/KEYMAP.md`.
-- `crates/app/tests/keymap.rs`: leader which-key, label activation, sheet occlusion, cancellation.
+- `crates/app/tests/keymap.rs`: recording, conflict rejection, immediate rebinding, leader
+  which-key, label activation, sheet occlusion and cancellation.
 - Run: `make ui-test t=keymap`.

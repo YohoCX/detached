@@ -57,9 +57,60 @@ fn stream(
         LogRefs::All => args.extend(["--branches", "--remotes", "--tags", "HEAD"].map(Into::into)),
         LogRefs::Head => args.push("HEAD".into()),
         LogRefs::Branch { name } => args.push(arg(name)?.into()),
+        LogRefs::Lines {
+            revision,
+            start,
+            end,
+            text_version,
+        } => {
+            let path = q
+                .path
+                .as_deref()
+                .ok_or_else(|| Error::Other("Line history needs a file".into()))?;
+            if *start == 0 || start > end || !super::files::relative_path(Path::new(path)) {
+                return Err(Error::Other("Invalid line history range".into()));
+            }
+            let read = |args: &[&str]| -> Result<String> {
+                let opts = Opts {
+                    cancel: Some(cancel),
+                    ..Default::default()
+                };
+                Ok(run(env, repo, args, Kind::Read, opts)?.ok()?.text())
+            };
+            let oid = read(&[
+                "rev-parse",
+                "--verify",
+                &format!("{}^{{commit}}", arg(revision)?),
+            ])?;
+            let spec = format!("{}:{path}", oid.trim());
+            let size = read(&["cat-file", "-s", &spec])?;
+            if size
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .is_none_or(|n| n > super::diff::MAX_SIZE)
+            {
+                return Err(Error::Other(
+                    "The committed file is too large for line history".into(),
+                ));
+            }
+            let blob = read(&["cat-file", "blob", &spec])?;
+            if super::diff::text_version(&blob.replace("\r\n", "\n")) != *text_version {
+                return Err(Error::Other(
+                    "Open the committed version of the file to view its line history".into(),
+                ));
+            }
+            args.extend([
+                "--no-patch".into(),
+                "-L".into(),
+                format!("{start},{end}:{path}"),
+                oid.trim().into(),
+            ]);
+        }
     }
-    let text = q.text.as_deref().filter(|t| !t.is_empty());
-    let author = q.author.as_deref().filter(|a| !a.is_empty());
+    let ranged = matches!(&q.refs, LogRefs::Lines { .. });
+    let text = q.text.as_deref().filter(|t| !ranged && !t.is_empty());
+    let author = q.author.as_deref().filter(|a| !ranged && !a.is_empty());
     // Hex text is taken as a hash only, even when it is also a word ("defaced").
     let hash = text
         .filter(|t| (7..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -70,13 +121,15 @@ fn stream(
     if let Some(a) = author {
         args.push(format!("--author={a}"));
     }
-    if q.path.is_some() {
-        args.push("--parents".into());
+    if !ranged {
+        if q.path.is_some() {
+            args.push("--parents".into());
+        }
+        args.push("--".into());
+        args.extend(q.path.clone());
     }
-    args.push("--".into());
-    args.extend(q.path.clone());
 
-    let graph = (text.is_none() && author.is_none()).then(Graph::default);
+    let graph = (!ranged && text.is_none() && author.is_none()).then(Graph::default);
     let st = Mutex::new((graph, Vec::new(), 0, false));
     let on_line = |l: &[u8]| {
         let (graph, batch, read, truncated) = &mut *st.lock().unwrap();
@@ -408,6 +461,29 @@ mod tests {
         assert_eq!(row(&r.m).subject, "merge feature");
         assert_eq!(row(&r.m).bottom.len(), 2);
         assert_eq!(row(&r.a).top.len(), 2);
+    }
+
+    #[test]
+    fn line_history_uses_only_commits_that_changed_the_selected_range() {
+        let r = repo();
+        let mut q = query(LogRefs::Lines {
+            revision: r.c.clone(),
+            start: 1,
+            end: 1,
+            text_version: super::super::diff::text_version("2\n"),
+        });
+        q.path = Some("x".into());
+        assert_eq!(
+            shas(&rows(&r.sb, &r.path, &q).0),
+            [r.c.as_str(), r.a.as_str()]
+        );
+        if let LogRefs::Lines { text_version, .. } = &mut q.refs {
+            *text_version = super::super::diff::text_version("locally changed\n");
+        }
+        let events = events(&r.sb, &r.path, &q);
+        assert!(
+            matches!(&events[..], [LogEvent::Error { error, .. }] if error.contains("committed version"))
+        );
     }
 
     #[test]

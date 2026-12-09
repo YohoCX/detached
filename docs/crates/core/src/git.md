@@ -91,7 +91,9 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
     `<prefix><random>/index` and `/tree`, then `read-tree -m -u` and `--reset` to HEAD.
 
 ## Gotchas
-- Write calls never time out and ignore cancel: a hanging hook holds the checkout lock.
+- On Unix a write requests graceful shutdown after five minutes or on cancellation. The checkout
+  lock remains held until the writer and its known descendants exit. A stopped write reports an
+  uncertain outcome and is not retried.
 - Read's 30 s covers a whole streamed `log` and `cat-file --filters`, which may download LFS
   objects for a diff side or image.
 - A `lines` callback that stops git yields `Output { code: 0 }` with empty stdout, not an error.

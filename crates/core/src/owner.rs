@@ -46,6 +46,12 @@ pub enum Ask {
     Q(String),
     /// An env profile's values, for `env run`.
     Env(String),
+    #[cfg(unix)]
+    Events { after: Option<EventCursor> },
+    #[cfg(unix)]
+    Message(ShellMessage),
+    #[cfg(unix)]
+    Peers { from: Option<String> },
     /// Files for the running app to open; answered to any local process, not only a terminal tab.
     Open(Vec<PathBuf>),
     /// Show or activate the window on the launcher's display; answered to any local process.
@@ -66,6 +72,57 @@ pub enum Recovery {
     Revoke { endpoint: String },
     RemoteOn,
 }
+
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventCursor {
+    pub epoch: String,
+    pub seq: u64,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EventPage {
+    pub cursor: EventCursor,
+    pub reset: bool,
+    pub entries: Vec<EventRecord>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EventRecord {
+    pub seq: u64,
+    pub at: i64,
+    pub level: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellMessage {
+    pub from: String,
+    pub to: String,
+    pub text: String,
+    pub generation: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Peer {
+    pub conversation: String,
+    pub generation: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PeerGroup {
+    pub from: String,
+    pub peers: Vec<Peer>,
+}
+
+#[cfg(unix)]
+pub const EVENTS_PER_PAGE: usize = 50;
 
 /// Answers an ask, with the id from `Tabs::add` for a request scoped to a tab.
 pub type Handler = Box<dyn Fn(Option<u64>, Ask) -> Result<Value> + Send + Sync>;
@@ -222,8 +279,15 @@ impl Drop for Server {
 fn answer(conn: sys::Conn, tab: Option<u64>, handle: &Handler) {
     let mut reader = BufReader::new((&conn).take(1 << 20));
     let mut line = String::new();
-    let ask = reader.read_line(&mut line).map_err(Error::from);
-    let ask = ask.and_then(|_| Ok(serde_json::from_str::<Ask>(&line)?));
+    let ask = reader
+        .read_line(&mut line)
+        .map_err(Error::from)
+        .and_then(|_| {
+            if !line.ends_with('\n') {
+                return Err(Error::Other("Incomplete owner request".into()));
+            }
+            Ok(serde_json::from_str::<Ask>(&line)?)
+        });
     let reply = match (tab, ask) {
         #[cfg(unix)]
         (_, Ok(ask @ Ask::Recovery(_))) => recovery_peer(sys::peer_uid(&conn))
@@ -277,6 +341,49 @@ pub fn ask(path: &Path, ask: &Ask) -> Result<Value> {
     let mut line = String::new();
     BufReader::new(&conn).read_line(&mut line)?;
     serde_json::from_str::<std::result::Result<Value, String>>(&line)?.map_err(Error::Other)
+}
+
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub enum ControlError {
+    #[error("{0}")]
+    Unavailable(io::Error),
+    #[error("{0}")]
+    Temporary(io::Error),
+    #[error("{0}")]
+    Refused(String),
+    #[error("The owner did not confirm the request: {0}")]
+    Unconfirmed(String),
+}
+
+#[cfg(unix)]
+pub fn control(path: &Path, ask: &Ask) -> std::result::Result<Value, ControlError> {
+    let conn = sys::connect(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ControlError::Unavailable(e),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+            ControlError::Temporary(e)
+        }
+        _ => ControlError::Refused(e.to_string()),
+    })?;
+    let timeout = Some(std::time::Duration::from_secs(15));
+    conn.set_read_timeout(timeout)
+        .map_err(ControlError::Temporary)?;
+    conn.set_write_timeout(timeout)
+        .map_err(ControlError::Temporary)?;
+    let mut sent = serde_json::to_vec(ask).map_err(|e| ControlError::Refused(e.to_string()))?;
+    sent.push(b'\n');
+    let unknown = |e: io::Error| ControlError::Unconfirmed(e.to_string());
+    (&conn).write_all(&sent).map_err(unknown)?;
+    let mut line = String::new();
+    BufReader::new((&conn).take(1 << 20))
+        .read_line(&mut line)
+        .map_err(unknown)?;
+    if !line.ends_with('\n') {
+        return Err(ControlError::Unconfirmed("Incomplete reply".into()));
+    }
+    serde_json::from_str::<std::result::Result<Value, String>>(&line)
+        .map_err(|e| ControlError::Unconfirmed(e.to_string()))?
+        .map_err(ControlError::Refused)
 }
 
 /// Has the app running on `data` open `paths`.
@@ -712,6 +819,36 @@ mod sys {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn control_reports_a_lost_reply_without_sending_again() {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let req = Ask::Message(ShellMessage {
+            from: "sender".into(),
+            to: "receiver".into(),
+            text: "one".into(),
+            generation: None,
+        });
+        assert!(matches!(
+            control(&path, &req),
+            Err(ControlError::Unavailable(_))
+        ));
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(conn).read_line(&mut line).unwrap();
+            serde_json::from_str::<Ask>(&line).unwrap()
+        });
+        assert!(matches!(
+            control(&path, &req),
+            Err(ControlError::Unconfirmed(_))
+        ));
+        assert_eq!(server.join().unwrap(), req);
+    }
+
     #[test]
     fn answers_a_process_in_a_tab_s_session_and_refuses_one_outside() {
         let dir = tempfile::tempdir().unwrap();
@@ -724,6 +861,12 @@ mod tests {
         let q = Ask::Q("{ schema }".into());
         let refused = ask(&path, &q).unwrap_err().to_string();
         assert_eq!(refused, REFUSED);
+        #[cfg(unix)]
+        let events = Ask::Events { after: None };
+        #[cfg(unix)]
+        assert!(
+            matches!(control(&path, &events), Err(ControlError::Refused(message)) if message == REFUSED)
+        );
         // This process's own session, or on Windows a job it joins.
         #[cfg(unix)]
         let me = unsafe { libc::getsid(0) } as u32;
@@ -732,6 +875,8 @@ mod tests {
         let shell = Arc::new(os::Session::new(me));
         tabs.add(7, &shell);
         let answer = ask(&path, &q).unwrap();
+        #[cfg(unix)]
+        assert_eq!(control(&path, &events).unwrap()["tab"], 7);
         assert_eq!(
             answer,
             serde_json::json!({ "tab": 7, "ask": { "q": "{ schema }" } })

@@ -15,7 +15,8 @@ fn main() {
     ghostty();
 }
 
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.0.2";
+const ZIG_VERSION: &str = "0.17.1";
 
 /// Links libghostty-vt 1.0 statically: Apple's from the release's XCFramework, elsewhere built
 /// with Zig 0.17 from the release's source and dependency tarballs. Every download is checked
@@ -37,6 +38,21 @@ fn ghostty() {
         _ => ("lib", "libghostty-vt.a"),
     };
     if !dir.join(lib).join(file).exists() {
+        if os != "macos" {
+            let version = Command::new("zig")
+                .arg("version")
+                .output()
+                .unwrap_or_else(|e| {
+                    panic!("Zig {ZIG_VERSION} is required to build libghostty-vt: {e}")
+                });
+            let found = String::from_utf8_lossy(&version.stdout);
+            assert!(
+                version.status.success() && found.trim() == ZIG_VERSION,
+                "Building libghostty-vt requires Zig {ZIG_VERSION}; `zig version` returned {status} ({found:?})",
+                status = version.status,
+                found = found.trim(),
+            );
+        }
         // Built beside and moved into place whole, so a broken or concurrent build leaves no half.
         let tmp = root.join(format!("{VERSION}.{}", std::process::id()));
         let (src, out) = (tmp.join("src"), tmp.join("out"));
@@ -55,7 +71,7 @@ fn ghostty() {
             fetch(
                 &src,
                 &zip,
-                "2c32b7409b2b6c2ef6cfd606526de357762ad458bdc27134ad074e86506a8bc2",
+                "15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6",
             );
             run(Command::new("unzip")
                 .arg("-q")
@@ -66,11 +82,11 @@ fn ghostty() {
             for (name, sha) in [
                 (
                     format!("libghostty-vt-{VERSION}.tar.gz"),
-                    "4a6ef758be721923e1969e7b81b443dcc92d8dd3fb5a39600c03a8817a753676",
+                    "1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e",
                 ),
                 (
                     format!("libghostty-vt-{VERSION}-deps.tar.gz"),
-                    "4d5ea5e448e4c7ea8fb55ccbaa8668f2a97d44f438cee831e2b7ecd162d85c29",
+                    "c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d",
                 ),
             ] {
                 fetch(&src, &name, sha);

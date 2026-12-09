@@ -31,8 +31,12 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub fn spawn(spec: &proc::Spec, exit_guard: Option<proc::ExitGuard>) -> Result<Self> {
-        let mut proc = Proc::spawn_guarded(spec, exit_guard)?;
+    pub fn spawn(
+        spec: &proc::Spec,
+        exit_guard: Option<proc::ExitGuard>,
+        temp: Option<proc::AgentTemp>,
+    ) -> Result<Self> {
+        let mut proc = Proc::spawn_agent(spec, exit_guard, temp)?;
         let (Some(mut stdin), Some(stdout)) = (proc.stdin.take(), proc.stdout.take()) else {
             proc.kill();
             return Err(Error::Other("Codex has no pipes.".into()));

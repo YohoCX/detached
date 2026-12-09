@@ -2,11 +2,12 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    Context, Font, FontFallbacks, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, Rgba, ScrollEvent, StatefulInteractiveElement, StrikethroughStyle, Styled,
-    StyledText, TextRun, UnderlineStyle, Window, canvas, div, font, px, rgb, size,
-    transparent_black,
+    App, Bounds, Context, Element, ElementId, ElementInputHandler, Font, FontFallbacks, FontStyle,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
+    LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, Render, Rgba, Role, ScrollEvent, StatefulInteractiveElement, StrikethroughStyle,
+    Styled, StyledText, TextRun, UnderlineStyle, Window, accesskit, canvas, div, font,
+    prelude::FluentBuilder, px, rgb, size, transparent_black,
 };
 use kernel::calls::Machine;
 use kernel::remote::LinkState;
@@ -20,6 +21,7 @@ pub const CONTEXT: &str = "Terminal";
 
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.track_window(window, cx);
         // TUIs draw Nerd Font icons, which no text font has.
         let font = Font {
             fallbacks: Some(FontFallbacks::from_fonts(vec![
@@ -36,7 +38,16 @@ impl Render for Session {
             line,
         );
         let theme = theme(cx);
-        let rows = rows(&mut self.term.lock(), self.focus.is_focused(window), &theme);
+        let (rows, cursor) = rows(&mut self.term.lock(), self.focus.is_focused(window), &theme);
+        let accessible = (window.is_a11y_active() || cx.is_test()).then(|| {
+            rows.iter()
+                .map(|pieces| {
+                    let text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+                    text.trim_end().to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
         let host = self.host_target().and_then(|(scope, pty)| {
             let Machine::Host(id) = &scope.id().machine else {
                 return None;
@@ -55,22 +66,39 @@ impl Render for Session {
             Some((format!("PTY #{} on {name}", pty.id.as_u64()), link))
         });
         let this = cx.entity();
-        let measure =
-            move |bounds: gpui_kit::Bounds<Pixels>, _: &mut Window, cx: &mut gpui_kit::App| {
-                this.update(cx, |s, cx| {
-                    s.layout = Some((bounds, cell));
-                    let grid = Grid {
-                        cols: (bounds.size.width / cell.width) as usize,
-                        rows: (bounds.size.height / cell.height) as usize,
-                    };
-                    if s.resize(grid, cell) {
-                        cx.notify();
-                    }
-                })
-            };
+        let input = this.clone();
+        let focus = self.focus.clone();
+        let paint_input = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+            window.handle_input(&focus, ElementInputHandler::new(bounds, input), cx);
+        };
+        let measure = move |bounds: gpui_kit::Bounds<Pixels>,
+                            _: &mut Window,
+                            cx: &mut gpui_kit::App| {
+            this.update(cx, |s, cx| {
+                s.layout = Some((bounds, cell));
+                s.ime.anchor = cursor.map(|(row, col)| {
+                    Bounds::new(
+                        bounds.origin + gpui_kit::point(cell.width * col as f32, line * row as f32),
+                        cell,
+                    )
+                });
+                let grid = Grid {
+                    cols: (bounds.size.width / cell.width) as usize,
+                    rows: (bounds.size.height / cell.height) as usize,
+                };
+                if s.resize(grid, cell) {
+                    cx.notify();
+                }
+            })
+        };
         div()
             .id("terminal")
             .test_support()
+            .role(Role::Terminal)
+            .aria_label("Terminal")
+            .when_some(accessible, |view, text| {
+                view.aria_value(text.clone()).child(AccessibleText(text))
+            })
             .track_focus(&self.focus)
             .key_context(CONTEXT)
             .flex()
@@ -103,6 +131,20 @@ impl Render for Session {
                     .text_color(theme.muted)
                     .child(label)
             }))
+            .when(self.viewing_host(), |view| {
+                view.child(
+                    div()
+                        .id("terminal.take-control")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Take terminal control")
+                        .cursor_pointer()
+                        .text_color(theme.fg)
+                        .text_size(text::label())
+                        .child("Take terminal control")
+                        .on_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -110,7 +152,7 @@ impl Render for Session {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .child(canvas(measure, |_, _, _, _| {}).absolute().size_full())
+                    .child(canvas(measure, paint_input).absolute().size_full())
                     .children(rows.into_iter().enumerate().map(|(i, pieces)| {
                         let label: String = pieces.iter().map(|p| p.text.as_str()).collect();
                         div()
@@ -128,6 +170,21 @@ impl Render for Session {
                                     .child(StyledText::new(p.text).with_runs(runs))
                             }))
                     }))
+                    .when_some(
+                        cursor.filter(|_| !self.ime.text.is_empty()),
+                        |view, (row, col)| {
+                            view.child(
+                                div()
+                                    .absolute()
+                                    .left(cell.width * col as f32)
+                                    .top(line * row as f32)
+                                    .bg(theme.panel_bg)
+                                    .text_color(theme.fg)
+                                    .underline()
+                                    .child(self.ime.text.clone()),
+                            )
+                        },
+                    )
                     .children(self.host_status().map(|status| {
                         let status = format!("{status} Terminal input is paused.");
                         div()
@@ -153,6 +210,79 @@ impl Render for Session {
     }
 }
 
+struct AccessibleText(String);
+
+impl IntoElement for AccessibleText {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for AccessibleText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some("terminal.text".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        Some(Role::TextRun)
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        node.set_value(self.0.clone());
+        node.set_character_lengths(
+            self.0
+                .chars()
+                .map(|c| c.len_utf8() as u8)
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (
+            window.request_layout(gpui_kit::Style::default(), [], cx),
+            (),
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
+
 impl Session {
     /// The viewport row and column of the cell under `pos`.
     fn cell_at(&self, pos: Point<Pixels>) -> Option<(usize, usize)> {
@@ -175,10 +305,17 @@ impl Session {
 
     /// Mouse reports go to apps that asked for them, unless Shift is held to select.
     fn reports(&self, m: &Modifiers) -> bool {
-        self.host_status().is_none() && self.mode().mouse && !m.shift
+        !self.viewing_host() && self.host_status().is_none() && self.mode().mouse && !m.shift
     }
 
-    fn report(&mut self, button: u8, at: (usize, usize), pressed: bool, m: &Modifiers) {
+    fn report(
+        &mut self,
+        button: u8,
+        at: (usize, usize),
+        pressed: bool,
+        m: &Modifiers,
+        cx: &mut Context<Self>,
+    ) {
         let b = button + 4 * m.shift as u8 + 8 * m.alt as u8 + 16 * m.control as u8;
         let (row, col) = at;
         let bytes = if self.mode().sgr_mouse {
@@ -190,7 +327,7 @@ impl Session {
         } else {
             return;
         };
-        self.write(bytes);
+        self.write(bytes, cx);
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -199,7 +336,7 @@ impl Session {
             return;
         };
         if self.reports(&e.modifiers) {
-            return self.report(button(e.button), at, true, &e.modifiers);
+            return self.report(button(e.button), at, true, &e.modifiers, cx);
         }
         if e.button != MouseButton::Left {
             return;
@@ -215,7 +352,7 @@ impl Session {
         };
         if self.reports(&e.modifiers) {
             if self.mode().mouse_drag {
-                self.report(32 + button(pressed), at, true, &e.modifiers);
+                self.report(32 + button(pressed), at, true, &e.modifiers, cx);
             }
         } else if self.pressed {
             self.select(Gesture::Drag, e.position);
@@ -223,14 +360,14 @@ impl Session {
         }
     }
 
-    fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.pressed) {
             self.select(Gesture::Release, e.position);
         }
         if let Some(at) = self.cell_at(e.position)
             && self.reports(&e.modifiers)
         {
-            self.report(button(e.button), at, false, &e.modifiers);
+            self.report(button(e.button), at, false, &e.modifiers, cx);
         }
     }
 
@@ -249,17 +386,21 @@ impl Session {
             if let Some(at) = self.cell_at(e.position) {
                 let b = if lines > 0 { 64 } else { 65 };
                 for _ in 0..lines.abs() {
-                    self.report(b, at, true, &e.modifiers);
+                    self.report(b, at, true, &e.modifiers, cx);
                 }
             }
-        } else if self.host_status().is_none() && mode.alt_screen && mode.alt_scroll {
+        } else if !self.viewing_host()
+            && self.host_status().is_none()
+            && mode.alt_screen
+            && mode.alt_scroll
+        {
             let key = match (lines > 0, mode.app_cursor) {
                 (true, true) => "\x1bOA",
                 (true, false) => "\x1b[A",
                 (false, true) => "\x1bOB",
                 (false, false) => "\x1b[B",
             };
-            self.write(key.repeat(lines.unsigned_abs() as usize).into_bytes());
+            self.write(key.repeat(lines.unsigned_abs() as usize).into_bytes(), cx);
         } else {
             self.term.lock().scroll(lines as isize);
             cx.notify();
@@ -346,10 +487,14 @@ fn style(c: &Cell, focused: bool, t: &Theme) -> Style {
 }
 
 /// The screen's rows, wide characters at their columns.
-fn rows(term: &mut Term, focused: bool, t: &Theme) -> Vec<Vec<Piece>> {
+fn rows(term: &mut Term, focused: bool, t: &Theme) -> (Vec<Vec<Piece>>, Option<(usize, usize)>) {
     term.set_colors(t.ansi.map(rgb_of), rgb_of(t.fg), rgb_of(t.panel_bg));
+    let mut cursor = None;
     let mut rows: Vec<Vec<Piece>> = Vec::new();
     term.screen(|c| {
+        if c.cursor {
+            cursor = Some((c.row, c.col));
+        }
         if rows.len() <= c.row {
             rows.resize_with(c.row + 1, Vec::new);
         }
@@ -361,7 +506,7 @@ fn rows(term: &mut Term, focused: bool, t: &Theme) -> Vec<Vec<Piece>> {
             c.wide,
         );
     });
-    rows
+    (rows, cursor)
 }
 
 fn run((len, s): (usize, Style), font: &Font) -> TextRun {
@@ -398,7 +543,7 @@ fn hsla(c: Rgb) -> Hsla {
     rgb(u32::from_be_bytes([0, c.r, c.g, c.b])).into()
 }
 
-fn rgb_of(c: Hsla) -> Rgb {
+pub(super) fn rgb_of(c: Hsla) -> Rgb {
     let Rgba { r, g, b, .. } = c.to_rgb();
     let u = |v: f32| (v * 255.).round() as u8;
     Rgb {

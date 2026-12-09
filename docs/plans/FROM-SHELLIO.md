@@ -1,6 +1,6 @@
 # From shellio, second read
 
-**Status (2026-12-09): candidates listed, the owner picks what to take.**
+**Status (2026-12-09): implementation in progress. The owner selected the findings for investigation and repair.**
 
 A read of shellio (dsbasko/shellio, MIT) at `c8100168`, after the
 [first read](../decisions/2026-12-01-from-shellio.md). Since then shellio built session hosts
@@ -13,41 +13,41 @@ solution beats ours are listed. MIT code may come into Detached with its notice.
 
 | # | What | shellio | Detached | Cost |
 | --- | --- | --- | --- | --- |
-| 1 | Attaching a terminal | The host encodes its emulator's state and sends it before the live stream; attach works at any time | A new viewer replays the journal from offset 0 (`app/src/terminal/session.rs:394`); past 8 MiB or 8,192 changes the PTY can no longer be opened. Our viewer is libghostty-vt too, so `ghostty_snapshot_encode`/`decode` would do, with journal replay when snapshot versions differ | medium |
-| 2 | A viewer that falls behind | Evicted, then reconnects with a fresh restore | `Unavailable`, stops for good (`session.rs:449`) | with 1 |
+| 1 | Attaching a terminal | The host encodes emulator state before the live stream | A hosted terminal can restore a compatible viewer from a snapshot after the journal rolls over. Within the journal the viewer can still replay from its offset | tested on Linux |
+| 2 | A viewer that falls behind | Evicted, then reconnects with a fresh restore | On reattachment a compatible viewer gets the host snapshot and the offset for subsequent changes | tested with 1 |
 | 3 | Terminals surviving a crash or update | One `shellio-host` process per session, survives `kill -9` of the GUI and a bundle swap | Local and loopback PTYs live in the owner process. `packaging/detached.service` has `KillMode=mixed`, and `setsid` does not leave the cgroup: hosts need their own scope | large |
 | 4 | Answers to VT queries | The host knows the theme: OSC 10/11/4, DA1 with Ghostty's identity, XTVERSION, 996, OSC 52 read, focus reports 1004 | `set_colors` only on the viewer (`view.rs:350`), so the host emulator answers OSC 10/11 with nothing and nvim guesses the background; no 1004 anywhere | small |
-| 5 | PTY input queue | 256 KiB limit, a separate 64 KiB lane for host replies, explicit refusal | Unbounded `mpsc` (`kernel/src/pty.rs:109`); one blocked `write_all` holds back resizes and replies | small |
-| 6 | Several clients on one terminal | Only the leader sets size and input | Last writer wins: iroh devices resize each other | small |
+| 5 | PTY input queue | 256 KiB limit, a separate 64 KiB lane for host replies, explicit refusal | Bounded user input and host replies, with independent resize delivery. The kernel PTY suite covers queue saturation | verified on Linux |
+| 6 | Several clients on one terminal | Only the leader sets size and input | One viewer controls input and resize. Another viewer can take control explicitly. The hosted wire test covers leadership and legacy clients | tested on Linux |
 | 7 | Stopping processes | Identity by PID and start time; SIGHUP+SIGCONT before kill | SIGKILL by SID right after the child exits (`core/src/os.rs:289`), which may hit a reused SID | small |
-| 8 | Keymap | Recording in the app, exact and prefix conflicts against the effective table, live reload, edits keep the file's formatting | `keymap.json` by hand; `bindings()` (`app/src/keymap.rs:279`) leaves both actions bound on a clash; reload needs a restart | medium |
-| 9 | Single instance | A `flock` that is never deleted; the socket only hands off | Decided by binding the socket; two launches against a stale socket can race | small |
+| 8 | Keymap | Recording in the app, exact and prefix conflicts against the effective table, live reload, edits keep the file's formatting | Settings records a shortcut, checks conflicts, applies it immediately and can reload external edits. Four UI tests passed on Linux | verified on Linux |
+| 9 | Single instance | A persistent file lock; the socket hands off | Already implemented on Unix in `core/src/owner.rs`, with a concurrent-start regression test | done |
 | 10 | Control API | `events --follow` with a cursor and a snapshot reset for a client that fell behind; stable exit codes (69, 74, 75); a fully sent mutation is never retried | GraphQL reads only, no event stream | medium |
-| 11 | Dependency rules | The whole crate graph checked by a test | Partly: the seam scan in `core/src/backend.rs` and the kernel's `clippy.toml` | small |
-| 12 | Linux check from a Mac | `make check-linux-docker`, run as non-root | CI only | small |
-| 13 | Zig version | The build refuses another version | Not checked in `crates/app/build.rs` | trivial |
-| 14 | libghostty-vt | 1.4.0 | 1.0.0, without the newer APIs | medium |
+| 11 | Dependency rules | The whole crate graph checked by a test | `core/tests/workspace_layers.rs` checks the workspace edges, including renamed and test-only dependencies | done |
+| 12 | Linux check from a Mac | `make check-linux-docker`, run as non-root | Added a disposable Ubuntu container. Its checks run as an unprivileged user. The finished gate still needs validation on a Mac Docker host | in progress |
+| 13 | Zig version | The build refuses another version | `crates/app/build.rs` checks the CI version before downloading or building from source | done |
+| 14 | libghostty-vt | Shellio pins a Ghostty application revision labelled 1.4.0 | Updated the standalone library to 1.0.2, verified its signed release checksums and built it on Linux. Its 1.0.0 release also supports snapshots | Linux build verified |
 
 ## B. Measured by shellio's probes; an assumption or a bug here
 
 | # | What | The probe found | Detached |
 | --- | --- | --- | --- |
-| 15 | GitLab line comments | A position's base, start and head SHAs must come from one revision; CE silently moves an old-head note to the current head. Check the SHAs echoed back | Bug: fresh `base_sha`/`start_sha` with a stale `head_sha` (`core/src/forge/gitlab.rs:369`) |
-| 16 | GitLab approve | `approve` with `sha` gets 409 once the head moved | Sends `{}` (`gitlab.rs:392`): can approve code the user never saw |
-| 17 | GitLab request changes | `mergeRequestRequestChanges` works on CE Free | "unsupported" (`gitlab.rs:394`) |
-| 18 | Batched review | GitHub's Create review with `comments[]`: one write per 200 comments | Diff Notes go to the forge one by one |
-| 19 | Keychain after an update | A legacy-keychain item is bound to `cdhash`: the next version with the same requirement gets `errSecAuthFailed`, or likely a prompt on every release | `accounts/store.rs:213` uses the same API; the README says the same identity keeps access. Unchecked on a real update |
+| 15 | GitLab line comments | A position's base, start and head SHAs must come from one revision. CE can silently move an old-head note to the current head | The client pins all three SHAs from the displayed diff and checks the position returned by GitLab |
+| 16 | GitLab approve | `approve` with `sha` gets 409 once the head moved | Approve uses the displayed head on GitLab and GitHub. The forge tests cover a changed head |
+| 17 | GitLab request changes | `mergeRequestRequestChanges` works on CE Free | The MR menu submits the GraphQL mutation and reports server errors |
+| 18 | Batched review | GitHub Create review accepts an inline `comments[]` array | The Changes page can submit queued inline comments in a single review at the displayed commit. Drafts survive reopening the MR |
+| 19 | Keychain after an update | A legacy-keychain item may be tied to the old `cdhash` | Updated the account fallback and signing documentation. Token access across a signed release still needs a real macOS update check |
 | 20 | Bundle swap | Atomic `RENAME_SWAP`, a journal and rollback on a failed health check, `codesign -R` | Two renames, no rollback, `codesign --verify` without a requirement (`core/src/update.rs:272`) |
 | 21 | Process accounting | Session and group members counted too; an unreadable process marks the total partial | Children only; an unreadable child drops with its subtree (`core/src/os/process.rs:141`) |
-| 22 | Terminal frames | Drawn on vsync, measured in refresh periods (raw compositor timestamps run up to 0.59 of a period late) | A fixed 16 ms timer (`kernel/src/blocking.rs:18`): about 62 fps at most, unmeasured |
-| 23 | IME in the terminal | Mozc and ibus checked; a commit goes as typed text, not as a paste | No GPUI `InputHandler` anywhere in `crates/`; IME commits are likely dropped. A commit must not go through `keys::paste` |
-| 24 | Terminal accessibility | Text readable over AT-SPI | No a11y role or text on the terminal view |
-| 25 | Linux stand passport | OS, compositor, GPU and driver, refresh rate, scale and IME engines recorded with each run | Packages never started on a real desktop (TECHDEBT) |
+| 22 | Terminal frames | Drawn on vsync, measured in refresh periods (raw compositor timestamps run up to 0.59 of a period late) | The terminal coalesces redraws on the window's next frame. The refresh rate on a 95 Hz display still needs a timing measurement |
+| 23 | IME in the terminal | Mozc and ibus checked, including text commit | The focused terminal shows preedit and sends committed text as typed bytes. The Linux regression covers a Japanese character with bracketed paste enabled. A native IME engine check is pending |
+| 24 | Terminal accessibility | Text readable over AT-SPI | The terminal exposes visible text through AccessKit. On Fedora, an AT-SPI client selected the terminal tab in isolated KWin/XWayland and read the shell's marker line through the Terminal text interface |
+| 25 | Linux environment report | OS, compositor, GPU and driver, refresh rate, scale and IME engines recorded with each run | `make smoke` generates `target/linux-qa/stand.txt`. The development build passed smoke on Fedora Wayland. Installed package validation is separate |
 
 ## C. Only planned in shellio
 
-26. Line history (`git log -L`) and comparing any two revisions; Detached has file history and
-    Compare with Local.
+26. Detached now exposes line history from the editor and comparison of two selected revisions.
+    Both flows passed in the Linux history UI suite.
 27. Sending to an agent's inbox from a shell (`shellioctl msg`), so scripts can wake an agent.
 28. Generations in agent addresses: a restarted agent does not get the old mail.
 
@@ -72,5 +72,4 @@ action, shellio's agent messaging (our inbox already does more), the GTK and DMA
 
 ## Decision
 
-Open: the owner picks the numbers. Picked items go to BACKLOG.md or TECHDEBT.md and a decision;
-then this plan is deleted.
+Track the remaining items here until their implementation or platform checks are complete.

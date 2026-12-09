@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use detached_core::backend::{Answer, Reply, Tool};
 use detached_core::error::{Error, Result as CoreResult};
 use detached_core::host::AssembleAct;
@@ -43,7 +45,7 @@ pub(crate) fn start(
     let gate = move |s: &Session| {
         if !s.same_turn(Some(at)) {
             Err(CANCELLED.to_string())
-        } else if s.assembly.is_some() {
+        } else if s.assembling() {
             Err("This session already has an assembly in progress.".into())
         } else {
             Ok(())
@@ -69,14 +71,17 @@ pub(crate) fn start(
             .iter()
             .map(|r| r.request.repo.clone())
             .collect();
-        let done = cx.update(|cx| {
+        let (op, done) = cx.update(|cx| {
             gate(me.read(cx))?;
-            let (op, done) = apply(scope.id().clone(), id, act, plan, cx);
+            let paths = plan.worktrees.iter().map(|r| r.path.clone()).collect();
+            let (op, done) = run(scope.id().clone(), id, act, plan, cx);
             let cancel = QueryId::registered(op, cx);
-            me.update(cx, |s, _| s.assembly = Some(cancel));
-            Ok::<_, String>(done)
+            me.update(cx, |s, _| s.start_assembly(cancel, paths));
+            Ok::<_, String>((op, done))
         })?;
-        let result = done.await;
+        let outcome = done.await;
+        let cancelled = outcome.as_ref().is_ok_and(|(_, cancelled)| *cancelled);
+        let result = outcome.map(|(set, _)| set);
         let worktrees: Vec<_> = result
             .as_ref()
             .into_iter()
@@ -91,7 +96,11 @@ pub(crate) fn start(
         };
         cx.update(|cx| {
             me.update(cx, |s, cx| {
-                s.assembly = None;
+                s.finish_assembly(
+                    op,
+                    at,
+                    !cancelled && error.is_none() && count == repos.len(),
+                );
                 if let Some(error) = error {
                     s.fail(format!("{message}. {error}"));
                 } else {
@@ -99,6 +108,7 @@ pub(crate) fn start(
                 }
                 cx.notify();
             });
+            publish(scope.id(), result.as_ref().ok(), cx);
         });
         let set = result.as_ref().map_err(|e| e.to_string())?;
         let worktrees: Vec<_> = worktrees
@@ -119,6 +129,22 @@ pub(crate) fn apply(
     approved: Assembly,
     cx: &mut App,
 ) -> (u64, Task<CoreResult<Workset>>) {
+    let (op, done) = run(scope.clone(), id, act, approved, cx);
+    let done = cx.spawn(async move |cx| {
+        let result = done.await.map(|(set, _)| set);
+        cx.update(|cx| publish(&scope, result.as_ref().ok(), cx));
+        result
+    });
+    (op, done)
+}
+
+fn run(
+    scope: ScopeId,
+    id: String,
+    act: AssembleAct,
+    approved: Assembly,
+    cx: &mut App,
+) -> (u64, Task<CoreResult<(Workset, bool)>>) {
     let Some(row) = approved.worktrees.first() else {
         return (
             0,
@@ -127,26 +153,22 @@ pub(crate) fn apply(
     };
     let repo = row.request.repo.clone();
     let ws = scope.workspace.clone();
-    let (op, done) = Activity::global(cx).update(cx, |a, cx| {
+    Activity::global(cx).update(cx, |a, cx| {
         let task = a.run_op_in(
             scope.clone(),
             &repo,
             "Assemble session",
             move |core, op, progress| {
                 core.op(op, |cancel| {
-                    sessions::assemble(core, &ws, &id, &act, &approved, cancel, progress)
+                    let set =
+                        sessions::assemble(core, &ws, &id, &act, &approved, cancel, progress)?;
+                    Ok((set, cancel.load(Ordering::SeqCst)))
                 })
             },
             cx,
         );
         (a.ops.last().map_or(0, |op| op.id), task)
-    });
-    let done = cx.spawn(async move |cx| {
-        let result = done.await;
-        cx.update(|cx| publish(&scope, result.as_ref().ok(), cx));
-        result
-    });
-    (op, done)
+    })
 }
 
 fn card(plan: &Assembly, scope: Option<Scope>) -> Tool {

@@ -100,7 +100,7 @@ impl Backend for Codex {
             return Ok(());
         }
         let deadline = deadline(spec);
-        let (mut client, _) = connect(core, spec, None, deadline)?;
+        let (mut client, _, _) = connect(core, spec, None, deadline)?;
         client.call("thread/archive", json!({"threadId": id}), deadline)?;
         Ok(())
     }
@@ -116,7 +116,7 @@ fn connect(
     spec: &Spec,
     project: Option<(&Path, bool)>,
     deadline: Instant,
-) -> Result<(Transport, String)> {
+) -> Result<(Transport, String, Option<String>)> {
     let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
     let env = core.env();
     let setting = config.cli.get(CODEX.id).map(String::as_str);
@@ -151,19 +151,31 @@ fn connect(
         ]);
     }
     args.push("app-server".into());
-    let dir = match &spec.temporary_dir {
-        Some(dir) => dir.clone(),
-        None => Arc::new(backend::probe_dir()?),
+    let temp = spec.agent_temp(core, &mut vars, false)?;
+    let gradle = temp
+        .as_ref()
+        .and_then(proc::AgentTemp::writable_gradle_home)
+        .map(|path| path.to_string_lossy().into_owned());
+    let (cwd, temporary_dir) = match &temp {
+        Some(dir) => (dir.path().into(), None),
+        None => {
+            let dir = match &spec.temporary_dir {
+                Some(dir) => dir.clone(),
+                None => Arc::new(backend::probe_dir()?),
+            };
+            (dir.path().into(), Some(dir))
+        }
     };
     let mut client = Transport::spawn(
         &proc::Spec {
             program: cli,
             args,
-            cwd: dir.path().into(),
+            cwd,
             env: vars,
-            temporary_dir: Some(dir),
+            temporary_dir,
         },
         spec.exit_guard.clone(),
+        temp,
     )?;
     client.call(
         "initialize",
@@ -174,7 +186,7 @@ fn connect(
         deadline,
     )?;
     client.write(json!({"method": "initialized"}))?;
-    Ok((client, version.to_string()))
+    Ok((client, version.to_string(), gradle))
 }
 
 fn start(
@@ -211,7 +223,7 @@ fn start(
             .ok_or_else(|| Error::Other("An untrusted Codex needs a sandbox.".into()))?;
         isolation::isolate(&cwd, &sandbox.deny_read)?;
     }
-    let (mut client, version) = connect(
+    let (mut client, version, gradle) = connect(
         core,
         spec,
         Some((&cwd, matches!(spec.kind, Kind::Chat | Kind::Untrusted))),
@@ -258,9 +270,13 @@ fn start(
         params["config"]["shell_environment_policy"] =
             json!({"set": {(crate::git::ALLOW_PROTOCOL): ""}});
     }
-    if spec.session_chat {
-        params["developerInstructions"] = json!(backend::SESSION_CHAT_INSTRUCTIONS);
-        params["config"]["sandbox_workspace_write"] = json!({"writable_roots": spec.extra_dirs});
+    if let Some(instructions) = spec.instructions() {
+        params["developerInstructions"] = json!(instructions);
+    }
+    let mut dirs = spec.extra_dirs.clone();
+    dirs.extend(gradle);
+    if spec.session_chat || !dirs.is_empty() {
+        params["config"]["sandbox_workspace_write"] = json!({"writable_roots": dirs});
     }
     if spec.kind == Kind::Untrusted {
         params["permissions"] = json!(isolation::PROFILE);
@@ -338,7 +354,6 @@ fn start(
     };
     let kind = spec.kind;
     let probe = spec.open_deadline.is_some();
-    let dirs = spec.extra_dirs.clone();
     thread::spawn(move || {
         let mut live = Live::new(client, id, kind, settings, models, dirs, events);
         live.started(

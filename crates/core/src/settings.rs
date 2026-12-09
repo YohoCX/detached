@@ -153,15 +153,20 @@ impl Settings {
     }
 
     pub fn load(dir: &Path) -> Settings {
-        let mut settings = Settings::default();
+        Self::load_or(dir, Self::default)
+    }
+
+    fn load_or(dir: &Path, fallback: impl FnOnce() -> Settings) -> Settings {
         let mut raw: BTreeMap<String, Value> = match read_json(&dir.join(FILE), true) {
             Ok(Some(raw)) => raw,
-            Ok(None) => return settings,
+            Ok(None) => return fallback(),
             Err(problem) => {
+                let mut settings = fallback();
                 settings.recovery.file = Some(problem);
                 return settings;
             }
         };
+        let mut settings = Settings::default();
         macro_rules! field {
             ($name:literal, $field:ident) => {
                 if let Some(value) = raw.remove($name) {
@@ -268,11 +273,7 @@ impl AppState {
     ) -> Result<Settings> {
         let core = guard.core;
         let mut s = core.settings.lock().unwrap();
-        let mut next = if core.config_dir.join(FILE).try_exists()? {
-            Settings::load(&core.config_dir)
-        } else {
-            s.clone()
-        };
+        let mut next = Settings::load_or(&core.config_dir, || s.clone());
         f(&mut next)?;
         next.save(&core.config_dir)?;
         *s = next.clone();
@@ -513,6 +514,109 @@ impl AppState {
     pub fn read_keymap(&self) -> std::result::Result<BTreeMap<String, String>, FileProblem> {
         read_json(&self.config_dir.join("keymap.json"), false).map(Option::unwrap_or_default)
     }
+
+    pub fn write_keymap_override(
+        &self,
+        expected: &BTreeMap<String, String>,
+        id: &str,
+        chord: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let _lock = crate::sessions::lock(self)?;
+        let path = self.config_dir.join("keymap.json");
+        let mut raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == ErrorKind::NotFound => "{\n}\n".into(),
+            Err(e) => return Err(e.into()),
+        };
+        let mut overrides: BTreeMap<String, String> = serde_json::from_str(&raw)?;
+        if &overrides != expected {
+            return Err(Error::Other(
+                "Keymap changed on disk. Reload it before making changes.".into(),
+            ));
+        }
+        replace_keymap_override(&mut raw, overrides.is_empty(), id, chord)?;
+        crate::store::atomic(&path, raw.as_bytes())?;
+        overrides.insert(id.into(), chord.into());
+        Ok(overrides)
+    }
+}
+
+fn replace_keymap_override(raw: &mut String, empty: bool, id: &str, chord: &str) -> Result<()> {
+    let begin = raw
+        .find('{')
+        .ok_or_else(|| Error::Other("Expected a keymap object".into()))?;
+    let skip = |i: usize| raw.len() - raw[i..].trim_start().len();
+    let take_string = |i: usize| -> Result<(String, usize)> {
+        let mut json = serde_json::Deserializer::from_str(&raw[i..]).into_iter::<String>();
+        let value = json
+            .next()
+            .transpose()?
+            .ok_or_else(|| Error::Other("Expected a keymap string".into()))?;
+        Ok((value, i + json.byte_offset()))
+    };
+    let mut at = skip(begin + 1);
+    let mut matching = None;
+    while raw.as_bytes()[at] != b'}' {
+        let (key, next) = take_string(at)?;
+        let start = skip(skip(next) + 1);
+        let (_, end) = take_string(start)?;
+        if key == id {
+            matching = Some(start..end);
+        }
+        at = skip(end);
+        if raw.as_bytes()[at] == b',' {
+            at = skip(at + 1);
+        }
+    }
+    let chord = serde_json::to_string(chord)?;
+    if let Some(range) = matching {
+        raw.replace_range(range, &chord);
+        return Ok(());
+    }
+    let id = serde_json::to_string(id)?;
+    let existing = &raw[begin + 1..at];
+    let suffix = if existing.contains('\n') {
+        let indent = existing
+            .lines()
+            .find_map(|line| {
+                let key = line.trim_start();
+                key.starts_with('"')
+                    .then_some(&line[..line.len() - key.len()])
+            })
+            .unwrap_or("  ");
+        let newline = if existing.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        format!("{newline}{indent}{id}: {chord}")
+    } else {
+        format!(" {id}: {chord}")
+    };
+    let comma = if empty { "" } else { "," };
+    let insert = raw[..at].trim_end().len();
+    raw.insert_str(insert, &format!("{comma}{suffix}"));
+    Ok(())
+}
+
+#[cfg(test)]
+mod keymap_tests {
+    use super::*;
+
+    #[test]
+    fn keymap_edit_preserves_order_and_whitespace() {
+        let mut raw =
+            "{\r\n\t\"unknown\": \"Keep\",\r\n\t\"file.goto\"  :  \"Cmd+O\"\r\n}\r\n".to_string();
+        replace_keymap_override(&mut raw, false, "file.goto", "Ctrl+G R").unwrap();
+        assert_eq!(
+            raw,
+            "{\r\n\t\"unknown\": \"Keep\",\r\n\t\"file.goto\"  :  \"Ctrl+G R\"\r\n}\r\n"
+        );
+        replace_keymap_override(&mut raw, false, "file.save", "").unwrap();
+        assert!(raw.ends_with("\"Ctrl+G R\",\r\n\t\"file.save\": \"\"\r\n}\r\n"));
+        let map: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(map.get("unknown").map(String::as_str), Some("Keep"));
+    }
 }
 
 impl Lock<'_> {
@@ -747,6 +851,27 @@ mod tests {
         second.save(dir.path()).unwrap();
         let kept = std::fs::read_to_string(dir.path().join(format!("{FILE}.bad"))).unwrap();
         assert_eq!(kept, bad);
+    }
+
+    #[test]
+    fn saving_after_file_corruption_preserves_the_last_loaded_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let state = memory_state(dir.path().into());
+        state.set_block("original", 1).unwrap();
+        std::fs::write(&file, r#"{"external":2}"#).unwrap();
+        state.set_block("second", 3).unwrap();
+        std::fs::write(&file, "{broken").unwrap();
+
+        let saved = state.set_block("third", 4).unwrap();
+        let backup = saved.file_problem().unwrap().backup.as_ref().unwrap();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "{broken");
+        let disk = Settings::load(dir.path());
+        assert_eq!(disk.other, saved.other);
+        assert_eq!(disk.block::<i32>("external"), Some(2));
+        assert_eq!(disk.block::<i32>("second"), Some(3));
+        assert_eq!(disk.block::<i32>("third"), Some(4));
+        assert!(!disk.other.contains_key("original"));
     }
 
     #[test]

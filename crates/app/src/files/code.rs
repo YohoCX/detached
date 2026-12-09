@@ -298,6 +298,21 @@ impl Code {
         self.editor.read(cx).text().to_string()
     }
 
+    pub(super) fn line_history(&self, revision: String, cx: &App) -> detached_core::types::LogRefs {
+        let editor = self.editor.read(cx);
+        let text = editor.text();
+        let range = editor.selected_range();
+        let start = text.offset_to_position(range.start).line + 1;
+        let end = text.offset_to_position(range.end);
+        let end = end.line + u32::from(range.is_empty() || end.character > 0);
+        detached_core::types::LogRefs::Lines {
+            revision,
+            start,
+            end,
+            text_version: text_version(&text.to_string().replace("\r\n", "\n")),
+        }
+    }
+
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
     }

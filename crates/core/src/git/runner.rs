@@ -4,7 +4,7 @@
 //!   hold the pipes open forever, so the readers drain to EOF and it never writes into a closed pipe;
 //! - the account token goes to network calls, and to switch, merge and `cat-file --filters` only
 //!   when LFS is in play (`remotes::lfs_cred`), since hooks inherit git's environment;
-//! - writes run under the repo's lock (`git::locked`) and are never killed mid-write.
+//! - writes request graceful shutdown only and retain the repo lock until the writer exits.
 
 use std::io::Read;
 use std::path::Path;
@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::os;
+use crate::os::{self, ProcessTree};
 use crate::state::Cancel;
 
 const READ_LIMIT: Duration = Duration::from_secs(30);
+const WRITE_LIMIT: Duration = Duration::from_secs(300);
 const SILENCE: Duration = Duration::from_secs(120);
 pub(crate) const DRAIN: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(50);
@@ -30,7 +31,7 @@ pub enum Kind {
     Read,
     /// `--progress`, cancelled after 120 s of stderr silence or on cancel.
     Network,
-    /// No limit, no cancel.
+    /// Requests graceful shutdown after the deadline or on cancel.
     Write,
 }
 
@@ -48,6 +49,8 @@ pub struct Opts<'a> {
     pub progress: Option<&'a (dyn Fn(&str) + Sync)>,
     /// Stderr silence that cancels a network call; 120 s when None.
     pub silence: Option<Duration>,
+    /// Time before requesting graceful shutdown of a write.
+    pub write_limit: Option<Duration>,
     /// Gets each stdout line as it arrives instead of collecting stdout; `false` stops git.
     pub lines: Option<LineFn<'a>>,
     /// A private index in place of the repo's.
@@ -131,11 +134,27 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
 
     let (mut stdout, mut stderr, mut line) = (Vec::new(), Vec::new(), Vec::new());
     let mut stopped = false;
+    let mut write_stop = None;
+    let mut write_wait_reported = false;
+    let mut write_children = vec![];
     let start = Instant::now();
     let mut heard = start;
     let silence = opts.silence.unwrap_or(SILENCE);
+    let write_limit = opts.write_limit.unwrap_or(WRITE_LIMIT);
     let mut exit: Option<(i32, Instant)> = None;
     loop {
+        if !write_wait_reported
+            && write_stop
+                .is_some_and(|(_, sent): (&str, Instant)| sent.elapsed() >= Duration::from_secs(5))
+        {
+            if let Some(progress) = opts.progress {
+                progress(
+                    "Git has not stopped. The write outcome is unresolved and the repository remains locked.",
+                );
+            }
+            write_wait_reported = true;
+        }
+        let draining = exit.is_some() && !write_children.iter().any(|p: &ProcessTree| p.alive());
         match rx.recv_timeout(TICK) {
             Ok(Chunk::Out(b)) => {
                 stdout.extend(b);
@@ -144,7 +163,9 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
                         let l: Vec<u8> = stdout.drain(..=i).collect();
                         if !f(&l[..i]) {
                             stopped = true;
-                            os::kill(group, false);
+                            if kind != Kind::Write {
+                                os::kill(group, false);
+                            }
                             break;
                         }
                     }
@@ -165,13 +186,17 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
                 stderr.extend(b);
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) if exit.is_some() => break,
+            Err(RecvTimeoutError::Disconnected) if draining => break,
             // Both pipes closed: git is exiting, so poll it closely.
-            Err(RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(1)),
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(if exit.is_some() {
+                TICK
+            } else {
+                Duration::from_millis(1)
+            }),
         }
         // A hook's background job can hold the pipes open long after git exits.
         if let Some((_, at)) = exit {
-            if at.elapsed() >= DRAIN {
+            if draining && at.elapsed() >= DRAIN {
                 break;
             }
             continue;
@@ -181,8 +206,26 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
             continue;
         }
         let cancelled = opts.cancel.is_some_and(|c| c.load(Ordering::SeqCst));
+        if kind == Kind::Write {
+            if cfg!(unix)
+                && write_stop.is_none()
+                && (cancelled || stopped || start.elapsed() >= write_limit)
+            {
+                let reason = if cancelled || stopped {
+                    "was cancelled"
+                } else {
+                    "timed out"
+                };
+                write_stop = Some((reason, Instant::now()));
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(root) = ProcessTree::new(group) {
+                    write_children = root.descendants().collect();
+                }
+                os::kill(group, true);
+            }
+            continue;
+        }
         let error = match kind {
-            Kind::Write => continue,
             _ if cancelled => Error::Cancelled,
             Kind::Read if start.elapsed() > READ_LIMIT => {
                 Error::Other(format!("git {} timed out after 30 s", args.join(" ")))
@@ -201,6 +244,11 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
             let _ = child.wait();
         }
         return Err(error);
+    }
+    if let Some((reason, _)) = write_stop {
+        return Err(Error::Other(format!(
+            "The Git write {reason}. The outcome is uncertain. Check the repository before retrying."
+        )));
     }
     if stopped {
         return Ok(Output {
@@ -358,6 +406,53 @@ mod tests {
         );
         assert!(start.elapsed() < crate::testutil::scaled(Duration::from_secs(8)));
         assert!(group_gone(&pgid));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stalled_write_is_terminated_gracefully_and_reports_uncertainty() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let env = sb.state.env();
+        let before = out(&env, &work, &["rev-parse", "HEAD"], Kind::Read).unwrap();
+        std::fs::write(work.join("edit"), "edited").unwrap();
+        sb.git(&work, &["add", "edit"]);
+        sb.hook(
+            &work,
+            "pre-commit",
+            "trap 'echo stopped > hook-stopped; exit 1' TERM\necho ready >&2\nwhile :; do sleep 30; done",
+        );
+        let start = Instant::now();
+        let opts = Opts {
+            write_limit: Some(crate::testutil::scaled(Duration::from_secs(2))),
+            ..Default::default()
+        };
+        let result = run(
+            &env,
+            &work,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "test",
+            ],
+            Kind::Write,
+            opts,
+        );
+        assert!(
+            matches!(&result, Err(Error::Other(e)) if e.contains("timed out") && e.contains("outcome is uncertain")),
+            "{result:?}"
+        );
+        assert!(start.elapsed() < crate::testutil::scaled(Duration::from_secs(10)));
+        assert!(work.join("hook-stopped").is_file());
+        assert_eq!(
+            out(&env, &work, &["rev-parse", "HEAD"], Kind::Read).unwrap(),
+            before
+        );
+        assert!(lock_files(&work.join(".git")).is_empty());
     }
 
     #[test]

@@ -65,6 +65,10 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
 13. Updates: the host checks the confirmed version against the signed `latest.json`.
     `detached-cli host-update` (via sudo) rechecks the feed, signature, package and installed version,
     installs with dpkg from a private temp dir, then restarts the user service.
+14. The macOS desktop updater verifies the candidate against the installed app’s designated
+    requirement. A journal records both bundle identities before the atomic swap. The candidate
+    draws a frame with isolated settings before relaunch. Startup restores a swap that failed or
+    was interrupted before the journal recorded success.
 
 ## Gotchas
 - The relay switch waits for `wait_for_settings`, so connected clients learn the new relays first;
@@ -92,6 +96,9 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
   pairing and revocation, expired knocks, a slow reader, retry, relay acknowledgement.
 - `crates/kernel/src/remote/devices.rs`: save retries, invitation-scoped refusals, re-pairing.
 - `crates/kernel/src/update.rs` (versions, cancel, failures, restart); `crates/core/src/update/deb.rs`.
+- The swap and journal tests in `crates/core/src/update/mac.rs` use actual directory exchange on
+  Linux and macOS. Signed bundles, LaunchServices and login Keychain access across releases need
+  a native macOS run.
 - `crates/core/src/owner.rs` (UID check, tab scoping); `crates/app/src/owner.rs`, `owner/service.rs`,
   `owner/launchd.rs` (handoff, competing owners, keyring status, the login plist).
 - `crates/app/tests/`: `cli.rs` (pairing at a PTY, TTY recovery), `remote.rs`, `remote_pair.rs`,

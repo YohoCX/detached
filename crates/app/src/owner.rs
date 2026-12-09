@@ -87,11 +87,32 @@ fn setup(
         windowing: Windowing::default(),
         _server: None,
     });
+    #[cfg(unix)]
+    let epoch = detached_core::backend::random();
     cx.spawn(async move |cx| {
         while let Some((tab, ask, send)) = rx.next().await {
             let answer = cx.update(|cx| match (tab, ask) {
                 (_, Ask::Q(q)) => query(&q, cx),
                 (Some(tab), Ask::Env(profile)) => env(tab, profile, cx),
+                #[cfg(unix)]
+                (Some(_), Ask::Events { after }) => Task::ready(
+                    serde_json::to_value(Activity::global(cx).read(cx).events(&epoch, after))
+                        .map_err(Error::from),
+                ),
+                #[cfg(unix)]
+                (Some(tab), Ask::Message(message)) => {
+                    let sent = kernel::inbox::shell_send(cx, tab, message);
+                    cx.spawn(async move |_| sent.await.map(Value::String))
+                }
+                #[cfg(unix)]
+                (Some(tab), Ask::Peers { from }) => Task::ready(
+                    kernel::inbox::shell_peers(cx, tab, from.as_deref())
+                        .and_then(|peers| Ok(serde_json::to_value(peers)?)),
+                ),
+                #[cfg(unix)]
+                (None, Ask::Events { .. } | Ask::Message(_) | Ask::Peers { .. }) => {
+                    Task::ready(Err(Error::Other(owner::REFUSED.into())))
+                }
                 (_, Ask::Open(paths)) => {
                     crate::files::open_paths(cx, paths);
                     Task::ready(Ok(Value::Null))

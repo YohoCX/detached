@@ -433,13 +433,15 @@ pub(super) fn terminal_below(cwd: String, w: &mut Window, cx: &mut App) {
     if let Some((id, _)) = existing {
         return area.update(cx, |a, cx| super::reveal(a, id, w, cx));
     }
-    split(
-        Placement::Bottom,
-        Some(Doc::Terminal { id: 0, cwd }),
-        true,
-        w,
-        cx,
-    );
+    if kernel::pty::Ptys::get(cx).broker_available() {
+        crate::terminal::open_local_below(cwd, w, cx);
+    } else {
+        show_terminal_below(Doc::Terminal { id: 0, cwd }, w, cx);
+    }
+}
+
+pub(super) fn show_terminal_below(doc: Doc, w: &mut Window, cx: &mut App) {
+    split(Placement::Bottom, Some(doc), true, w, cx);
 }
 
 pub(super) fn open_beside(

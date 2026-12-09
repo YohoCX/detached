@@ -40,6 +40,8 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 7. Assembly: `preview_assembly` validates and plans worktrees on the pool; the card goes through
    `Session::ask_action`; `assemble` rechecks the plan under the sessions lock, journals pending
    members, provisions them as managed worktrees, then publishes the session and rescans.
+   When the approved worktrees are ready, the host reopens the conversation on the updated checkout
+   scope and asks the conductor to continue once. A queued user message takes priority.
 8. `gate` runs the checkout's check on the pool and returns `passed`, `exitCode`, `summary`,
    `logPath` and a `logQuery` for `repo.gateLog`, whose `nextOffset` pages a long log.
 
@@ -73,6 +75,8 @@ mission playbooks ([playbooks](../../core/src/playbooks.md)).
 - Subjects cannot read gate logs. `inbox` and `group` are empty without a session or `send`.
 - The worktree flow fetches before creating each checkout, so refs may be newer than the preview.
   Stop clears a pending approval and cancels assembly; finished worktrees stay.
+  Automatic continuation requires a successful assembly whose approved paths account for the
+  entire checkout and trust change.
 - Read scope binds the host tools only; provider file and shell access follow the chat's mode.
   `ask_action` allows at once in Auto or Full mode
   ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).

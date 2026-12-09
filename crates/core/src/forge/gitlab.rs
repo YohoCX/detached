@@ -12,6 +12,8 @@ pub struct GitLab {
     paths: Mutex<HashMap<u64, String>>,
 }
 
+const DIFF_SHAS: [&str; 3] = ["base_sha", "start_sha", "head_sha"];
+
 const ACTIVE: [&str; 6] = [
     "created",
     "waiting_for_resource",
@@ -139,6 +141,7 @@ impl GitLab {
             target_project: p.clone(),
             target_branch: s(&v["target_branch"]),
             base_sha: s(&v["diff_refs"]["base_sha"]),
+            start_sha: s(&v["diff_refs"]["start_sha"]),
             head_sha: s(&v["diff_refs"]["head_sha"]),
             labels: arr(&v["labels"]).map(s).collect(),
             reviewers: arr(&v["reviewers"]).map(|r| s(&r["username"])).collect(),
@@ -201,6 +204,7 @@ impl GitLab {
                     target_project: p.clone(),
                     target_branch: s(&v["targetBranch"]),
                     base_sha: String::new(),
+                    start_sha: String::new(),
                     head_sha: String::new(),
                     labels: vec![],
                     reviewers: vec![],
@@ -307,7 +311,8 @@ impl Forge for GitLab {
     }
 
     fn threads(&self, p: &Project, n: u64) -> Result<Vec<Thread>> {
-        let head = self.mr_json(p, n)?["diff_refs"]["head_sha"].clone();
+        let mr = self.mr_json(p, n)?;
+        let refs = &mr["diff_refs"];
         let path = format!("{}/merge_requests/{n}/discussions?per_page=100", pr(p));
         let ds = self.api.list(&path, None, usize::MAX)?;
         Ok(ds
@@ -324,7 +329,7 @@ impl Forge for GitLab {
                     path: s(&pos[key]),
                     side,
                     line: new.or(pos["old_line"].as_u64()).unwrap_or_default() as u32,
-                    outdated: pos["head_sha"] != head,
+                    outdated: DIFF_SHAS.into_iter().any(|key| pos[key] != refs[key]),
                 });
                 let resolvable: Vec<_> = notes.iter().filter(|n| n["resolvable"] == true).collect();
                 Some(Thread {
@@ -364,12 +369,26 @@ impl Forge for GitLab {
                 old_path,
                 old_line,
                 new_line,
+                base_sha,
+                start_sha,
                 head_sha,
             } => {
-                let refs = self.mr_json(p, n)?["diff_refs"].clone();
+                let current = self.mr_json(p, n)?;
+                let refs = &current["diff_refs"];
+                let revision = [base_sha, start_sha, head_sha];
+                if DIFF_SHAS
+                    .into_iter()
+                    .zip(revision)
+                    .any(|(key, sha)| sha.is_empty() || refs[key].as_str() != Some(sha))
+                {
+                    return Err(Error::Other(
+                        "The diff revision changed or is unavailable. Refresh before commenting"
+                            .into(),
+                    ));
+                }
                 let mut pos = json!({
                     "position_type": "text", "base_sha": refs["base_sha"],
-                    "start_sha": refs["start_sha"], "head_sha": head_sha,
+                    "start_sha": refs["start_sha"], "head_sha": refs["head_sha"],
                     "old_path": old_path, "new_path": path,
                 });
                 if let Some(l) = old_line {
@@ -378,9 +397,25 @@ impl Forge for GitLab {
                 if let Some(l) = new_line {
                     pos["new_line"] = json!(l);
                 }
-                let body = json!({"body": body, "position": pos});
-                ("POST", format!("{mr}/discussions"), body)
+                let reply = self.api.send(
+                    "POST",
+                    &format!("{mr}/discussions"),
+                    Some(json!({"body": body, "position": pos})),
+                )?;
+                let returned = &reply["notes"][0]["position"];
+                if DIFF_SHAS
+                    .into_iter()
+                    .chain(["old_path", "new_path", "old_line", "new_line"])
+                    .any(|key| returned[key] != pos[key])
+                {
+                    return Err(Error::Other(format!(
+                        "GitLab created a discussion with an unexpected position (discussion {}). Refresh and check the discussion before trying again",
+                        s(&reply["id"]),
+                    )));
+                }
+                return Ok(());
             }
+            MrAction::ReviewComments { .. } => return Err(unsupported("Batched review comments")),
             MrAction::Resolve {
                 thread_id,
                 resolved,
@@ -389,9 +424,47 @@ impl Forge for GitLab {
                 format!("{mr}/discussions/{}", enc(thread_id)),
                 json!({"resolved": resolved}),
             ),
-            MrAction::Approve => ("POST", format!("{mr}/approve"), json!({})),
+            MrAction::Approve { head_sha } => {
+                if head_sha.is_empty() {
+                    return Err(Error::Other(
+                        "Refresh the merge request before approving".into(),
+                    ));
+                }
+                ("POST", format!("{mr}/approve"), json!({"sha": head_sha}))
+            }
             MrAction::Unapprove => ("POST", format!("{mr}/unapprove"), json!({})),
-            MrAction::RequestChanges { .. } => return Err(unsupported("Request changes")),
+            MrAction::RequestChanges { body } => {
+                if !body.trim().is_empty() {
+                    return Err(Error::Other(
+                        "Post review comments separately on GitLab".into(),
+                    ));
+                }
+                let query = "mutation($input: MergeRequestRequestChangesInput!) { \
+                    mergeRequestRequestChanges(input: $input) { errors mergeRequest { iid } } }";
+                let data = self.api.graphql(
+                    query,
+                    json!({
+                        "input": {"projectPath": p.path, "iid": n.to_string()},
+                    }),
+                )?;
+                let payload = &data["mergeRequestRequestChanges"];
+                let Some(errors) = payload["errors"].as_array() else {
+                    return Err(Error::Other(
+                        "GitLab returned an incomplete review response".into(),
+                    ));
+                };
+                if !errors.is_empty() {
+                    return Err(Error::Other(
+                        errors.iter().map(s).collect::<Vec<_>>().join(", "),
+                    ));
+                }
+                if payload["mergeRequest"]["iid"].as_str() != Some(&n.to_string()) {
+                    return Err(Error::Other(
+                        "GitLab returned an unexpected merge request".into(),
+                    ));
+                }
+                return Ok(());
+            }
             MrAction::Merge {
                 method,
                 delete_source_branch,

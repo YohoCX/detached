@@ -80,8 +80,19 @@ impl FileView {
         let save = move |_: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.save(cx).detach()).ok();
         };
+        let this = cx.weak_entity();
+        let history = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |v, cx| v.line_history(window, cx)).ok();
+        };
         let actions = vec![
             actions::register(cx, "file.save", "Save", Group::View, save),
+            actions::register(
+                cx,
+                "vcs.lineHistory",
+                "Show History for Selected Lines",
+                Group::Vcs,
+                history,
+            ),
             actions::register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, goto),
             actions::register(
                 cx,
@@ -108,6 +119,24 @@ impl FileView {
         };
         view.load(window, cx);
         view
+    }
+
+    fn line_history(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.is_some() || !matches!(self.body, Body::Text { .. }) {
+            kernel::activity::Activity::global(cx).update(cx, |activity, cx| {
+                activity.say("Open a source file to show line history", false, cx);
+            });
+            return;
+        }
+        let revision = self.loc.rev.clone().unwrap_or_else(|| "HEAD".into());
+        let lines = self.code.read(cx).line_history(revision, cx);
+        crate::history::open_line_history(
+            self.loc.repo.clone(),
+            self.loc.path.clone(),
+            lines,
+            window,
+            cx,
+        );
     }
 
     fn editable(&self) -> bool {

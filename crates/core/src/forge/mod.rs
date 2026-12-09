@@ -103,7 +103,7 @@ pub struct Cache {
     /// Per API base: until when (unix seconds) it rate-limits us.
     limited: Mutex<BTreeMap<String, i64>>,
     /// GitHub GETs by account and URL: the ETag and the reply it came with.
-    etags: Mutex<BTreeMap<String, (String, http::Reply)>>,
+    etags: Mutex<http::Etags>,
 }
 
 fn open(state: &AppState, r: &Remote) -> Result<(Box<dyn Forge>, Project)> {

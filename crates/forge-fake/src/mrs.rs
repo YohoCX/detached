@@ -12,6 +12,7 @@ pub(crate) const T: &str = "2026-10-01T10:00:00Z";
 #[derive(Default)]
 pub(crate) struct Live {
     pub approved_by: Vec<String>,
+    pub requested_changes: Vec<String>,
     pub reviews: Vec<Review>,
     pub notes: Vec<Note>,
     /// Resolved thread ids.
@@ -32,12 +33,14 @@ pub(crate) struct Note {
 pub(crate) struct Review {
     pub id: u64,
     pub state: &'static str,
+    pub commit_id: String,
     pub body: String,
     pub user: String,
 }
 
 static SEEDED: Live = Live {
     approved_by: Vec::new(),
+    requested_changes: Vec::new(),
     reviews: Vec::new(),
     notes: Vec::new(),
     resolved: Vec::new(),
@@ -139,6 +142,27 @@ pub(crate) fn graphql(s: &mut State, k: Kind, req: &Req) -> Option<Reply> {
         Some(Reply::json(200, v))
     };
     match k {
+        Kind::Gitlab if q.contains("mergeRequestRequestChanges(") => {
+            let input = &v["input"];
+            let p = find(input["projectPath"].as_str()?)?;
+            let m = mr(s, p, input["iid"].as_str()?)?;
+            if m.author == s.user || m.state != MrState::Open {
+                return data(json!({ "mergeRequestRequestChanges": {
+                    "errors": ["Only a reviewer can request changes on an open merge request"],
+                    "mergeRequest": null
+                } }));
+            }
+            let n = m.number;
+            let user = s.user.clone();
+            let l = s.live.entry((p, n)).or_default();
+            l.approved_by.retain(|u| *u != user);
+            if !l.requested_changes.contains(&user) {
+                l.requested_changes.push(user);
+            }
+            data(json!({ "mergeRequestRequestChanges": {
+                "errors": [], "mergeRequest": { "iid": n.to_string() }
+            } }))
+        }
         Kind::Gitlab if q.contains("mergeRequests(") => {
             let Some(p) = find(v["path"].as_str().unwrap_or_default()) else {
                 return data(json!({ "project": null }));
@@ -298,8 +322,23 @@ pub(crate) fn gitlab(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Re
             Some(Reply::json(200, v))
         }
         ("POST", ["merge_requests", n, verb @ ("approve" | "unapprove")]) => {
-            let (n, user) = (mr(s, p, n)?.number, s.user.clone());
-            let by = &mut s.live.entry((p, n)).or_default().approved_by;
+            let m = mr(s, p, n)?;
+            if *verb == "approve"
+                && req.body["sha"]
+                    .as_str()
+                    .is_some_and(|sha| sha != m.head_sha)
+            {
+                return Some(Reply::json(
+                    409,
+                    json!({"message": "SHA does not match HEAD of source branch"}),
+                ));
+            }
+            let user = s.user.clone();
+            let l = s.live.entry((p, m.number)).or_default();
+            if *verb == "approve" {
+                l.requested_changes.retain(|u| *u != user);
+            }
+            let by = &mut l.approved_by;
             match *verb {
                 "approve" if !by.contains(&user) => by.push(user),
                 "unapprove" => by.retain(|u| *u != user),
@@ -475,7 +514,25 @@ pub(crate) fn ghe(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Reply
             Some(paged(&s.origin, req, list, None))
         }
         ("POST", ["pulls", n, "reviews"]) => {
-            let n = mr(s, p, n)?.number;
+            let mr = mr(s, p, n)?;
+            let commit_id = req.body["commit_id"].as_str().unwrap_or(&mr.head_sha);
+            let comments = req.body["comments"].as_array();
+            let invalid = comments.is_some_and(|comments| {
+                comments.iter().any(|c| {
+                    c["path"].as_str().is_none_or(str::is_empty)
+                        || c["body"].as_str().is_none_or(str::is_empty)
+                        || c["line"].as_u64().is_none_or(|l| l == 0)
+                        || !matches!(c["side"].as_str(), Some("LEFT" | "RIGHT"))
+                })
+            });
+            if commit_id != mr.head_sha || invalid {
+                return Some(Reply::json(
+                    422,
+                    json!({"message": "Invalid review position"}),
+                ));
+            }
+            let n = mr.number;
+            let commit_id = commit_id.to_string();
             let body = req.body["body"].as_str().unwrap_or_default();
             let state = match req.body["event"].as_str() {
                 Some("APPROVE") => "APPROVED",
@@ -491,11 +548,25 @@ pub(crate) fn ghe(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Reply
             let r = Review {
                 id: s.next,
                 state,
+                commit_id,
                 body: body.into(),
                 user: s.user.clone(),
             };
             let v = gh_review(&r);
-            s.live.entry((p, n)).or_default().reviews.push(r);
+            let l = s.live.entry((p, n)).or_default();
+            l.reviews.push(r);
+            for c in comments.into_iter().flatten() {
+                s.next += 1;
+                l.notes.push(Note {
+                    id: s.next,
+                    thread: format!("PRRT_{}", s.next),
+                    body: c["body"].as_str()?.into(),
+                    author: s.user.clone(),
+                    position: Some(
+                        json!({"path": c["path"], "line": c["line"], "side": c["side"]}),
+                    ),
+                });
+            }
             Some(Reply::json(200, v))
         }
         ("PATCH", ["pulls", n]) => {
@@ -1006,7 +1077,7 @@ fn comments(i: &Issue, gitlab: bool) -> Vec<Value> {
 fn gh_review(r: &Review) -> Value {
     json!({
         "id": r.id, "node_id": format!("PRR_{}", r.id), "user": { "login": r.user },
-        "body": r.body, "state": r.state, "submitted_at": T,
+        "body": r.body, "state": r.state, "commit_id": r.commit_id, "submitted_at": T,
     })
 }
 

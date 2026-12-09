@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-09
 covers:
   - crates/kernel/src/forge.rs
   - crates/kernel/src/calls/forge.rs
@@ -35,6 +35,9 @@ calls for failed jobs and their logs.
 4. `mr_comparison` asks `NeedsMrFetch`; if objects are missing, `Call::FetchMr` runs a `Fetch !<n>`
    Activity op on the serving kernel, then `Comparison` reads that checkout's history.
 5. Create and review writes publish `On::Mrs`, other edits `On::Pipelines`, to the scope.
+6. Approve uses the head SHA shown to the reviewer. GitLab line comments carry the base, start
+   and head of the displayed diff. GitHub lets the reviewer queue inline comments for that head
+   and submit them together. Queued comments survive closing and reopening the MR page.
 
 ## Gotchas
 
@@ -45,6 +48,8 @@ calls for failed jobs and their logs.
   refuses if the MR's target project changed.
 - The MR fetch outlives the tab that started it.
 - A lost acknowledgment is an unknown outcome; the refreshed resources show what happened.
+- After an uncertain GitHub review submission the reviewer can check the PR before explicitly
+  deciding what to do with the draft.
 
 ## Tests
 
@@ -53,5 +58,7 @@ calls for failed jobs and their logs.
 - `crates/app/tests/forge.rs`: pipelines, jobs, logs, MR actions, `a_head_missing_here_is_fetched_and_its_failure_shows`,
   `loopback_forge_routes_actions_and_resumes_a_live_job_log`.
 - `crates/app/tests/popups.rs`: `event_popover_anchors_to_ci_failure_and_council_finding`.
+- `draft_close_and_reopen` and `gitlab_reviewer_can_request_changes_without_posting_a_note`
+  exercise the review actions through the MR page.
 - `crates/core/src/forge/tests.rs`: stale creation form, log paging and UTF-8 splits.
 - Run: `cargo test -p detached-kernel forge`, `make ui-test t=forge`.

@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-09
 covers:
   - crates/app/src/history
   - crates/kernel/src/calls/history.rs
@@ -17,6 +17,7 @@ commits. The merge request page reuses the commit details view.
 - `CommitDetails::worktree(repo, sha, cx)` compares a commit with the checkout's working tree.
 - `history::open_commit(repo, sha, window, cx)` opens a repo's Log tab with the commit selected.
 - `vcs.fileHistory` opens the Log filtered to the current file, even with the Log closed.
+- `vcs.lineHistory` opens the file editor’s selected lines in the Log.
 
 ## Flow
 
@@ -28,6 +29,10 @@ commits. The merge request page reuses the commit details view.
    peeked commit in a Log tab.
 4. Open in Browser resolves the commit URL (`commit_url`) on the repo's machine and opens it on the
    client. New Branch… uses the named branch write, with optional checkout in the same request.
+5. Compare Selected Revisions uses the two selected commits as exact diff endpoints. The existing
+   selection view still includes the change introduced by the earliest selected commit.
+6. Line history uses `git log -L` on the commit the editor is showing. A working-tree editor uses
+   HEAD and verifies the displayed content matches that commit before querying.
 
 ## Gotchas
 
@@ -37,7 +42,8 @@ commits. The merge request page reuses the commit details view.
 
 ## Tests
 
-- `crates/app/tests/history.rs`: filters, streaming, graph, selection and details, diff links,
+- `crates/app/tests/history.rs`: filters, streaming, graph, selected lines, exact revision
+  comparisons, selection and details, diff links,
   Open in tab, branch actions, and a loopback host (details, diff link, browser URL).
 - `crates/app/tests/popups.rs` switches files in the commit peek.
 - Run: `make ui-test t=history`.

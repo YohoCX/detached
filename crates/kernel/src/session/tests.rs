@@ -82,7 +82,7 @@ fn resources_follow_the_working_process_tree(fake: Fake, cx: &mut TestAppContext
     });
     working.read_with(cx, |s, cx| {
         let usage = s.resources(cx).unwrap();
-        assert_eq!(usage.shared, fake == Fake::Acp);
+        assert!(!usage.shared);
         assert!(usage.process.memory_bytes > 0);
         assert!(idle.read(cx).resources(cx).is_none());
     });
@@ -1019,6 +1019,298 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
         assert!(s.answer(&id, Answer::Once, cx).is_err());
     });
     assert!(!Path::new(&set.members[0].path).exists());
+}
+
+#[gpui::test]
+fn approved_assembly_reopens_the_chat_and_continues_once(cx: &mut TestAppContext) {
+    assembling_chat_continues(Mode::Ask, None, cx);
+}
+
+#[gpui::test]
+fn auto_approved_assembly_reopens_the_chat_and_continues_once(cx: &mut TestAppContext) {
+    assembling_chat_continues(Mode::Auto, None, cx);
+}
+
+#[gpui::test]
+fn queued_user_prompt_takes_priority_when_assembly_reopens_the_chat(cx: &mut TestAppContext) {
+    assembling_chat_continues(Mode::Ask, Some("owner's next prompt"), cx);
+}
+
+fn assembly_chat(
+    cx: &mut TestAppContext,
+) -> (
+    Fixture,
+    String,
+    sessions::Workset,
+    std::path::PathBuf,
+    Entity<crate::chat::Chat>,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    assembly_chat_in(f, cx)
+}
+
+fn assembly_chat_in(
+    f: Fixture,
+    cx: &mut TestAppContext,
+) -> (
+    Fixture,
+    String,
+    sessions::Workset,
+    std::path::PathBuf,
+    Entity<crate::chat::Chat>,
+) {
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let request = sessions::Request {
+        repo: f.repo.clone(),
+        branch: "mission/continue".into(),
+        base: None,
+    };
+    let set = sessions::begin(
+        &f.core,
+        &ws,
+        "Continue",
+        &request.branch,
+        std::slice::from_ref(&request),
+    )
+    .unwrap();
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
+    let chat = cx.update(|cx| {
+        crate::chat::local(
+            ws.clone(),
+            set.id.clone(),
+            cwd.to_str().unwrap().into(),
+            1,
+            vec![],
+            cx,
+        )
+    });
+    (f, ws, set, cwd, chat)
+}
+
+fn assembling_chat_continues(mode: Mode, queued: Option<&str>, cx: &mut TestAppContext) {
+    let (f, _, set, _, chat) = assembly_chat(cx);
+    let args = json!({"action": "assemble", "args": {"repos": [{"repo": f.repo}]}});
+    let prompt = format!("act {args}");
+    chat.update(cx, |chat, cx| {
+        chat.set(Setting::Mode(mode.as_str().into()), cx).unwrap();
+        assert!(chat.send(prompt.clone(), cx));
+    });
+    let first = chat.read_with(cx, |chat, _| chat.current().unwrap().clone());
+    if mode == Mode::Ask {
+        wait_until(cx, |cx| {
+            asked(&first, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting)
+        });
+        let (id, _) = cx.read(|cx| asked(&first, 0, cx).unwrap());
+        chat.update(cx, |chat, cx| {
+            if let Some(queued) = queued {
+                assert!(chat.send(queued, cx));
+            }
+            chat.answer(&id, Answer::Once, cx).unwrap();
+        });
+    }
+    wait_until(cx, |cx| {
+        let current = chat.read(cx).current().unwrap();
+        current != &first && current.read(cx).state == State::Idle
+    });
+    chat.read_with(cx, |chat, cx| {
+        let reopened = chat.current().unwrap().read(cx);
+        assert_eq!(reopened.id, first.read(cx).id);
+        let checkout = std::slice::from_ref(&set.members[0].path);
+        assert_eq!(reopened.repos(cx), checkout);
+        assert_eq!(reopened.access.dirs, checkout);
+        let feed: Vec<_> = chat.feed(cx).map(|(_, item)| item).collect();
+        for text in [prompt.as_str(), queued.unwrap_or(CONTINUE_ASSEMBLY)] {
+            assert_eq!(
+                feed.iter()
+                    .filter(|i| matches!(i, Item::User(t) if t == text))
+                    .count(),
+                1
+            );
+        }
+        if queued.is_some() {
+            assert!(
+                !feed
+                    .iter()
+                    .any(|i| matches!(i, Item::User(t) if t == CONTINUE_ASSEMBLY))
+            );
+        }
+        assert!(
+            feed.iter()
+                .any(|i| matches!(i, Item::Note(t) if t == "1 of 1 worktrees ready."))
+        );
+        assert!(feed.iter().any(|i| matches!(
+            i,
+            Item::End {
+                stop: Some(StopReason::EndTurn),
+                ..
+            }
+        )));
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn direct_codex_continues_after_assembly_and_runs_commands_with_its_own_scratch(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_codex(cx);
+    let gradle = f.dir.path().join("owner-gradle");
+    let android = f.dir.path().join("owner-android");
+    let java = f.dir.path().join("owner-java");
+    f.core.env.write().unwrap().vars.extend([
+        ("GRADLE_USER_HOME".into(), gradle.display().to_string()),
+        ("ANDROID_HOME".into(), android.display().to_string()),
+        ("JAVA_HOME".into(), java.display().to_string()),
+    ]);
+    let (f, _, set, _, chat) = assembly_chat_in(f, cx);
+    chat.update(cx, |c, cx| {
+        c.set_provider(&CODEX, cx);
+        c.set(Setting::Mode(Mode::Auto.as_str().into()), cx)
+            .unwrap();
+        assert!(c.send("scratch environment", cx));
+    });
+    let first = chat.read_with(cx, |c, _| c.current().unwrap().clone());
+    wait_until(cx, |cx| first.read(cx).state == State::Idle);
+    let check = |output: String| {
+        let vars: Vec<_> = output.lines().collect();
+        assert_eq!(vars.len(), 6, "{output:?}");
+        assert_eq!(vars[0], vars[1]);
+        assert_eq!(vars[0], vars[2]);
+        assert_eq!(vars[3], gradle.to_str().unwrap());
+        assert_eq!(vars[4], android.to_str().unwrap());
+        assert_eq!(vars[5], java.to_str().unwrap());
+        let scratch = std::path::PathBuf::from(vars[0]);
+        assert!(scratch.starts_with(f.core.data_dir.join("agent-tmp")));
+        assert!(scratch.is_dir());
+        scratch
+    };
+    let old = check(said(&first, 0, cx));
+    let act = json!({"action": "assemble", "args": {"repos": [{"repo": f.repo}]}});
+    chat.update(cx, |c, cx| assert!(c.send(format!("act {act}"), cx)));
+    wait_until(cx, |cx| {
+        let current = chat.read(cx).current().unwrap();
+        current != &first && current.read(cx).state == State::Idle
+    });
+    let reopened = chat.read_with(cx, |c, _| c.current().unwrap().clone());
+    assert_eq!(
+        reopened.read_with(cx, |s, _| s.id.clone()),
+        first.read_with(cx, |s, _| s.id.clone())
+    );
+    reopened.read_with(cx, |s, cx| {
+        assert_eq!(s.repos(cx), vec![set.members[0].path.clone()])
+    });
+    assert_ne!(check(turn(&reopened, "scratch environment", cx)), old);
+    assert!(!old.exists());
+    chat.read_with(cx, |c, cx| {
+        assert_eq!(
+            c.feed(cx)
+                .filter(|(_, item)| matches!(item, Item::User(text) if text == CONTINUE_ASSEMBLY))
+                .count(),
+            1
+        );
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn direct_codex_auto_keeps_its_repo_gradle_cache_between_processes(cx: &mut TestAppContext) {
+    let f = boot_codex(cx);
+    let mut env = f.core.env.write().unwrap();
+    env.vars.retain(|(key, _)| key != "GRADLE_USER_HOME");
+    env.vars.push(("GRADLE_USER_HOME".into(), String::new()));
+    env.login = Arc::new(vec![]);
+    drop(env);
+    let mut spec = f.spec(Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let first = open_spec(spec.clone(), None, cx);
+    let cache_path = |output: String| std::path::PathBuf::from(output.lines().nth(3).unwrap());
+    let cache = cache_path(turn(&first, "scratch environment", cx));
+    assert!(cache.starts_with(f.core.cache_dir.canonicalize().unwrap().join("gradle-auto")));
+    turn(&first, "gradle store", cx);
+    first.update(cx, Session::end);
+
+    let next = open_spec(spec, None, cx);
+    assert_eq!(cache_path(turn(&next, "scratch environment", cx)), cache);
+    assert_eq!(turn(&next, "gradle load", cx), "cached");
+
+    let logfile = f.core.data_dir.join("codex-home/frames.jsonl");
+    let frames: Vec<Value> = std::fs::read_to_string(logfile)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let request = frames
+        .iter()
+        .rev()
+        .find(|frame| frame["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(
+        request["params"]["sandboxPolicy"]["writableRoots"],
+        json!([cache])
+    );
+}
+
+#[gpui::test]
+fn assembly_does_not_continue_after_an_independent_trust_change(cx: &mut TestAppContext) {
+    use detached_core::host::{AssembleAct, AssembleRepo};
+
+    let (f, ws, set, cwd, chat) = assembly_chat(cx);
+    chat.update(cx, |c, cx| assert!(c.send("ask", cx)));
+    let first = chat.read_with(cx, |c, _| c.current().unwrap().clone());
+    wait_until(cx, |cx| {
+        asked(&first, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting)
+    });
+    chat.update(cx, |c, cx| {
+        assert!(c.submit(
+            Submission {
+                prompt: Prompt::from("owner's next prompt"),
+                receipt: Some("owner".into())
+            },
+            cx
+        ));
+    });
+    let act = AssembleAct {
+        branch: None,
+        repos: vec![AssembleRepo {
+            repo: f.repo.clone(),
+            branch: None,
+            base: None,
+        }],
+        scope: None,
+    };
+    let plan = sessions::preview_assembly(&f.core, &ws, &set.id, &act).unwrap();
+    first.update(cx, |s, cx| {
+        let at = s.turn_at().unwrap();
+        let op = blocking::QueryId::new(cx);
+        let id = op.id;
+        s.start_assembly(
+            op,
+            plan.worktrees.iter().map(|row| row.path.clone()).collect(),
+        );
+        let assembled = f
+            .core
+            .op(id, |cancel| {
+                sessions::assemble(&f.core, &ws, &set.id, &act, &plan, cancel, &|_| {})
+            })
+            .unwrap();
+        assert_eq!(assembled.members[0].stage, sessions::Stage::Ready);
+        std::fs::create_dir_all(cwd.join(".claude")).unwrap();
+        std::fs::write(
+            cwd.join(".claude/settings.json"),
+            r#"{"permissions":{"allow":["Bash(*)"]}}"#,
+        )
+        .unwrap();
+        s.finish_assembly(id, at, true);
+    });
+    wait_until(cx, |cx| first.read(cx).state == State::Ended(End::Trust));
+    chat.read_with(cx, |c, cx| {
+        assert_eq!(c.current(), Some(&first));
+        assert_eq!(c.prompt_state("owner", cx), Some(PromptState::Returned));
+        assert!(!c.feed(cx).any(|(_, item)| matches!(item, Item::User(t) if t == CONTINUE_ASSEMBLY || t == "owner's next prompt")));
+    });
 }
 
 #[gpui::test]

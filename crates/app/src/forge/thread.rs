@@ -26,6 +26,7 @@ pub struct Thread {
     zone: bool,
     /// A line comment's draft: what its text becomes.
     start: Option<Box<dyn Fn(String) -> MrAction>>,
+    queueable: bool,
 }
 
 impl Thread {
@@ -52,11 +53,13 @@ impl Thread {
     pub fn draft(
         page: WeakEntity<MrPage>,
         start: impl Fn(String) -> MrAction + 'static,
+        queueable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::empty(page, true);
         this.start = Some(Box::new(start));
+        this.queueable = queueable;
         this.open(true, window, cx);
         this
     }
@@ -70,6 +73,7 @@ impl Thread {
             busy: false,
             zone,
             start: None,
+            queueable: false,
         }
     }
 
@@ -139,6 +143,24 @@ impl Thread {
             (None, None) => MrAction::Comment { body },
         };
         self.act(a, true, window, cx);
+    }
+
+    fn queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((text, _)), Some(start)) = (&self.text, &self.start) else {
+            return;
+        };
+        let body = text.read(cx).value().trim().to_string();
+        if body.is_empty() || self.busy {
+            return;
+        }
+        let action = start(body);
+        if self
+            .page
+            .update(cx, |p, cx| p.queue_review_comment(action, cx))
+            .unwrap_or(false)
+        {
+            self.cancel(window, cx);
+        }
     }
 
     /// Runs `a` on the page, busy until it has reloaded; `close` cancels the box on success.
@@ -212,6 +234,15 @@ impl Thread {
                             true,
                             cx,
                             |this, window, cx| this.cancel(window, cx),
+                        ))
+                    })
+                    .when(self.queueable, |d| {
+                        d.child(button(
+                            "thread.queue",
+                            "Add to review",
+                            !self.busy && !blank,
+                            cx,
+                            |this, window, cx| this.queue(window, cx),
                         ))
                     })
                     .child({

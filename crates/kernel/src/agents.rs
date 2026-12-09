@@ -524,8 +524,11 @@ pub(crate) fn open_terminal(
             adapters::find_cli(p, setting, &env).map(|path| adapters::login(p, &path))
         }
         .ok_or_else(|| Error::Other(format!("{} command is unavailable", p.name)))?;
-        let id = ptys.open_shell(workspace, cwd, None, env.display)?;
-        ptys.type_line(id, line);
+        let id = ptys.open_shell(workspace.clone(), cwd, None, env.display)?;
+        if let Err(error) = ptys.type_line(id, line) {
+            let _ = ptys.close(&workspace, id);
+            return Err(error);
+        }
         Ok(Reply::PtyOpened(id))
     })
 }

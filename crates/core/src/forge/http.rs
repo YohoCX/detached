@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use crate::types::{Account, Provider};
 const PAGES: usize = 50;
 
 #[derive(Clone)]
-pub(super) struct Reply {
+struct Reply {
     status: u16,
     headers: HeaderMap,
     body: Vec<u8>,
@@ -21,6 +22,63 @@ pub(super) struct Reply {
 impl Reply {
     fn header(&self, k: &str) -> Option<&str> {
         self.headers.get(k).and_then(|v| v.to_str().ok())
+    }
+}
+
+const ETAG_BYTES: usize = 16 * 1024 * 1024;
+const ETAG_ENTRIES: usize = 256;
+
+struct CachedGet {
+    key: String,
+    reply: Arc<Reply>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Etags {
+    entries: VecDeque<CachedGet>,
+    bytes: usize,
+}
+
+impl Etags {
+    fn get(&mut self, key: &str) -> Option<Arc<Reply>> {
+        let i = self.entries.iter().position(|e| e.key == key)?;
+        let latest = self.entries.remove(i)?;
+        let reply = Arc::clone(&latest.reply);
+        self.entries.push_back(latest);
+        Some(reply)
+    }
+
+    fn replace(&mut self, key: String, reply: &Arc<Reply>) {
+        if let Some(i) = self.entries.iter().position(|e| e.key == key)
+            && let Some(old) = self.entries.remove(i)
+        {
+            self.bytes -= old.bytes;
+        }
+        if reply.status != 200 || reply.header("etag").is_none() {
+            return;
+        }
+        let headers: usize = reply
+            .headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
+            .sum();
+        let bytes = key.len() + reply.body.capacity() + headers + size_of::<CachedGet>();
+        if bytes > ETAG_BYTES {
+            return;
+        }
+        while self.bytes + bytes > ETAG_BYTES || self.entries.len() >= ETAG_ENTRIES {
+            let Some(old) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= old.bytes;
+        }
+        self.bytes += bytes;
+        self.entries.push_back(CachedGet {
+            key,
+            reply: Arc::clone(reply),
+            bytes,
+        });
     }
 }
 
@@ -62,17 +120,18 @@ impl Api {
         }
     }
 
-    fn call(&self, method: &str, url: &str, body: Option<&Value>, log: bool) -> Result<Reply> {
+    fn call(&self, method: &str, url: &str, body: Option<&Value>, log: bool) -> Result<Arc<Reply>> {
         let (now, cache) = (now(), &self.cache);
         if let Some(&until) = cache.limited.lock().unwrap().get(&self.base)
             && until > now
         {
             return Err(limited(until));
         }
-        let key = format!("{} {url}", self.account.id);
-        let cached = (self.github && method == "GET")
-            .then(|| cache.etags.lock().unwrap().get(&key).cloned())
-            .flatten();
+        let key =
+            (self.github && method == "GET" && !log).then(|| format!("{} {url}", self.account.id));
+        let cached = key
+            .as_ref()
+            .and_then(|key| cache.etags.lock().unwrap().get(key));
         let mut req = Request::builder().method(method).uri(url);
         req = if self.github {
             req.header("Authorization", format!("Bearer {}", self.token))
@@ -81,7 +140,7 @@ impl Api {
         } else {
             req.header("PRIVATE-TOKEN", &self.token)
         };
-        if let Some((etag, _)) = &cached {
+        if let Some(etag) = cached.as_ref().and_then(|reply| reply.header("etag")) {
             req = req.header("If-None-Match", etag);
         }
         let data = match body {
@@ -121,15 +180,12 @@ impl Api {
             return Err(limited(until));
         }
         match (r.status, cached) {
-            (304, Some((_, hit))) => Ok(hit),
+            (304, Some(hit)) => Ok(hit),
             (s, _) if s >= 400 => Err(error(self.github, &r)),
             _ => {
-                if let Some(etag) = r.header("etag").filter(|_| self.github && method == "GET") {
-                    cache
-                        .etags
-                        .lock()
-                        .unwrap()
-                        .insert(key, (etag.into(), r.clone()));
+                let r = Arc::new(r);
+                if let Some(key) = key.filter(|_| r.status < 300) {
+                    cache.etags.lock().unwrap().replace(key, &r);
                 }
                 Ok(r)
             }
@@ -143,7 +199,7 @@ impl Api {
         }
     }
 
-    fn fetch(&self, method: &str, url: &str, body: Option<&Value>) -> Result<Reply> {
+    fn fetch(&self, method: &str, url: &str, body: Option<&Value>) -> Result<Arc<Reply>> {
         let r = self.call(method, url, body, false)?;
         if r.status >= 300 {
             return Err(Error::Other(format!(
@@ -215,7 +271,7 @@ impl Api {
     pub fn log(&self, path: &str) -> Result<Vec<u8>> {
         let r = self.call("GET", &self.url(path), None, true)?;
         if r.status < 300 {
-            return Ok(r.body);
+            return Ok(Arc::unwrap_or_clone(r).body);
         }
         let to = r.header("location").unwrap_or_default();
         if !self.github || !super::blob_allowed(to) {
@@ -288,4 +344,35 @@ fn error(github: bool, r: &Reply) -> Error {
         msg = format!("{} {msg}", r.status);
     }
     Error::Other(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn etags_evict_the_least_recently_used_reply_by_bytes() {
+        let reply = |size| {
+            let mut headers = HeaderMap::new();
+            headers.insert("etag", "tag".parse().unwrap());
+            Arc::new(Reply {
+                status: 200,
+                headers,
+                body: Vec::with_capacity(size),
+            })
+        };
+        let mut cache = Etags::default();
+        let half = reply(ETAG_BYTES / 2 - 1024);
+        cache.replace("a".into(), &half);
+        cache.replace("b".into(), &half);
+        assert!(Arc::ptr_eq(&cache.get("a").unwrap(), &half));
+        cache.replace("c".into(), &half);
+        assert!(cache.get("b").is_none());
+        assert!(cache.get("a").is_some());
+        assert!(cache.get("c").is_some());
+
+        cache.replace("a".into(), &reply(ETAG_BYTES + 1));
+        assert!(cache.get("a").is_none());
+        assert_eq!(cache.bytes, cache.entries[0].bytes);
+    }
 }

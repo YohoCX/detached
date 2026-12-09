@@ -88,6 +88,7 @@ mod tests {
             target_project: project,
             target_branch: String::new(),
             base_sha: String::new(),
+            start_sha: String::new(),
             head_sha: String::new(),
             labels: vec![],
             reviewers: vec![],

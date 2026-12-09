@@ -160,6 +160,7 @@ impl GitHub {
             target_project: p.clone(),
             target_branch: s(&v["base"]["ref"]),
             base_sha: s(&v["base"]["sha"]),
+            start_sha: String::new(),
             head_sha,
             labels: arr(&v["labels"]).map(|l| s(&l["name"])).collect(),
             reviewers,
@@ -250,6 +251,7 @@ impl Forge for GitHub {
                     target_project: p.clone(),
                     target_branch: s(&v["baseRefName"]),
                     base_sha: String::new(),
+                    start_sha: String::new(),
                     head_sha: String::new(),
                     labels: vec![],
                     reviewers: vec![],
@@ -406,6 +408,53 @@ impl Forge for GitHub {
                 let b = json!({"body": body, "commit_id": head_sha, "path": path, "line": line, "side": side});
                 post(format!("{pr}/comments"), b)
             }
+            MrAction::ReviewComments {
+                base_sha,
+                head_sha,
+                body,
+                comments,
+            } => {
+                if base_sha.is_empty()
+                    || head_sha.is_empty()
+                    || body.trim().is_empty()
+                    || comments.is_empty()
+                {
+                    return Err(Error::Other(
+                        "A review needs its revision, summary, and comments".into(),
+                    ));
+                }
+                let current = self.0.get(&pr)?;
+                if current["head"]["sha"].as_str() != Some(head_sha)
+                    || current["base"]["sha"].as_str() != Some(base_sha)
+                {
+                    return Err(Error::Other(
+                        "The pull request revision changed. Review the new diff before submitting"
+                            .into(),
+                    ));
+                }
+                let comments: Vec<_> = comments
+                    .iter()
+                    .map(|c| {
+                        let side = match c.side {
+                            DiffSide::Old => "LEFT",
+                            DiffSide::New => "RIGHT",
+                        };
+                        json!({"body": c.body, "path": c.path, "line": c.line, "side": side})
+                    })
+                    .collect();
+                let sent = self.0.send("POST", &format!("{pr}/reviews"), Some(json!({
+                    "commit_id": head_sha, "event": "COMMENT", "body": body, "comments": comments,
+                })))?;
+                if sent["commit_id"].as_str() != Some(head_sha)
+                    || sent["id"].as_u64().is_none()
+                    || sent["state"] != "COMMENTED"
+                {
+                    return Err(Error::Other(
+                        "GitHub returned an unexpected review response".into(),
+                    ));
+                }
+                Ok(())
+            }
             MrAction::Resolve {
                 thread_id,
                 resolved,
@@ -418,7 +467,17 @@ impl Forge for GitHub {
                     .graphql(&mutation(m, "threadId"), json!({"id": thread_id}))
                     .map(drop)
             }
-            MrAction::Approve => post(format!("{pr}/reviews"), json!({"event": "APPROVE"})),
+            MrAction::Approve { head_sha } => {
+                if head_sha.is_empty() {
+                    return Err(Error::Other(
+                        "Refresh the pull request before approving".into(),
+                    ));
+                }
+                post(
+                    format!("{pr}/reviews"),
+                    json!({"event": "APPROVE", "commit_id": head_sha}),
+                )
+            }
             MrAction::RequestChanges { body } => post(
                 format!("{pr}/reviews"),
                 json!({"event": "REQUEST_CHANGES", "body": body}),
