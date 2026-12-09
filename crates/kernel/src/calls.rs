@@ -273,6 +273,10 @@ pub enum Call {
         answer: AskAnswer,
     },
     EditChatHistory(HistoryEdit),
+    RetitleChat {
+        id: String,
+        title: String,
+    },
     CouncilHistory {
         repo: String,
         read_only: bool,
@@ -406,6 +410,7 @@ impl Call {
             | Self::ChatAction { .. }
             | Self::AnswerAsk { .. }
             | Self::EditChatHistory(_)
+            | Self::RetitleChat { .. }
             | Self::StartCouncil(_)
             | Self::PreviewCouncil(_)
             | Self::AcceptCouncil(_)
@@ -1796,6 +1801,10 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::ChatAction { chat, action } => chat::action(chat, action, scope, cx),
         Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
         Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
+        Call::RetitleChat { id, title } => {
+            let done = crate::session::retitle(id, title, cx);
+            cx.spawn(async move |_| done.await.map(|_| Reply::Written))
+        }
         call @ (Call::StartCouncil(_)
         | Call::PreviewCouncil(_)
         | Call::AcceptCouncil(_)

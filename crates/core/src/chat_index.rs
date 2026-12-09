@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::sessions;
 use crate::state::AppState;
 
@@ -27,6 +27,9 @@ pub struct Entry {
     pub deleted_by: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<Home>,
+    /// The owner's or the agent's title, over the one its first message gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(flatten)]
     other: BTreeMap<String, serde_json::Value>,
 }
@@ -86,6 +89,18 @@ pub fn archive(core: &AppState, id: &str, archived: bool) -> Result<()> {
         all.entry(id.into()).or_default().archived = archived
     })
     .map(drop)
+}
+
+/// Titles chat `id` with the first line of `title`.
+pub fn retitle(core: &AppState, id: &str, title: &str) -> Result<String> {
+    let Some(line) = title.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return Err(Error::Other("Give the conversation a title".into()));
+    };
+    let title: String = line.chars().take(200).collect();
+    edit(core, |all| {
+        all.entry(id.into()).or_default().title = Some(title.clone())
+    })?;
+    Ok(title)
 }
 
 pub fn created(core: &AppState, id: &str, provider: &str) -> Result<()> {
@@ -266,6 +281,19 @@ mod tests {
         assert!(!all["a"].archived);
         assert_eq!(all["a"].owner, None);
         assert_eq!(all["a"].deleted_by, ["codex"]);
+    }
+
+    #[test]
+    fn a_title_keeps_its_first_line_and_outlives_a_new_place() {
+        let sb = Sandbox::new();
+        super::created(&sb.state, "a", "claude").unwrap();
+        assert!(super::retitle(&sb.state, "a", " \n ").is_err());
+        let said = super::retitle(&sb.state, "a", "\n  Release notes \nmore").unwrap();
+        assert_eq!(said, "Release notes");
+        super::place(&sb.state, "a", "/repo", Home::default()).unwrap();
+        let all = super::index(&sb.state);
+        assert_eq!(all["a"].title.as_deref(), Some("Release notes"));
+        assert_eq!(all["a"].owner.as_deref(), Some("claude"));
     }
 
     #[test]

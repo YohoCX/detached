@@ -471,7 +471,7 @@ fn history_rechecks_an_open_chat_before_confirming_delete(cx: &mut TestAppContex
     app.press("shift-f10");
     assert_eq!(app.find(action(1)).unwrap().label(), Some("End chat"));
     assert_eq!(
-        app.find(action(2)).unwrap().label(),
+        app.find(action(3)).unwrap().label(),
         Some("Back to chat history")
     );
     std::fs::write(app.sb.path("claude/history-test"), "").unwrap();
@@ -485,11 +485,63 @@ fn history_rechecks_an_open_chat_before_confirming_delete(cx: &mut TestAppContex
     let (run, id, _ready) =
         app.update(|_, cx| chat.update(cx, |c, cx| c.reserve_terminal(cx)).unwrap());
     assert_eq!(app.find(action(1)).unwrap().label(), Some("End chat"));
-    assert!(app.find(action(3)).is_none());
+    assert!(app.find(action(4)).is_none());
     app.update(|_, cx| {
         kernel::session::release_terminal(&id, cx);
         chat.update(cx, |c, cx| c.finish_terminal(&run, Ok(vec![]), cx));
     });
+}
+
+#[gpui_kit::test]
+fn the_owner_and_the_agent_retitle_a_chat(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    app.click(SharedString::from(format!("sessions.expand.{session}")));
+    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
+    app.update(|_, cx| chat::ask(repo.clone(), "first message".into(), cx));
+    let chat = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
+    wait_until(app, |app| {
+        app.update(|_, cx| chat.read(cx).state(cx) == chat::State::Done)
+    });
+    let row = SharedString::from(format!("sessions.chat.{session}.{repo}.0"));
+    let shows = |app: &mut VisualTestContext, title: &str| {
+        let tab = app
+            .find("doc.chat")
+            .and_then(|e| e.label().map(String::from));
+        let listed = app
+            .find(row.clone())
+            .and_then(|e| e.label().map(String::from));
+        tab.as_deref() == Some(title) && listed.is_some_and(|l| l.ends_with(title))
+    };
+    let act = |app: &mut VisualTestContext, title: &str| {
+        app.click("chat.composer");
+        let args = json!({"action": "title", "args": {"title": title}});
+        app.input(&format!("act {args}"));
+        app.press("enter");
+        wait_until(app, |app| shows(app, title));
+    };
+    act(app, "Agent title");
+
+    app.update(|w, cx| w.right_click(row.clone(), cx));
+    app.update(|w, cx| assert!(menu::pick("Rename conversation…", w, cx)));
+    settle(app);
+    let field = app.find("chat.rename.title").unwrap();
+    assert_eq!(field.value(), Some("Agent title"));
+    app.input("Owner title");
+    app.press("enter");
+    wait_until(app, |app| shows(app, "Owner title"));
+    assert!(app.find("chat.rename.title").is_none());
+    let id = app.update(|_, cx| chat.read(cx).conversation(cx).unwrap().to_owned());
+    let stored = |app: &TestApp| {
+        detached_core::chat_index::index(&app.sb.state)[&id]
+            .title
+            .clone()
+    };
+    assert_eq!(stored(app).as_deref(), Some("Owner title"));
+
+    act(app, "Agent again");
+    assert_eq!(stored(app).as_deref(), Some("Agent again"));
 }
 
 #[gpui_kit::test]

@@ -1014,7 +1014,8 @@ impl Council {
             | Act::ResumeLoop(_)
             | Act::ReportStep(_)
             | Act::Track(_)
-            | Act::Name(_) => {}
+            | Act::Name(_)
+            | Act::Title(_) => {}
         }
     }
 

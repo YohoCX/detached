@@ -2078,6 +2078,7 @@ impl ChatView {
                     Act::Loop(plan) => format!("Started a plan loop on {}", plan.branch),
                     Act::Track(_) => "Updated the task list".into(),
                     Act::Name(n) => format!("Named the mission {}", n.name),
+                    Act::Title(t) => format!("Titled the chat {}", t.title),
                     Act::ReportStep(report) => {
                         format!("Reported step at {}\n{}", report.sha, report.summary)
                     }

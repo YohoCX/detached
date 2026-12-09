@@ -256,6 +256,10 @@ impl Scope {
         self.edit(cx, Call::EditChatHistory(edit), written)
     }
 
+    pub fn retitle_chat(&self, cx: &App, id: String, title: String) -> Task<Result<()>> {
+        self.edit(cx, Call::RetitleChat { id, title }, written)
+    }
+
     pub fn chat_history(&self, cx: &App, query: ChatQuery) -> Task<Result<Vec<Past>>> {
         self.query(cx, Call::ChatQuery(query), |r| match r {
             Reply::ChatHistory(chats) => Ok(chats),

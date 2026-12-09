@@ -46,6 +46,7 @@ impl Command {
             Self::Back if confirming => "Cancel",
             Self::Back => "Back to chat history",
             Self::ConfirmDelete => "Delete",
+            Self::Rename => "Rename conversation…",
         }
     }
 }
@@ -54,14 +55,16 @@ pub(super) struct Page {
     confirming: bool,
     return_to_button: bool,
     focus: FocusHandle,
-    buttons: [FocusHandle; 6],
+    buttons: [FocusHandle; 7],
 }
 
 impl Page {
     fn commands(&self, chat: &SessionChat, cx: &App) -> Vec<Command> {
+        let history = chat.history(cx);
         Command::choices(
             self.confirming,
-            chat.history(cx).is_some_and(|h| h.enabled),
+            history.as_ref().is_some_and(|h| h.enabled),
+            history.is_some_and(|h| h.renamable),
             chat.can_end(),
         )
     }
@@ -200,6 +203,10 @@ impl Palette {
             Command::End => {
                 self.back_to_history(window, cx);
                 chat.end(window, cx);
+            }
+            Command::Rename => {
+                super::close(cx);
+                chat.rename(window, cx);
             }
             Command::Archive | Command::ConfirmDelete => {
                 if let Some(history) = chat.history(cx) {

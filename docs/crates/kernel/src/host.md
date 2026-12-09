@@ -17,8 +17,8 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
   Council corner (`Scope`), session id (inbox, group), named session and repo scope.
 - `Identity::owner()` — the workspace, no acts. `subject(repo, mr)` — that repo and MR alone; may
   `report_finding`, `report_verdict`, `done` (verifier and untrusted sessions).
-- `Identity::of(kind, repo)` — a chat may `proc`, `define`, `gate`, `send`, `watch`, `council`.
-  `participant(repo, scope, can)` for Council seats; `fix()` (`proc`, `gate`, `send`, `watch`) for workers.
+- `Identity::of(kind, repo)` — a chat may `proc`, `define`, `gate`, `send`, `watch`, `council`, `title`.
+  `participant(repo, scope, can)` for Council seats; `fix()` (`proc`, `gate`, `send`, `watch`, `title`) for workers.
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless allowed; also checks a
   verifier's finding and report payloads, and refuses `council` to any subject.
 - `query(cx, who, query)` — `{data, errors?}`, or `Err` when the query is refused.

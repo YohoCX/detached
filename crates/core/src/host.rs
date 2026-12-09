@@ -47,6 +47,7 @@ pub enum Act {
     ReportStep(StepReport),
     Track(Edit),
     Name(NameAct),
+    Title(TitleAct),
     Mission(crate::sessions::mission::Proposal),
 }
 
@@ -74,6 +75,7 @@ impl Act {
             Act::ReportStep(_) => "report_step",
             Act::Track(_) => "track",
             Act::Name(_) => "name",
+            Act::Title(_) => "title",
             Act::Mission(_) => "mission",
         }
     }
@@ -291,6 +293,12 @@ pub struct WorkAct {
 #[serde(deny_unknown_fields)]
 pub struct NameAct {
     pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitleAct {
+    pub title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -585,10 +593,15 @@ fn tools(role: Role) -> Value {
         "watch",
         "council",
         "assemble",
+        "title",
     ];
+    let title = object(
+        json!({"title": s("A few words, like a task title")}),
+        &["title"],
+    );
     let mut args = vec![
         finding, verdict, group, outcome, synthesis, idea, rank, done, proc, define, gate, send,
-        watch, council, assemble,
+        watch, council, assemble, title,
     ];
     let mut act_description = String::from(
         "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings \
@@ -610,7 +623,8 @@ fn tools(role: Role) -> Value {
          The user confirms `council`, `assemble` and a new `define` first unless this chat is in \
          Auto or Full mode; in those modes they run at once, so use them on your own whenever they \
          serve the task. Changing a defined process, giving one a `profile` or defining `check`, \
-         and a Council blocked on unaccepted agent settings wait for the user in every mode.",
+         and a Council blocked on unaccepted agent settings wait for the user in every mode. \
+         `title` titles this chat in Detached's lists; retitle it when its work changes.",
     );
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
@@ -928,6 +942,26 @@ mod tests {
             call(&tools, ACT, json!({"action": "name", "args": {}}))["isError"],
             true
         );
+    }
+
+    #[test]
+    fn every_chat_may_title_itself() {
+        for role in [Role::Chat, Role::Session, Role::Mission] {
+            let tools = server_as(role, |call| match call {
+                Call::Act(act @ Act::Title(_)) => Ok(json!(act)),
+                _ => Err("Expected title".into()),
+            });
+            let listed = tools(json!({"id": 1, "method": "tools/list"}));
+            let actions = &listed["result"]["tools"][1]["inputSchema"]["properties"]["action"];
+            assert!(
+                actions["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("title"))
+            );
+            let title = json!({"action": "title", "args": {"title": "Faster search"}});
+            assert_eq!(call(&tools, ACT, title)["isError"], false);
+        }
     }
 
     #[test]

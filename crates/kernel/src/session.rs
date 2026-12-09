@@ -691,7 +691,7 @@ fn host_tools(
                     .detach();
                 })
             }
-            Call::Act(act @ (Act::Send(_) | Act::Watch(_))) => {
+            Call::Act(act @ (Act::Send(_) | Act::Watch(_) | Act::Title(_))) => {
                 who.may(&act)?;
                 Box::new(move |cx| {
                     let Some(id) = me.upgrade().and_then(|s| s.read(cx).id.clone()) else {
@@ -701,6 +701,7 @@ fn host_tools(
                     let done = match &act {
                         Act::Send(m) => inbox::send(cx, &id, m),
                         Act::Watch(w) => Task::ready(inbox::watch(cx, &id, &who, w)),
+                        Act::Title(t) => retitle(id, t.title.clone(), cx),
                         _ => unreachable!("matched above"),
                     };
                     cx.spawn(async move |cx| {
@@ -1126,6 +1127,7 @@ impl Session {
                         "track",
                         "name",
                         "mission",
+                        "title",
                     ],
                     false => &[
                         "proc",
@@ -1138,6 +1140,7 @@ impl Session {
                         "work",
                         "loop",
                         "resume_loop",
+                        "title",
                     ],
                 };
             }
@@ -3668,6 +3671,9 @@ fn apply_index(core: &AppState, provider: &Provider, all: &mut Vec<backend::Past
                 p.cwd = Some(cwd.clone());
             }
             p.tag = e.archived.then(|| "archived".into());
+            if let Some(title) = &e.title {
+                p.title.clone_from(title);
+            }
             return !e.deleted_by.iter().any(|id| id == provider.id);
         }
         true
@@ -3825,6 +3831,17 @@ pub fn archive(id: String, archived: bool, cx: &App) -> Task<Result<()>> {
         save.await?;
         cx.update(history_changed);
         Ok(())
+    })
+}
+
+/// Titles conversation `id`, for its owner or its agent.
+pub fn retitle(id: String, title: String, cx: &App) -> Task<Result<String>> {
+    let core = crate::core(cx).clone();
+    let save = blocking::run(cx, move || chat_index::retitle(&core, &id, &title));
+    cx.spawn(async move |cx| {
+        let title = save.await?;
+        cx.update(history_changed);
+        Ok(title)
     })
 }
 

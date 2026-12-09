@@ -1097,7 +1097,8 @@ impl ChatList {
             menu = menu.item("End Chat", act(Self::end));
         }
         let archive = if archived { "Unarchive" } else { "Archive" };
-        menu.item_if(can_archive, archive, act(Self::archive))
+        menu.item_if(said, "Rename…", act(Self::rename))
+            .item_if(can_archive, archive, act(Self::archive))
             .item_if(
                 said,
                 "Delete…",
@@ -1107,6 +1108,19 @@ impl ChatList {
                 }),
             )
             .show(at, window, cx);
+    }
+
+    fn rename(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, id, _)) = self.conversation(key, cx) else {
+            return;
+        };
+        let title = match self.lines(cx).into_iter().find(|l| l.key() == *key) {
+            Some(Line::Open { title, .. }) => title,
+            Some(Line::Past(p, _)) => p.title,
+            _ => String::new(),
+        };
+        let scope = Workspace::get(cx).scope().clone();
+        super::rename(scope, id, &title, window, cx);
     }
 
     /// A delete waiting for its confirm: the row keeps its title, its actions become Cancel and

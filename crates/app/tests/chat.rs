@@ -4997,9 +4997,13 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     );
     assert_eq!(
         label(cx, ("palette.history.action", 1usize)).as_deref(),
+        Some("Rename conversation…")
+    );
+    assert_eq!(
+        label(cx, ("palette.history.action", 2usize)).as_deref(),
         Some("Back to chat history")
     );
-    assert!(cx.find(("palette.history.action", 2usize)).is_none());
+    assert!(cx.find(("palette.history.action", 3usize)).is_none());
     cx.press("escape");
     cx.press("enter");
     assert_eq!(cx.workspace(|w, _| w.shown().cloned()), worker_chat);

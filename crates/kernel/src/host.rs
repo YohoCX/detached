@@ -102,7 +102,9 @@ impl Identity {
     pub fn of(kind: Kind, repo: &str) -> Identity {
         match kind {
             Kind::Chat => Identity {
-                can: &["proc", "define", "gate", "send", "watch", "council"],
+                can: &[
+                    "proc", "define", "gate", "send", "watch", "council", "title",
+                ],
                 ..Identity::owner()
             },
             Kind::Verifier | Kind::Untrusted => Identity::subject(repo, None),
@@ -116,7 +118,7 @@ impl Identity {
     /// A Fix's agent: a chat's, without a Council of its own.
     pub fn fix() -> Identity {
         Identity {
-            can: &["proc", "gate", "send", "watch"],
+            can: &["proc", "gate", "send", "watch", "title"],
             ..Identity::owner()
         }
     }

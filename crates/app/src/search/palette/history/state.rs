@@ -30,10 +30,11 @@ pub(super) enum Command {
     End,
     Back,
     ConfirmDelete,
+    Rename,
 }
 
 impl Command {
-    pub fn choices(confirming: bool, editable: bool, can_end: bool) -> Vec<Self> {
+    pub fn choices(confirming: bool, editable: bool, renamable: bool, can_end: bool) -> Vec<Self> {
         if confirming {
             let mut commands = vec![Self::Back];
             if editable {
@@ -47,6 +48,9 @@ impl Command {
         }
         if can_end {
             commands.push(Self::End);
+        }
+        if renamable {
+            commands.push(Self::Rename);
         }
         commands.push(Self::Back);
         commands
@@ -77,16 +81,22 @@ mod tests {
     fn only_an_editable_conversation_can_advance_from_delete_to_confirmation() {
         use Command::*;
         assert_eq!(
-            Command::choices(false, true, false),
-            [Open, Archive, Delete, Back]
+            Command::choices(false, true, true, false),
+            [Open, Archive, Delete, Rename, Back]
         );
         assert_eq!(
-            Command::choices(false, true, true),
-            [Open, Archive, Delete, End, Back]
+            Command::choices(false, true, true, true),
+            [Open, Archive, Delete, End, Rename, Back]
         );
-        assert_eq!(Command::choices(false, false, true), [Open, End, Back]);
-        assert_eq!(Command::choices(false, false, false), [Open, Back]);
-        assert_eq!(Command::choices(true, true, false), [Back, ConfirmDelete]);
-        assert_eq!(Command::choices(true, false, false), [Back]);
+        assert_eq!(
+            Command::choices(false, false, true, true),
+            [Open, End, Rename, Back]
+        );
+        assert_eq!(Command::choices(false, false, false, false), [Open, Back]);
+        assert_eq!(
+            Command::choices(true, true, true, false),
+            [Back, ConfirmDelete]
+        );
+        assert_eq!(Command::choices(true, false, false, false), [Back]);
     }
 }

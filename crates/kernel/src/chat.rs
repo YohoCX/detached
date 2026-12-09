@@ -58,6 +58,8 @@ pub struct Chat {
     pub provider: &'static Provider,
     pub sessions: Vec<Entity<Session>>,
     pub topic: Option<String>,
+    /// A mirror's title, from its host's index.
+    title: Option<String>,
     mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -112,6 +114,7 @@ impl Chat {
             provider,
             sessions: vec![],
             topic: None,
+            title: None,
             mode: choices.mode,
             model: choices.model,
             effort: choices.effort,
@@ -1029,9 +1032,18 @@ impl Chat {
         !self.configured && self.is_new(cx)
     }
 
-    /// The first thing the user said, to tell chats apart.
+    /// Its title, else the first thing the user said, to tell chats apart.
     pub fn topic<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
-        self.first_user(cx).or(self.topic.as_deref())
+        self.title(cx)
+            .or(self.first_user(cx))
+            .or(self.topic.as_deref())
+    }
+
+    /// The title its owner or its agent gave it.
+    pub fn title<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.title
+            .as_deref()
+            .or_else(|| title_of(self.conversation(cx)?, cx))
     }
 
     fn first_user<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
@@ -1241,6 +1253,11 @@ pub fn history_owned(id: &str, provider: &str, cx: &App) -> Option<bool> {
         .map(|e| e.owner.as_deref() == Some(provider))
 }
 
+/// The title the owner or the agent gave conversation `id`.
+pub fn title_of<'a>(id: &str, cx: &'a App) -> Option<&'a str> {
+    index(cx)?.get(id)?.title.as_deref()
+}
+
 /// The index's placed chats but archived ones, with the provider that shows each unless it
 /// deleted it.
 fn entries(cx: &App) -> impl Iterator<Item = (&String, &Entry, &Home, &'static Provider)> {
@@ -1336,6 +1353,7 @@ pub(crate) struct Snapshot {
     provider: String,
     sessions: Vec<session::Snapshot>,
     topic: Option<String>,
+    title: Option<String>,
     mode: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -1365,6 +1383,7 @@ pub(crate) fn capture(
                     .map(|s| transcripts.chat(&chat.id, s.read(cx), cx))
                     .collect(),
                 topic: chat.topic.clone(),
+                title: chat.title(cx).map(String::from),
                 mode: chat.mode.clone(),
                 model: chat.model.clone(),
                 effort: chat.effort.clone(),
@@ -1460,6 +1479,7 @@ pub(crate) fn project(
             chat.checkouts = snapshot.checkouts;
             chat.provider = provider(&snapshot.provider);
             chat.topic = snapshot.topic;
+            chat.title = snapshot.title;
             chat.mode = snapshot.mode;
             chat.model = snapshot.model;
             chat.effort = snapshot.effort;

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
     ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -971,6 +972,9 @@ impl SessionChat {
     }
 
     pub fn topic<'a>(&'a self, cx: &'a App) -> &'a str {
+        if let Some(title) = model::title_of(&self.key(cx), cx) {
+            return title;
+        }
         if let Some(s) = &self.worker {
             let s = s.read(cx);
             if let Some(id) = &s.id {
@@ -1053,6 +1057,7 @@ impl SessionChat {
                     .map(|p| p.owned)
             })
         });
+        let renamable = scope.is_connected() && owned == Some(true);
         Some(ConversationHistory {
             edit: HistoryEdit {
                 provider: provider.into(),
@@ -1061,10 +1066,10 @@ impl SessionChat {
                 archived: Some(true),
             },
             tab: (!self.past_only && scope.id().is_local()).then(|| self.tab.clone()),
-            enabled: scope.is_connected()
-                && owned == Some(true)
+            enabled: renamable
                 && self.worker.is_none()
                 && live.is_none_or(|c| !c.busy(cx) && !c.terminal),
+            renamable,
             scope,
         })
     }
@@ -1082,10 +1087,20 @@ impl SessionChat {
         }
     }
 
+    pub fn rename(&self, window: &mut Window, cx: &mut App) {
+        if let Some(h) = self.history(cx).filter(|h| h.renamable) {
+            rename(h.scope, h.edit.id, &self.title(cx), window, cx);
+        }
+    }
+
     pub fn menu(&self, cx: &App) -> ui::Menu {
-        let mut menu = self
-            .history(cx)
-            .map_or_else(ui::Menu::default, ConversationHistory::menu);
+        let history = self.history(cx);
+        let renamable = history.as_ref().is_some_and(|h| h.renamable);
+        let mut menu = history.map_or_else(ui::Menu::default, ConversationHistory::menu);
+        if renamable {
+            let chat = self.clone();
+            menu = menu.item("Rename conversation…", move |w, cx| chat.rename(w, cx));
+        }
         if self.can_end() {
             let chat = self.clone();
             menu = menu.item("End chat", move |window, cx| chat.end(window, cx));
@@ -1149,6 +1164,7 @@ pub(crate) fn history_menu(
     let scope = Workspace::get(cx).scope().clone();
     ConversationHistory {
         enabled: enabled && scope.is_connected(),
+        renamable: false,
         scope,
         edit,
         tab,
@@ -1162,6 +1178,7 @@ pub(crate) struct ConversationHistory {
     edit: HistoryEdit,
     tab: Option<Tab>,
     pub enabled: bool,
+    pub renamable: bool,
 }
 
 impl ConversationHistory {
@@ -1208,6 +1225,44 @@ impl ConversationHistory {
                     .detach();
             })
     }
+}
+
+/// Asks for conversation `id`'s new title and saves it.
+pub(crate) fn rename(scope: Scope, id: String, title: &str, window: &mut Window, cx: &mut App) {
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(title.to_string()));
+    window
+        .subscribe(&input, cx, move |input, e: &InputEvent, window, cx| {
+            let title = input.read(cx).value().trim().to_string();
+            if !matches!(e, InputEvent::PressEnter { .. }) || title.is_empty() {
+                return;
+            }
+            let done = scope.retitle_chat(cx, id.clone(), title);
+            crate::shell::close_overlay(window, cx);
+            cx.spawn(async move |cx| {
+                if let Err(e) = done.await {
+                    cx.update(|cx| say(e, cx));
+                }
+            })
+            .detach();
+        })
+        .detach();
+    let field = input.clone();
+    let layer = ui::Layer::new(
+        "chat.rename",
+        "Rename conversation",
+        ui::overlay::Kind::sheet(ui::overlay::size::SHEET),
+        move |_, cx| {
+            div()
+                .p(ui::space::XL)
+                .child(ui::input(&field, cx).id("chat.rename.title"))
+                .into_any_element()
+        },
+    );
+    crate::shell::open_overlay(layer, window, cx);
+    input.update(cx, |s, cx| {
+        s.focus(window, cx);
+        s.select_all(window, cx);
+    });
 }
 
 fn edit_history(
@@ -1789,11 +1844,11 @@ pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
 }
 
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
-    title_with_topic(
-        repo,
-        find(repo, n, cx).and_then(|s| s.read(cx).topic(cx)),
-        cx,
-    )
+    let chat = find(repo, n, cx).map(|s| s.read(cx));
+    match chat.and_then(|c| c.title(cx)) {
+        Some(title) => first_line(title).into(),
+        None => title_with_topic(repo, chat.and_then(|c| c.topic(cx)), cx),
+    }
 }
 
 pub(crate) fn title_with_topic(repo: &str, topic: Option<&str>, cx: &App) -> SharedString {
