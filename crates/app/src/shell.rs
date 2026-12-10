@@ -560,14 +560,7 @@ pub struct Shell {
     overview_state: Entity<overview::OverviewState>,
     review: Entity<review::Review>,
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
-    /// Overview's are quiet: they reload on status, not on Review's poll.
-    review_previews: HashMap<
-        EntityId,
-        (
-            bool,
-            Interest<Vec<detached_core::sessions::acceptance::Row>>,
-        ),
-    >,
+    review_previews: HashMap<EntityId, Interest<Vec<detached_core::sessions::acceptance::Row>>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
     tasks: Interest<kernel::workset::tasks::Tasks>,
@@ -819,7 +812,6 @@ impl Shell {
         }
         self.review_bases.retain(|id, _| bases.contains(id));
         let mut previews = HashSet::new();
-        let quiet = self.view == ShellView::Overview;
         if matches!(self.view, ShellView::Overview | ShellView::Review) && scope.is_connected() {
             let sets: Vec<_> = Workspace::get(cx)
                 .sessions()
@@ -831,17 +823,9 @@ impl Shell {
                 let preview = kernel::workset::acceptance::preview(cx, scope.clone(), &set);
                 let id = preview.entity_id();
                 previews.insert(id);
-                if self
-                    .review_previews
-                    .get(&id)
-                    .is_none_or(|(q, _)| *q != quiet)
-                {
-                    let interest = match quiet {
-                        true => Interest::quiet_view(preview, cx),
-                        false => Interest::shared_view(preview, cx),
-                    };
-                    self.review_previews.insert(id, (quiet, interest));
-                }
+                self.review_previews
+                    .entry(id)
+                    .or_insert_with(|| Interest::shared_view(preview, cx));
             }
         }
         self.review_previews.retain(|id, _| previews.contains(id));

@@ -22,8 +22,8 @@ session branches and opens their MRs. It also drafts a commit message from stage
 - `apply(core, Job, selection, Action)` revalidates the selection under the sessions lock and
   runs `Check`, `Merge`, `Rebase` or `Publish`, returning an `Outcome` (never an error).
 - `draft::generate` drafts a `Message` tied to a `Staged` pair (HEAD and index tree).
-- Kernel: `preview` is a `Resource` of rows (status of repo and checkout, 5 s poll while Review
-  holds it; Overview's quiet interest reloads it on status alone). `loaded_preview` keeps the last
+- Kernel: `preview` is a `Resource` of rows, with no poll: it reloads on `Status`, `Head`,
+  `Refs` and `Fetched` of each member's repo and checkout. `loaded_preview` keeps the last
   complete rows through a reload; Review offers a merge only once its own reload ended.
   `run` is the per-session `Run` with results and drafts. `Scope::preview_acceptance`,
   `Scope::accept_session`, `Scope::draft_commit_message` and `Scope::cancel_commit_draft`
@@ -74,6 +74,7 @@ session branches and opens their MRs. It also drafts a commit message from stage
 - `crates/core/src/sessions/acceptance/draft.rs`:
   `captures_the_staged_tree_and_patch_without_writing_the_checkout`.
 - `crates/kernel/src/workset/acceptance.rs`: `cancelling_a_draft_cancels_only_its_operation`,
-  `host_review_keeps_partial_results_and_refuses_a_concurrent_batch`.
+  `host_review_keeps_partial_results_and_refuses_a_concurrent_batch`,
+  `the_preview_reloads_on_base_head_and_check_events_and_never_polls`.
 - `crates/app/tests/review.rs`: readiness, confirmation, host fast-forward and rebase, publish on
   the forge fake, drafts locally and from a host, queue keys. Run with `make check`.

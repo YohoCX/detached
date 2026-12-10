@@ -540,6 +540,10 @@ fn host_tools(
                     cx.spawn(async move |cx| {
                         let done = done.await;
                         let repo = check.repo.clone();
+                        cx.update(|cx| {
+                            let scope = Workspace::get(cx).local_id().clone();
+                            crate::invalidate::checked(cx, &scope, &repo);
+                        });
                         me.update(cx, |s, cx| {
                             s.gate_op = None;
                             if done.is_ok() && !s.cancelled {

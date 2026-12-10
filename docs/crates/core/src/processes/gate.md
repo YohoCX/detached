@@ -38,6 +38,8 @@ its failure summary, a failing-set fingerprint and the redacted log.
 5. The log is persisted as `gate-<16 chars>`; that name is the `log_id`.
 6. When the tree was clean on the same branch and head at start and end and the definition is
    unchanged, the result goes to `latest.json` (and `dispatch-<id>.json` for a plan dispatch).
+7. The kernel's callers (an agent's `gate`, a plan step, Review's Check) publish
+   `On::Status(checkout)` when the run ends, so Review's preview rereads the result.
 
 ## Gotchas
 - `status` and the dispatch reuse match on branch, head and a hash of the definition's command,

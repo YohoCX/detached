@@ -211,6 +211,12 @@ pub(crate) fn refs(cx: &mut App, scope: &ScopeId, repo: &str) {
     });
 }
 
+/// A check in `repo` ended; its saved result rides on the status event, so the wire stays as it is.
+pub(crate) fn checked(cx: &mut App, scope: &ScopeId, repo: &str) {
+    let path = Workspace::get(cx).path_key_in(scope, repo).to_owned();
+    publish(cx, scope, [On::Status(path)].into());
+}
+
 pub(crate) fn saved_file(cx: &mut App, scope: &ScopeId, path: &Path, repo: Option<&str>) {
     publish(
         cx,

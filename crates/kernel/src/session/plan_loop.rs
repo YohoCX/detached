@@ -1426,6 +1426,8 @@ impl Run {
         })?;
         let gate = done.await;
         cx.update(|cx| {
+            let scope = crate::workspace::Workspace::get(cx).local_id().clone();
+            crate::invalidate::checked(cx, &scope, &self.launch.plan.repo);
             self.control(cx).gate = None;
             self.running(cx)
         })?;

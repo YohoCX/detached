@@ -99,8 +99,6 @@ pub struct Resource<T> {
     edited: bool,
     discard_load: bool,
     held: Rc<()>,
-    /// Held by interests that keep the value without driving the poll.
-    quiet: Rc<()>,
     polling: bool,
 }
 
@@ -110,7 +108,6 @@ pub struct Interest<T> {
     /// The loads that must have ended for this interest's own load.
     due: u64,
     _held: Rc<()>,
-    _quiet: Option<Rc<()>>,
     _watch: Option<Entity<()>>,
     _redraw: Option<Subscription>,
 }
@@ -297,7 +294,6 @@ impl<T: Send + 'static> Resource<T> {
             edited: false,
             discard_load: false,
             held: Rc::default(),
-            quiet: Rc::default(),
             polling: false,
         }
     }
@@ -429,9 +425,7 @@ impl<T: Send + 'static> Resource<T> {
         let Some((every, when)) = self.policy.poll else {
             return;
         };
-        let on = move |r: &Self| {
-            Rc::strong_count(&r.held) > Rc::strong_count(&r.quiet) && when(r.value.as_ref())
-        };
+        let on = move |r: &Self| r.held() && when(r.value.as_ref());
         if self.polling || !on(self) {
             return;
         }
@@ -477,7 +471,6 @@ impl<T: Send + 'static> Interest<T> {
             resource,
             due,
             _held: held,
-            _quiet: None,
             _watch: watch,
             _redraw: None,
         }
@@ -491,15 +484,6 @@ impl<T: Send + 'static> Interest<T> {
     /// Joins a held resource, refreshing it if stale.
     pub fn shared_view<V: 'static>(resource: Entity<Resource<T>>, cx: &mut Context<V>) -> Self {
         Self::view_with(resource, false, cx)
-    }
-
-    /// Joins like `shared_view` but leaves the poll to other interests.
-    pub fn quiet_view<V: 'static>(resource: Entity<Resource<T>>, cx: &mut Context<V>) -> Self {
-        let quiet = resource.read(cx).quiet.clone();
-        Interest {
-            _quiet: Some(quiet),
-            ..Self::view_with(resource, false, cx)
-        }
     }
 
     fn view_with<V: 'static>(
@@ -825,26 +809,6 @@ mod tests {
         assert_eq!(n.load(SeqCst), 3);
         let _held = interest(cx, &r);
         assert!(advance(cx, &r, 5), "a new interest polls again");
-    }
-
-    #[gpui::test]
-    fn a_quiet_interest_keeps_the_value_but_never_polls(cx: &mut TestAppContext) {
-        let _dir = crate::boot(cx);
-        let policy = Policy {
-            fresh_for: None,
-            poll: Some((Duration::from_secs(5), |_| true)),
-        };
-        let (r, _, _) = counter(cx, policy);
-        let quiet = cx.update(|cx| cx.new(|cx| Interest::quiet_view(r.clone(), cx)));
-        settle(cx, &r);
-        assert_eq!(value(cx, &r), Some(1));
-        assert!(!advance(cx, &r, 5), "a quiet interest alone");
-        let held = interest(cx, &r);
-        assert!(advance(cx, &r, 5), "a loud one polls");
-        drop(held);
-        assert!(!advance(cx, &r, 5));
-        assert!(!advance(cx, &r, 5), "back to quiet");
-        drop(quiet);
     }
 
     #[gpui::test]

@@ -46,7 +46,10 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
     let on = set
         .members
         .iter()
-        .flat_map(|m| [On::Status(m.repo.clone()), On::Status(m.path.clone())])
+        .flat_map(|m| [&m.repo, &m.path])
+        .flat_map(|p| {
+            [On::Status, On::Head, On::Refs, On::Fetched, On::MrRemote].map(|on| on(p.clone()))
+        })
         .collect();
     let id = set.id.clone();
     resource::named_for_view(
@@ -55,7 +58,7 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
         preview_key(set),
         Policy {
             fresh_for: Some(Duration::ZERO),
-            poll: Some((Duration::from_secs(5), |_| true)),
+            poll: None,
         },
         on,
         move |scope, cx| scope.preview_acceptance(cx, id.clone()),
@@ -287,6 +290,9 @@ pub(crate) fn start(
         cx.update(|cx| {
             for (row, action, outcome) in &results {
                 invalidate::status_in(cx, &scope, &row.checkout).detach();
+                if matches!(action, Action::Check) {
+                    invalidate::checked(cx, &scope, &row.checkout);
+                }
                 if matches!(action, Action::Merge | Action::Rebase) {
                     invalidate::status_in(cx, &scope, &row.repo).detach();
                     if let Some(target) = row.target_checkout().filter(|p| *p != row.repo.as_str())
@@ -385,6 +391,107 @@ mod tests {
             assert!(
                 matches!(run.read(cx).drafts.get("web"), Some(Draft::Running(id)) if *id == web)
             );
+        });
+    }
+
+    #[gpui::test]
+    fn the_preview_reloads_on_base_head_and_check_events_and_never_polls(cx: &mut TestAppContext) {
+        use detached_core::processes::{self, Agents, Definition, gate};
+        use detached_core::state::Cancel;
+
+        let sb = Sandbox::new();
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        let repo = sb.clone_pair("api").canonicalize().unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+        detached_core::council::marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        let tree = sb.path("api-worktree");
+        sb.git(
+            &repo,
+            &["worktree", "add", "-qb", "topic", tree.to_str().unwrap()],
+        );
+        sb.commit(&tree, "work", "work", "work");
+        let def = Definition {
+            name: gate::NAME.into(),
+            command: "exit 0".into(),
+            agents: Agents::Start,
+            ..Default::default()
+        };
+        processes::save(&sb.state, &tree, &def).unwrap();
+        let checkout = tree.display().to_string();
+        let set =
+            sessions::adopt(&sb.state, &ws, "Topic", std::slice::from_ref(&checkout)).unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| {
+            !invalidate::rescanning(cx)
+                && Workspace::get(cx).sessions().iter().any(|s| s.id == set.id)
+        });
+        cx.update(invalidate::watch);
+        wait_until(cx, invalidate::watching);
+        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let interest = cx.update(|cx| Interest::new(preview(cx, scope.clone(), &set), cx));
+        // The settled row's commit, merge and gate.
+        let row = |cx: &App| {
+            let r = interest.read(cx);
+            let row = r.value.as_ref()?.first().filter(|_| !r.loading())?;
+            Some(format!("{:?}", (&row.commit, &row.merge, &row.gate)))
+        };
+        let gate = |cx: &App| {
+            let r = interest.read(cx);
+            r.value.as_ref()?.first().map(|r| format!("{:?}", r.gate))
+        };
+        wait_until(cx, |cx| row(cx).is_some());
+        assert_eq!(cx.read(gate), Some("Ok(Needed)".into()));
+        let first = cx.read(row).unwrap();
+
+        let at = cx.read(|cx| interest.read(cx).at);
+        cx.executor().advance_clock(Duration::from_secs(30));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| interest.read(cx).at),
+            at,
+            "no events, no reload"
+        );
+
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        git(&tree, &["commit", "-qm", "more", "--allow-empty"]);
+        crate::wait_watched(cx, |cx| row(cx).is_some_and(|r| r != first));
+        let moved = cx.read(row).unwrap();
+
+        git(&repo, &["commit", "-qm", "base", "--allow-empty"]);
+        crate::wait_watched(cx, |cx| row(cx).is_some_and(|r| r != moved));
+
+        let head = cx.read(|cx| {
+            let c = &interest.read(cx).value.as_ref().unwrap()[0].commit;
+            c.as_ref()
+                .map(|c| (c.branch.clone(), c.sha.clone()))
+                .unwrap()
+        });
+        let core = cx.read(|cx| crate::core(cx).clone());
+        let run = cx.update(|cx| {
+            let tree = tree.clone();
+            blocking::run(cx, move || {
+                gate::run_on(&core, &tree, &head.0, &head.1, &Cancel::default())
+            })
+        });
+        assert_eq!(
+            cx.foreground_executor().block_test(run).unwrap().exit_code,
+            Some(0)
+        );
+        cx.run_until_parked();
+        assert_eq!(cx.read(gate), Some("Ok(Needed)".into()));
+        cx.update(|cx| invalidate::checked(cx, scope.id(), &checkout));
+        wait_until(cx, |cx| {
+            row(cx).is_some() && gate(cx) == Some("Ok(Passed)".into())
         });
     }
 
