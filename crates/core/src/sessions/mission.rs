@@ -193,13 +193,13 @@ impl Mission {
         let missing = self.missing();
         if !missing.is_empty() {
             return Err(Error::Other(format!(
-                "Clarify {} with the owner.",
+                "Fill in {}: ask the owner only for what the repos, tracker and docs do not answer.",
                 missing.join(", ")
             )));
         }
         if let Some(decision) = self.brief.decisions.first() {
             return Err(Error::Other(format!(
-                "Resolve this question with the owner first: {decision}"
+                "Settle this first and record it in the mission; ask the owner only for a product decision: {decision}"
             )));
         }
         Ok(())
@@ -210,9 +210,9 @@ impl Mission {
             return error.to_string();
         }
         if self.approved() {
-            "Use the agreed brief and launch only the approved assignments the task needs.".into()
+            "The brief is approved: launch its assignments now and go on until the acceptance is met.".into()
         } else {
-            "Ask the owner to approve the current mission brief before launching work.".into()
+            "Request the owner's approval of this brief once with `mission`, then launch it.".into()
         }
     }
 }

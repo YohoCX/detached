@@ -642,7 +642,7 @@ fn tools(role: Role) -> Value {
          its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
          The user confirms `council`, `assemble` and a new `define` first unless this chat is in \
          Auto or Full mode; in those modes they run at once, so use them on your own whenever they \
-         serve the task. Changing a defined process, giving one a `profile` or defining `check`, \
+         serve the task, without asking first. Changing a defined process, giving one a `profile` or defining `check`, \
          and a Council blocked on unaccepted agent settings wait for the user in every mode. \
          `title` titles this chat in Detached's lists; retitle it when its work changes.",
     );
@@ -743,8 +743,8 @@ fn tools(role: Role) -> Value {
         ]);
         act_description.push_str(
             " As the mission conductor, start with the steps in detached_read's `{ playbook(name: \"cookbook\") }` \
-             and use the scope the owner agreed to. Auto or Full may skip eligible action confirmations. \
-             The owner must approve the mission scope in every mode. Use `mission` to record the brief and obtain the owner's approval for the work or loop arguments. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
+             and use the scope the owner agreed to. Auto or Full skips eligible action confirmations. \
+             The owner approves the mission scope once, in every mode: record the brief and the exact `work` and `loop` arguments with `mission` and request the approval. After it, launch what it covers at once instead of proposing it and waiting; a launch that differs from it is refused. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
              session's task checklist: add items, tick them done, name who does one (`by`: a \
              worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
              moves. `name` names this mission once, while it is still \"New mission\"; the \
@@ -755,9 +755,9 @@ fn tools(role: Role) -> Value {
         read_description.push_str(
             " As the mission conductor, follow the short startup steps in \
              `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
-             Clarify missing goals, limits, acceptance or verification before proposing work. \
-             Auto or Full may skip eligible action confirmations. The owner must approve the mission \
-             scope in every mode. Read the chosen playbook, for example `{ playbook(name: \"work\") }`. Pass `repo` with \
+             Ask the owner only for goals, limits, acceptance or verification that the repos, tracker and docs do not answer. \
+             Auto or Full skips eligible action confirmations. The owner approves the mission \
+             scope once, in every mode; then act until the acceptance is met. Read the chosen playbook, for example `{ playbook(name: \"work\") }`. Pass `repo` with \
              a session checkout's path for its override, or omit it for the built-in.",
         );
     }
@@ -821,12 +821,16 @@ mod tests {
         let act = listed["tools"][1]["description"].as_str().unwrap();
         for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
             assert!(entry.contains(r#"playbook(name: "cookbook")"#));
-            assert!(entry.contains("Auto or Full may skip eligible action confirmations."));
-            assert!(entry.contains("The owner must approve the mission scope in every mode."));
+            assert!(entry.contains("Auto or Full skips eligible action confirmations"));
+            assert!(entry.contains("approves the mission scope once, in every mode"));
         }
-        let opening = book.split("## Start a mission").next().unwrap();
-        assert!(opening.contains("Auto or Full may skip eligible action confirmations."));
-        assert!(opening.contains("The owner must approve the mission scope\nin every mode."));
+        let opening = book
+            .split("## Start a mission")
+            .next()
+            .unwrap()
+            .replace('\n', " ");
+        assert!(opening.contains("Auto or Full skips eligible action confirmations"));
+        assert!(opening.contains("approves the mission scope once, in every mode"));
     }
 
     #[test]

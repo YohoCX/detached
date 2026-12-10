@@ -1410,7 +1410,7 @@ fn a_mission_requires_the_owners_approval_for_its_recorded_assignments(cx: &mut 
         cx.read(|cx| {
             let error = super::mission::authorize(chat.read(cx), &act, cx).unwrap_err();
             assert!(
-                error.contains("Clarify goal, limits, acceptance, verification"),
+                error.contains("Fill in goal, limits, acceptance, verification"),
                 "{error}"
             );
         });
@@ -1467,10 +1467,7 @@ fn a_mission_requires_the_owners_approval_for_its_recorded_assignments(cx: &mut 
     let act = serde_json::from_value(work).unwrap();
     cx.read(|cx| {
         let error = super::mission::authorize(chat.read(cx), &act, cx).unwrap_err();
-        assert!(
-            error.contains("approve the current mission brief"),
-            "{error}"
-        );
+        assert!(error.contains("approval of this brief"), "{error}");
     });
 }
 

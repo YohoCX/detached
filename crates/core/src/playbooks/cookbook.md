@@ -3,22 +3,33 @@
 Recipes for Detached's host tools. A `graphql` block is a `detached_read` query; a `json` block is
 `detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are
 absolute; take them from the first recipe. An action your session lacks is refused by name.
-Auto or Full may skip eligible action confirmations. The owner must approve the mission scope
-in every mode. Each recipe describes the action-specific confirmation.
+Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. The owner approves
+the mission scope once, in every mode. Each recipe describes the action-specific confirmation.
 
 ## Start a mission
 
-1. Identify what the owner asks for now. Answer a question directly when it only needs a reply.
-2. Confirm only missing information about the goal, limits, acceptance and how to verify it.
+1. Start from what the owner asks for now. Answer a question directly when it only needs a reply.
+2. Ask only for what is missing and not in the repos, the tracker or the docs. Decide the rest
+   yourself and record it in the mission.
 3. Read the matching playbook. Use `work` for one deliverable, `brainstorm` for options,
    `plan-review` for a written plan or `loop` for several independently checkable results.
-4. Record the goal, limits, acceptance, verification, open decisions and exact assignments with
-   `mission`. Request the owner's approval when the brief is ready. Use `name` for a new mission and `track` to maintain an agreed checklist
-   when several steps need tracking.
+4. Record the goal, limits, acceptance, verification and the exact assignments with `mission`, and
+   request the owner's approval once. Use `name` for a new mission and `track` for its checklist.
 5. Read `workspace.repos` for attached checkouts and `workspace.available` for main repositories.
-   Use `assemble` when agreed work needs an additional checkout.
-6. Launch workers only when the task calls for them. Follow the action policy, check the results
-   against the agreed criteria and record what remains.
+   Use `assemble` when the work needs an additional checkout.
+6. After the approval, do not ask again for anything the mission covers, and do not propose a
+   dispatch, plan or next phase and wait: launch it. In Auto or Full, act: dispatch, check each
+   report against the brief, run `gate`, fix a failure within the scope yourself, and go on until the acceptance is met.
+7. End a turn only when the work is done, you wait for a worker's or plan's report or a watch
+   (Detached wakes you), or you are blocked. Never end it with an offer to continue or a question
+   you can answer yourself. When blocked, say what is needed, from whom and what you tried, and
+   keep doing what does not depend on it.
+8. Name in the mission the deliveries the work ends with (a push, a merge request, a merge, a tag,
+   a tracker change): its approval then covers them and you do them without asking. The owner is
+   needed for an action outside the approved scope, something irreversible the mission does not
+   name, and a real product decision. Ask once with your recommendation; do not ask what he
+   answered in this mission.
+9. At the end report what was done, how it was checked, what remains and what you decided yourself.
 
 ## Look around
 
@@ -209,8 +220,8 @@ and state; read them at once.
 ```json
 {"action": "work", "args": {"repo": "<session worktree path>", "brief": "Goal, allowed changes, expected result, check", "scope": {"items": 1, "files": 3, "repos": 1, "owner_decisions": 0, "fits_context": true}}}
 ```
-For a mission, record and obtain approval for the exact assignment through `mission` before
-launch. The separate launch confirmation follows the Council setting and permission mode. Returns
+For a mission, record the exact assignment through `mission` and get the owner's approval once; then
+launch it at once. The separate launch confirmation follows the Council setting and permission mode. Returns
 the worker's id; its final report arrives in `inbox` with `report: true`.
 
 ### Run a multi-step plan
@@ -220,8 +231,8 @@ the worker's id; its final report arrives in `inbox` with `report: true`.
 ```json
 {"action": "loop", "args": {"repo": "<stage worktree path>", "branch": "<stage branch>", "steps": [{"item": "Add the parser", "check": "Its tests pass", "paths": ["src/parse.rs"]}], "budget": 2000000}}
 ```
-For a mission, record and obtain approval for the exact plan through `mission` before launch.
-Auto or Full may skip the separate launch confirmation. Returns the plan id; progress and pauses
+For a mission, record the exact plan through `mission` and get the owner's approval once; then
+launch it at once. Auto or Full skips the separate launch confirmation. Returns the plan id; progress and pauses
 arrive as inbox reports.
 
 ### Retry a paused step
