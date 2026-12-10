@@ -200,7 +200,7 @@ pub struct ChatView {
     provider_focus: FocusHandle,
     /// The agent's row the keys are on while its menu is open.
     menu: Option<usize>,
-    /// How many of `size::INLINE` and `size::WEEK` the composer is as wide as.
+    /// How many of `size::INLINE`, `size::WEEK` and `size::FIVE_HOUR` the composer is as wide as.
     room: usize,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
@@ -948,7 +948,7 @@ impl ChatView {
             )
     }
 
-    /// One row under the text: Agent, titled Model, Effort and Permissions, More, then the week's limit
+    /// One row under the text: Agent, titled Model, Effort and Permissions, More, then the 5-hour and weekly limits
     /// and Send or Stop. Narrower, Week goes into More, then Model and Effort.
     fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
@@ -1046,7 +1046,7 @@ impl ChatView {
             Some(mode.about),
             Some(modes),
         );
-        let ctx = (s.filter(|_| self.room == 2))
+        let ctx = (s.filter(|_| self.room >= 2))
             .and_then(|s| s.usage.filter(|(_, max)| *max > 0))
             .map(|(used, _)| {
                 let label = format!("{} ctx", tokens(used));
@@ -1105,12 +1105,18 @@ impl ChatView {
                 }
                 None => &[],
             });
-        let week = limits
+        let in_bar = |l: &&detached_core::backend::Limit| match l.name.as_str() {
+            "Week" => self.room >= 2,
+            "5h" => self.room == 3,
+            _ => false,
+        };
+        let windows = limits
             .iter()
-            .find(|l| l.name == "Week" && self.room == 2)
-            .map(|l| ui::quota_meter(l, ui::QuotaLayout::Inline, cx));
+            .filter(in_bar)
+            .map(|l| ui::quota_meter(l, ui::QuotaLayout::Inline, cx))
+            .collect::<Vec<_>>();
         let limits = limits.iter().filter_map(|l| {
-            let shown_inline = l.name == "Week" && week.is_some();
+            let shown_inline = in_bar(&l);
             (!shown_inline || l.resets.is_some())
                 .then(|| ui::quota_meter(l, ui::QuotaLayout::Menu { shown_inline }, cx))
         });
@@ -1226,7 +1232,7 @@ impl ChatView {
             .items_center()
             .gap(size::GAP)
             .children(ctx)
-            .children(week)
+            .children(windows)
             .children(stop)
             .children(restart)
             .when(terminal, |bar| bar.child("In terminal"))
@@ -3860,7 +3866,7 @@ impl Render for ChatView {
         let measure = canvas(
             move |bounds, _, cx| {
                 let w = bounds.size.width;
-                let room = [size::INLINE, size::WEEK]
+                let room = [size::INLINE, size::WEEK, size::FIVE_HOUR]
                     .iter()
                     .filter(|&&t| w >= t)
                     .count();

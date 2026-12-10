@@ -693,20 +693,9 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
     idle(cx);
     let track = cx.update(|w, _| w.within("chat.limit.Week").try_find("chat.meter.fill"));
     assert!(track.is_none(), "the bar's Week is text alone");
-    assert!(cx.find("chat.limit.5h").is_none());
-    cx.click("chat.more");
     assert_eq!(label(cx, "chat.limit.5h").as_deref(), Some("5h 66% left"));
-    let fill = cx.update(|w, _| {
-        w.within("chat.limit.5h")
-            .find("chat.meter.fill")
-            .bounds()
-            .size
-            .width
-    });
-    assert!(
-        (fill - px(48. * 0.66)).abs() < px(1.),
-        "fill width: {fill:?}"
-    );
+    cx.click("chat.more");
+    assert!(description(cx, "chat.more.limit.5h").is_some_and(|tip| tip.contains("Resets in")));
     assert_eq!(
         label(cx, "chat.limit.Week").as_deref(),
         Some("Week 83% left")
@@ -717,8 +706,10 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
     // Narrower, Week leaves the bar before Model does and shows in More with its track.
     cx.simulate_resize(size(px(800.), px(900.)));
     wait_until(cx, |cx| cx.find("chat.limit.Week").is_none());
+    assert!(cx.find("chat.limit.5h").is_none());
     assert!(cx.find("chat.model").is_some());
     cx.click("chat.more");
+    assert_eq!(label(cx, "chat.limit.5h").as_deref(), Some("5h 66% left"));
     assert_eq!(
         label(cx, "chat.limit.Week").as_deref(),
         Some("Week 83% left")

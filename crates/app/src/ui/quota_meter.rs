@@ -124,7 +124,7 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
             .gap(space::XS)
             .text_size(text::small())
             .whitespace_nowrap()
-            .child(label)
+            .child(limit.name.clone())
             .child(number)
             .children(data_age(cx)),
         QuotaLayout::Menu { shown_inline } => row

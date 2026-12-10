@@ -62,7 +62,7 @@ hands a local Claude or Codex conversation to a terminal tab.
 12. A host workspace's Chats list and tabs read passive mirrors through the same accessors.
     Closing a mirrored tab leaves the host chat running. File links and `@` resolve on the chat's machine.
 13. The composer shows saved quota windows for its account (the last opened one for a new chat):
-    the weekly limit inline when wide, the rest under More.
+    the 5-hour and weekly limits inline when wide, the rest under More.
 14. Question cards page one question at a time; Next, a single pick and Enter in "Other…" go to
     the next unanswered one, and Skip reads "Skip all".
 

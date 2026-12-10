@@ -253,6 +253,7 @@ pub mod chat {
     pub const PROSE: Pixels = px(760.);
     pub const INLINE: Pixels = px(640.);
     pub const WEEK: Pixels = px(720.);
+    pub const FIVE_HOUR: Pixels = px(816.);
     pub const MENU: Pixels = px(280.);
     pub fn option() -> Pixels {
         super::scale(px(32.))
