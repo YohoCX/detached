@@ -113,6 +113,8 @@ const WAIT: Duration = Duration::from_secs(60);
 /// The vetted floor, which replays a stdin message's `uuid` once the model has it.
 const REPLAY: Version = Version::new(2, 1, 322);
 const LIMITS_WAIT: Duration = Duration::from_secs(2);
+/// How long a turn's end waits for the context usage before it ends; a late reply only updates the usage.
+const CONTEXT_WAIT: Duration = Duration::from_secs(2);
 /// The manifest's names that hold a Windows path, which `WSLENV` translates for the distro.
 const PATHS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
@@ -1388,8 +1390,12 @@ impl Client {
         };
         let cost = v["total_cost_usd"].as_f64();
         self.update(Update::TurnUsage { tokens, cost });
-        let ended = move |c: &Arc<Client>| {
-            if c.lacks(Piece::Limits) {
+        let done = Arc::new(Mutex::new(Some((turn, config))));
+        let ended = Arc::new(move |c: &Arc<Client>, limits: bool| {
+            let Some((turn, config)) = done.lock().unwrap().take() else {
+                return;
+            };
+            if !limits || c.lacks(Piece::Limits) {
                 return c.emit(Event::Ended(turn, config));
             }
             let c = c.clone();
@@ -1397,33 +1403,38 @@ impl Client {
                 c.limits(LIMITS_WAIT);
                 c.emit(Event::Ended(turn, config));
             });
-        };
+        });
         if self.lacks(Piece::Context) {
-            ended(self);
-        } else {
-            self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
-                match r {
-                    Ok(u) => {
-                        let parts = u["categories"].as_array().into_iter().flatten();
-                        let parts =
-                            parts
-                                .filter(|p| p["name"] != "Free space")
-                                .map(|p| ContextPart {
-                                    name: text(&p["name"]),
-                                    tokens: p["tokens"].as_u64().unwrap_or_default(),
-                                });
-                        c.update(Update::Usage {
-                            used: u["totalTokens"].as_u64().unwrap_or_default(),
-                            size: u["maxTokens"].as_u64().unwrap_or_default(),
-                            cost,
-                            parts: parts.collect(),
-                        });
-                    }
-                    Err(e) => c.lost(&e, Piece::Context),
-                }
-                ended(c);
-            });
+            return ended(self, true);
         }
+        let (late, me) = (ended.clone(), Arc::downgrade(self));
+        thread::spawn(move || {
+            thread::sleep(CONTEXT_WAIT);
+            if let Some(c) = me.upgrade() {
+                late(&c, false);
+            }
+        });
+        self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
+            match r {
+                Ok(u) => {
+                    let parts = u["categories"].as_array().into_iter().flatten();
+                    let parts = parts
+                        .filter(|p| p["name"] != "Free space")
+                        .map(|p| ContextPart {
+                            name: text(&p["name"]),
+                            tokens: p["tokens"].as_u64().unwrap_or_default(),
+                        });
+                    c.update(Update::Usage {
+                        used: u["totalTokens"].as_u64().unwrap_or_default(),
+                        size: u["maxTokens"].as_u64().unwrap_or_default(),
+                        cost,
+                        parts: parts.collect(),
+                    });
+                }
+                Err(e) => c.lost(&e, Piece::Context),
+            }
+            ended(c, true);
+        });
     }
 
     fn limits(&self, wait: Duration) {

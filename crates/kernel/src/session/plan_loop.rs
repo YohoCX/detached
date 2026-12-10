@@ -940,10 +940,10 @@ impl Run {
                                     trust: false,
                                 });
                                 inbox::changed(cx);
-                                notice(
-                                    cx,
-                                    format!("Plan {} paused during recovery. {error}", self.id),
-                                );
+                                let text =
+                                    format!("Plan {} paused during recovery. {error}", self.id);
+                                self.report(cx, text.clone()).detach();
+                                notice(cx, text);
                                 Some(resume)
                             });
                             let Some(resume) = resume else { break };

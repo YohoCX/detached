@@ -47,7 +47,8 @@
 //! and the host's wake, `You have new messages`, its `fake-wake: <steps>` line.
 //!
 //! `fake.json` in the config dir sets what `initialize` answers as `account`, the `rate_limits`
-//! and `context` of `get_usage` and `get_context_usage`, and the requests it `lacks` from the start.
+//! and `context` of `get_usage` and `get_context_usage`, and the requests it `lacks` from the start;
+//! `context_wait` names a file its `get_context_usage` reply waits for.
 //! During initialization it waits for the `init_wait` file and exits early if `init_exit` is true.
 //!
 //! With `--replay-user-messages` it echoes each user message with its `uuid` once taken: a message
@@ -308,6 +309,10 @@ fn main() {
                         Some(json!({}))
                     }
                     "get_context_usage" => Some(match &s.fake["context"] {
+                        _ if s.fake["context_wait"].is_string() => {
+                            wait_file(s.fake["context_wait"].as_str().unwrap());
+                            json!({"totalTokens": 1, "maxTokens": 2, "categories": []})
+                        }
                         Value::Null => json!({"totalTokens": 1200, "maxTokens": 200000,
                             "categories": [{"name": "Messages", "tokens": 1000},
                                 {"name": "Free space", "tokens": 198800}]}),

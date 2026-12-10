@@ -70,6 +70,9 @@ const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session e
     loads them only once you trust them.";
 
 const WAKE_MODE_TIMEOUT: Duration = Duration::from_secs(10);
+const TRUST_WAKE: &str = "New messages wait: this chat stopped because its settings changed. Your next message reopens it.";
+const WAKE_RETRY: Duration = Duration::from_secs(30);
+const WAKE_RETRIES: u8 = 3;
 
 /// Restarts after crashes within `RESTART_WINDOW`; past them the session stays ended.
 const RESTARTS: usize = 3;
@@ -372,6 +375,8 @@ pub struct Session {
     _tasks: Vec<Task<()>>,
     hidden: bool,
     hibernation: Option<Task<()>>,
+    wake_retry: Option<Task<()>>,
+    wake_retries: u8,
 }
 
 /// Work for the UI thread: backends' events, and starts' results after the events sent before them.
@@ -1366,6 +1371,8 @@ impl Session {
             _tasks: vec![],
             hidden: false,
             hibernation: None,
+            wake_retry: None,
+            wake_retries: 0,
         }
     }
 
@@ -2009,15 +2016,19 @@ impl Session {
             || self.pending_prompts().next().is_some()
             || self.resume_at.is_some()
         {
-            if !matches!(self.state, State::Ended(_)) {
+            if self.state == State::Ended(End::Trust) {
+                self.note(TRUST_WAKE.into());
+            } else if !matches!(self.state, State::Ended(_)) {
                 self.wake_due = self.wake_due.max(Some(why));
             }
             return;
         }
-        let why = self.wake_due.take().map_or(why, |due| due.max(why));
-        let Some(id) = self.id.as_ref().filter(|_| self.open.is_some()) else {
+        let Some(id) = self.id.clone().filter(|_| self.open.is_some()) else {
+            self.wake_due = self.wake_due.max(Some(why));
             return;
         };
+        let why = self.wake_due.take().map_or(why, |due| due.max(why));
+        let id = &id;
         let why = match why {
             Wake::Retry if inbox::pending_report(cx, id) => Wake::Message,
             Wake::Retry => {
@@ -2026,6 +2037,9 @@ impl Session {
             }
             why => why,
         };
+        if !inbox::unread(cx, id) {
+            return self.unwake();
+        }
         let mode = self.wake_mode();
         if !inbox::spend(cx, id, why, mode) {
             self.note(inbox::HELD.into());
@@ -2092,6 +2106,7 @@ impl Session {
                 self.wake_cancelled(cx);
             }
             Some(Ok(())) if !self.cancelled && self.option("mode") == Some(mode.as_str()) => {
+                self.wake_retries = 0;
                 self.items.push(Item::Woken);
                 self.begin(Prompt::from(inbox::WAKE).into(), cx);
             }
@@ -2207,6 +2222,24 @@ impl Session {
         self.wake_due = None;
         self.return_queue();
         self.unwake();
+        let retry = !self.cancelled && self.wake_retries < WAKE_RETRIES;
+        if let Some(id) = self
+            .id
+            .clone()
+            .filter(|id| retry && inbox::pending_report(cx, id))
+        {
+            self.wake_retries += 1;
+            self.wake_retry = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(WAKE_RETRY).await;
+                this.update(cx, |s, cx| {
+                    s.wake_retry = None;
+                    if inbox::pending_report(cx, &id) {
+                        s.wake(Wake::Report, cx);
+                    }
+                })
+                .ok();
+            }));
+        }
         self.arm_hibernation(cx);
         cx.notify();
     }

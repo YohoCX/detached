@@ -39,7 +39,10 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
    and Full, reports never do. A Stop refuses all. A refused wake notes `HELD`.
 5. The woken turn keeps the owner's Auto or Full when the agent is in it, otherwise it runs in Ask.
    The backend must acknowledge the mode switch before `Item::Woken` and `WAKE`; after 10 s without
-   it the session retries once, then leaves the message unread and the session idle.
+   it the session retries once, then leaves the message unread and the session idle; an unread report
+   is tried again after 30 s (`WAKE_RETRY`) until it is read or the owner stops the turn.
+   A wake whose conductor has no unread message left when it is about to start is skipped.
+   A wake for a chat that ended on a trust change waits and says so; the owner's next message reopens it.
 6. Once idle with no wake due, `unwake` restores the owner's mode and applies settings picked meanwhile.
 7. `stop` marks the group's budget stopped and cancels or ends its members and their plan-loop
    workers. A user turn in any member (`user_turn`) clears the count and the hold.

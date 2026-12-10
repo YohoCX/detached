@@ -477,6 +477,56 @@ fn wake_sends_the_fixed_line_only_with_wake_on_and_to_a_busy_one_after_its_turn(
 }
 
 #[gpui::test]
+fn a_wake_the_agent_never_confirmed_is_retried_until_the_report_is_read(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let config = f.dir.path().join("claude-config");
+    std::fs::write(config.join("fake.json"), r#"{"mode_ack_wait":"go"}"#).unwrap();
+    let (s, id) = open(&f, "edits", "fake: say ready\nfake-wake: say woke", cx);
+    group(&["worker", &id], &[&id], cx);
+    let kept = cx.update(|cx| report(cx, "worker", &id, "done".into()));
+    finish(cx, kept).unwrap();
+    wait_until(cx, |_| config.join("mode-ack-pending").exists());
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_secs(11));
+    }
+    wait_until(cx, |cx| {
+        let items = &s.read(cx).items;
+        items
+            .iter()
+            .any(|i| matches!(i, Item::Note(t) if t.contains("two attempts")))
+    });
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 0);
+    std::fs::write(config.join("go"), "").unwrap();
+    cx.executor().advance_clock(Duration::from_secs(31));
+    wait_until(cx, |cx| {
+        woken(&s, cx) == 1 && s.read(cx).state == State::Idle
+    });
+    assert_eq!(said_since_woken(&s, cx), "woke");
+}
+
+#[gpui::test]
+fn a_wake_for_a_report_the_owner_read_meanwhile_is_skipped(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, id) = open(&f, "default", "fake: say ready\nfake-wake: say woke", cx);
+    group(&["worker", &id], &[&id], cx);
+    s.update(cx, |s, cx| s.prompt("say busy;wait go".into(), cx));
+    wait_until(cx, |cx| {
+        crate::session::tests::said_from(&s, 0, cx).contains("busy")
+    });
+    let kept = cx.update(|cx| report(cx, "worker", &id, "done".into()));
+    finish(cx, kept).unwrap();
+    let m = inbox_of(&id, cx).remove(0);
+    let read = cx.update(|cx| mark_read(cx, id.clone(), HashMap::from([(m.id, m.text.len())])));
+    finish(cx, read).unwrap();
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    wait_until(cx, |cx| {
+        s.read(cx).state == State::Idle && s.read(cx).wake_due.is_none()
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 0);
+}
+
+#[gpui::test]
 fn the_sixth_woken_turn_is_stopped_until_a_user_turn(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (a, x) = open(&f, "default", "fake: say here\nfake-wake: reply ping", cx);

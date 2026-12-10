@@ -1047,6 +1047,14 @@ pub(crate) fn pending_report(cx: &App, id: &str) -> bool {
     saved.wake.contains(id) && has_report(saved, id)
 }
 
+/// Whether `id` has a message it has not read.
+pub(crate) fn unread(cx: &App, id: &str) -> bool {
+    let inboxes = &Messages::get(cx).saved.inboxes;
+    inboxes
+        .get(id)
+        .is_some_and(|i| i.messages.iter().any(|m| !m.read))
+}
+
 /// The open session with conversation `id`.
 fn live(cx: &App, id: &str) -> Option<Entity<Session>> {
     session::all(cx).find(|s| {

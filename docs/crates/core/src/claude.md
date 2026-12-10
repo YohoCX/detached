@@ -41,7 +41,8 @@ docs/decisions/2026-11-16-claude-direct-connection.md and 2026-11-12-claude-own-
     `ConfigChange`, `mcp_message` goes to the host tools on a thread of its own (the reader goes on;
     its `backend::call_ended` turns true when stdout ends, so a waiting call can give up), anything
     else gets an error.
-11. `result` ends the turn: context usage, then limits, then `Event::Ended` (`claude.rs:1243`).
+11. `result` ends the turn: context usage, then limits, then `Event::Ended`. The context reply is awaited
+    2 s (`CONTEXT_WAIT`); after that `Ended` goes without limits and a late reply only updates the usage.
 12. Cancel sends `interrupt` and stops the tasks the turn started; a task started after it is
     stopped as it starts.
 13. Drop closes on its own thread: interrupt if busy, stop tasks, close stdin, wait 2 s, TERM,

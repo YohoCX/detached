@@ -119,6 +119,22 @@ fn an_unknown_frame_and_an_unsupported_request_leave_the_session_running() {
 }
 
 #[test]
+fn a_context_usage_the_cli_answers_late_does_not_hold_back_the_end_of_the_turn() {
+    let run = boot();
+    let config = run.sb.dir.path().join("claude-config");
+    std::fs::write(config.join("fake.json"), r#"{"context_wait":"go"}"#).unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    let (said, events) = turn(&s, "say done");
+    assert_eq!(said, "done");
+    assert!(matches!(events.last(), Some(Event::Ended(Ok(_), _))));
+    std::fs::write(config.join("go"), "").unwrap();
+    let (_, events) = until(&s.1, |_, e| {
+        matches!(e, Event::Update(Update::Usage { .. }))
+    });
+    assert!(!events.iter().any(|e| matches!(e, Event::Ended(..))));
+}
+
+#[test]
 fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_usage() {
     let run = boot();
     std::fs::write(
