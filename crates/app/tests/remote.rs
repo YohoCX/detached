@@ -197,10 +197,17 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     });
     assert!(client.find("shell.linkBanner").is_none());
     wait_until(&mut client, |cx| readme_row(cx).is_some());
-    let row = readme_row(&mut client).unwrap();
-    client.click(("tree.row", row));
-    client.press("space");
-    wait_until(&mut client, |cx| cx.find("ql.markdown").is_some());
+    // The snapshot after the reconnect can rebuild the rows and drop the key.
+    wait_until(&mut client, |cx| {
+        let opened = ["ql.markdown", "ql.loading", "ql.placeholder"]
+            .into_iter()
+            .any(|id| cx.find(id).is_some());
+        if !opened && let Some(row) = readme_row(cx) {
+            cx.click(("tree.row", row));
+            cx.press("space");
+        }
+        cx.find("ql.markdown").is_some()
+    });
     client.press("escape");
     client.press("secondary-shift-h");
     client.click(("workspaces.row", 0usize));
