@@ -187,7 +187,7 @@ pub mod rail {
     pub const WIDTH: Pixels = px(44.);
     pub const LEFT: f32 = 220.;
     pub const LEFT_MIN: f32 = 188.;
-    pub const LEFT_MAX: f32 = 360.;
+    pub const LEFT_MAX: f32 = 960.;
     pub const RIGHT: f32 = 340.;
     pub const RIGHT_MIN: f32 = 260.;
     pub const RIGHT_MAX: f32 = 480.;

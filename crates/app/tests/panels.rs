@@ -136,6 +136,23 @@ fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn the_sessions_grip_sits_in_the_gap_and_drags_past_the_old_limit(cx: &mut TestAppContext) {
+    let app = &mut open_wide(cx);
+    app.click("sessions.row.main");
+    let grip = app.find("grip.session.list").unwrap().bounds();
+    let sessions = app.find("sessions").unwrap().bounds();
+    assert_eq!(grip.center().x, sessions.right() + space::MD / 2.);
+    assert_eq!(
+        app.find("session.explorer").unwrap().bounds().left(),
+        sessions.right() + space::MD
+    );
+
+    drag(app, "grip.session.list", 260.);
+    assert_eq!(width(app, "sessions"), px(480.));
+    assert_eq!(width(app, "session.explorer"), px(288.));
+}
+
+#[gpui_kit::test]
 fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.click("sessions.row.main");

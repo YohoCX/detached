@@ -1397,7 +1397,7 @@ impl Render for Shell {
                         .loaded(cx)
                         .and_then(|r| r.value.as_deref())
                         .unwrap_or_default();
-                    pane.mr(space::MD).child(rails::full_left(
+                    pane.mr(space::MD).in_gap(space::MD).child(rails::full_left(
                         rails::LeftData {
                             view: self.view,
                             explorer_open: files.is_some(),

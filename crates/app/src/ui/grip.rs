@@ -28,6 +28,7 @@ pub struct Pane {
     size: f32,
     min: f32,
     max: f32,
+    gap: Option<Pixels>,
     state: Option<(Entity<Size>, Pixels, bool)>,
     base: Div,
 }
@@ -41,6 +42,7 @@ pub fn pane(key: impl Into<SharedString>, edge: Edge, size: f32, min: f32, max: 
         size,
         min,
         max: max.max(min),
+        gap: None,
         state: None,
         base: div().relative().flex_none(),
     }
@@ -84,6 +86,12 @@ impl Pane {
         self
     }
 
+    /// Centers the grip in the `gap` beyond its edge instead of inside the pane.
+    pub(crate) fn in_gap(mut self, gap: Pixels) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
     pub(crate) fn with_size(mut self, state: Entity<Size>, width: Pixels, open: bool) -> Self {
         self.state = Some((state, width, open));
         self
@@ -99,6 +107,7 @@ impl RenderOnce for Pane {
             size: default,
             min,
             max,
+            gap,
             ..
         } = self;
         let (size, extent, show_grip) = self.state.unwrap_or_else(|| {
@@ -130,9 +139,44 @@ impl RenderOnce for Pane {
             (key.clone(), key.clone(), key.clone(), key.clone());
         let grab = theme::scale(px(12.));
         let line = theme::scale(px(4.));
+        let inset = gap.map_or(px(0.), |gap| -(gap + grab) / 2.);
+        let mid = (grab - line) / 2.;
         let bar = div()
             .absolute()
-            .group_hover("pane-divider", |s| s.bg(t.selected_ring));
+            .group_hover("pane-divider", |s| s.bg(t.selected_ring))
+            .map(|b| match (gap, edge) {
+                (Some(_), Edge::Left | Edge::Right) => b
+                    .top_0()
+                    .bottom_0()
+                    .left(mid)
+                    .w(line)
+                    .rounded(radius::BADGE),
+                (Some(_), _) => b.left_0().right_0().top(mid).h(line).rounded(radius::BADGE),
+                (None, Edge::Top) => b
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(line)
+                    .rounded_b(radius::BADGE),
+                (None, Edge::Bottom) => b
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(line)
+                    .rounded_t(radius::BADGE),
+                (None, Edge::Left) => b
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(line)
+                    .rounded_r(radius::BADGE),
+                (None, Edge::Right) => b
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(line)
+                    .rounded_l(radius::BADGE),
+            });
         let grip = div()
             .id(ElementId::Name(format!("grip.{key}").into()))
             .test_support()
@@ -152,59 +196,20 @@ impl RenderOnce for Pane {
             .absolute()
             .focus_visible(|s| s.border_1().border_color(t.selected_ring))
             .map(|g| match edge {
-                Edge::Top => g
-                    .top_0()
-                    .left(px(14.))
-                    .right(px(14.))
-                    .h(grab)
-                    .cursor_row_resize()
-                    .child(
-                        bar.top_0()
-                            .left_0()
-                            .right_0()
-                            .h(line)
-                            .rounded_b(radius::BADGE),
-                    ),
-                Edge::Bottom => g
-                    .bottom_0()
-                    .left(px(14.))
-                    .right(px(14.))
-                    .h(grab)
-                    .cursor_row_resize()
-                    .child(
-                        bar.bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(line)
-                            .rounded_t(radius::BADGE),
-                    ),
-                Edge::Left => g
-                    .top(px(14.))
-                    .bottom(px(14.))
-                    .left_0()
-                    .w(grab)
-                    .cursor_col_resize()
-                    .child(
-                        bar.top_0()
-                            .bottom_0()
-                            .left_0()
-                            .w(line)
-                            .rounded_r(radius::BADGE),
-                    ),
-                Edge::Right => g
-                    .top(px(14.))
-                    .bottom(px(14.))
-                    .right_0()
-                    .w(grab)
-                    .cursor_col_resize()
-                    .child(
-                        bar.top_0()
-                            .bottom_0()
-                            .right_0()
-                            .w(line)
-                            .rounded_l(radius::BADGE),
-                    ),
+                Edge::Top | Edge::Bottom => {
+                    g.left(px(14.)).right(px(14.)).h(grab).cursor_row_resize()
+                }
+                Edge::Left | Edge::Right => {
+                    g.top(px(14.)).bottom(px(14.)).w(grab).cursor_col_resize()
+                }
             })
+            .map(|g| match edge {
+                Edge::Top => g.top(inset),
+                Edge::Bottom => g.bottom(inset),
+                Edge::Left => g.left(inset),
+                Edge::Right => g.right(inset),
+            })
+            .child(bar)
             .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 pressed.update(cx, |s, _| s.grab = (e.position.along(axis), None));
             })
