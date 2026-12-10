@@ -4,10 +4,7 @@ all-features = true
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2026-0067", reason = "TECHDEBT: tar 0.4.44" },
-    { id = "RUSTSEC-2026-0068", reason = "TECHDEBT: tar 0.4.44" },
     { id = "RUSTSEC-2026-0543", reason = "TECHDEBT: chrono unmaintained" },
-    { id = "RUSTSEC-2026-0592", reason = "TECHDEBT: url 2.5.8" },
 ]
 
 [licenses]
