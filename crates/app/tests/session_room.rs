@@ -1085,3 +1085,46 @@ fn the_room_splitters_resize_clamp_persist_per_session_and_reset(cx: &mut TestAp
     settle(app);
     assert_eq!((width(app), files(app)), (room::LEFT, room::DIFF_MIN / 2.));
 }
+
+#[gpui_kit::test]
+fn changes_lens_arrows_keep_the_selected_file_in_view(cx: &mut TestAppContext) {
+    let mut tree = PathBuf::new();
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        tree = worktree(sb, "api", "topic");
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        session = sessions::adopt(&sb.state, &ws, "Many", &[tree.display().to_string()])
+            .unwrap()
+            .id;
+        write(&tree, (0..30).map(|i| (format!("f{i:02}.txt"), "line\n")));
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let file =
+        |i: usize| SharedString::from(format!("overview.file.{}/f{i:02}.txt", tree.display()));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    wait_until(app, |app| app.find(file(29)).is_some());
+    let in_view = |app: &mut VisualTestContext, i: usize| {
+        let list = app.find("room.changes.focus").unwrap().bounds();
+        let row = app.find(file(i)).unwrap().bounds();
+        row.top() >= list.top() && row.bottom() <= list.bottom()
+    };
+    assert!(!in_view(app, 29), "the list must be longer than its view");
+    app.click(file(0));
+    for _ in 0..29 {
+        app.press("down");
+    }
+    wait_until(app, |app| {
+        app.find(file(29))
+            .is_some_and(|e| e.selected() == Some(true))
+            && in_view(app, 29)
+    });
+    assert!(!in_view(app, 0));
+    for _ in 0..29 {
+        app.press("up");
+    }
+    wait_until(app, |app| {
+        app.find(file(0))
+            .is_some_and(|e| e.selected() == Some(true))
+            && in_view(app, 0)
+    });
+}

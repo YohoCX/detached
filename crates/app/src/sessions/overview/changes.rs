@@ -8,8 +8,8 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::workspace::{Event, Workspace};
 use kernel::{
@@ -46,6 +46,9 @@ pub(super) struct WorkingChanges {
     /// The selection is the first file, not the user's pick: it follows the repos as they load.
     auto: bool,
     diff: Option<Entity<DiffView>>,
+    scroll: ScrollHandle,
+    /// An arrow key moved the selection: the next render scrolls it into view.
+    reveal: bool,
     review: Option<Review>,
     notes_open: bool,
     notes_destination: Option<(notes::Destination, String)>,
@@ -79,6 +82,8 @@ impl WorkingChanges {
             selected: None,
             auto: true,
             diff: None,
+            scroll: ScrollHandle::new(),
+            reveal: false,
             review,
             notes_open: false,
             notes_destination: None,
@@ -381,13 +386,14 @@ impl WorkingChanges {
                     idx.saturating_sub(1)
                 };
                 self.select(Some(all[next].0.clone()), cx);
+                self.reveal = true;
                 cx.stop_propagation();
             }
             _ => {}
         }
     }
 
-    fn body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn body(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let mut pending = false;
         let mut unavailable = false;
@@ -560,6 +566,15 @@ impl WorkingChanges {
         let group = groups.get(shown);
         let state =
             group.and_then(|(_, status, branch, _)| self.state_line(shown, status, branch, cx));
+        if std::mem::take(&mut self.reveal)
+            && let Some(i) = group.and_then(|g| {
+                g.3.iter()
+                    .position(|(d, _)| Some(d) == self.selected.as_ref())
+            })
+        {
+            self.scroll
+                .scroll_to_item(usize::from(notes.is_some()) + usize::from(state.is_some()) + i);
+        }
         let rows = group.map(|(_, _, _, files)| {
             files
                 .iter()
@@ -572,6 +587,7 @@ impl WorkingChanges {
             .test_support()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .gap(space::XXS)
