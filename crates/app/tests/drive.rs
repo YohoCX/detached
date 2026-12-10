@@ -38,23 +38,31 @@ mod drive {
             return selftest();
         };
         let repos = std::env::var("REPOS").map_or(3, |n| n.parse().expect("REPOS is a count"));
-        let listener = listen(&dir);
-        println!("ready {}", dir.join("sock").display());
-        serve(listener, &dir, repos);
+        let sock = socket(&dir);
+        let listener = listen(&dir, &sock);
+        println!("ready {}", sock.display());
+        serve(listener, &dir, &sock, repos);
     }
 
-    fn listen(dir: &Path) -> UnixListener {
-        fs::create_dir_all(dir).unwrap();
+    /// `<dir>/sock`, or one in /tmp when that path is too long for a socket.
+    fn socket(dir: &Path) -> PathBuf {
         let sock = dir.join("sock");
-        let _ = fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock)
-            .expect("binds the socket, whose path takes 103 bytes at most");
-        fs::set_permissions(&sock, Permissions::from_mode(0o600)).unwrap();
+        if sock.as_os_str().len() < 104 {
+            return sock;
+        }
+        PathBuf::from(format!("/tmp/detached-drive-{}.sock", std::process::id()))
+    }
+
+    fn listen(dir: &Path, sock: &Path) -> UnixListener {
+        fs::create_dir_all(dir).unwrap();
+        let _ = fs::remove_file(sock);
+        let listener = UnixListener::bind(sock).expect("binds the socket");
+        fs::set_permissions(sock, Permissions::from_mode(0o600)).unwrap();
         listener
     }
 
     /// Connections queue in `listener` until the app has loaded its repos.
-    fn serve(listener: UnixListener, dir: &Path, repos: usize) {
+    fn serve(listener: UnixListener, dir: &Path, sock: &Path, repos: usize) {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -89,7 +97,7 @@ mod drive {
                 break;
             }
         }
-        let _ = fs::remove_file(dir.join("sock"));
+        let _ = fs::remove_file(sock);
     }
 
     fn seed(sb: &Sandbox, repos: usize) {
@@ -312,8 +320,8 @@ mod drive {
 
     fn selftest() {
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("sock");
-        let listener = listen(dir.path());
+        let sock = socket(dir.path());
+        let listener = listen(dir.path(), &sock);
         let cmds = [
             "click sessions.row.main",
             "tree",
@@ -326,8 +334,11 @@ mod drive {
             "click nothing.here",
             "quit",
         ];
-        let client = thread::spawn(move || cmds.map(|c| send(&sock, c)));
-        serve(listener, dir.path(), 1);
+        let client = thread::spawn({
+            let sock = sock.clone();
+            move || cmds.map(|c| send(&sock, c))
+        });
+        serve(listener, dir.path(), &sock, 1);
         let [
             enter,
             tree,

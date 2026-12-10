@@ -216,7 +216,7 @@ fn git_uses_app_token_only_for_its_host() {
     let global = home.path().join("gitconfig");
     std::fs::write(
         &global,
-        format!("[credential]\n\thelper = {}\n", rec.display()),
+        format!("[credential]\n\thelper = !'{}'\n", rec.display()),
     )
     .unwrap();
     for (k, v) in [

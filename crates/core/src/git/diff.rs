@@ -896,7 +896,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn repo_reads_keep_symlinks_at_the_checkout_boundary_and_skip_special_files() {
-        use std::os::unix::{fs::symlink, net::UnixListener};
+        use std::os::unix::fs::symlink;
 
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
@@ -905,8 +905,10 @@ mod tests {
         fs::write(outside.join("secret.svg"), "<svg/>").unwrap();
         symlink(&outside, work.join("linked")).unwrap();
         symlink(outside.join("secret.svg"), work.join("linked.svg")).unwrap();
-        let socket = work.join("socket");
-        let _listener = UnixListener::bind(&socket).unwrap();
+        let pipe = work.join("pipe");
+        let fifo = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         let read = |path| content(&sb.state, &work, &Side::Worktree, path).unwrap();
         assert_eq!(read("linked/secret.svg"), Content::Missing);
         assert_eq!(
@@ -920,8 +922,8 @@ mod tests {
             None
         );
         assert_eq!(read(".git/config"), Content::Missing);
-        assert_eq!(read("socket"), Content::Missing);
-        assert!(loose(&socket).is_err());
+        assert_eq!(read("pipe"), Content::Missing);
+        assert!(loose(&pipe).is_err());
     }
 
     #[test]

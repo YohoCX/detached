@@ -57,8 +57,9 @@ make adapters-sign  # the owner's fallback to adapters.yml, which signs in CI: s
 
 Keep this list in sync with the Makefile.
 
-Driving the app: run `make drive` in the background; once it prints `ready <dir>/sock`, each
-`echo '<command>' | nc -U <dir>/sock` answers one JSON line, `{"ok": …}` or `{"error": "…"}`:
+Driving the app: run `make drive` in the background; once it prints `ready <sock>` (`<dir>/sock`, or
+one in /tmp when that path is too long for a socket), each `echo '<command>' | nc -U <sock>` answers
+one JSON line, `{"ok": …}` or `{"error": "…"}`:
 `shot <name>` (the PNG's path), `tree` (visible elements: id, role, label, value, bounds),
 `click <id>`, `type <text>`, `key <chord> [<chord>…]`, `scroll <id> <dy>` (dy > 0 goes down),
 `wait <id|text>` (30 s), `resize <w> <h>`, `mode light|dark`, `quit`. An id is `name` or `name:3`;

@@ -121,6 +121,16 @@ pub fn bin(package: &str, name: &str) -> PathBuf {
     copy
 }
 
+/// A temp dir for Unix sockets: in `/tmp` when TMPDIR is too long for a socket path in it.
+pub fn socket_dir() -> tempfile::TempDir {
+    if std::env::temp_dir().as_os_str().len() < 64 {
+        tempfile::tempdir()
+    } else {
+        tempfile::tempdir_in("/tmp")
+    }
+    .unwrap()
+}
+
 /// Builds `fake_pg` once and returns its executable.
 pub fn fake_pg() -> PathBuf {
     static FAKE: OnceLock<PathBuf> = OnceLock::new();

@@ -1163,7 +1163,9 @@ mod tests {
         std::os::unix::fs::symlink(sb.path("secret"), out.join("leak")).unwrap();
         assert!(err(install(&sb.state, &out, &Scope::Global)).contains("must lead inside"));
         let special = folder(&sb, "special", "");
-        let _socket = std::os::unix::net::UnixListener::bind(special.join("s")).unwrap();
+        let fifo = std::ffi::CString::new(special.join("s").to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         assert!(err(install(&sb.state, &special, &Scope::Global)).contains("special files"));
         assert!(!sb.path("config/plugins").exists());
         assert_eq!(block(&sb), Value::Null);

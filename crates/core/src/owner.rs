@@ -152,17 +152,25 @@ impl Tabs {
     }
 }
 
-/// `data/run/detached.sock`; on Windows a pipe named after the data dir.
+/// `data/run/detached.sock`, or one named after the data dir in `/tmp/detached-<uid>` when that
+/// path is too long for a Unix socket; on Windows a pipe named after the data dir.
 pub fn socket(data: &Path) -> PathBuf {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(data.as_os_str().as_encoded_bytes());
+    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
     #[cfg(unix)]
-    return data.join("run").join("detached.sock");
-    #[cfg(windows)]
     {
-        use sha2::Digest;
-        let hash = sha2::Sha256::digest(data.as_os_str().as_encoded_bytes());
-        let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
-        PathBuf::from(format!(r"\\.\pipe\detached-{hex}"))
+        let path = data.join("run").join("detached.sock");
+        // sun_path is 104 bytes on macOS and 108 on Linux, the NUL included.
+        if path.as_os_str().len() < 104 {
+            return path;
+        }
+        // SAFETY: geteuid has no input requirements.
+        let uid = unsafe { libc::geteuid() };
+        PathBuf::from(format!("/tmp/detached-{uid}/{hex}/detached.sock"))
     }
+    #[cfg(windows)]
+    PathBuf::from(format!(r"\\.\pipe\detached-{hex}"))
 }
 
 /// A bound owner socket; ownership of the data dir is held until dropped or passed to `serve`.
@@ -493,6 +501,7 @@ mod sys {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let dir = path.parent().unwrap_or(Path::new("."));
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        owned(dir)?;
         set_permissions(dir, Permissions::from_mode(0o700))?;
         let lock_path = path.with_extension("lock");
         let lock = OpenOptions::new()
@@ -522,7 +531,23 @@ mod sys {
     }
 
     pub fn connect(path: &Path) -> io::Result<Conn> {
+        owned(path.parent().unwrap_or(Path::new(".")))?;
         UnixStream::connect(path)
+    }
+
+    // The socket may sit in a shared /tmp, where another user could have made the directory first.
+    fn owned(dir: &Path) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let shared = dir.parent().filter(|p| p.starts_with("/tmp/detached-"));
+        for dir in std::iter::once(dir).chain(shared) {
+            let meta = std::fs::symlink_metadata(dir)?;
+            // SAFETY: geteuid has no input requirements.
+            if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+                let e = format!("{} is not a directory of this user", dir.display());
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, e));
+            }
+        }
+        Ok(())
     }
 
     impl Listener {
@@ -831,7 +856,7 @@ mod tests {
     #[test]
     fn control_reports_a_lost_reply_without_sending_again() {
         use std::os::unix::net::UnixListener;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testutil::socket_dir();
         let path = dir.path().join("control.sock");
         let req = Ask::Message(ShellMessage {
             from: "sender".into(),
@@ -998,6 +1023,24 @@ mod tests {
         assert_eq!(ask(&path, &q).unwrap_err().to_string(), REFUSED);
         drop(first);
         #[cfg(unix)]
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_data_dir_too_long_for_a_socket_listens_in_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("d".repeat(100));
+        let path = socket(&data);
+        assert!(
+            path.to_str().unwrap().starts_with("/tmp/detached-") && path.as_os_str().len() < 104
+        );
+        assert_ne!(path, socket(dir.path().join("e".repeat(100)).as_path()));
+        let handle: Handler = Box::new(|_, _| Ok(Value::Null));
+        let server = serve(&socket(&data), Default::default(), handle).unwrap();
+        let q = Ask::Q("x".into());
+        assert_eq!(ask(&path, &q).unwrap_err().to_string(), REFUSED);
+        drop(server);
         assert!(!path.exists());
     }
 

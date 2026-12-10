@@ -194,7 +194,7 @@ mod tests {
     fn a_locked_or_missing_keyring_reports_a_running_host() {
         use std::os::unix::net::UnixDatagram;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = detached_core::testutil::socket_dir();
         let socket = dir.path().join("notify");
         let manager = UnixDatagram::bind(&socket).unwrap();
         manager.set_nonblocking(true).unwrap();

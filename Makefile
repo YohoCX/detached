@@ -64,8 +64,8 @@ smoke:
 	trap 'exit 1' HUP INT TERM; \
 	DETACHED_CONFIG_DIR="$$profile" cargo run -p detached-app -- --smoke
 
-# macOS: the app for an agent to drive, on a sandbox and a temp config directory; commands on
-# $(DRIVE)/sock, shots in $(DRIVE); repos=<n> seeds n repos (3), each with a diff.
+# macOS: the app for an agent to drive, on a sandbox and a temp config directory; commands on the
+# socket it prints, shots in $(DRIVE); repos=<n> seeds n repos (3), each with a diff.
 DRIVE = $(patsubst %/,%,$(or $(TMPDIR),/tmp))/detached-drive
 drive:
 	@profile=$$(mktemp -d) || exit 1; \

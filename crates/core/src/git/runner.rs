@@ -315,7 +315,10 @@ mod tests {
         );
         std::fs::write(&ssh, script).unwrap();
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        sb.git(&work, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+        sb.git(
+            &work,
+            &["config", "core.sshCommand", &format!("'{}'", ssh.display())],
+        );
         sb.git(&work, &["config", "ssh.variant", "simple"]);
         sb.git(
             &work,
