@@ -59,8 +59,9 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
   config, `GIT_ALLOW_PROTOCOL=file:http:ssh`; `clone_pair`, `commit`, `hook`.
 
 ## Flow
-1. A write takes `git::locked`; fetch and pull also lock the canonical common git dir
-   (`sync_lock`, `pull.rs:51`), so linked worktrees never fetch at once.
+1. A write takes `git::locked` (keyed on the canonical path). Fetch and pull's fetch hold only the
+   canonical common git dir's lock (`sync_lock`), so linked worktrees never fetch at once and a
+   slow remote never blocks the checkout; pull takes `locked` after the fetch, for the merge.
 2. A network call gets `remotes::cred`: per https remote host with an account, `-c
    credential.https://<host>.helper=` and an inline helper reading `WB_USER_<n>`/`WB_TOKEN_<n>`
    from the env (`accounts/mod.rs:143`).

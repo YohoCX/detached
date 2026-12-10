@@ -77,31 +77,24 @@ fn upstream_remote(env: &Env, repo: &Path) -> Result<Option<String>> {
     Ok((!remote.is_empty()).then_some(remote))
 }
 
-/// Fetches the upstream remote, or every remote when the branch tracks none.
+/// Fetches the upstream remote, or every remote when the branch tracks none. Only the common
+/// git dir's fetch lock is held: git locks the refs it updates, and the checkout stays free.
 pub fn fetch(
     state: &AppState,
     repo: &Path,
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
-    locked(state, repo, || {
-        let sync = sync_lock(state, repo)?;
-        let _guard = sync.lock().unwrap_or_else(|e| e.into_inner());
-        let remote = upstream_remote(&state.env(), repo)?;
-        let args = ["fetch", remote.as_deref().unwrap_or("--all")];
-        network(state, repo, &args, remote.as_deref(), cancel, progress).map(drop)
-    })
+    let sync = sync_lock(state, repo)?;
+    let _guard = sync.lock().unwrap_or_else(|e| e.into_inner());
+    let remote = upstream_remote(&state.env(), repo)?;
+    let args = ["fetch", remote.as_deref().unwrap_or("--all")];
+    network(state, repo, &args, remote.as_deref(), cancel, progress).map(drop)
 }
 
-/// False when another Git operation holds either lock.
+/// False when another fetch of the repository is running.
 pub(crate) fn auto_fetch(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<bool> {
     let sync = sync_lock(state, repo)?;
-    let checkout = state.locks.get(repo);
-    let _checkout = match checkout.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(TryLockError::WouldBlock) => return Ok(false),
-    };
     let _sync = match sync.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::Poisoned(e)) => e.into_inner(),
@@ -153,21 +146,17 @@ pub(crate) fn pull_with_status(
             ))
         }
     };
-    locked(state, repo, || {
+    verify()?;
+    let Some(remote) = upstream_remote(&env, repo)? else {
+        return Ok(PullResult::NoUpstream);
+    };
+    {
         let sync = sync_lock(state, repo)?;
         let _guard = sync.lock().unwrap_or_else(|e| e.into_inner());
-        verify()?;
-        let Some(remote) = upstream_remote(&env, repo)? else {
-            return Ok(PullResult::NoUpstream);
-        };
-        network(
-            state,
-            repo,
-            &["fetch", &remote],
-            Some(&remote),
-            cancel,
-            progress,
-        )?;
+        let args = ["fetch", remote.as_str()];
+        network(state, repo, &args, Some(&remote), cancel, progress)?;
+    }
+    locked(state, repo, || {
         let counts = ["rev-list", "--left-right", "--count", "HEAD...@{u}"];
         let counts = run(&env, repo, &counts, Kind::Read, Opts::default())?;
         let result = if counts.code == 0 {
@@ -394,5 +383,36 @@ mod tests {
         sb.git(&work, &["switch", "-q", "--detach"]);
         fetch(&sb.state, &work, &Cancel::default(), &|_| {}).unwrap();
         sb.git(&work, &["rev-parse", "--verify", "origin/new"]);
+    }
+
+    #[test]
+    fn a_held_fetch_blocks_other_fetches_but_not_the_checkout() {
+        use std::sync::mpsc;
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let other = sb.clone_pair("other");
+        sb.commit(&other, "g", "1\n", "remote");
+        sb.git(&other, &["push", "-q"]);
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let (started_tx, release_rx) = (Mutex::new(started_tx), Mutex::new(release_rx));
+        std::thread::scope(|s| {
+            let fetching = s.spawn(|| {
+                let held = |_: &str| {
+                    if started_tx.lock().unwrap().send(()).is_ok() {
+                        release_rx.lock().unwrap().recv().ok();
+                    }
+                };
+                fetch(&sb.state, &work, &Cancel::default(), &held).unwrap();
+            });
+            started.recv().unwrap();
+            assert!(!auto_fetch(&sb.state, &work, &Cancel::default()).unwrap());
+            assert!(sync_lock(&sb.state, &work).unwrap().try_lock().is_err());
+            crate::git::snapshot::snapshot(&sb.state, &work).unwrap();
+            assert!(sb.state.locks.get(&work).try_lock().is_ok());
+            drop(release);
+            fetching.join().unwrap();
+        });
+        sb.git(&work, &["rev-parse", "--verify", "-q", "origin/main"]);
     }
 }
