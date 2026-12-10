@@ -195,6 +195,7 @@ struct Authority {
     serial: Rc<Mutex<()>>,
     stored: Option<Stored>,
     invites: BTreeMap<String, IssuedInvite>,
+    lapsed: VecDeque<String>,
     online: BTreeMap<String, usize>,
     live_seen: BTreeMap<String, i64>,
     changes: VecDeque<(Change, Option<String>)>,
@@ -381,12 +382,15 @@ pub fn local(cx: &mut App, command: Command) -> Task<Result<Reply>> {
 
 pub fn invite_status(cx: &App, code: &str) -> Result<InviteStatus> {
     let now = cx.background_executor().now();
-    let invite = cx
-        .try_global::<Authority>()
-        .and_then(|state| state.invites.get(code))
-        .filter(|invite| invite.deadline > now)
-        .ok_or_else(|| Error::Other("Invitation expired or was already resolved".into()))?;
-    Ok(invite.status.clone())
+    let state = cx.try_global::<Authority>();
+    match state.and_then(|state| state.invites.get(code)) {
+        Some(invite) if invite.deadline > now => Ok(invite.status.clone()),
+        Some(_) => Err(Error::Other("Invitation expired".into())),
+        None if state.is_some_and(|state| state.lapsed.iter().any(|c| c == code)) => {
+            Err(Error::Other("Invitation expired".into()))
+        }
+        None => Err(Error::Other("Invitation was already resolved".into())),
+    }
 }
 
 pub(crate) fn execute(cx: &mut App, peer: Option<String>, command: Command) -> Task<Result<Reply>> {
@@ -566,6 +570,10 @@ fn expire(cx: &mut App, code: String, deadline: Instant) {
                 .get(&code)
                 .is_some_and(|invite| invite.deadline == deadline)
             {
+                if state.lapsed.len() == RECENT_CHANGES {
+                    state.lapsed.pop_front();
+                }
+                state.lapsed.push_back(code.clone());
                 resolve(state.invites.remove(&code), Err("Invitation expired"));
             }
         });
@@ -809,7 +817,9 @@ mod tests {
         assert!(foreground.block_test(resolution).unwrap().is_err());
         assert!(status(&second).is_err());
         cx.executor().advance_clock(LIFETIME);
-        assert!(status(&first).is_err());
+        let message = |code: &str| status(code).unwrap_err().to_string();
+        assert!(message(&first).contains("expired"));
+        assert!(message(&second).contains("already resolved"));
     }
 
     #[gpui::test]
