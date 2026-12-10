@@ -802,6 +802,13 @@ impl Ptys {
         cmd.cwd(&cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        if ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .all(|k| cmd.get_env(k).is_none_or(|v| v.is_empty()))
+        {
+            // An app started from Finder has no locale, and a shell then drops non-ASCII input.
+            cmd.env("LANG", UTF8_LOCALE);
+        }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(display) = display {
             for (name, value) in display.vars() {
@@ -1150,6 +1157,12 @@ fn resize(master: &Weak<Mutex<Pty>>, size: PtySize) -> io::Result<()> {
     let master = master.upgrade().ok_or(io::ErrorKind::BrokenPipe)?;
     master.lock().unwrap().resize(size)
 }
+
+const UTF8_LOCALE: &str = if cfg!(target_os = "macos") {
+    "en_US.UTF-8"
+} else {
+    "C.UTF-8"
+};
 
 fn shell() -> CommandBuilder {
     #[cfg(windows)]

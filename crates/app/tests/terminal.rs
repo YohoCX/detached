@@ -111,6 +111,21 @@ fn a_terminal_ime_commit_is_typed_without_bracketed_paste(cx: &mut TestAppContex
 
 #[cfg(unix)]
 #[gpui_kit::test]
+fn a_shell_without_a_locale_still_takes_non_ascii_input(cx: &mut TestAppContext) {
+    // SAFETY: no other test of this file reads the locale.
+    unsafe {
+        for key in ["LANG", "LC_ALL", "LC_CTYPE"] {
+            std::env::remove_var(key)
+        }
+    };
+    let cx = &mut open(cx);
+    run(cx, "printf 'got-%s\\n' é; locale charmap");
+    wait_for_line(cx, "got-é");
+    wait_for_line(cx, "UTF-8");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
 fn a_local_terminal_uses_and_names_the_account_shell(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let shell = detached_core::os::login_shell();
