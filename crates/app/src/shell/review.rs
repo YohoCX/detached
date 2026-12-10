@@ -62,7 +62,8 @@ impl Current {
             return None;
         }
         let set = w.sessions().iter().find(|set| set.id == self.id)?;
-        acceptance::loaded_preview(cx, set)
+        // A merge waits for a fresh preview; Overview's cards may show the last one.
+        acceptance::loaded_preview(cx, set).filter(|_| !self.rows.read(cx).loading())
     }
 
     fn online(&self, cx: &App) -> bool {

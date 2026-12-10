@@ -7,6 +7,7 @@ use common::*;
 use detached_core::sessions;
 use detached_core::store::{Kind as ItemKind, RepoStore, Scope};
 use detached_forge_fake::{Kind, Project, Seed};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ClipboardItem, ElementId, TestAppContext, VisualTestContext, px, size};
 
 fn member(sb: &Sandbox, name: &str, commit: bool) -> (PathBuf, PathBuf) {
@@ -319,6 +320,32 @@ fn click_and_a_each_merge_only_the_available_repository(cx: &mut TestAppContext)
     assert_availability(app, 0);
     assert_eq!(heads(&app.sb, "main"), topic);
     assert_eq!(heads(&app.sb, "origin/main"), before);
+}
+
+#[gpui_kit::test]
+fn overview_keeps_the_merge_summary_while_the_preview_reloads(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (_, api) = member(sb, "api", true);
+        let (_, web) = member(sb, "web", true);
+        adopt(sb, &[&api, &web]);
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let count = "2/2 repos can merge";
+    wait_until(app, |app| {
+        app.find("overview.ready.0")
+            .is_some_and(|e| e.description().is_some_and(|s| s.contains(count)))
+    });
+    let card = app.update(|w, cx| {
+        let ws = kernel::workspace::Workspace::get(cx);
+        let (scope, set) = (ws.scope().clone(), ws.sessions()[0].clone());
+        let preview = kernel::workset::acceptance::preview(cx, scope, &set);
+        preview.update(cx, |p, cx| p.refresh(cx));
+        assert!(preview.read(cx).loading());
+        w.render_frame(cx);
+        w.try_find("overview.ready.0")
+            .and_then(|e| e.description().map(String::from))
+    });
+    assert!(card.unwrap().contains(count));
 }
 
 #[gpui_kit::test]

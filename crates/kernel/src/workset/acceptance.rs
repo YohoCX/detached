@@ -20,7 +20,7 @@ fn preview_key(set: &Workset) -> String {
     format!("acceptance\0{}\0{:?}", set.id, set.members)
 }
 
-/// A complete preview for these members, between loads and acceptance operations.
+/// A complete preview for these members, kept through reloads, none during acceptance operations.
 pub fn loaded_preview<'a>(cx: &'a App, set: &Workset) -> Option<&'a [Row]> {
     let scope = Workspace::get(cx).scope();
     let running = cx
@@ -33,8 +33,7 @@ pub fn loaded_preview<'a>(cx: &'a App, set: &Workset) -> Option<&'a [Row]> {
     let resource = resource::find_named::<Vec<Row>>(cx, scope.id(), &preview_key(set))?;
     let preview = resource.read(cx);
     let rows = preview.value.as_deref()?;
-    (!preview.loading()
-        && preview.error.is_none()
+    (preview.error.is_none()
         && rows.len() == set.members.len()
         && rows
             .iter()

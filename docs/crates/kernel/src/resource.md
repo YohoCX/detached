@@ -25,7 +25,8 @@ views never schedule reloads themselves.
 - `Resource::edit(f, cx)` changes the value ahead of its write; a load already running is dropped.
   The caller refreshes once the write is done.
 - `Interest::new(resource, cx)` holds and refreshes it and starts its poll; `Interest::view` also
-  redraws the view; `Interest::shared_view` joins without a refresh unless stale or unheld.
+  redraws the view; `Interest::shared_view` joins without a refresh unless stale or unheld;
+  `Interest::quiet_view` joins the same way but never drives the poll.
 - `Interest::resource`, `read`, `loaded` (`Some` only after a load started after the interest was
   taken), `refresh(cx)` for a Refresh button.
 
@@ -39,7 +40,8 @@ views never schedule reloads themselves.
 4. The shell's window activation calls `invalidate::activated`; a resource reloads if `fresh_for` is
    set and its value is that old or missing.
 5. A matching `On` input reloads it; every reload needs a held interest.
-6. The poll ticks on the background clock and reloads while held, `When` holds, no load runs and
+6. The poll ticks on the background clock and reloads while an interest other than a quiet one
+   holds it, `When` holds, no load runs and
    the window shows (`invalidate::set_visible`); the first tick that fails a condition stops it.
 7. A named resource's interest adds its repo and file paths to the host's watch set; a fresh
    connection reloads held resources of that scope and resends the set. A revoked scope clears them.
@@ -57,7 +59,7 @@ views never schedule reloads themselves.
 
 ## Tests
 - `crates/kernel/src/resource.rs` on a counter resource: activation and `fresh_for`, the poll, a
-  failed refresh, refreshes during a load, `loaded`, `shared_view`, edits, scoped invalidations,
+  failed refresh, refreshes during a load, `loaded`, `shared_view`, `quiet_view`, edits, scoped invalidations,
   `named_view_resources_share_while_held_and_release_their_value`, resets.
 - `crates/kernel/src/forge.rs`: `a_pipeline_polls_every_5_s_only_while_it_runs_held_and_shown`.
 - `crates/app/tests/files.rs`: `a_file_saved_in_the_current_repo_shows_in_changes_by_itself` (`On::Status`).

@@ -22,7 +22,9 @@ session branches and opens their MRs. It also drafts a commit message from stage
 - `apply(core, Job, selection, Action)` revalidates the selection under the sessions lock and
   runs `Check`, `Merge`, `Rebase` or `Publish`, returning an `Outcome` (never an error).
 - `draft::generate` drafts a `Message` tied to a `Staged` pair (HEAD and index tree).
-- Kernel: `preview` is a `Resource` of rows (status of repo and checkout, 5 s poll while held);
+- Kernel: `preview` is a `Resource` of rows (status of repo and checkout, 5 s poll while Review
+  holds it; Overview's quiet interest reloads it on status alone). `loaded_preview` keeps the last
+  complete rows through a reload; Review offers a merge only once its own reload ended.
   `run` is the per-session `Run` with results and drafts. `Scope::preview_acceptance`,
   `Scope::accept_session`, `Scope::draft_commit_message` and `Scope::cancel_commit_draft`
   route them to the serving kernel.
