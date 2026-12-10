@@ -54,6 +54,11 @@ impl Version {
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
+
+    /// Builds that speak the same protocol link; the build is only shown.
+    pub fn compatible(&self) -> bool {
+        self.protocol == Self::current().protocol
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,7 +474,7 @@ async fn follow(
             .await?;
             let welcome: Welcome = pipe.recv().await?;
             let snapshot = match &welcome {
-                Welcome::Version(host) if *host == client => {
+                Welcome::Version(host) if host.compatible() => {
                     Some(pipe.rx.next().await.ok_or_else(closed)?)
                 }
                 _ => None,
@@ -700,7 +705,7 @@ pub(crate) async fn serve_knock(
     cx: &AsyncApp,
 ) -> Result<()> {
     let result = match peer {
-        Some(endpoint) if version == Version::current() => {
+        Some(endpoint) if version.compatible() => {
             cx.update(|cx| devices::knock(cx, endpoint, code, name))
                 .await
         }
@@ -1183,9 +1188,8 @@ pub(crate) async fn subscribe(
     peer: Option<String>,
     cx: &AsyncApp,
 ) -> Result<()> {
-    let current = Version::current();
-    let welcome = Welcome::Version(current.clone());
-    if current != version {
+    let welcome = Welcome::Version(Version::current());
+    if !version.compatible() {
         return within(cx, DIAL, pipe.send(&welcome)).await;
     }
     let scope = ScopeId::local(workspace);
@@ -1697,6 +1701,59 @@ mod tests {
         drop(host);
         assert!(foreground.block_test(server).is_err());
         assert!(foreground.block_test(reader.recv::<Frame>()).is_err());
+    }
+
+    #[gpui::test]
+    fn a_different_build_on_the_same_protocol_links_both_ways(cx: &mut TestAppContext) {
+        let other = Version {
+            build: "0.0.0-other".into(),
+            ..Version::current()
+        };
+        let _client = crate::boot(cx);
+        let (remote, mut pipes) = mock(cx);
+        let foreground = cx.foreground_executor().clone();
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        foreground.block_test(async {
+            assert!(matches!(
+                feed.recv().await.unwrap(),
+                Request::Subscribe { .. }
+            ));
+            feed.send(&Welcome::Version(other.clone())).await.unwrap();
+            feed.send(&Frame {
+                ticket: ticket("boot", 1),
+                seq: 0,
+                body: Body::Snapshot(snapshot("initial", 1, REPO)),
+                invalidations: BTreeSet::new(),
+                device_changes: Vec::new(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(feed.recv::<u64>().await.unwrap(), 0);
+        });
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+
+        let mut host = cx.new_app();
+        let _dir = crate::boot(&mut host);
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let (mut reader, writer) = Pipe::pair();
+        let _server = host.read(|cx| serve_local(cx, writer));
+        foreground.block_test(async {
+            reader
+                .send(&Request::Subscribe {
+                    workspace,
+                    version: other,
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                reader.recv::<Welcome>().await.unwrap(),
+                Welcome::Version(Version::current())
+            );
+            assert!(matches!(
+                reader.recv::<Frame>().await.unwrap().body,
+                Body::Snapshot(_)
+            ));
+        });
     }
 
     #[gpui::test]

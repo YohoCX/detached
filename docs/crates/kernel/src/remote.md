@@ -39,7 +39,8 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
 1. The client subscribes by workspace ID. The host checks the transport's endpoint against its
    device file, sends `Version::current()`, then a snapshot; the ticket binds host boot,
    subscription, workspace and endpoint.
-2. The client checks both versions, applies the snapshot (reusing repo, chat, session and Council
+2. The client checks the protocol (`Version::compatible`; a different build still links, and on a
+   protocol mismatch `LinkState::Incompatible` shows both builds), applies the snapshot (reusing repo, chat, session and Council
    entities by identity), then enables calls. Client sessions are passive mirrors.
 3. The host batches changes per frame and waits for each state frame's ack. A reader that falls
    behind gets one fresh snapshot after it acks. Resource invalidations ride the same feed.
@@ -92,7 +93,7 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
   shows in status and Activity.
 
 ## Tests
-- `crates/kernel/src/remote.rs`: stale frames and gaps, silence and down, protocol mismatch,
+- `crates/kernel/src/remote.rs`: stale frames and gaps, silence and down, protocol mismatch, a different build linking,
   pairing and revocation, expired knocks, a slow reader, retry, relay acknowledgement.
 - `crates/kernel/src/remote/devices.rs`: save retries, invitation-scoped refusals, re-pairing.
 - `crates/kernel/src/update.rs` (versions, cancel, failures, restart); `crates/core/src/update/deb.rs`.

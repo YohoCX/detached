@@ -1536,7 +1536,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             return remote::serve_knock(pipe, peer, version, code, name, cx).await;
         }
         Request::Devices { version, command } => {
-            let reply = if version == Version::current() {
+            let reply = if version.compatible() {
                 cx.update(|cx| devices::execute(cx, peer, command)).await
             } else {
                 Err(invalid())
@@ -1575,7 +1575,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             let connection =
                 cx.update(|cx| remote::host_connection(&ticket, &scope, peer.as_deref(), cx));
             if let Some(connection) = connection
-                && version == Version::current()
+                && version.compatible()
             {
                 let attachment =
                     pty::serve(pipe, workspace, pty, offset, snapshot_version, controls, cx);
@@ -1602,8 +1602,8 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
     });
     let refusal = if let Err(access) = check() {
         Some(Error::from(access).to_string())
-    } else if version != Version::current() {
-        Some("host protocol or build version differs".into())
+    } else if !version.compatible() {
+        Some("host protocol version differs".into())
     } else if (peer.is_some()
         || ticket.is_some()
         || call.is_write()

@@ -34,8 +34,8 @@ local workspace, over a byte pipe for a host. Both sides share one dispatcher on
 ## Flow
 
 1. A local call runs `dispatch`/`dispatch_write` directly. A remote one opens a pipe (5 s timeout)
-   and sends `Request::Start` with request id, workspace, build version, subscription ticket and call.
-2. The host refuses a peer without device access or on another build version. Any network call,
+   and sends `Request::Start` with request id, workspace, version, subscription ticket and call.
+2. The host refuses a peer without device access or on another protocol version. Any network call,
    and any write, needs a live subscription ticket from the same endpoint and workspace.
    Council history refuses a repo outside the workspace.
 3. A query runs under a host op id; streamed rows or matches go back in order, then a final reply.
