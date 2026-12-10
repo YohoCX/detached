@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "detached-acp"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "agent-client-protocol",
  "detached-core",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "detached-app"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "async-signal",
  "base64 0.23.1",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "detached-core"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "detached-forge-fake"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "form_urlencoded",
  "percent-encoding",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "detached-kernel"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "detached-acp",
  "detached-core",
@@ -2074,7 +2074,7 @@ dependencies = [
 
 [[package]]
 name = "detached-remote"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "anyhow",
  "detached-server",
@@ -2096,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "detached-server"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "anyhow",
  "blake3",
