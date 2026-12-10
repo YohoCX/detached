@@ -2,6 +2,7 @@ mod activity;
 mod changes;
 mod chats;
 mod checkouts;
+mod overlaps;
 mod room;
 mod status;
 mod tasks;
@@ -134,6 +135,8 @@ struct NamedOverview {
     tasks: Entity<tasks::TaskList>,
     activity: OverviewActivity,
     overlaps: Option<Interest<Vec<Overlap>>>,
+    overlaps_open: bool,
+    overlap_files: HashSet<(String, String)>,
     preview: PreviewPane,
     pipelines: Option<(String, Entity<forge::Pipelines>)>,
     proc_defs: HashMap<String, Interest<Vec<ProcEntry>>>,
@@ -167,6 +170,8 @@ impl NamedOverview {
             proc_defs: HashMap::new(),
             proc_embed: None,
             overlaps: None,
+            overlaps_open: false,
+            overlap_files: HashSet::new(),
         }
     }
 }
@@ -492,19 +497,13 @@ impl Overview {
                             .child(format!("Could not check worktree overlap · {error}")),
                     );
                 }
-                let rows = overlaps.value.iter().flatten();
-                d.children(rows.enumerate().map(|(i, overlap)| {
-                    ui::page::labeled(
-                        ("overview.overlap", i),
-                        format!(
-                            "{} · Overlapping changes with {} · {}",
-                            w.name_of(&overlap.repo),
-                            overlap.session,
-                            overlap.paths.join(", ")
-                        ),
-                    )
-                    .text_color(theme(cx).warning)
-                }))
+                let rows = overlaps.value.as_deref().unwrap_or_default();
+                d.children(overlaps::block(
+                    rows,
+                    named.overlaps_open,
+                    &named.overlap_files,
+                    cx,
+                ))
             })
             .when(!running.is_empty(), |d| {
                 d.child(

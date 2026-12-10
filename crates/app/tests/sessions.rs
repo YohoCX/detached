@@ -71,7 +71,11 @@ fn overview_warns_about_overlapping_commits_in_clean_worktrees(cx: &mut TestAppC
     let mut active = None;
     let app = &mut open_app_with(cx, |sb| {
         let repo = repo(sb, "api");
-        for (branch, name) in [("feature", "Feature"), ("review", "Review")] {
+        for (branch, name) in [
+            ("feature", "Feature"),
+            ("review", "Review"),
+            ("docs", "Docs"),
+        ] {
             let path = sb.path(&format!("api-{branch}"));
             let checkout = path.display().to_string();
             sb.git(&repo, &["worktree", "add", "-qb", branch, &checkout]);
@@ -85,12 +89,29 @@ fn overview_warns_about_overlapping_commits_in_clean_worktrees(cx: &mut TestAppC
     let id = active.unwrap();
     app.click(SharedString::from(format!("sessions.row.{id}")));
     wait_until(app, |app| {
-        label(app, ("overview.overlap", 0usize)).as_deref()
-            == Some("api · Overlapping changes with Review · README.md")
+        label(app, "overview.overlaps").as_deref()
+            == Some("Overlapping changes · 2 files with 2 sessions")
     });
+    assert!(app.find(("overview.overlap", 0usize)).is_none());
+
+    app.click("overview.overlaps");
+    let mut rows: Vec<_> = (0usize..2)
+        .map(|i| label(app, ("overview.overlap", i)).unwrap())
+        .collect();
+    rows.sort();
+    assert_eq!(rows, ["api · Docs · 1 file", "api · Review · 1 file"]);
+    assert!(app.find(("overview.overlapFiles", 0usize)).is_none());
+
+    app.click(("overview.overlap", 0usize));
+    assert_eq!(
+        label(app, ("overview.overlapFiles", 0usize)).as_deref(),
+        Some("README.md")
+    );
+    assert!(app.find(("overview.overlapFiles", 1usize)).is_none());
+
     wait_until(app, |app| app.find("overview.start").is_some());
     app.workspace(|w, cx| w.switch_session(sessions::MAIN, cx));
-    assert!(app.find(("overview.overlap", 0usize)).is_none());
+    assert!(app.find("overview.overlaps").is_none());
 }
 
 #[gpui_kit::test]
