@@ -732,6 +732,9 @@ struct State {
     /// Stdout ended before the open was handed over.
     gone: bool,
     busy: bool,
+    /// A result came and its `Ended` has not gone out; a turn the CLI began meanwhile.
+    ending: bool,
+    began: bool,
     cancelled: bool,
     /// Tasks running, and the ones the running turn started.
     tasks: Vec<String>,
@@ -1176,6 +1179,7 @@ impl Client {
             // Subagents show as their parent's tool call.
             _ if v["parent_tool_use_id"].is_string() => {}
             "stream_event" => {
+                self.begun();
                 let d = &v["event"]["delta"];
                 match d["type"].as_str() {
                     Some("text_delta") => self.update(Update::Text(text(&d["text"]))),
@@ -1184,6 +1188,7 @@ impl Client {
                 }
             }
             "assistant" => {
+                self.begun();
                 if let Some(model) = assistant_model(v) {
                     self.actual_model(model);
                 }
@@ -1221,6 +1226,39 @@ impl Client {
             }
             "system" => self.system(v),
             _ => {}
+        }
+    }
+
+    /// Output while no turn runs is a turn the CLI began itself.
+    fn begun(&self) {
+        let mut st = self.state.lock().unwrap();
+        if st.busy {
+            return;
+        }
+        (st.busy, st.cancelled) = (true, false);
+        st.turn.clear();
+        st.limit_reset = None;
+        st.prompt_seq = st.setting_seq;
+        st.turn_config = TurnConfig {
+            effort: st.effort(),
+            ..TurnConfig::default()
+        };
+        if st.ending {
+            st.began = true;
+            return;
+        }
+        drop(st);
+        self.update(Update::TurnBegan);
+    }
+
+    /// `Ended`, then the turn the CLI began before it went out.
+    fn end(&self, turn: std::result::Result<Turn, Failure>, config: TurnConfig) {
+        self.emit(Event::Ended(turn, config));
+        let mut st = self.state.lock().unwrap();
+        st.ending = false;
+        if std::mem::take(&mut st.began) {
+            drop(st);
+            self.update(Update::TurnBegan);
         }
     }
 
@@ -1343,7 +1381,7 @@ impl Client {
             });
             return;
         }
-        st.busy = false;
+        (st.busy, st.ending) = (false, true);
         let cancelled = std::mem::take(&mut st.cancelled);
         let mut config = std::mem::take(&mut st.turn_config);
         let model = config
@@ -1396,12 +1434,12 @@ impl Client {
                 return;
             };
             if !limits || c.lacks(Piece::Limits) {
-                return c.emit(Event::Ended(turn, config));
+                return c.end(turn, config);
             }
             let c = c.clone();
             thread::spawn(move || {
                 c.limits(LIMITS_WAIT);
-                c.emit(Event::Ended(turn, config));
+                c.end(turn, config);
             });
         });
         if self.lacks(Piece::Context) {

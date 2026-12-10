@@ -17,6 +17,7 @@ use crate::calls::Scope;
 use crate::{wait_for, wait_until};
 
 mod claude;
+mod own_turn;
 pub(crate) mod real;
 mod resilience;
 

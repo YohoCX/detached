@@ -31,7 +31,10 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
 - `restore(id, RestoreAction)`: plan, confirm or cancel going back to before a `Changes` item.
 - State reads: `busy`, `is_working`, `quiet`, `is_waiting`, `is_passive`, `is_mirror`,
   `is_worker`, `restart_due`, `wake_requested`, `option`, `configured_mode`, `limits_settled`.
-- `turn_at`, `turn_metrics`, `last_run`: the running turn and the last record.
+- `turn_at`, `turn_metrics`, `last_run`: the running turn and the last record. A turn the agent
+  begins itself (`Update::TurnBegan`, on a task notification) is `Running` with an `ActiveTurn`
+  without start snapshots, so actions, Stop, queue, wakes and the `Item::End` work as in a
+  prompted turn ([decision](../../../decisions/2026-12-11-self-started-turns.md)).
 - `set_visible` drives hibernation; `take_over(previous)` carries a wake, restarts, queue and cut
   turn into the session that goes on.
 - `append_transcript`, `discard_replayed`: rows added after a terminal handoff; drop replayed history.

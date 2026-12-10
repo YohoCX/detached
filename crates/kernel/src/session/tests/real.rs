@@ -866,6 +866,63 @@ fn stop_task_ends_a_background_command_and_the_session_goes_on(cx: &mut TestAppC
     }
 }
 
+#[gpui::test]
+#[ignore = "make agent-test"]
+fn a_finished_background_command_starts_a_turn_the_session_runs_and_ends(cx: &mut TestAppContext) {
+    let command = json!({"tool": "Bash", "input": {"command": "sleep 2",
+        "description": "a background command", "run_in_background": true}});
+    let (f, _api) = boot(cx, json!([[command], text("started"), text("noticed")]));
+    let s = open(&f, Kind::Chat, cx);
+    run(&s, "go", cx);
+    let ends = |cx: &App| {
+        s.read(cx)
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::End { .. }))
+            .count()
+    };
+    assert_eq!(cx.read(ends), 1);
+    wait_for(cx, START, |cx| {
+        ends(cx) == 2 && s.read(cx).state == State::Idle
+    });
+    assert_eq!(said(&s, 0, cx), "startednoticed");
+}
+
+#[gpui::test]
+#[ignore = "make agent-test"]
+fn stop_cancels_a_turn_the_cli_started_itself(cx: &mut TestAppContext) {
+    let marker = format!("detached-mark-{}-selfturn", std::process::id());
+    let background = json!({"tool": "Bash", "input": {"command": "sleep 2",
+        "description": "a background command", "run_in_background": true}});
+    let script = json!([
+        [background],
+        text("started"),
+        [bash(&format!("perl -e 'sleep 600' {marker}"))],
+        text("stopped")
+    ]);
+    let (f, _api) = boot(cx, script);
+    let s = open(&f, Kind::Chat, cx);
+    run(&s, "go", cx);
+    wait_for(cx, START, |cx| waiting(&s, cx).is_some());
+    s.read_with(cx, |s, _| {
+        assert_eq!(s.state, State::Running);
+        assert!(s.turn_at().is_some());
+    });
+    let id = cx.read(|cx| waiting(&s, cx)).unwrap();
+    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
+    wait_for(cx, START, |_| running(&marker));
+    s.update(cx, |s, cx| s.cancel(cx));
+    wait_for(cx, START, |cx| s.read(cx).state == State::Idle);
+    s.read_with(cx, |s, _| {
+        let Some(Item::End { stop, .. }) = s.items.last() else {
+            panic!("{:?}", s.items);
+        };
+        assert_eq!(*stop, Some(StopReason::Cancelled));
+    });
+    wait_for(cx, Duration::from_secs(30), |_| !running(&marker));
+}
+
 /// The host is this test re-run with `HOST` set, SIGKILLed mid-command; on Windows its job closes.
 #[gpui::test]
 #[ignore = "make agent-test"]

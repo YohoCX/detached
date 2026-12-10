@@ -25,7 +25,8 @@ docs/decisions/2026-11-16-claude-direct-connection.md and 2026-11-27-codex-app-s
 - `Mode`: the five modes shared by every provider; `parse` also takes saved wire ids.
 - `Event`: `Opened`, `Update`, `Ask` with its `Reply`, `Ended`, `Closed`, `Exited`.
 - `Update`: text, thought, tools, usage, limits, config, mode, commands, tasks, `Lacks`, `Trust`, `Note`,
-  `Refused`, and `PastTurn`/`Attached` for history.
+  `Refused`, `TurnBegan` (the agent began a turn nobody prompted; `Ended` closes it, Claude only),
+  and `PastTurn`/`Attached` for history.
 - `Tools`: the host's tool calls; a backend that runs one on a thread of its own wraps it in `with_end`,
   and a call that waits reads `call_ended` to give up when its agent is gone.
 - `Ask`, `Answer`, `Reply`; `Prompt`, `Part`, `Chip`, `ChipKind`; `Caps`, `Sandbox`, `Probe`.

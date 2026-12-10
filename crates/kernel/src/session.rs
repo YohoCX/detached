@@ -3002,6 +3002,7 @@ impl Session {
                     turn.reported = Some((cx.background_executor().now(), council_record::now()));
                 }
             }
+            Update::TurnBegan => self.self_started(cx),
             Update::Commands(c) => self.commands = Some(c),
             Update::Tasks(t) => self.tasks = t,
             Update::Limits {
@@ -3053,6 +3054,25 @@ impl Session {
             ));
             self.cancel(cx);
         }
+    }
+
+    /// A turn the agent began itself runs like one the owner prompted, minus the snapshots.
+    fn self_started(&mut self, cx: &mut Context<Self>) {
+        if self.state != State::Idle || self.worker.is_some() || self.is_mirror() {
+            return;
+        }
+        (self.state, self.cancelled, self.done) = (State::Running, false, false);
+        (self.resume_at, self.hibernation) = (None, None);
+        self.turn = Some(ActiveTurn {
+            began: cx.background_executor().now(),
+            starts: vec![],
+            limits: vec![],
+            metrics: Metrics::default(),
+            model_choice: self.option("model").map(String::from),
+            reported: None,
+            cost: None,
+            scope: None,
+        });
     }
 
     fn reindex_tools(&mut self, from: usize) {
@@ -3107,7 +3127,6 @@ impl Session {
         if self.who.can.contains(&"done") && !self.done {
             self.note(NO_DONE.into());
         }
-        // A turn the agent ran on its own, as on a task notification, has nothing to time.
         if let Some((ms, record)) = run {
             self.items.push(Item::End {
                 stop,

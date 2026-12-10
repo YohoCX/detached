@@ -42,6 +42,9 @@
 //! - `first <name> <step>` runs the step once, while `$CLAUDE_CONFIG_DIR/<name>` does not exist;
 //! - any other step says `said <step>`.
 //!
+//! A prompt with a line `fake-own: <steps>` has the CLI start a turn of its own with those steps once
+//! the prompt's turn ended and `$CLAUDE_CONFIG_DIR/own` exists, as on a task notification.
+//!
 //! A prompt with a line `fake: <steps>` runs those steps alone. A resumed session given a prompt
 //! without one runs its first prompt's `fake-resume: <steps>` line, as a model remembers its brief,
 //! and the host's wake, `You have new messages`, its `fake-wake: <steps>` line.
@@ -119,6 +122,8 @@ struct Shared {
     /// A turn runs; messages sent meanwhile wait in `inbox`.
     running: bool,
     inbox: VecDeque<Value>,
+    /// The steps of the turn the CLI starts by itself after this one.
+    own: Option<String>,
 }
 
 impl Shared {
@@ -262,6 +267,15 @@ fn main() {
                         t.replay(&v);
                         let text = t.take(&v);
                         t.run(&text);
+                        let own = shared.lock().unwrap().own.take();
+                        if let Some(steps) = own {
+                            while !config_dir().join("own").exists() {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            let text =
+                                t.take(&json!({"message": {"content": format!("fake: {steps}")}}));
+                            t.run(&text);
+                        }
                         let mut s = shared.lock().unwrap();
                         next = s.inbox.pop_front();
                         s.running = next.is_some();
@@ -278,6 +292,12 @@ fn main() {
                 let r = &v["request"];
                 let subtype = r["subtype"].as_str().unwrap_or_default();
                 let mut s = shared.lock().unwrap();
+                let wait = s.fake["context_wait"].as_str().map(String::from);
+                if let Some(name) = wait.filter(|_| subtype == "get_context_usage") {
+                    drop(s);
+                    wait_file(&name);
+                    s = shared.lock().unwrap();
+                }
                 let mut then = vec![];
                 let ok = match subtype {
                     _ if s.lacks.iter().any(|l| l == subtype) => None,
@@ -310,7 +330,6 @@ fn main() {
                     }
                     "get_context_usage" => Some(match &s.fake["context"] {
                         _ if s.fake["context_wait"].is_string() => {
-                            wait_file(s.fake["context_wait"].as_str().unwrap());
                             json!({"totalTokens": 1, "maxTokens": 2, "categories": []})
                         }
                         Value::Null => json!({"totalTokens": 1200, "maxTokens": 200000,
@@ -620,7 +639,8 @@ impl Turn<'_> {
             })
             .unwrap_or_else(|| text.to_string());
         self.transcript("user", &json!({"role": "user", "content": self.content}));
-        let s = self.shared.lock().unwrap();
+        let mut s = self.shared.lock().unwrap();
+        s.own = script("fake-own: ", text);
         let init = json!({"type": "system", "subtype": "init", "session_id": s.id,
             "model": s.actual_model(), "permissionMode": s.mode});
         drop(s);

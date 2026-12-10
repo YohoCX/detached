@@ -684,6 +684,8 @@ pub enum Update {
     /// A message ended: the next chunk starts a new item.
     Break,
     PastTurn(TurnConfig),
+    /// The agent began a turn nobody prompted, as on a task notification; `Ended` closes it.
+    TurnBegan,
     /// A tool call, or what changed of one, by `id`.
     Tool(Box<Tool>),
     /// Context fill by part, and the turn's cost in USD when known.

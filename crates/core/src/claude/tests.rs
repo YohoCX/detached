@@ -135,6 +135,21 @@ fn a_context_usage_the_cli_answers_late_does_not_hold_back_the_end_of_the_turn()
 }
 
 #[test]
+fn a_turn_the_cli_begins_before_the_last_one_ended_is_announced_after_it() {
+    let run = boot();
+    let config = run.sb.dir.path().join("claude-config");
+    std::fs::write(config.join("fake.json"), r#"{"context_wait":"go"}"#).unwrap();
+    std::fs::write(config.join("own"), "").unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    let (_, events) = turn(&s, "say a\nfake-own: say b");
+    let began = |e: &Event| matches!(e, Event::Update(Update::TurnBegan));
+    assert!(!events.iter().any(began));
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert!(events.first().is_some_and(began));
+    std::fs::write(config.join("go"), "").unwrap();
+}
+
+#[test]
 fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_usage() {
     let run = boot();
     std::fs::write(
