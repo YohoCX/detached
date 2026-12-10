@@ -2365,14 +2365,15 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
     let mut trees = vec![];
     let app = &mut open_app_with(cx, |sb| {
         let ws = workspace(sb);
-        for name in ["api", "web"] {
+        // The list shows the newest first, and equal seconds by name: api is first either way.
+        for name in ["web", "api"] {
             let tree = checkout(sb, name);
             let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
             sessions::archive(&sb.state, &ws, &set.id).unwrap();
             ids.push(set.id);
             trees.push(tree);
         }
-        std::fs::write(trees[1].join("draft"), "keep").unwrap();
+        std::fs::write(trees[0].join("draft"), "keep").unwrap();
     });
     let ws = workspace(&app.sb);
     app.click("sessions.archive");
@@ -2391,7 +2392,7 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
     wait_until(app, |cx| {
         cx.find(("sessions.archive.delete", 1usize)).is_none()
     });
-    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_err());
-    assert!(!trees[0].exists());
-    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_err());
+    assert!(!trees[1].exists());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_ok());
 }
