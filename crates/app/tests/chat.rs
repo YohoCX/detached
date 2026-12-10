@@ -641,7 +641,6 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     settle(&app);
     let mut restarted = TestAppContext::single();
     let cx = &mut boot_app(&mut restarted, &app.sb);
-    cx.click("sessions.expand.main");
     cx.click(SharedString::from(format!(
         "sessions.chat.main.{}.0",
         app.sb.solo().display()
@@ -1344,7 +1343,7 @@ fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &m
     wait_for_item(cx, "said hello");
     idle(cx);
     let first = id(cx, 0);
-    cx.click("sessions.expand.main");
+    cx.update(|w, cx| w.hover("sessions.row.main", cx));
     cx.click("sessions.newChat.main");
     cx.input("solo");
     cx.press("enter");
@@ -1415,7 +1414,6 @@ fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestApp
     idle(cx);
     let first = id(cx, 0);
     let row = SharedString::from(format!("sessions.chat.main.{}.0", cx.sb.solo().display()));
-    cx.click("sessions.expand.main");
     cx.update(|w, cx| w.right_click(row.clone(), cx));
     cx.update(|w, cx| assert!(menu::pick("Archive conversation", w, cx)));
     wait_until(cx, |_| {
@@ -3260,7 +3258,6 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
         "background chat replies: {replies:?}"
     );
     cx.click(row);
-    cx.click(SharedString::from(format!("sessions.expand.{session}")));
     cx.click(SharedString::from(format!(
         "sessions.chat.{session}.{cwd}.{n}"
     )));
@@ -3323,7 +3320,6 @@ fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestA
             files.push(past(sb, &sb.solo(), id, title, age));
         }
     });
-    app.click("sessions.expand.main");
     let earlier = "sessions.earlier.main";
     wait_until(app, |cx| {
         label(cx, earlier).as_deref() == Some("Chat history (3)")
@@ -4550,6 +4546,7 @@ fn a_click_on_an_attachment_shows_its_saved_copy_in_quick_look(cx: &mut TestAppC
     });
     say(cx, "parts");
     wait_for_item(cx, "Attached: Image 1, File 2 · notes.txt");
+    idle(cx);
     let saved = cx.update(|_, cx| {
         kernel::session::all(cx)
             .find_map(|s| {

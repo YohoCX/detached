@@ -104,8 +104,20 @@ pub(super) fn open_archive(window: &mut Window, cx: &mut App) {
     dock::show(Doc::SessionArchive, window, cx);
 }
 
+/// The one session the Sessions sidebar shows expanded; `None` when all are folded.
+pub(crate) fn expanded(cx: &App) -> Option<String> {
+    let key = Workspace::get(cx).scope().id().ui_key("sidebar.open", &[]);
+    kernel::ui_state::get::<String>(&key, cx).filter(|id| !id.is_empty())
+}
+
+pub(crate) fn expand(id: Option<&str>, cx: &mut App) {
+    let key = Workspace::get(cx).scope().id().ui_key("sidebar.open", &[]);
+    kernel::ui_state::set(&key, id.unwrap_or_default(), cx);
+}
+
 pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
     provision::dismiss_new(cx);
+    expand(Some(id), cx);
     shell::enter_session(window, cx);
     let w = Workspace::get(cx);
     if w.session_id() == id && w.shown() == Some(&Doc::SessionArchive) {

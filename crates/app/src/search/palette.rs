@@ -740,7 +740,7 @@ impl Palette {
             Item::Tab(_, id) => dock::select_tab(id, window, cx),
             Item::Recent(tab) => {
                 if matches!(tab.doc, Doc::Chat { .. }) {
-                    reveal_session(&tab.session, cx);
+                    crate::sessions::expand(Some(&tab.session), cx);
                 }
                 crate::shell::enter_session(window, cx);
                 let w = Workspace::get(cx);
@@ -758,14 +758,14 @@ impl Palette {
             }
             Item::Chat(_, _, chat) => {
                 if let Some((_, id)) = &chat.tab.owner {
-                    reveal_session(id, cx);
+                    crate::sessions::expand(Some(id), cx);
                 }
                 crate::shell::enter_session(window, cx);
                 chat.open(cx);
             }
             Item::Waiting(_, entry) => {
                 if let Some((_, id)) = crate::waiting::owner(&entry, cx) {
-                    reveal_session(&id, cx);
+                    crate::sessions::expand(Some(&id), cx);
                 }
                 crate::waiting::open(&entry, cx);
             }
@@ -1085,14 +1085,6 @@ fn history_session(cx: &App) -> Option<&str> {
             search.mode == Some(Mode::Session) && scope == Workspace::get(cx).scope().id()
         })
         .map(|(_, id)| id.as_str())
-}
-
-fn reveal_session(id: &str, cx: &mut App) {
-    let key = Workspace::get(cx)
-        .scope()
-        .id()
-        .ui_key("sidebar.expanded", &[id]);
-    kernel::ui_state::set(&key, true, cx);
 }
 
 fn session_name<'a>(id: &str, w: &'a Workspace) -> &'a str {

@@ -139,6 +139,25 @@ fn explorer_modes_keep_their_labels_and_show_their_shortcuts_on_hover(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn selecting_a_session_expands_it_and_folds_the_others(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    let expanded = |app: &mut VisualTestContext, id: &str| {
+        app.find(SharedString::from(format!("sessions.expand.{id}")))
+            .and_then(|e| e.expanded())
+    };
+    app.click("sessions.row.main");
+    assert_eq!(expanded(app, "main"), Some(true));
+    assert_eq!(expanded(app, &session), Some(false));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    assert_eq!(expanded(app, &session), Some(true));
+    assert_eq!(expanded(app, "main"), Some(false));
+    let key = app.workspace(|w, _| w.scope().id().ui_key("sidebar.open", &[]));
+    let saved = app.update(|_, cx| ui_state::get::<String>(&key, cx));
+    assert_eq!(saved.as_deref(), Some(session.as_str()));
+}
+
+#[gpui_kit::test]
 fn the_tree_keeps_its_expansion_and_search_reopens_a_closed_chat_in_its_owner(
     cx: &mut TestAppContext,
 ) {
@@ -147,7 +166,6 @@ fn the_tree_keeps_its_expansion_and_search_reopens_a_closed_chat_in_its_owner(
     let parent = SharedString::from(format!("sessions.row.{session}"));
     let toggle = SharedString::from(format!("sessions.expand.{session}"));
     app.click(parent.clone());
-    app.click(toggle.clone());
     let (scope, repo) = app.workspace(|w, _| {
         (
             w.scope().id().clone(),
@@ -163,12 +181,10 @@ fn the_tree_keeps_its_expansion_and_search_reopens_a_closed_chat_in_its_owner(
     app.update(|w, cx| dock::close_docs(|d| matches!(d, Doc::Chat { .. }), w, cx));
     assert!(app.find(row.clone()).is_some());
     app.click(toggle.clone());
-    app.click("sessions.row.main");
     assert!(app.find(row.clone()).is_none());
     let (saved, problem) = ui_state::load(&app.sb.state.config_dir);
     assert!(problem.is_none());
     app.update(|_, cx| ui_state::install(saved, cx));
-    app.click(parent);
     assert!(app.find(row.clone()).is_none());
     app.click("sessions.row.main");
     switcher(app);
@@ -319,7 +335,6 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     cx.update(|_, cx| kernel::chat::close(&untabbed, cx));
     wait_until(cx, |cx| cx.find(other).is_none());
     assert!(cx.find("tab.chats").is_none());
-    cx.click(SharedString::from(format!("sessions.expand.{session}")));
     cx.click(SharedString::from(format!("sessions.earlier.{session}")));
     wait_until(cx, |cx| {
         cx.find(("palette.row", 0usize))
@@ -497,7 +512,6 @@ fn the_owner_and_the_agent_retitle_a_chat(cx: &mut TestAppContext) {
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     app.click(SharedString::from(format!("sessions.row.{session}")));
-    app.click(SharedString::from(format!("sessions.expand.{session}")));
     let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
     app.update(|_, cx| chat::ask(repo.clone(), "first message".into(), cx));
     let chat = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
@@ -682,8 +696,6 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     cx.workspace(|w, cx| w.show(Doc::SessionOverview, cx));
     cx.workspace(|w, cx| w.show(chat, cx));
     settle(cx);
-    assert!(cx.find(row(0)).is_none());
-    cx.click(SharedString::from(format!("sessions.expand.{session}")));
     assert_eq!(cx.find(row(0)).unwrap().description(), Some("Done · solo"));
     new_chat(cx);
     wait_until(cx, |cx| cx.update(|_, cx| find(1, cx).is_some()));
@@ -694,6 +706,8 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     status(cx, "Working");
     assert_eq!(cx.find(row(0)).unwrap().description(), Some("Done · solo"));
     cx.click("sessions.row.main");
+    assert!(cx.find(row(0)).is_none());
+    cx.click(SharedString::from(format!("sessions.expand.{session}")));
     cx.workspace(|w, cx| w.show(Doc::NewTab, cx));
     settle(cx);
     status(cx, "Working");
@@ -856,10 +870,11 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
     assert!(cx.find("session.overview").unwrap().visible());
     assert_eq!(cx.find("doc.chat").unwrap().checked(), Some(false));
     assert!(cx.find(topic_row.clone()).is_none());
-    cx.click("sessions.expand.main");
-    cx.click(SharedString::from(format!("sessions.expand.{session}")));
-    for row in [main_row.clone(), topic_row.clone()] {
-        let row = cx.find(row).unwrap();
+    for row in [&main_row, &topic_row] {
+        if row == &topic_row {
+            cx.click(SharedString::from(format!("sessions.expand.{session}")));
+        }
+        let row = cx.find(row.clone()).unwrap();
         assert_eq!(row.label(), Some("New chat"));
         assert_eq!(row.description(), Some("Idle · solo"));
     }
@@ -939,7 +954,6 @@ fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestA
         write(&sb.state.config_dir, [("ui.json", layout.to_string())]);
     });
     cx.click("sessions.row.main");
-    cx.click("sessions.expand.main");
     let row = SharedString::from(format!("sessions.chat.main.{main}.0"));
     wait_until(cx, |cx| {
         cx.find(row.clone())

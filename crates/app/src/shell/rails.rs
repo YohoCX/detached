@@ -1089,11 +1089,7 @@ fn session_row(
     ]
     .into_iter()
     .find(|state| chats.iter().any(|c| c.state(cx) == *state));
-    let expansion = scope.ui_key("sidebar.expanded", &[id]);
-    let expanded = kernel::ui_state::get(&expansion, cx).unwrap_or(
-        matches!(meta.signal, Signal::Wait | Signal::Fail)
-            || matches!(badge, Some(chat::State::Waiting | chat::State::Failed)),
-    );
+    let expanded = sessions::expanded(cx).as_deref() == Some(id);
     let active_chat = |c: &chat::SessionChat| {
         selected_session == Some(id)
             && !c.past_only
@@ -1224,6 +1220,7 @@ fn session_row(
         new_chat(window, cx);
     });
     let label_id = id.clone();
+    let toggle_id = id.clone();
     let action_id = id.clone();
     let editable = set.is_some();
     let rename = move |window: &mut Window, cx: &mut App| {
@@ -1403,7 +1400,7 @@ fn session_row(
                             .aria_expanded(expanded)
                             .child(ui::tree::chevron(expanded))
                             .on_hint_click(move |_, window, cx| {
-                                kernel::ui_state::set(&expansion, !expanded, cx);
+                                sessions::expand((!expanded).then_some(&*toggle_id), cx);
                                 window.refresh();
                                 cx.stop_propagation();
                             }),
