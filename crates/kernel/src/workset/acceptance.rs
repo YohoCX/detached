@@ -456,12 +456,18 @@ mod tests {
         );
 
         let git = |dir: &std::path::Path, args: &[&str]| {
+            // A CI runner has no git identity.
+            let id = ["-c", "user.name=T", "-c", "user.email=t@t"];
             let out = std::process::Command::new("git")
                 .current_dir(dir)
-                .args(args)
+                .args(id.iter().chain(args))
                 .output()
                 .unwrap();
-            assert!(out.status.success());
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         git(&tree, &["commit", "-qm", "more", "--allow-empty"]);
         crate::wait_watched(cx, |cx| row(cx).is_some_and(|r| r != first));
