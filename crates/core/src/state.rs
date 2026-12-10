@@ -139,24 +139,38 @@ impl Ops {
     }
 }
 
-/// One mutex per repo, serializing mutating git operations.
+/// One mutex per repo, serializing mutating git operations; keyed on the canonical path.
 #[derive(Default)]
 pub struct RepoLocks(Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>);
 
 impl RepoLocks {
     pub fn get(&self, repo: &Path) -> Arc<Mutex<()>> {
-        self.0
-            .lock()
-            .unwrap()
-            .entry(repo.to_path_buf())
-            .or_default()
-            .clone()
+        let key = crate::os::canonical(repo).unwrap_or_else(|_| repo.to_path_buf());
+        self.0.lock().unwrap().entry(key).or_default().clone()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinked_spelling_shares_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let locks = RepoLocks::default();
+        assert!(Arc::ptr_eq(&locks.get(&real), &locks.get(&link)));
+        assert!(Arc::ptr_eq(
+            &locks.get(&real),
+            &locks.get(&real.join("../real"))
+        ));
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        assert!(!Arc::ptr_eq(&locks.get(&a), &locks.get(&b)));
+    }
 
     #[test]
     fn a_cancel_before_the_op_starts_is_kept() {
