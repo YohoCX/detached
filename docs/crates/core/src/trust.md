@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-11
 covers:
   - crates/core/src/trust.rs
 ---
@@ -57,8 +57,9 @@ Council subject's trust, which `council::marks` decides
 - A refusal blocks only providers whose trust globs read that layer (`adapters.rs` `trust:`;
   docs/decisions/2026-11-25-antigravity-acp.md).
 - A settings file that does not parse becomes an item, so it needs a yes.
-- `trust` writes the whole file through a temp and a rename; the key is the repo string the
-  caller passes.
+- `trust` holds a process-wide lock around read, change and rename of a uniquely named temp, so
+  accepts in one process all land. Another process writing at once can still overwrite one (no
+  file lock); the key is the repo string the caller passes.
 
 ## Tests
 - `crates/core/src/trust.rs`: `lists_what_would_run_and_skips_what_runs_nothing`,
@@ -69,5 +70,6 @@ Council subject's trust, which `council::marks` decides
   `a_link_in_or_as_codex_s_layer_or_its_size_refuses_codex_alone`,
   `antigravity_layers_and_skill_scripts_are_trusted_without_leaving_the_repo`,
   `a_refusal_in_codex_does_not_mask_a_problem_in_agents`,
-  `the_scan_at_a_sha_reads_blobs_and_refuses_links_and_size`.
+  `the_scan_at_a_sha_reads_blobs_and_refuses_links_and_size`,
+  `accepts_at_once_all_land`.
 - Run: `cargo test -p detached-core trust::`.

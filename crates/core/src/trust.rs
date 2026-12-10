@@ -247,13 +247,16 @@ pub fn trusted(config_dir: &Path, repo: &str, p: &Project) -> bool {
     p.items.is_empty() || load(config_dir).get(repo) == Some(&p.fingerprint)
 }
 
+/// Accepts in this process queue on a lock; another process can still lose one by writing last.
 pub fn trust(config_dir: &Path, repo: &str, p: &Project) -> Result<()> {
+    static SAVE: Mutex<()> = Mutex::new(());
+    let _held = SAVE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = load(config_dir);
     all.insert(repo.into(), p.fingerprint.clone());
     fs::create_dir_all(config_dir)?;
-    let tmp = config_dir.join(format!("{FILE}.tmp"));
-    fs::write(&tmp, serde_json::to_vec_pretty(&all)?)?;
-    fs::rename(tmp, config_dir.join(FILE))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(config_dir)?;
+    std::io::Write::write_all(&mut tmp, &serde_json::to_vec_pretty(&all)?)?;
+    tmp.persist(config_dir.join(FILE)).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -963,5 +966,22 @@ mod tests {
                 .to_string()
                 .contains("1 MiB")
         );
+    }
+
+    #[test]
+    fn accepts_at_once_all_land() {
+        let sb = Sandbox::new();
+        let dir = sb.path("cfg");
+        let p = Project {
+            fingerprint: "a x\n".into(),
+            ..Default::default()
+        };
+        std::thread::scope(|s| {
+            for i in 0..32 {
+                let (dir, p) = (&dir, &p);
+                s.spawn(move || trust(dir, &format!("repo{i}"), p).unwrap());
+            }
+        });
+        assert_eq!(load(&dir).len(), 32);
     }
 }

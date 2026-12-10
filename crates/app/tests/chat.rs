@@ -2658,7 +2658,7 @@ fn a_trust_save_failure_before_send_reports_a_status_error(cx: &mut TestAppConte
         let settings = sb.solo().join(".claude");
         std::fs::create_dir_all(&settings).unwrap();
         std::fs::write(settings.join("settings.json"), HOOK).unwrap();
-        std::fs::create_dir_all(sb.state.config_dir.join("agent-trust.json.tmp")).unwrap();
+        std::fs::create_dir_all(sb.state.config_dir.join("agent-trust.json")).unwrap();
     });
     wait_until(cx, |cx| cx.find("chat.trust.accept").is_some());
     cx.click("chat.trust.accept");
