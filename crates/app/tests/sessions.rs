@@ -2358,3 +2358,40 @@ fn creating_a_session_is_unavailable_without_a_workspace(cx: &mut TestAppContext
     app.press("escape");
     assert!(app.workspace(|w, _| w.id().is_none()));
 }
+
+#[gpui_kit::test]
+fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppContext) {
+    let mut ids = vec![];
+    let mut trees = vec![];
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = workspace(sb);
+        for name in ["api", "web"] {
+            let tree = checkout(sb, name);
+            let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
+            sessions::archive(&sb.state, &ws, &set.id).unwrap();
+            ids.push(set.id);
+            trees.push(tree);
+        }
+        std::fs::write(trees[1].join("draft"), "keep").unwrap();
+    });
+    let ws = workspace(&app.sb);
+    app.click("sessions.archive");
+    wait_until(app, |cx| {
+        cx.find(("sessions.archive.delete", 1usize)).is_some()
+    });
+    app.click(("sessions.archive.delete", 0usize));
+    wait_until(app, |cx| {
+        cx.find("sessions.archive.delete.confirm").is_some()
+    });
+    assert!(
+        trees[0].exists() && trees[1].exists(),
+        "the preview removes nothing"
+    );
+    app.click("sessions.archive.delete.confirm");
+    wait_until(app, |cx| {
+        cx.find(("sessions.archive.delete", 1usize)).is_none()
+    });
+    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_err());
+    assert!(!trees[0].exists());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
+}

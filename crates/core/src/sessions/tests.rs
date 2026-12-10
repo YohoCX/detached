@@ -1415,3 +1415,90 @@ fn cleanup_refuses_a_member_replaced_after_inspection() {
     assert!(Path::new(&replacement).is_dir());
     assert!(Path::new(&expected.path).is_dir());
 }
+
+fn branches(sb: &Sandbox, repo: &Path) -> String {
+    sb.git(repo, &["branch", "--format=%(refname:short)"])
+}
+
+#[test]
+fn deleting_a_session_removes_clean_trees_merged_branches_and_the_record() {
+    let (sb, ws, api, merged_tree) = setup();
+    let web = sb.clone_pair("web");
+    sb.state
+        .add_folder(Some(ws.clone()), web.display().to_string())
+        .unwrap();
+    let ahead_tree = sb.path("ahead checkout").display().to_string();
+    sb.git(&web, &["worktree", "add", "-b", "ahead", &ahead_tree]);
+    sb.commit(Path::new(&ahead_tree), "work.txt", "x", "work");
+    let set = adopt(
+        &sb.state,
+        &ws,
+        "Renewal",
+        &[merged_tree.clone(), ahead_tree.clone()],
+    )
+    .unwrap();
+    let history = root(&sb.state).join(&ws).join("work-history.json");
+    fs::write(&history, "{}").unwrap();
+    assert!(delete_preview(&sb.state, &ws, std::slice::from_ref(&set.id)).is_err());
+
+    archive(&sb.state, &ws, &set.id).unwrap();
+    let plan = delete_preview(&sb.state, &ws, std::slice::from_ref(&set.id))
+        .unwrap()
+        .remove(0);
+    assert!(plan.rows.iter().all(|r| r.tree == Tree::Clean));
+    assert_eq!(
+        plan.rows.iter().map(|r| r.merged).collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert!(
+        Path::new(&merged_tree).exists(),
+        "a preview removes nothing"
+    );
+
+    let left = delete_checkouts(&sb.state, &ws, &set.id, &Default::default()).unwrap();
+    assert!(left.rows.iter().all(|r| r.tree == Tree::Gone));
+    assert!(!Path::new(&merged_tree).exists() && !Path::new(&ahead_tree).exists());
+    assert!(!branches(&sb, &api).contains("renewal"));
+    assert!(branches(&sb, &web).contains("ahead"));
+
+    delete_record(&sb.state, &ws, &set.id).unwrap();
+    assert!(get(&sb.state, &ws, &set.id).is_err());
+    assert!(!chat_root(&sb.state, &ws, &set.id).unwrap().exists());
+    assert!(history.exists());
+}
+
+#[test]
+fn deleting_a_session_keeps_a_dirty_worktree_its_branch_and_the_record() {
+    let (sb, ws, api, path) = setup();
+    let set = adopt(&sb.state, &ws, "Renewal", std::slice::from_ref(&path)).unwrap();
+    archive(&sb.state, &ws, &set.id).unwrap();
+    fs::write(Path::new(&path).join("draft"), "keep").unwrap();
+
+    let plan = delete_preview(&sb.state, &ws, std::slice::from_ref(&set.id))
+        .unwrap()
+        .remove(0);
+    assert!(matches!(plan.rows[0].tree, Tree::Kept(_)) && plan.keeps_record());
+    let left = delete_checkouts(&sb.state, &ws, &set.id, &Default::default()).unwrap();
+    assert!(left.keeps_record());
+    assert!(Path::new(&path).join("draft").exists());
+    assert!(branches(&sb, &api).contains("renewal"));
+    assert!(delete_record(&sb.state, &ws, &set.id).is_err());
+    assert!(get(&sb.state, &ws, &set.id).is_ok());
+}
+
+#[test]
+fn bulk_cleanup_picks_sessions_archived_at_least_n_days_ago() {
+    let (sb, ws, _, path) = setup();
+    let mut set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
+    let day = 86_400;
+    let now = 100 * day;
+    let at = |age: i64| Workset {
+        id: format!("s{age}"),
+        archived: Some(now - age),
+        ..set.clone()
+    };
+    let sets = [at(31 * day), at(30 * day), at(29 * day)];
+    assert_eq!(older_than(&sets, 30, now), ["s2678400", "s2592000"]);
+    set.archived = None;
+    assert!(older_than(&[set], 0, now).is_empty());
+}

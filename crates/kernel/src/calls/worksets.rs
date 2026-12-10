@@ -2,11 +2,14 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use detached_core::api::{self, SessionBase};
+use detached_core::backend::{Kind, Spec};
 use detached_core::error::{Error, Result};
 use detached_core::git::worktree::{Cleanup, Preview, check_branch};
 use detached_core::host::AssembleAct;
 use detached_core::sessions::tasks::{self, Edit as TaskEdit};
-use detached_core::sessions::{self, Assembly, Candidate, Job, Member, Overlap, Request, Workset};
+use detached_core::sessions::{
+    self, Assembly, Candidate, Job, Member, Overlap, Plan, Request, Workset,
+};
 use detached_core::state::{AppState, Cancel};
 use detached_core::types::{CommitSummary, RepoInfo};
 use gpui::{App, Task};
@@ -35,6 +38,7 @@ pub enum WorksetQuery {
         requests: Vec<Request>,
     },
     Inspect(String),
+    DeletePreview(Vec<String>),
     Overlaps {
         session: String,
         repos: Vec<String>,
@@ -67,6 +71,7 @@ pub enum EditSession {
         path: String,
     },
     Archive(String),
+    Delete(Vec<String>),
     Resume(String),
     Drop {
         id: String,
@@ -115,6 +120,7 @@ pub(crate) enum WorksetReply {
     Candidates(Vec<Candidate>),
     Preview(ProvisionPreview),
     Inspected(InspectWorktrees),
+    Deletions(Vec<Plan>),
     Overlaps(Vec<Overlap>),
     Compared(SessionBase),
     Commits(Vec<CommitSummary>),
@@ -166,6 +172,15 @@ impl Scope {
             WorksetReply::Inspected(rows) => Some(rows),
             _ => None,
         })
+    }
+
+    pub fn preview_delete(&self, cx: &App, ids: Vec<String>) -> Task<Result<Vec<Plan>>> {
+        let remote = !self.id.is_local();
+        let task = self.workset_query(cx, WorksetQuery::DeletePreview(ids), |reply| match reply {
+            WorksetReply::Deletions(plans) => Some(plans),
+            _ => None,
+        });
+        cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote)))
     }
 
     pub(crate) fn workset_overlaps(
@@ -293,6 +308,9 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
                 .map(|(m, p)| (m, p.map_err(|e| e.to_string())))
                 .collect(),
         ),
+        WorksetQuery::DeletePreview(ids) => {
+            WorksetReply::Deletions(sessions::delete_preview(core, ws, &ids)?)
+        }
         WorksetQuery::Overlaps { session, repos } => {
             WorksetReply::Overlaps(sessions::overlaps(core, &session, &repos)?)
         }
@@ -316,6 +334,9 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
 pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     let guard = match &edit {
         EditSession::Archive(id) => check_idle(scope, id, None, cx),
+        EditSession::Delete(ids) => ids
+            .iter()
+            .try_for_each(|id| check_idle(scope, id, None, cx)),
         EditSession::Drop { id, repo } => {
             check_idle(scope, id, Some(std::slice::from_ref(repo)), cx)
         }
@@ -332,6 +353,9 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
             done.await
                 .map(|_| Reply::Workset(WorksetReply::Saved(None)))
         });
+    }
+    if let EditSession::Delete(ids) = edit {
+        return delete_sessions(scope.clone(), ids, cx);
     }
     if let EditSession::Assemble { id, act, approved } = edit {
         let (_, done) = workset::assembly::apply(scope.clone(), id, act, approved, cx);
@@ -356,7 +380,7 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
             EditSession::Archive(id) => sessions::archive(&core, &ws, &id),
             EditSession::Resume(id) => sessions::resume(&core, &ws, &id, false),
             EditSession::Drop { id, repo } => sessions::drop_member(&core, &ws, &id, &repo),
-            EditSession::Assemble { .. } | EditSession::Tasks { .. } => {
+            EditSession::Assemble { .. } | EditSession::Tasks { .. } | EditSession::Delete(_) => {
                 unreachable!("dispatched above")
             }
         }
@@ -380,6 +404,58 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
             }
         });
         Ok(Reply::Workset(WorksetReply::Saved(set)))
+    })
+}
+
+/// A host that predates the call drops the pipe on a request it cannot decode.
+fn older_host(error: Error, remote: bool) -> Error {
+    match error.to_string().as_str() {
+        "call pipe closed" | "invalid call frame" if remote => Error::Other(
+            "The host could not check the deletion. If it runs an older Detached, update it to delete archived sessions.".into(),
+        ),
+        _ => error,
+    }
+}
+
+/// Each session in turn: its clean worktrees and merged branches, then, if no worktree stays, its chats and record.
+fn delete_sessions(scope: ScopeId, ids: Vec<String>, cx: &mut App) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    cx.spawn(async move |cx| {
+        let mut failed = None;
+        for id in ids {
+            let (ws, core) = (scope.workspace.clone(), core.clone());
+            let step = async {
+                let (w, c, i) = (ws.clone(), core.clone(), id.clone());
+                let left = cx
+                    .update(|cx| {
+                        crate::blocking::run(cx, move || {
+                            sessions::delete_checkouts(&c, &w, &i, &Cancel::default())
+                        })
+                    })
+                    .await?;
+                if left.keeps_record() {
+                    return Ok(());
+                }
+                let chats = cx.update(|cx| chat::owned_by(&ws, &id, cx));
+                for (chat_id, provider, cwd) in chats {
+                    let spec = Spec::new(provider, &cwd, Kind::Chat);
+                    cx.update(|cx| session::delete(spec, chat_id, cx)).await?;
+                }
+                let (w, i) = (ws.clone(), id.clone());
+                cx.update(|cx| {
+                    crate::blocking::run(cx, move || sessions::delete_record(&core, &w, &i))
+                })
+                .await
+            };
+            if let Err(e) = step.await {
+                failed.get_or_insert(e);
+            }
+        }
+        cx.update(|cx| {
+            workset::publish(&scope, None, cx);
+            session::history_changed(cx);
+        });
+        failed.map_or(Ok(Reply::Workset(WorksetReply::Saved(None))), Err)
     })
 }
 
@@ -607,6 +683,98 @@ mod tests {
                 "Working on web · feature/web"
             ]
         );
+    }
+
+    #[test]
+    fn a_dropped_pipe_on_a_remote_delete_preview_says_to_update_the_host() {
+        for text in ["call pipe closed", "invalid call frame"] {
+            let error = older_host(Error::Other(text.into()), true);
+            assert!(error.to_string().contains("update it"));
+            assert_eq!(
+                older_host(Error::Other(text.into()), false).to_string(),
+                text
+            );
+        }
+        let other = older_host(
+            Error::Other("Only an archived session can be deleted".into()),
+            true,
+        );
+        assert!(other.to_string().starts_with("Only an archived"));
+    }
+
+    #[gpui::test]
+    fn deleting_sessions_deletes_their_chats_unless_a_worktree_stays(cx: &mut TestAppContext) {
+        use detached_core::chat_index;
+
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        sb.state
+            .add_folder(None, repo.display().to_string())
+            .unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let codex = sb.path("codex");
+        sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("CODEX_HOME".into(), codex.display().to_string()));
+        let mut seeded = vec![];
+        for (n, name) in ["clean", "dirty"].into_iter().enumerate() {
+            let tree = sb.path(name);
+            sb.git(
+                &repo,
+                &["worktree", "add", "-b", name, &tree.display().to_string()],
+            );
+            let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
+            sessions::archive(&sb.state, &ws, &set.id).unwrap();
+            let cwd = sessions::chat_root(&sb.state, &ws, &set.id)
+                .unwrap()
+                .join("first");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let cwd = cwd.display().to_string();
+            let id = format!("00000000-0000-0000-0000-{:012}", n + 1);
+            let archived = codex.join("archived_sessions");
+            std::fs::create_dir_all(&archived).unwrap();
+            std::fs::write(
+                archived.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
+                "{}\n",
+            )
+            .unwrap();
+            chat_index::created_in(&sb.state, &id, "codex", Some(&cwd)).unwrap();
+            let home = chat_index::Home {
+                workspace: ws.clone(),
+                session: set.id.clone(),
+                ..Default::default()
+            };
+            chat_index::place(&sb.state, &id, &cwd, home).unwrap();
+            seeded.push((set.id, id, tree));
+        }
+        std::fs::write(seeded[1].2.join("draft"), "keep").unwrap();
+        let state = Arc::new(sb.state);
+        let _dir = sb.dir;
+        cx.update(|cx| crate::init(state.clone(), cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+        wait_until(cx, |cx| {
+            Workspace::get(cx)
+                .sessions()
+                .iter()
+                .filter(|s| s.archived.is_some())
+                .count()
+                == 2
+                && !chat::owned_by(&ws, &seeded[0].0, cx).is_empty()
+        });
+        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let ids = seeded.iter().map(|s| s.0.clone()).collect();
+        cx.foreground_executor()
+            .block_test(cx.read(|cx| scope.edit_session(cx, EditSession::Delete(ids))))
+            .unwrap();
+        let index = chat_index::index(&state);
+        assert!(sessions::get(&state, &ws, &seeded[0].0).is_err());
+        assert!(index[&seeded[0].1].owner.is_none());
+        assert!(sessions::get(&state, &ws, &seeded[1].0).is_ok());
+        assert!(index[&seeded[1].1].owner.is_some());
+        assert!(seeded[1].2.join("draft").exists());
     }
 
     #[gpui::test]

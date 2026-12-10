@@ -57,6 +57,10 @@ local workspace, over a byte pipe for a host. Both sides share one dispatcher on
 - A dropped pipe or lost subscription cancels a query; a Git status read already running finishes.
 - Confirmed pulls, restores, item moves and remote saves recheck a preview id, hash or base digest
   on the host before writing.
+- `EditSession::Delete` and `WorksetQuery::DeletePreview` delete archived sessions on the
+  host: worktrees and branches, then chats, then the record. They do not bump the protocol: a host
+  that predates them drops the pipe on the request, and `Scope::preview_delete` turns that into
+  "update the host" (the preview is always the first call, so no delete is sent to it).
 - Session archive and removal refuse while live chats, tasks, Councils, plan loops, processes,
   terminals or ops use the session.
 - Env values travel in write requests only; replies, snapshots and refusals never carry them.

@@ -831,12 +831,14 @@ fn retitle(
 }
 
 pub mod acceptance;
+mod delete;
 pub mod finish;
 pub mod mission;
 mod overlap;
 pub mod plan_loop;
 mod provision;
 pub mod tasks;
+pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record, older_than};
 pub use overlap::{Overlap, overlaps};
 pub use provision::*;
 

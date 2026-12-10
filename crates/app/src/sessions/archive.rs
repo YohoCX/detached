@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use detached_core::adapters::{PROVIDERS, Provider};
 use detached_core::backend::{Kind, Past, Spec, Update};
-use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
+use detached_core::sessions::{MAIN, MemberState, Plan, Stage, Tree, Workset, older_than};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -15,7 +15,7 @@ use crate::dock::{self, DocKind};
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, GAP, segmented, text, theme};
 use kernel::activity::Activity;
-use kernel::calls::{ArchiveHistory, InspectWorktrees, Scope};
+use kernel::calls::{ArchiveHistory, EditSession, InspectWorktrees, Scope};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::session::Item;
@@ -95,12 +95,22 @@ struct Archive {
     category: Option<&'static str>,
     confirm_clear: bool,
     clearing: bool,
+    days: Entity<InputState>,
+    delete: Option<Deletion>,
     _workspace: Subscription,
     _settings: Subscription,
 }
 
+struct Deletion {
+    title: String,
+    plans: Option<Vec<Plan>>,
+    _task: gpui_kit::Task<()>,
+}
+
 impl Archive {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let days = cx.new(|cx| InputState::new(window, cx).placeholder("days"));
+        days.update(cx, |input, cx| input.set_value("30", window, cx));
         let filter = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Filter archive")
@@ -125,6 +135,8 @@ impl Archive {
             category: None,
             confirm_clear: false,
             clearing: false,
+            days,
+            delete: None,
             _workspace: Workspace::observe(cx, Self::sync),
             _settings: cx.observe(&Settings::global(cx), |view, _, cx| view.sync(cx)),
         };
@@ -226,6 +238,67 @@ impl Archive {
         cx.notify();
     }
 
+    fn preview_delete(&mut self, title: String, ids: Vec<String>, cx: &mut Context<Self>) {
+        if !self.scope.is_connected() {
+            return;
+        }
+        let task = self.scope.preview_delete(cx, ids);
+        let _task = cx.spawn(async move |this, cx| {
+            let result = task.await;
+            _ = this.update(cx, |s, cx| {
+                match (result, &mut s.delete) {
+                    (Ok(plans), Some(d)) => d.plans = Some(plans),
+                    (Err(e), _) => {
+                        s.delete = None;
+                        Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        });
+        self.delete = Some(Deletion {
+            title,
+            plans: None,
+            _task,
+        });
+        cx.notify();
+    }
+
+    fn older_than(&mut self, cx: &mut Context<Self>) {
+        let Ok(n) = self.days.read(cx).value().trim().parse::<i64>() else {
+            return;
+        };
+        let ids = older_than(&self.archived, n, detached_core::os::now());
+        self.preview_delete(
+            format!("Delete archived sessions older than {n} days?"),
+            ids,
+            cx,
+        );
+    }
+
+    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(Deletion {
+            plans: Some(plans), ..
+        }) = self.delete.take()
+        else {
+            return;
+        };
+        let task = self.scope.edit_session(
+            cx,
+            EditSession::Delete(plans.into_iter().map(|p| p.id).collect()),
+        );
+        cx.spawn(async move |_, cx| {
+            if let Err(e) = task.await {
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn clear(
         &mut self,
         chats: Vec<(&'static Provider, String, String)>,
@@ -320,6 +393,36 @@ fn summary(set: &Workset, rows: &InspectWorktrees) -> (String, usize) {
         }
     };
     (label, kept.len())
+}
+
+fn plan_lines(plan: &Plan) -> Vec<String> {
+    let mut lines: Vec<_> = plan
+        .rows
+        .iter()
+        .map(|r| {
+            let repo = crate::util::folder_name(&r.repo);
+            let tree = match &r.tree {
+                Tree::Gone => "no worktree".into(),
+                Tree::Clean => "worktree removed".into(),
+                Tree::Kept(why) => format!("worktree kept ({why})"),
+            };
+            let branch = match &r.branch {
+                Some(b) if r.merged && !matches!(r.tree, Tree::Kept(_)) => {
+                    format!(" · branch {b} deleted")
+                }
+                Some(b) if r.merged => format!(" · branch {b} kept (worktree stays)"),
+                Some(b) => format!(" · branch {b} kept (not merged)"),
+                None => String::new(),
+            };
+            format!("{repo}: {tree}{branch}")
+        })
+        .collect();
+    lines.push(if plan.keeps_record() {
+        "Chats and record kept: a worktree stays".into()
+    } else {
+        "Chats and record deleted".into()
+    });
+    lines
 }
 
 fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
@@ -459,6 +562,65 @@ impl Render for Archive {
                     .test_support()
                     .child(ui::input(&self.filter, cx)),
             );
+        if let Some(d) = &self.delete {
+            let mut panel = div()
+                .id("archive.delete")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(GAP)
+                .p(GAP)
+                .bg(t.popover_bg)
+                .rounded(ui::radius::WIDGET)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(d.title.clone()),
+                );
+            let empty = d.plans.as_ref().is_some_and(Vec::is_empty);
+            panel =
+                match &d.plans {
+                    None => panel.child(div().text_color(t.muted).child("Checking worktrees…")),
+                    Some(_) if empty => {
+                        panel.child(div().text_color(t.muted).child("Nothing to delete."))
+                    }
+                    Some(plans) => panel.children(plans.iter().map(|p| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(p.name.clone()),
+                            )
+                            .children(plan_lines(p).into_iter().map(|l| {
+                                div().text_color(t.muted).text_size(text::small()).child(l)
+                            }))
+                    })),
+                };
+            page = page.child(
+                panel.child(
+                    div()
+                        .flex()
+                        .gap(GAP)
+                        .child(
+                            ui::quiet_button("sessions.archive.delete.cancel", "Cancel", cx)
+                                .test_support()
+                                .on_hint_click(cx.listener(|s, _, _, cx| {
+                                    s.delete = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(d.plans.as_ref().is_some_and(|p| !p.is_empty()), |row| {
+                            row.child(
+                                ui::danger_button("sessions.archive.delete.confirm", "Delete", cx)
+                                    .test_support()
+                                    .on_hint_click(cx.listener(|s, _, _, cx| s.confirm_delete(cx))),
+                            )
+                        }),
+                ),
+            );
+        }
         let mut showed_session = false;
         for (i, set) in self.archived.iter().enumerate() {
             let chats = groups.remove(&Some(set.id.as_str())).unwrap_or_default();
@@ -466,10 +628,34 @@ impl Render for Archive {
                 continue;
             }
             if !showed_session {
+                let days = self.days.read(cx).value().trim().to_owned();
                 page = page.child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Archived sessions"),
+                        .flex()
+                        .items_center()
+                        .gap(GAP)
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Archived sessions"),
+                        )
+                        .child(
+                            div()
+                                .id("archive.days")
+                                .test_support()
+                                .w(GAP * 8.)
+                                .child(ui::input(&self.days, cx)),
+                        )
+                        .child(
+                            ui::quiet_button(
+                                "sessions.archive.cleanup",
+                                format!("Clean up older than {days} days…"),
+                                cx,
+                            )
+                            .test_support()
+                            .on_hint_click(cx.listener(|s, _, _, cx| s.older_than(cx))),
+                        ),
                 );
                 showed_session = true;
             }
@@ -477,6 +663,7 @@ impl Render for Archive {
             let id = set.id.clone();
             let resume = set.clone();
             let cleanup = set.clone();
+            let (delete_id, name) = (set.id.clone(), set.name.clone());
             let needs_recreate = set
                 .members
                 .iter()
@@ -558,6 +745,17 @@ impl Render for Archive {
                         .on_hint_click(move |_, window, cx| {
                             super::provision::resume(resume.clone(), window, cx)
                         }),
+                    )
+                    .child(
+                        ui::quiet_button(("sessions.archive.delete", i), "Delete…", cx)
+                            .test_support()
+                            .on_hint_click(cx.listener(move |s, _, _, cx| {
+                                s.preview_delete(
+                                    format!("Delete {name}?"),
+                                    vec![delete_id.clone()],
+                                    cx,
+                                )
+                            })),
                     )
                     .when(kept > 0, |row| {
                         let label = if kept == 1 {

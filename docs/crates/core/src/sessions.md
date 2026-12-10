@@ -3,6 +3,7 @@ checked: 2026-12-07
 covers:
   - crates/core/src/sessions.rs
   - crates/core/src/sessions/provision.rs
+  - crates/core/src/sessions/delete.rs
   - crates/core/src/sessions/tasks.rs
 ---
 # core::sessions
@@ -36,6 +37,11 @@ provisions, archives, resumes and removes members.
 - `archive` keeps the worktrees; `resume(.., recreate)` reopens, or marks missing ones Removed.
 - `cleanup_preview` reports what removal would lose; `remove`/`remove_checked` remove a worktree
   (and optionally the member); `drop_member` forgets a member; `discard_draft` an unowned draft.
+- `delete_preview` plans an archived session's deletion (`Plan`: per member `Tree` Gone, Clean or Kept,
+  and whether its branch is merged, as `git branch -d` reads it). `delete_checkouts` removes the clean
+  worktrees, then the merged branches whose worktree is gone, and returns the plan left; the kernel
+  then deletes the session's own chats and `delete_record` removes the session folder. A kept worktree
+  keeps the record and chats. `work-history.json` is never touched.
 - `chat_repos` lists a live session's usable members as repos; `worker_checkout` picks one only
   if its branch is trusted by Council's marks (`council::marks::checkout`).
 - `chat_root`, `chat_owner`, `prepare_chat`, `remove_chat_dir`: a session chat's scratch folder.

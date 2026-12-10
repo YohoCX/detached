@@ -1283,6 +1283,24 @@ pub fn placed<'a>(
     all
 }
 
+/// Detached's own conversations of `session`, archived ones too, as (id, provider, folder).
+pub fn owned_by(
+    workspace: &str,
+    session: &str,
+    cx: &App,
+) -> Vec<(String, &'static Provider, String)> {
+    index(cx)
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, e)| {
+            let (home, owner) = (e.home.as_ref()?, e.owner.as_deref()?);
+            let cwd = e.cwd.clone()?;
+            (home.workspace == workspace && home.session == session)
+                .then(|| (id.clone(), provider(owner), cwd))
+        })
+        .collect()
+}
+
 /// Shows the conversation a restored tab showed in `chat`, now or once the index is loaded.
 pub fn restore(chat: &Entity<Chat>, cx: &mut App) {
     let index = cx.default_global::<Index>();
