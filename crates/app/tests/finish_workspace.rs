@@ -392,3 +392,127 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
         editor_text(app).as_deref() == Some(DRAFT_TEXT)
     });
 }
+
+fn summary_fields(app: &mut VisualTestContext) -> Vec<String> {
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        (0..4usize)
+            .map(|i| {
+                let id = ElementId::from(("work.finish.summary", i));
+                w.find_all("input-state")
+                    .into_iter()
+                    .find(|e| e.path().contains(&id))
+                    .and_then(|e| e.value().map(str::to_owned))
+                    .unwrap_or_default()
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_conductor_s_finish_fills_the_form_and_waits_for_the_owner(cx: &mut TestAppContext) {
+    let mut fixture = None;
+    let mut app = open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let (_, session) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+        let owner = (ws.clone(), session.id.clone());
+        let brief = sessions::mission::Brief {
+            goal: "Faster search".into(),
+            ..Default::default()
+        };
+        sessions::mission::propose(&sb.state, &owner, brief).unwrap();
+        let item = |title: &str| sessions::tasks::Item {
+            title: Some(title.into()),
+            ..Default::default()
+        };
+        let items = vec![item("Parse"), item("Test")];
+        let edit = sessions::tasks::Edit {
+            items,
+            remove: vec![],
+        };
+        sessions::tasks::edit(&sb.state, &ws, &session.id, &edit).unwrap();
+        let done = sessions::tasks::Item {
+            id: Some(1),
+            done: Some(true),
+            ..Default::default()
+        };
+        let edit = sessions::tasks::Edit {
+            items: vec![done],
+            remove: vec![],
+        };
+        sessions::tasks::edit(&sb.state, &ws, &session.id, &edit).unwrap();
+        claude(sb, &detached_core::testutil::claude::fake());
+        let other = api::save_workspace(&sb.state, "Neighbor".into(), None).unwrap();
+        fixture = Some((ws, session, other));
+    });
+    app.simulate_resize(size(px(1440.), px(1200.)));
+    let (ws, session, other) = fixture.unwrap();
+
+    switch_workspace(&mut app, "Neighbor", &other);
+    let scratch = sessions::chat_root(&app.sb.state, &ws, &session.id)
+        .unwrap()
+        .join("conductor");
+    let finish =
+        json!({"action": "finish", "args": {"result": "Index built", "checks": "make check"}});
+    let prompt = format!("act {finish}");
+    let conductor = app.update(|_, cx| {
+        let chat = kernel::chat::local(
+            ws.clone(),
+            session.id.clone(),
+            scratch.to_str().unwrap().into(),
+            0,
+            vec![],
+            cx,
+        );
+        chat.update(cx, |chat, cx| {
+            chat.set_provider(&CLAUDE, cx);
+            chat.set(Setting::Mode(Mode::Full.as_str().into()), cx)
+                .unwrap();
+            assert!(chat.send(prompt.clone(), cx));
+            chat.current().cloned().unwrap()
+        })
+    });
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| conductor.read(cx).state == State::Running)
+    });
+    app.update(|w, cx| w.render_frame(cx));
+    assert!(app.find("work.finish.start").is_none());
+    switch_workspace(&mut app, "Default", &ws);
+    wait_until(&mut app, |app| app.find("work.finish.start").is_some());
+    wait_until(&mut app, |app| {
+        summary_fields(app) == ["Faster search", "Index built", "make check", "- Test"]
+    });
+    app.click("work.finish.back");
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| conductor.read(cx).state == State::Idle)
+    });
+    assert!(app.update(|_, cx| {
+        conductor
+            .read(cx)
+            .items
+            .iter()
+            .any(|item| format!("{item:?}").contains("declined"))
+    }));
+    assert!(finish::list(&app.sb.state, &ws).unwrap().is_empty());
+
+    app.update(|_, cx| conductor.update(cx, |run, cx| run.prompt(prompt.clone(), cx)));
+    wait_until(&mut app, |app| app.find("work.finish.start").is_some());
+    wait_until(&mut app, |app| summary_fields(app)[1] == "Index built");
+    app.click("work.finish.start");
+    wait_until(&mut app, |app| {
+        assert_eq!(label(app, "work.finish.error"), None);
+        app.find("work.finish.start").is_none()
+    });
+    let [record]: [_; 1] = finish::list(&app.sb.state, &ws)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(record.target, Target::Session(session.id.clone()));
+    assert_eq!(record.summary.outcome, "Index built");
+    assert!(
+        sessions::get(&app.sb.state, &ws, &session.id)
+            .unwrap()
+            .archived
+            .is_some()
+    );
+}

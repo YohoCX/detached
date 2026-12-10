@@ -17,13 +17,13 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
 - `READ`, `ACT` — the tool names; `Call` — `Read(query)` or `Act(Act)`.
 - `Act` — every action, serde-tagged `{"action": "<snake_case>", "args": {...}}`: the Council reports
   (`report_*`, `done`), `proc`, `define`, `gate`, `send`, `watch`, `council`, `assemble`, `work`,
-  `loop`, `resume_loop`, `report_step`, `track`, `name`, `title`. `Act::name()` is what `Identity::may` checks.
+  `loop`, `resume_loop`, `report_step`, `track`, `name`, `mission`, `finish`, `title`. `Act::name()` is what `Identity::may` checks.
 - `Outcome::check`, `Synthesis::check`, `Rank::check` refuse blank arguments (and a rank outside 1–5).
 - `ProcAct`, `DefineAct`, `GateAct`, `SendAct`, `WatchAct`, `CouncilAct`, `AssembleAct`, `WorkAct`,
-  `NameAct`, `TitleAct`, `ResumeLoop` — typed args; `define`, `gate`, `work`, `name`, `title`,
+  `NameAct`, `FinishAct` (goal, result, checks, remaining), `TitleAct`, `ResumeLoop` — typed args; `define`, `gate`, `work`, `name`, `title`,
   `resume_loop` refuse unknown fields.
 - `Role` — `Chat`, which may `title` its own chat at any time; `Session` (any chat of a named session) adds `work`, `loop`, `resume_loop`;
-  `Mission` (the session's own chat) adds `track`, `name` and the conductor's guidance and playbooks.
+  `Mission` (the session's own chat) adds `track`, `name`, `mission`, `finish` and the conductor's guidance and playbooks.
 - `Role::Step` — a plan step's worker: `detached_act` alone, with `proc` and `report_step`.
 - `server(answer)` = `server_as(Role::Chat, answer)` → `backend::Tools`; `answer(Call)` returns
   the result or an error string the agent sees.

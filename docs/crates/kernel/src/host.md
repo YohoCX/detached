@@ -35,8 +35,15 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 4. A second snapshot reads the held resources and the query runs again; its needs are ignored.
 5. Inbox messages the answer returned are marked read once it is final.
 6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`, `loop`, `resume_loop`;
-   the session's own chat also `track` and `name`. Workers get `fix()`, plan-step workers only
+   the session's own chat also `track`, `name`, `mission` and `finish`. Workers get `fix()`, plan-step workers only
    `proc` and `report_step`.
+   `finish` queues a `kernel::finish::Proposal`; the app opens the Finish work form from it, and the
+   call answers `finished` once the owner's Finish has begun (the agent waits on it, so it must be free
+   before its own stop), or a decline once the form closes without that
+   (also in Auto and Full). A proposal waits in the queue, with a chat note and an Activity notice,
+   while its workspace is not the open one, and opens when it is; one whose session ended is dropped.
+   Without a window (headless host) it is refused at once with an error, not a decline. The form starts
+   empty fields from `finish::draft` (mission goal, open checklist items) through `Scope::finish_draft`.
 7. Assembly: `preview_assembly` validates and plans worktrees on the pool; the card goes through
    `Session::ask_action`; `assemble` rechecks the plan under the sessions lock, journals pending
    members, provisions them as managed worktrees, then publishes the session and rescans.

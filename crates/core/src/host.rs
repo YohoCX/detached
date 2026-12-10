@@ -49,6 +49,7 @@ pub enum Act {
     Name(NameAct),
     Title(TitleAct),
     Mission(crate::sessions::mission::Proposal),
+    Finish(FinishAct),
 }
 
 impl Act {
@@ -77,6 +78,7 @@ impl Act {
             Act::Name(_) => "name",
             Act::Title(_) => "title",
             Act::Mission(_) => "mission",
+            Act::Finish(_) => "finish",
         }
     }
 }
@@ -293,6 +295,15 @@ pub struct WorkAct {
 #[serde(deny_unknown_fields)]
 pub struct NameAct {
     pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FinishAct {
+    pub goal: String,
+    pub result: String,
+    pub checks: String,
+    pub remaining: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -688,7 +699,7 @@ fn tools(role: Role) -> Value {
         );
     }
     if role == Role::Mission {
-        actions.extend(["track", "name", "mission"]);
+        actions.extend(["track", "name", "mission", "finish"]);
         args.extend([
             object(
                 json!({"items": {"type": "array", "items": object(
@@ -712,6 +723,11 @@ fn tools(role: Role) -> Value {
                 }), &[]),
                 "requestApproval": {"type": "boolean", "description": "Ask the owner to agree to the current brief"}
             }), &["brief"]),
+            object(
+                json!({"goal": s("What the session set out to do"), "result": s("What was actually done"),
+                    "checks": s("The checks run and their outcomes"), "remaining": s("Work left undone")}),
+                &[],
+            ),
         ]);
         act_description.push_str(
             " As the mission conductor, start with the steps in detached_read's `{ playbook(name: \"cookbook\") }` \
@@ -720,7 +736,9 @@ fn tools(role: Role) -> Value {
              session's task checklist: add items, tick them done, name who does one (`by`: a \
              worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
              moves. `name` names this mission once, while it is still \"New mission\"; the \
-             owner's name stays.",
+             owner's name stays. `finish` proposes ending this session: it opens the owner's Finish \
+             work form filled with `goal`, `result`, `checks` and `remaining` and waits for the owner \
+             in every mode. It answers `finished` once the owner confirms, or says that the owner declined or cancelled. Without a desktop to show the form it errors at once: report your summary instead.",
         );
         read_description.push_str(
             " As the mission conductor, follow the short startup steps in \
@@ -917,7 +935,7 @@ mod tests {
             let listed =
                 server_as(role, |_| Ok(Value::Null))(json!({"id": 1, "method": "tools/list"}));
             let actions = &listed["result"]["tools"][1]["inputSchema"]["properties"]["action"];
-            for act in ["track", "name"] {
+            for act in ["track", "name", "finish"] {
                 assert_eq!(
                     actions["enum"].as_array().unwrap().contains(&json!(act)),
                     mission
@@ -925,8 +943,8 @@ mod tests {
             }
         }
         let tools = server_as(Role::Mission, |call| match call {
-            Call::Act(act @ (Act::Track(_) | Act::Name(_))) => Ok(json!(act)),
-            _ => Err("Expected track or name".into()),
+            Call::Act(act @ (Act::Track(_) | Act::Name(_) | Act::Finish(_))) => Ok(json!(act)),
+            _ => Err("Expected track, name or finish".into()),
         });
         let list = call(&tools, ACT, json!({"action": "track", "args": {}}));
         let got: Value =
@@ -938,6 +956,10 @@ mod tests {
         assert_eq!(call(&tools, ACT, extra)["isError"], true);
         let name = json!({"action": "name", "args": {"name": "Faster search"}});
         assert_eq!(call(&tools, ACT, name)["isError"], false);
+        let finish = json!({"action": "finish", "args": {"goal": "Ship", "remaining": "Docs"}});
+        assert_eq!(call(&tools, ACT, finish)["isError"], false);
+        let bad = json!({"action": "finish", "args": {"outcome": "Shipped"}});
+        assert_eq!(call(&tools, ACT, bad)["isError"], true);
         assert_eq!(
             call(&tools, ACT, json!({"action": "name", "args": {}}))["isError"],
             true

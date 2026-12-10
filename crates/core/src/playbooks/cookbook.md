@@ -244,6 +244,17 @@ A plan loop adds its steps with `by: "loop:<plan id>"` and ticks each as it pass
 ```
 Once the goal is agreed; refused after the owner named the session.
 
+### Finish the session (mission conductor)
+```json
+{"action": "finish", "args": {"goal": "Faster repo search", "result": "Index built on open; search 4x faster", "checks": "make check passes", "remaining": "Windows is untested"}}
+```
+When the work is done, propose the end. The owner's Finish work form opens with these fields and
+waits for them in every mode, Auto and Full included, and when the owner works in another
+workspace until it is opened; empty fields start from the mission brief and
+the open checklist items. It answers `finished` once the owner confirms, or that the owner declined or cancelled; then stop,
+as the owner's Finish ends this session. Where no desktop shows the form (a headless host) it
+answers with an error: report your summary and leave finishing to the owner. Do not call it while work you started still runs.
+
 ## Limits
 
 - Reads: one query, no mutations, fragments, variables, directives or introspection; at most 8
@@ -253,8 +264,8 @@ Once the goal is agreed; refused after the owner named the session.
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
 - Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`; a named
-  session's chat adds `assemble`, `work`, `loop`, `resume_loop`; a mission conductor adds `track`
-  and `name`; a worker has no `define` or `council`; a plan step has `proc` and `report_step`
+  session's chat adds `assemble`, `work`, `loop`, `resume_loop`; a mission conductor adds `track`,
+  `name`, `mission` and `finish`; a worker has no `define` or `council`; a plan step has `proc` and `report_step`
   alone, and no reads.
 - No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

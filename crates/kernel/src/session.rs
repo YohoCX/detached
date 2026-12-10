@@ -36,7 +36,7 @@ use futures::future::{Either, select};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::Activity;
+use crate::activity::{Activity, Notice, ToastSignal};
 use crate::blocking::{self, FRAME};
 use crate::calls::ScopeId;
 use crate::host::Identity;
@@ -651,6 +651,37 @@ fn host_tools(
                     .detach();
                 })
             }
+            Call::Act(Act::Finish(act)) => {
+                who.may(&Act::Finish(act.clone()))?;
+                let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
+                Box::new(move |cx| {
+                    if Workspace::get(cx).id() != Some(ws.as_str()) {
+                        let text = "Waiting for the owner to finish this session when its workspace is open.";
+                        me.update(cx, |s, _| s.note(text.into())).ok();
+                        Activity::global(cx).update(cx, |a, cx| {
+                            let notice = Notice {
+                                signal: Some(ToastSignal::Wait),
+                                title: "A session wants to finish".into(),
+                                body: Some(text.into()),
+                                ..Notice::default()
+                            };
+                            a.notify(notice, cx);
+                        });
+                    }
+                    let answer = crate::finish::propose(cx, me, ws, id, act);
+                    cx.spawn(async move |_| {
+                        _ = said.send(match answer.await {
+                            Ok(Ok(())) => Ok(serde_json::json!("finished")),
+                            Ok(Err(why)) => Err(why),
+                            Err(_) => Err(
+                                "The owner declined or cancelled; the session is not finished."
+                                    .into(),
+                            ),
+                        });
+                    })
+                    .detach();
+                })
+            }
             Call::Act(act @ (Act::Track(_) | Act::Name(_))) => {
                 who.may(&act)?;
                 let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
@@ -1131,6 +1162,7 @@ impl Session {
                         "track",
                         "name",
                         "mission",
+                        "finish",
                         "title",
                     ],
                     false => &[

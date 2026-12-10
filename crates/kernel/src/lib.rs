@@ -13,6 +13,7 @@ pub mod crash;
 pub mod diff_notes;
 pub mod doc;
 pub mod docs;
+pub mod finish;
 pub mod forge;
 pub mod host;
 pub mod inbox;

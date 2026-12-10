@@ -6,6 +6,7 @@ use detached_core::backend::{Kind, Spec};
 use detached_core::error::{Error, Result};
 use detached_core::git::worktree::{Cleanup, Preview, check_branch};
 use detached_core::host::AssembleAct;
+use detached_core::sessions::finish;
 use detached_core::sessions::tasks::{self, Edit as TaskEdit};
 use detached_core::sessions::{
     self, Assembly, Candidate, Job, Member, Overlap, Plan, Request, Workset,
@@ -54,6 +55,7 @@ pub enum WorksetQuery {
         act: AssembleAct,
     },
     Tasks,
+    FinishDraft(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -129,6 +131,7 @@ pub(crate) enum WorksetReply {
     Saved(Option<Workset>),
     Ran(WorksetRun),
     Tasks(workset::tasks::Tasks),
+    FinishDraft(finish::Summary),
 }
 
 impl Scope {
@@ -264,6 +267,17 @@ impl Scope {
         })
     }
 
+    pub fn finish_draft(&self, cx: &App, session: String) -> Task<Result<finish::Summary>> {
+        self.workset_query(
+            cx,
+            WorksetQuery::FinishDraft(session),
+            |reply| match reply {
+                WorksetReply::FinishDraft(summary) => Some(summary),
+                _ => None,
+            },
+        )
+    }
+
     pub(crate) fn edit_tasks(&self, cx: &App, id: String, edit: TaskEdit) -> Task<Result<()>> {
         self.edit(
             cx,
@@ -327,6 +341,7 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
             WorksetReply::AssemblyPreview(sessions::preview_assembly(core, ws, &id, &act)?)
         }
         WorksetQuery::Tasks => WorksetReply::Tasks(tasks::all(core, ws)?),
+        WorksetQuery::FinishDraft(id) => WorksetReply::FinishDraft(finish::draft(core, ws, &id)?),
     };
     Ok(Reply::Workset(reply))
 }

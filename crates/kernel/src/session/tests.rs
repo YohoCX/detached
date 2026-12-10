@@ -4104,6 +4104,74 @@ fn a_mission_keeps_its_tasks_and_names_itself_once(cx: &mut TestAppContext) {
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_conductor_proposes_finishing_and_hears_the_owners_answer(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, _) = plan_chat(&f, "true", cx);
+    let (workspace, session) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    let act = json!({"action": "finish", "args": {"goal": "Ship search", "checks": "make check"}});
+    let proposals = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let sink = proposals.clone();
+    let _watch = cx.update(|cx| {
+        crate::finish::observe(cx, move |cx| {
+            sink.borrow_mut().extend(crate::finish::take(cx, None))
+        })
+    });
+    for finish in [true, false] {
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
+        wait_until(cx, |_| !proposals.borrow().is_empty());
+        let proposal = proposals.borrow_mut().remove(0);
+        assert_eq!(
+            (&proposal.workspace, &proposal.session),
+            (&workspace, &session)
+        );
+        assert_eq!(proposal.summary.goal, "Ship search");
+        assert_eq!(proposal.summary.checks, "make check");
+        if finish {
+            proposal.done.send(Ok(())).unwrap();
+        } else {
+            drop(proposal);
+        }
+        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+        let answer = said(&chat, from, cx);
+        assert_eq!(answer.contains("declined"), !finish, "{answer}");
+        assert_eq!(answer.contains("not finished"), !finish, "{answer}");
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_finish_proposal_waits_for_its_workspace_and_dies_with_its_session(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, _) = plan_chat(&f, "true", cx);
+    let (workspace, _) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    let act = act_prompt(&json!({"action": "finish", "args": {}}));
+    let refused = turn(&chat, &act, cx);
+    assert!(refused.contains("open on a desktop"), "{refused}");
+
+    let queued = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = queued.clone();
+    let _watch = cx.update(|cx| crate::finish::observe(cx, move |_| count.set(count.get() + 1)));
+    chat.update(cx, |s, cx| s.prompt(act.clone(), cx));
+    wait_until(cx, |_| queued.get() > 0);
+    assert!(
+        cx.update(|cx| crate::finish::take(cx, Some("elsewhere")))
+            .is_empty()
+    );
+    let mine = cx.update(|cx| crate::finish::take(cx, Some(&workspace)));
+    assert_eq!(mine.len(), 1);
+    drop(mine);
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+
+    let seen = queued.get();
+    chat.update(cx, |s, cx| s.prompt(act, cx));
+    wait_until(cx, |_| queued.get() > seen);
+    chat.update(cx, |s, cx| s.end(cx));
+    assert!(cx.update(|cx| crate::finish::take(cx, None)).is_empty());
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn archiving_a_session_ends_its_chats(cx: &mut TestAppContext) {
     use crate::calls::{EditSession, OpenChat};
     use crate::chat;

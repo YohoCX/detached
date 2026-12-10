@@ -1008,6 +1008,7 @@ impl Council {
             | Act::Watch(_)
             | Act::Council(_)
             | Act::Mission(_)
+            | Act::Finish(_)
             | Act::Assemble(_)
             | Act::Work(_)
             | Act::Loop(_)

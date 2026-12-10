@@ -20,6 +20,7 @@ use kernel::workspace::Workspace;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);
+    finish::watch(cx);
     crate::shell::overlay(cx, sheet::overlay);
     crate::shell::overlay(cx, provision::overlay);
     dock::register_doc(cx, "session-overview", overview::OverviewDoc);

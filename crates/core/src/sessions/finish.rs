@@ -21,6 +21,21 @@ pub struct Summary {
     pub remaining: String,
 }
 
+/// The form's start for a session: its mission goal and the checklist items still open.
+pub fn draft(core: &AppState, workspace: &str, session: &str) -> Result<Summary> {
+    let owner = (workspace.to_owned(), session.to_owned());
+    let remaining = super::tasks::list(core, workspace, session)?
+        .iter()
+        .filter(|t| !t.done)
+        .map(|t| format!("- {}", t.title))
+        .collect::<Vec<_>>();
+    Ok(Summary {
+        goal: super::mission::get(core, &owner)?.brief.goal,
+        remaining: remaining.join("\n"),
+        ..Summary::default()
+    })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Workspace,
@@ -211,4 +226,48 @@ pub fn edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Record> {
     };
     crate::store::atomic(&path, &serde_json::to_vec_pretty(&all)?)?;
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::testutil::Sandbox;
+    use crate::sessions::{mission::Brief, new_mission, tasks};
+
+    #[test]
+    fn the_draft_holds_the_mission_goal_and_the_open_items() {
+        let sb = Sandbox::new();
+        let (ws, set) = new_mission(&sb.state, None).unwrap();
+        let core = &sb.state;
+        assert!(draft(core, &ws, &set.id).unwrap().goal.is_empty());
+        let brief = Brief {
+            goal: "Faster search".into(),
+            ..Brief::default()
+        };
+        super::super::mission::propose(core, &(ws.clone(), set.id.clone()), brief).unwrap();
+        let item = |title: &str| tasks::Item {
+            title: Some(title.into()),
+            ..Default::default()
+        };
+        let edit = tasks::Edit {
+            items: vec![item("Parse"), item("Test")],
+            remove: vec![],
+        };
+        tasks::edit(core, &ws, &set.id, &edit).unwrap();
+        let tick = tasks::Item {
+            id: Some(1),
+            done: Some(true),
+            ..Default::default()
+        };
+        let tick = tasks::Edit {
+            items: vec![tick],
+            remove: vec![],
+        };
+        tasks::edit(core, &ws, &set.id, &tick).unwrap();
+        let got = draft(core, &ws, &set.id).unwrap();
+        assert_eq!(
+            (got.goal.as_str(), got.remaining.as_str()),
+            ("Faster search", "- Test")
+        );
+    }
 }

@@ -9,6 +9,7 @@ use detached_core::sessions::{
     MAIN,
     finish::{Edit, Job, Outcome, Record, Summary, Target},
 };
+use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
@@ -27,18 +28,60 @@ use crate::ui::page::{button, error, muted, primary};
 use crate::ui::{self, space, text};
 
 pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
-    show(
-        Some(session.map_or(Target::Workspace, Target::Session)),
-        window,
-        cx,
-    );
+    let target = session.map_or(Target::Workspace, Target::Session);
+    show(Some(target), None, window, cx);
 }
 
 pub(crate) fn history(window: &mut Window, cx: &mut App) {
-    show(None, window, cx);
+    show(None, None, window, cx);
 }
 
-fn show(target: Option<Target>, window: &mut Window, cx: &mut App) {
+/// Opens each conductor's proposal once its workspace is open; with no window they are refused.
+pub(crate) fn watch(cx: &mut App) {
+    let show_waiting = |cx: &mut App| {
+        let window = cx.active_window().or_else(|| cx.windows().first().copied());
+        let open = Workspace::get(cx).id().map(str::to_owned);
+        let proposals = match (&window, &open) {
+            (None, _) => kernel::finish::take(cx, None),
+            (_, Some(open)) => kernel::finish::take(cx, Some(open)),
+            _ => return,
+        };
+        for proposal in proposals {
+            let Some(window) = window else {
+                let _ = proposal.done.send(Err(kernel::finish::NO_FORM.into()));
+                continue;
+            };
+            window
+                .update(cx, |_, window, cx| {
+                    let target = Target::Session(proposal.session);
+                    show(
+                        Some(target),
+                        Some((proposal.summary, proposal.done)),
+                        window,
+                        cx,
+                    );
+                })
+                .ok();
+        }
+    };
+    // The workspace exists once a session proposes, not yet when features register.
+    let mut watching = false;
+    kernel::finish::observe(cx, move |cx| {
+        if !std::mem::replace(&mut watching, true) {
+            cx.observe(&Workspace::global(cx), move |_, cx| show_waiting(cx))
+                .detach();
+        }
+        show_waiting(cx);
+    })
+    .detach();
+}
+
+fn show(
+    target: Option<Target>,
+    proposal: Option<(Summary, oneshot::Sender<kernel::finish::Answer>)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let workspace = Workspace::get(cx);
     let scope = workspace.scope().clone();
     let name = workspace
@@ -46,6 +89,7 @@ fn show(target: Option<Target>, window: &mut Window, cx: &mut App) {
         .map(str::to_owned)
         .unwrap_or_else(|| scope.id().workspace.clone());
     let view = cx.new(|cx| {
+        let (proposed, done) = proposal.unzip();
         let mut sheet = Sheet {
             scope,
             workspace: name,
@@ -53,14 +97,17 @@ fn show(target: Option<Target>, window: &mut Window, cx: &mut App) {
             summary: FIELDS
                 .map(|label| cx.new(|cx| InputState::new(window, cx).placeholder(label))),
             history: None,
+            done,
             busy: false,
             waiting: false,
             error: None,
             _wait: None,
+            _fill: None,
             _task: None,
             _workspace: Workspace::observe(cx, |_: &mut Sheet, cx| cx.notify()),
         };
         sheet.read(cx);
+        sheet.fill(proposed, window, cx);
         sheet
     });
     let shown = view.clone();
@@ -91,10 +138,12 @@ struct Sheet {
     target: Option<Target>,
     summary: [Entity<InputState>; 4],
     history: Option<Vec<Record>>,
+    done: Option<oneshot::Sender<kernel::finish::Answer>>,
     busy: bool,
     waiting: bool,
     error: Option<String>,
     _wait: Option<Task<()>>,
+    _fill: Option<Task<()>>,
     _task: Option<Task<()>>,
     _workspace: Subscription,
 }
@@ -267,6 +316,32 @@ impl Sheet {
         cx.notify();
     }
 
+    /// Starts the form with the agent's words, and its empty fields with the mission's brief and open items.
+    fn fill(&mut self, proposed: Option<Summary>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Target::Session(id)) = self.target.clone() else {
+            return;
+        };
+        let draft = self.scope.finish_draft(cx, id);
+        let proposed = proposed.unwrap_or_default();
+        self._fill = Some(cx.spawn_in(window, async move |this, cx| {
+            let draft = draft.await.unwrap_or_default();
+            let texts = [
+                (proposed.goal, draft.goal),
+                (proposed.outcome, draft.outcome),
+                (proposed.checks, draft.checks),
+                (proposed.remaining, draft.remaining),
+            ]
+            .map(|(said, drafted)| if said.is_empty() { drafted } else { said });
+            let _ = this.update_in(cx, |sheet, window, cx| {
+                for (field, text) in sheet.summary.iter().zip(texts) {
+                    if field.read(cx).value().is_empty() {
+                        field.update(cx, |input, cx| input.set_value(text, window, cx));
+                    }
+                }
+            });
+        }));
+    }
+
     fn read(&mut self, cx: &mut Context<Self>) {
         let task = self.scope.work_history(cx);
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -369,7 +444,13 @@ impl Sheet {
                         .await?
                     }
                 };
-                let _ = this.update(cx, |sheet, cx| sheet.remember(&record, cx));
+                let _ = this.update(cx, |sheet, cx| {
+                    sheet.remember(&record, cx);
+                    // The agent waits on this call, so it hears the owner's yes before its own stop.
+                    if let Some(done) = sheet.done.take() {
+                        let _ = done.send(Ok(()));
+                    }
+                });
                 if record.completed.is_some() {
                     return Ok(());
                 }
