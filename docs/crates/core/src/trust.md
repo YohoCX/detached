@@ -15,7 +15,10 @@ Council subject's trust, which `council::marks` decides
 (docs/decisions/2026-11-12-untrusted-read-only.md).
 
 ## Public API
-- `Project { items, fingerprint, refused }`: one line per thing that would run or grant, the
+- `Project { items, key, fingerprint, refused }`: one line per thing that would run or grant, the
+  `key` to compare settings by (per file, its path and what it may run or grant in full: settings
+  and `.mcp.json` as canonical JSON minus quiet keys, optional-layer files by git oid, front matter
+  whole; not shown), the
   `<git oid> <path>` lines of the files read, and why an optional provider layer was not scanned.
 - `Project::refuses(globs)`: the refusal that concerns a provider whose trust globs are `globs`.
 - `project(env, repo)`: the scan of the working tree.

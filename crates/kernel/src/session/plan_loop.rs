@@ -265,6 +265,7 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             Ok::<_, String>(blocking::run(cx, move || {
                 let base = plan.prepare(&core, &owner)?;
                 let guard = plan.guard(&core, &owner, provider)?;
+                guard.require_trusted()?;
                 let store = Store::open(&core, Path::new(&plan.repo))?;
                 Ok::<_, Error>((base, guard, Arc::new(store)))
             }))
@@ -1237,7 +1238,11 @@ impl Run {
             let Ok(ResumeLoop { hint, .. }) = resume.await else {
                 return Ok(false);
             };
-            match self.guard(cx).await {
+            match self
+                .guard(cx)
+                .await
+                .and_then(|g| g.require_trusted().map(|()| g))
+            {
                 Ok(current) => {
                     p.baseline = Some(current);
                     p.checkpoint = None;
@@ -1412,7 +1417,7 @@ impl Run {
             .baseline
             .clone()
             .expect("a dispatch has a trust checkpoint");
-        let trust = guard.trust.clone();
+        let trust = guard.key.clone();
         let past = step.worker.clone();
         let retry = step.failure.take();
         step.report = None;

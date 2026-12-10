@@ -39,6 +39,11 @@ const FRONT: &[&str] = &["hooks", "allowed-tools", "mcpServers", "permissionMode
 pub struct Project {
     /// What the repo's settings would run or allow, one line each.
     pub items: Vec<String>,
+    /// Everything the files may run or grant, whole where `items` summarise (env values, deny
+    /// rules, matchers, long values, opaque files): equal keys mean the same settings, whatever the
+    /// bytes. Empty in a record from before it existed.
+    #[serde(default)]
+    pub key: String,
     /// The files read, with their git object ids; any change asks again.
     pub fingerprint: String,
     /// Why optional provider layers were not scanned: a link or their size. Only a provider whose
@@ -94,11 +99,13 @@ pub fn project(env: &Env, repo: &Path) -> Result<Project> {
         }
     }
     files.sort();
-    let mut items = vec![];
+    let (mut items, mut texts) = (vec![], vec![]);
     for f in &files {
         let text = fs::read_to_string(repo.join(f)).unwrap_or_default();
         scan(f, &text, &mut items);
+        texts.push(text);
     }
+    let mut key = String::new();
     let fingerprint = match files.is_empty() {
         true => String::new(),
         false => {
@@ -107,6 +114,9 @@ pub fn project(env: &Env, repo: &Path) -> Result<Project> {
                 .chain(files.iter().map(String::as_str))
                 .collect();
             let ids = out(env, repo, &args, Kind::Read)?;
+            for ((f, text), id) in files.iter().zip(&texts).zip(ids.lines()) {
+                add_key(&mut key, f, text, id);
+            }
             files
                 .iter()
                 .zip(ids.lines())
@@ -116,6 +126,7 @@ pub fn project(env: &Env, repo: &Path) -> Result<Project> {
     };
     Ok(Project {
         items,
+        key,
         fingerprint,
         refused,
     })
@@ -191,14 +202,16 @@ pub fn at(env: &Env, repo: &Path, sha: &str) -> Result<Project> {
     }
     let oids: Vec<&str> = files.iter().map(|e| e.oid.as_str()).collect();
     let bodies = tree::blobs(env, repo, &oids)?;
-    let mut items = vec![];
-    let mut fingerprint = String::new();
+    let (mut items, mut key, mut fingerprint) = (vec![], String::new(), String::new());
     for (e, body) in files.iter().zip(bodies) {
-        scan(&e.path, &String::from_utf8_lossy(&body), &mut items);
+        let text = String::from_utf8_lossy(&body);
+        scan(&e.path, &text, &mut items);
+        add_key(&mut key, &e.path, &text, &e.oid);
         fingerprint.push_str(&format!("{} {}\n", e.oid, e.path));
     }
     Ok(Project {
         items,
+        key,
         fingerprint,
         refused,
     })
@@ -217,6 +230,7 @@ pub fn with_file(env: &Env, mut p: Project, repo: &Path, rel: &str) -> Result<Pr
     };
     settings(rel, &text, &mut p.items);
     let id = out(env, repo, &["hash-object", "--", rel], Kind::Read)?;
+    add_key(&mut p.key, rel, &text, id.trim());
     let mut lines: Vec<String> = p.fingerprint.lines().map(|l| format!("{l}\n")).collect();
     lines.push(format!("{} {rel}\n", id.trim()));
     lines.sort_by(|a, b| {
@@ -291,6 +305,56 @@ fn markdown(repo: &Path, dir: &Path, files: &mut Vec<String>) {
         {
             files.push(crate::git::files::slashed(rel));
         }
+    }
+}
+
+/// One file's share of `Project::key`: its path and what the file may run or grant, in full.
+fn add_key(key: &mut String, file: &str, text: &str, oid: &str) {
+    let what = match file {
+        f if is_agent_skill_md(f) => front_matter(text),
+        f if OPAQUE.iter().any(|d| has_dir(f, d)) => oid.into(),
+        f if f.ends_with(".json") => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(mut s)) if f != ".mcp.json" => {
+                s.retain(|k, _| !QUIET.contains(&k.as_str()));
+                canonical(&Value::Object(s))
+            }
+            Ok(v) => canonical(&v),
+            Err(_) => text.into(),
+        },
+        _ => front_matter(text),
+    };
+    key.push_str(&format!("{file}\0{what}\n"));
+}
+
+/// JSON with its keys sorted at every level: `preserve_order` is on, so `to_string` keeps the file's.
+fn canonical(v: &Value) -> String {
+    match v {
+        Value::Object(m) => {
+            let mut all: Vec<_> = m.iter().collect();
+            all.sort_by_key(|(k, _)| *k);
+            let all: Vec<_> = all
+                .into_iter()
+                .map(|(k, v)| format!("{k:?}:{}", canonical(v)))
+                .collect();
+            format!("{{{}}}", all.join(","))
+        }
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(canonical).collect::<Vec<_>>().join(",")
+        ),
+        v => v.to_string(),
+    }
+}
+
+/// The whole front matter: a hook nested under `hooks:` is on lines `front` skips.
+fn front_matter(text: &str) -> String {
+    let mut lines = text.lines();
+    match lines.next().map(str::trim) {
+        Some("---") => lines
+            .take_while(|l| l.trim() != "---")
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
     }
 }
 
@@ -531,6 +595,77 @@ mod tests {
         want.sort();
         assert_eq!(p.items, want);
         assert_eq!(p.fingerprint.lines().count(), 4);
+    }
+
+    #[test]
+    fn the_key_moves_with_anything_a_setting_can_run_or_grant_and_only_then() {
+        let sb = Sandbox::new();
+        let long = "x".repeat(130);
+        let base = format!(
+            r#"{{"model":"a","env":{{"A":"1"}},"permissions":{{"deny":["Read(.env)"],"allow":["Bash(ls)"]}},"hooks":{{"Stop":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"./c.sh"}}]}}]}},"note":"{long}1"}}"#
+        );
+        let md = "---\nname: x\nallowed-tools: Bash\n---\nbody\n";
+        let key = |n: &str, settings: &str, md: &str, codex: &str| {
+            let r = sb.path(n);
+            write(&r, ".claude/settings.json", settings);
+            write(&r, ".claude/skills/x/SKILL.md", md);
+            write(&r, ".codex/config.toml", codex);
+            project(&sb.state.env(), &r).unwrap().key
+        };
+        let was = key("was", &base, md, "a = 1");
+        let same = [
+            (
+                "reformatted",
+                base.replace(',', ", "),
+                md.to_string(),
+                "a = 1",
+            ),
+            (
+                "quiet",
+                base.replace(r#""model":"a""#, r#""model":"b""#),
+                md.to_string(),
+                "a = 1",
+            ),
+            ("body", base.clone(), md.replace("body", "other"), "a = 1"),
+        ];
+        let mut reordered: Value = serde_json::from_str(&base).unwrap();
+        let env = reordered.as_object_mut().unwrap().remove("env").unwrap();
+        reordered["env"] = env;
+        for (n, settings, md, codex) in same {
+            assert_eq!(key(n, &settings, &md, codex), was, "{n}");
+        }
+        assert_eq!(key("reordered", &reordered.to_string(), md, "a = 1"), was);
+        let moved = [
+            (
+                "env",
+                base.replace(r#""A":"1""#, r#""A":"2""#),
+                md.to_string(),
+                "a = 1",
+            ),
+            (
+                "deny",
+                base.replace(r#""deny":["Read(.env)"]"#, r#""deny":[]"#),
+                md.to_string(),
+                "a = 1",
+            ),
+            (
+                "matcher",
+                base.replace("Bash\"", "Edit\""),
+                md.to_string(),
+                "a = 1",
+            ),
+            (
+                "tail",
+                base.replace(&format!("{long}1"), &format!("{long}2")),
+                md.to_string(),
+                "a = 1",
+            ),
+            ("front", base.clone(), md.replace("Bash", "Edit"), "a = 1"),
+            ("opaque", base.clone(), md.to_string(), "a = 2"),
+        ];
+        for (n, settings, md, codex) in moved {
+            assert_ne!(key(n, &settings, &md, codex), was, "{n}");
+        }
     }
 
     #[test]

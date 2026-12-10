@@ -875,9 +875,17 @@ struct Started {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Access {
     trusted: bool,
-    trees: Vec<(String, String)>,
+    trees: Vec<Tree>,
     dirs: Vec<String>,
     repos: Option<Vec<RepoInfo>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Tree {
+    path: String,
+    fingerprint: String,
+    key: String,
+    trusted: bool,
 }
 
 struct AssemblyChange {
@@ -887,6 +895,14 @@ struct AssemblyChange {
 }
 
 impl Access {
+    /// Whether `found` brings no settings the agent was not trusted with: the same key, or a trusted one.
+    fn settled(&self, found: &Self) -> bool {
+        self.repos == found.repos
+            && self.trees.len() == found.trees.len()
+            && (self.trees.iter().zip(&found.trees))
+                .all(|(a, b)| a.path == b.path && (a.key == b.key || b.trusted))
+    }
+
     fn assembly_change(&self, found: &Self, paths: &[String], complete: bool) -> bool {
         let existing = self.repos.as_deref().unwrap_or_default();
         if paths.iter().any(|p| existing.iter().any(|r| r.path == *p)) {
@@ -897,14 +913,14 @@ impl Access {
         if complete
             && paths
                 .iter()
-                .any(|p| !found.trees.iter().any(|(path, _)| path == p))
+                .any(|p| !found.trees.iter().any(|t| t.path == *p))
         {
             return false;
         }
         if let Some(repos) = &mut prior.repos {
             repos.retain(|r| !added(&r.path));
         }
-        prior.trees.retain(|(path, _)| !added(path));
+        prior.trees.retain(|t| !added(&t.path));
         prior.dirs.retain(|path| !added(path));
         prior == *self
     }
@@ -1426,9 +1442,9 @@ impl Session {
                     .access
                     .trees
                     .iter()
-                    .filter_map(|(tree, _)| {
+                    .filter_map(|tree| {
                         let changed = changed.clone();
-                        trust::watch(Path::new(tree), spec.provider.trust, move || {
+                        trust::watch(Path::new(&tree.path), spec.provider.trust, move || {
                             let _ = changed.unbounded_send(());
                         })
                         .ok()
@@ -2738,15 +2754,26 @@ impl Session {
         cx.notify();
     }
 
-    /// A trust file changed: a different fingerprint cancels the turn and ends the session, unless
-    /// the backend blocks every path that moved; then the turn goes on and its end re-hash ends it.
+    /// Takes the new files in as the ones the agent started with; what it loaded stays.
+    fn settle(&mut self, found: Access) {
+        let (trusted, dirs) = (self.access.trusted, take(&mut self.access.dirs));
+        self.access = Access {
+            trusted,
+            dirs,
+            ..found
+        };
+    }
+
+    /// A trust file changed: new items that are not trusted cancel the turn and end the session,
+    /// unless the backend blocks every path that moved; then the turn goes on and its end re-hash
+    /// ends it.
     fn recheck(&mut self, found: Option<Access>, cx: &mut Context<Self>) {
         if matches!(self.worker, Some(Worker::Step(_))) {
-            if self.state != State::Starting
-                && self.ending.is_none()
-                && found.as_ref() != Some(&self.access)
-            {
-                self.wind_up(End::Trust, cx);
+            if self.state != State::Starting && self.ending.is_none() {
+                match found {
+                    Some(found) if self.access.settled(&found) => self.settle(found),
+                    _ => self.wind_up(End::Trust, cx),
+                }
             }
             return;
         }
@@ -2757,6 +2784,9 @@ impl Session {
         let Some(found) = found.filter(|f| *f != self.access && self.ending.is_none()) else {
             return;
         };
+        if self.access.settled(&found) {
+            return self.settle(found);
+        }
         let was = &self.access;
         if let Some(assembly) = &mut self.assembly
             && was.assembly_change(&found, &assembly.paths, false)
@@ -2781,11 +2811,14 @@ impl Session {
         if was.repos == found.repos
             && was.trees != found.trees
             && was.trees.len() == found.trees.len()
-            && was
-                .trees
-                .iter()
-                .zip(&found.trees)
-                .all(|((a, old), (b, new))| a == b && blocked(self.blocks, old, new))
+            && was.trees.iter().zip(&found.trees).all(|(a, b)| {
+                a.path == b.path
+                    && blocked(
+                        (self.blocks, self.spec.provider.trust),
+                        &a.fingerprint,
+                        &b.fingerprint,
+                    )
+            })
         {
             let note = Item::Note(TRUST_STALE.into());
             if self.state == State::Running && !self.items.contains(&note) {
@@ -3114,9 +3147,12 @@ impl Session {
                     }
                 }
                 let trust_moved = match &found {
-                    Ok(found) => *found != was,
+                    Ok(found) => !was.settled(found),
                     Err(_) => named,
                 };
+                if let (false, Ok(found)) = (trust_moved, &found) {
+                    s.settle(found.clone());
+                }
                 if s.ending.is_none()
                     && !s.refused
                     && trust_moved
@@ -3607,15 +3643,21 @@ fn access(
     }) = room
     {
         sessions::worker_checkout(core, ws, id, &spec.repo)?;
-        if let Worker::Step(expected) = worker {
-            let actual = sessions::plan_loop::trusted_project(core, &spec.repo, spec.provider)?;
-            if actual != *expected {
-                return Err(Error::Other(
-                    "The stage checkout's agent settings changed.".into(),
-                ));
+        if matches!(worker, Worker::Step(_)) {
+            let project = trust::project(&env, Path::new(&spec.repo))?;
+            if let Some(why) = project.refuses(spec.provider.trust) {
+                return Err(Error::Other(format!(
+                    "{} cannot run here: {why}",
+                    spec.provider.name
+                )));
             }
             access.trusted = true;
-            access.trees.push((spec.repo.clone(), actual));
+            access.trees.push(Tree {
+                path: spec.repo.clone(),
+                trusted: trust::trusted(&core.config_dir, &spec.repo, &project),
+                fingerprint: project.fingerprint,
+                key: project.key,
+            });
             return Ok(access);
         }
     }
@@ -3628,7 +3670,12 @@ fn access(
             )));
         }
         access.trusted = trust::trusted(&core.config_dir, accept, &project);
-        access.trees.push((spec.repo.clone(), project.fingerprint));
+        access.trees.push(Tree {
+            path: spec.repo.clone(),
+            fingerprint: project.fingerprint,
+            key: project.key,
+            trusted: access.trusted,
+        });
     }
     if let Some(Room {
         owner: (ws, id),
@@ -3638,13 +3685,16 @@ fn access(
         let repos = sessions::chat_repos(core, ws, id)?;
         for repo in &repos {
             if let Ok(project) = trust::project(&env, Path::new(&repo.path)) {
-                if access.trusted
-                    && project.refuses(spec.provider.trust).is_none()
-                    && trust::trusted(&core.config_dir, &repo.path, &project)
-                {
+                let trusted = trust::trusted(&core.config_dir, &repo.path, &project);
+                if access.trusted && project.refuses(spec.provider.trust).is_none() && trusted {
                     access.dirs.push(repo.path.clone());
                 }
-                access.trees.push((repo.path.clone(), project.fingerprint));
+                access.trees.push(Tree {
+                    path: repo.path.clone(),
+                    fingerprint: project.fingerprint,
+                    key: project.key,
+                    trusted,
+                });
             }
         }
         access.repos = Some(repos);
@@ -3665,6 +3715,16 @@ fn start(
         sessions::prepare_chat(core, &spec.repo)?;
     }
     let access = access(core, &spec, accept.as_deref(), room.as_ref())?;
+    if let Some(Room {
+        worker: Some(Worker::Step(expected)),
+        ..
+    }) = &room
+        && access.trees[0].key != *expected
+    {
+        return Err(Error::Other(
+            "The stage checkout's agent settings changed.".into(),
+        ));
+    }
     spec.trusted = access.trusted;
     spec.extra_dirs.clone_from(&access.dirs);
     let repo = (!spec.session_chat).then_some(spec.repo.as_str());
@@ -3681,12 +3741,14 @@ fn start(
     })
 }
 
-/// Whether every trust file that differs between two fingerprints is one `blocks` names.
-fn blocked(blocks: &[&str], was: &str, now: &str) -> bool {
+/// Whether every trust file that differs between two fingerprints is one the backend never reloads
+/// mid-turn (`blocks`) or one the provider does not load at all (`trust`).
+fn blocked((blocks, loads): (&[&str], &[&str]), was: &str, now: &str) -> bool {
     let (was, now): (HashSet<&str>, HashSet<&str>) = (was.lines().collect(), now.lines().collect());
     let file = |l: &str| l.split_once(' ').map_or(l, |(_, f)| f).to_string();
     let mut moved = was.symmetric_difference(&now).map(|l| file(l));
-    moved.all(|f| blocks.iter().any(|g| trust::names(g, Path::new(&f))))
+    let names = |globs: &[&str], f: &str| globs.iter().any(|g| trust::names(g, Path::new(f)));
+    moved.all(|f| names(blocks, &f) || !names(loads, &f))
 }
 
 /// The past sessions in the spec's folder, newest first, each archived as the host's index says.

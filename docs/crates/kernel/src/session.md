@@ -76,9 +76,13 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
 ## Gotchas
 - One backend session per conversation id: a resume waits while another holds it open, loads it,
   or a terminal reserved it ([chat starts on send](../../../decisions/2026-11-24-chat-starts-on-send.md)).
-- Trust: a fingerprint change cancels and ends with `End::Trust`, unless every moved file is in
-  the backend's `blocks`; then the turn goes on with `TRUST_STALE` and its end re-hash ends it
-  ([decision](../../../decisions/2026-11-16-configchange-narrowed.md)). Plan steps end on any change.
+- Trust: a moved trust file compares the settings' key (`Project::key`), not the fingerprint (`Access::settled`).
+  Same key, or a key that is trusted now: the turn goes on and the snapshot takes the new
+  state, at the turn's end too. New untrusted settings cancel and end with `End::Trust`, unless every
+  moved file is in the backend's `blocks` or not loaded by the provider's `trust` globs; then the turn goes on with `TRUST_STALE` and its end
+  ends the session, so the trust request comes before the next turn
+  ([decision](../../../decisions/2026-12-10-trust-mid-turn.md)). Plan steps follow the same rule;
+  `Worker::Step` holds the baseline's key and the loop's `Guard` compares the key too.
 - `End::Trust` and `End::Closed` keep the first receipt-less queued prompt as `unsent` for the next
   session; prompts with a receipt (remote) are marked `Returned` instead of moved to the composer.
 - "Always" rules live on the host (`rules`), never sent to the agent, and are ignored in woken turns.

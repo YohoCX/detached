@@ -423,7 +423,7 @@ pub fn accept(core: &AppState, pv: &Preview) -> Result<()> {
     let project = trust::Project {
         items: pv.items.clone(),
         fingerprint: pv.fingerprint.clone(),
-        refused: vec![],
+        ..Default::default()
     };
     trust::trust(&core.config_dir, &pv.subject.repo, &project)
 }

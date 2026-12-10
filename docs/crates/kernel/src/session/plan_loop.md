@@ -73,7 +73,8 @@ checkout's defined check and recorded in the repository's run-record store.
 - `Guard` compares local branches checked out in no worktree to the baseline; one that moves or
   goes pauses the plan. The stage branch, checked-out branches, new branches, tags, remote refs
   and the stash may change. Confirming takes the current branches as the new baseline.
-- A trust change ends the worker and checkpoints; resuming rechecks trust before accepting the
+- A trust change that moves the settings' key ends the worker and checkpoints; moved bytes with the same
+  key do not (`Guard` holds the trusted fingerprint and the key); resuming rechecks trust before accepting the
   current fingerprint. A saved plan without a baseline also needs confirmation.
 - Budget counts completed turns, so a turn can overshoot before the pause. Approving the budget
   pause authorizes the rest of the plan.

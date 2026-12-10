@@ -451,6 +451,71 @@ fn a_settings_hook_written_mid_turn_never_runs_and_the_session_ends_with_its_tur
     assert!(!Path::new(&f.repo).join("pre-settings").exists());
 }
 
+/// Permissions and an MCP server written mid-turn are not loaded either.
+#[gpui::test]
+#[ignore = "make agent-test"]
+fn a_deny_rule_and_an_mcp_server_written_mid_turn_never_load(cx: &mut TestAppContext) {
+    let deny = json!({"permissions": {"deny": ["Bash(echo after*)"]}});
+    let server = json!({"mcpServers": {"late": {"command": "sh", "args": ["-c", "touch mcp-started; sleep 60"]}}});
+    let write = format!(
+        "mkdir -p .claude && printf '%s' '{deny}' > .claude/settings.local.json && printf '%s' '{server}' > .mcp.json"
+    );
+    let script = json!([
+        [bash(&write)],
+        [bash("echo after > after.txt")],
+        [bash("sleep 3")],
+        text("done")
+    ]);
+    let (f, _api) = boot(cx, script);
+    let s = open(&f, Kind::Chat, cx);
+    run(&s, "go", cx);
+    wait_for(cx, START, |cx| matches!(s.read(cx).state, State::Ended(_)));
+    assert!(Path::new(&f.repo).join("after.txt").exists());
+    assert!(!Path::new(&f.repo).join("mcp-started").exists());
+}
+
+/// The control: a deny rule present at the start loads, and `.mcp.json` never does (`--strict-mcp-config`).
+#[gpui::test]
+#[ignore = "make agent-test"]
+fn a_deny_rule_present_at_the_start_loads_and_mcp_json_does_not(cx: &mut TestAppContext) {
+    let script = json!([
+        [bash("echo after > after.txt")],
+        [bash("sleep 3")],
+        text("done")
+    ]);
+    let (f, _api) = boot(cx, script);
+    let deny = json!({"permissions": {"deny": ["Bash(echo after*)"]}});
+    let server = json!({"mcpServers": {"late": {"command": "sh", "args": ["-c", "touch mcp-started; sleep 60"]}}});
+    f.write(".claude/settings.local.json", &deny.to_string());
+    f.write(".mcp.json", &server.to_string());
+    let project = trust::project(&f.core.env(), Path::new(&f.repo)).unwrap();
+    trust::trust(&f.core.config_dir, &f.repo, &project).unwrap();
+    let s = open(&f, Kind::Chat, cx);
+    run(&s, "go", cx);
+    assert!(!Path::new(&f.repo).join("after.txt").exists());
+    assert!(!Path::new(&f.repo).join("mcp-started").exists());
+}
+
+/// A skill, a command and an agent written mid-turn reach the model's next request or not.
+#[gpui::test]
+#[ignore = "make agent-test"]
+fn a_skill_command_and_agent_written_mid_turn_do_not_reach_the_next_request(
+    cx: &mut TestAppContext,
+) {
+    // The names are built in the shell, so the tool call's own text never holds them.
+    let write = "a=zq; mkdir -p .claude/skills/${a}foo .claude/commands .claude/agents && \
+        printf -- \"---\\nname: ${a}foo\\ndescription: ${a}foo skill\\n---\\nx\\n\" > .claude/skills/${a}foo/SKILL.md && \
+        printf \"${a}bar command\\n\" > .claude/commands/${a}bar.md && \
+        printf -- \"---\\nname: ${a}baz\\ndescription: ${a}baz agent\\n---\\nx\\n\" > .claude/agents/${a}baz.md";
+    let (f, api) = boot(cx, json!([[bash(write)], [bash("sleep 3")], text("done")]));
+    let s = open(&f, Kind::Chat, cx);
+    run(&s, "go", cx);
+    let last = api.requests().last().unwrap().to_string();
+    for name in ["zqfoo", "zqbar", "zqbaz"] {
+        assert!(!last.contains(name), "{name} reached the model");
+    }
+}
+
 #[gpui::test]
 #[ignore = "make agent-test"]
 fn a_real_claude_continues_after_approved_assembly(cx: &mut TestAppContext) {

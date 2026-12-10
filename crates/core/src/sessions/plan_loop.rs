@@ -56,6 +56,12 @@ pub enum Recovery {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Guard {
     pub trust: String,
+    /// The settings' `Project::key`: bytes may move while it stays. Empty in an old baseline.
+    #[serde(default)]
+    pub key: String,
+    /// Whether `trust` is the user's yes; only a fresh observation says.
+    #[serde(skip)]
+    pub trusted: bool,
     /// Local branches other than the stage; empty for one checked out in a worktree.
     pub heads: BTreeMap<String, String>,
 }
@@ -73,29 +79,26 @@ impl Guard {
                 )));
             }
         }
-        if self.trust != current.trust {
+        if self.trust != current.trust && (self.key.is_empty() || self.key != current.key) {
             return Err(Error::Other(
                 "The stage checkout's agent settings changed.".into(),
             ));
         }
+        if self.trust == current.trust {
+            current.require_trusted()?;
+        }
         Ok(())
     }
-}
 
-pub fn trusted_project(core: &AppState, repo: &str, provider: &Provider) -> Result<String> {
-    let project = trust::project(&core.env(), Path::new(repo))?;
-    if let Some(why) = project.refuses(provider.trust) {
-        return Err(Error::Other(format!(
-            "{} cannot run here: {why}",
-            provider.name
-        )));
-    }
-    if !trust::trusted(&core.config_dir, repo, &project) {
-        return Err(Error::Other(
+    /// The baseline of a plan: the settings must be the user's yes.
+    pub fn require_trusted(&self) -> Result<()> {
+        if self.trusted {
+            return Ok(());
+        }
+        Err(Error::Other(
             "Trust the stage checkout's agent settings before continuing.".into(),
-        ));
+        ))
     }
-    Ok(project.fingerprint)
 }
 
 impl Plan {
@@ -106,7 +109,14 @@ impl Plan {
         provider: &Provider,
     ) -> Result<Guard> {
         worker_checkout(core, &owner.0, &owner.1, &self.repo)?;
-        let trust = trusted_project(core, &self.repo, provider)?;
+        let project = trust::project(&core.env(), Path::new(&self.repo))?;
+        if let Some(why) = project.refuses(provider.trust) {
+            return Err(Error::Other(format!(
+                "{} cannot run here: {why}",
+                provider.name
+            )));
+        }
+        let trusted = trust::trusted(&core.config_dir, &self.repo, &project);
         let refs = out(
             &core.env(),
             Path::new(&self.repo),
@@ -131,7 +141,12 @@ impl Plan {
                 })
             })
             .collect();
-        Ok(Guard { trust, heads })
+        Ok(Guard {
+            trust: project.fingerprint,
+            key: project.key,
+            trusted,
+            heads,
+        })
     }
 
     pub fn prepare(&self, core: &AppState, owner: &(String, String)) -> Result<String> {
@@ -487,13 +502,7 @@ mod tests {
         let settings = tree.join(".claude/settings.json");
         std::fs::create_dir(settings.parent().unwrap()).unwrap();
         std::fs::write(&settings, r#"{"permissions":{"allow":["Bash(*)"]}}"#).unwrap();
-        assert!(
-            read_guard()
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("agent settings")
-        );
+        assert!(read_guard().unwrap().require_trusted().is_err());
         let project = trust::project(&sb.state.env(), tree).unwrap();
         trust::trust(&sb.state.config_dir, &plan.repo, &project).unwrap();
         assert!(
@@ -594,5 +603,24 @@ mod tests {
         ] {
             assert!(brief.contains(expected), "{brief}");
         }
+    }
+
+    #[test]
+    fn moved_settings_bytes_with_the_same_key_pass_the_checkpoint() {
+        let guard = |trust: &str, key: &str, trusted| Guard {
+            trust: trust.into(),
+            key: key.into(),
+            trusted,
+            heads: BTreeMap::new(),
+        };
+        let base = guard("a", "hook x", true);
+        assert!(base.check(&guard("b", "hook x", false)).is_ok());
+        assert!(base.check(&guard("b", "hook y", true)).is_err());
+        assert!(base.check(&guard("a", "hook x", false)).is_err());
+        assert!(base.check(&guard("a", "hook x", true)).is_ok());
+        let old = guard("a", "", true);
+        assert!(old.check(&guard("b", "", false)).is_err());
+        assert!(old.check(&guard("b", "hook x", true)).is_err());
+        assert!(old.check(&guard("a", "hook x", true)).is_ok());
     }
 }

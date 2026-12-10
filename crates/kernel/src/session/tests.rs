@@ -1899,6 +1899,66 @@ test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }
     });
 }
 
+/// A step that rewrites a trusted settings file without changing its items keeps running.
+#[cfg(unix)]
+#[gpui::test]
+fn a_step_whose_trust_file_bytes_moved_with_the_same_items_goes_on(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (owner, checkout) = plan_room(&f, "true", cx);
+    let hook = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#;
+    let settings = Path::new(&checkout).join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, hook).unwrap();
+    let id = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+    let git = |args: &[&str]| {
+        let args = [&id[..], args].concat();
+        detached_core::git::runner::out(
+            &f.core.env(),
+            Path::new(&checkout),
+            &args,
+            detached_core::git::runner::Kind::Write,
+        )
+        .unwrap();
+    };
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "settings"]);
+    let project = detached_core::trust::project(&f.core.env(), Path::new(&checkout)).unwrap();
+    detached_core::trust::trust(&f.core.config_dir, &checkout, &project).unwrap();
+    let root = sessions::chat_root(&f.core, &owner.0, &owner.1)
+        .unwrap()
+        .join("chat");
+    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner, cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": format!("fake: write .claude/settings.json  {hook}; wait go; commit moved; report-step Done"),
+            "check": "Check the result"
+        }]
+    }});
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    let prompt = act_prompt(&plan);
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        all(cx).any(|s| {
+            let s = s.read(cx);
+            s.is_worker()
+                && (s.access.trees.first()).is_some_and(|t| t.fingerprint != project.fingerprint)
+        })
+    });
+    assert!(cx.read(|cx| all(cx).all(|s| s.read(cx).state != State::Ended(End::Trust))));
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains("passed step 1 of 1"))
+    });
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn a_plan_checkpoints_when_a_running_steps_trust_is_revoked(cx: &mut TestAppContext) {
@@ -3279,6 +3339,72 @@ fn a_trust_item_changed_mid_turn_ends_the_session_and_agents_md_does_not(cx: &mu
     });
 }
 
+#[test]
+fn a_moved_file_the_provider_does_not_load_never_interrupts_its_turn() {
+    let fp = |files: &[&str]| {
+        files
+            .iter()
+            .map(|f| format!("oid {f}\n"))
+            .collect::<String>()
+    };
+    let (was, now) = (
+        fp(&[]),
+        fp(&[".codex/config.toml", ".agents/skills/x/SKILL.md"]),
+    );
+    assert!(blocked((&[], CLAUDE.trust), &was, &now));
+    let claude = fp(&[".claude/settings.json"]);
+    assert!(!blocked((&[], CLAUDE.trust), &was, &claude));
+    assert!(blocked(
+        (&[".claude/settings.json"], CLAUDE.trust),
+        &was,
+        &claude
+    ));
+    assert!(blocked((&[], CODEX.trust), &was, &claude));
+    assert!(!blocked((&[], CODEX.trust), &was, &now));
+}
+
+/// Moved trust files whose items stayed, or are trusted now, do not end a running turn.
+#[gpui::test]
+fn trust_files_moved_mid_turn_end_the_session_only_for_new_untrusted_items(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx, &[]);
+    let s = open(&f, Kind::Chat, cx);
+    s.update(cx, |s, cx| s.prompt("stall".into(), cx));
+    wait_until(cx, |cx| s.read(cx).state == State::Running);
+    let moved = |change: fn(&mut Tree), cx: &mut TestAppContext| {
+        s.update(cx, |s, cx| {
+            let mut found = s.access.clone();
+            change(&mut found.trees[0]);
+            s.recheck(Some(found), cx);
+        });
+    };
+    moved(|t| t.fingerprint = "rebased".into(), cx);
+    assert_eq!(state(&s, cx), State::Running);
+    s.read_with(cx, |s, _| {
+        assert_eq!(s.access.trees[0].fingerprint, "rebased")
+    });
+    moved(
+        |t| {
+            t.fingerprint = "trusted".into();
+            t.key.push_str("hook a");
+            t.trusted = true;
+        },
+        cx,
+    );
+    assert_eq!(state(&s, cx), State::Running);
+    moved(
+        |t| {
+            t.path.push('x');
+            t.key.push_str("hook b");
+            t.trusted = false;
+        },
+        cx,
+    );
+    wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
+    assert_eq!(state(&s, cx), State::Ended(End::Trust));
+}
+
 fn a_trust_change_before_the_prompt_went_out_ends_the_session_unsent(
     fake: Fake,
     cx: &mut TestAppContext,
@@ -3289,7 +3415,9 @@ fn a_trust_change_before_the_prompt_went_out_ends_the_session_unsent(
         s.prompt("say not sent".into(), cx);
         s.note("a note after it".into());
         let mut found = s.access.clone();
-        found.trees[0].1 = "moved".into();
+        found.trees[0].path.push('x');
+        found.trees[0].key.push_str("hook x");
+        found.trees[0].trusted = false;
         s.recheck(Some(found), cx);
     });
     wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));

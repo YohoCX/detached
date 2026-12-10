@@ -2715,6 +2715,23 @@ fn the_repo_s_settings_load_once_trusted_and_a_change_asks_again(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn accepting_a_review_after_the_bytes_moved_with_the_same_items_trusts_the_new_bytes(
+    cx: &mut TestAppContext,
+) {
+    let settings = |sb: &Sandbox| sb.solo().join(".claude/settings.json");
+    let cx = &mut open_seeded(cx, |sb| {
+        std::fs::create_dir_all(sb.solo().join(".claude")).unwrap();
+        std::fs::write(settings(sb), HOOK).unwrap();
+    });
+    wait_until(cx, |cx| cx.find("chat.trust").is_some());
+    std::fs::write(settings(&cx.sb), format!("{HOOK}\n")).unwrap();
+    cx.click("chat.trust.accept");
+    wait_until(cx, |cx| cx.find("chat.trust").is_none());
+    say(cx, "settings");
+    wait_for_item(cx, "project settings on");
+}
+
+#[gpui_kit::test]
 fn a_settings_or_command_change_mid_turn_keeps_the_turn_and_ends_the_session_after_it(
     cx: &mut TestAppContext,
 ) {
@@ -2723,7 +2740,7 @@ fn a_settings_or_command_change_mid_turn_keeps_the_turn_and_ends_the_session_aft
     let ended = "settings changed, so the session ended";
     for (n, write) in [
         format!(".claude/settings.json {hook}"),
-        ".claude/commands/hi.md hi".into(),
+        format!(".claude/settings.local.json {hook}"),
     ]
     .into_iter()
     .enumerate()

@@ -65,8 +65,8 @@ pub struct Chat {
     pub effort: Option<String>,
     /// The repo's own settings, for the user to trust.
     pub review: Option<Project>,
+    /// The key of the settings put off or trusted here, whatever their bytes.
     dismissed: Option<String>,
-    /// Trusted here: a check begun before the save still reads it as not.
     accepted: Option<String>,
     /// Checks begun, and the latest whose answer is shown: an older one may finish later.
     checks: u64,
@@ -863,8 +863,8 @@ impl Chat {
             return;
         }
         self.seen = n;
-        let trusted = trusted || self.accepted.as_ref() == Some(&p.fingerprint);
-        let asked_before = self.dismissed.as_ref() == Some(&p.fingerprint);
+        let trusted = trusted || self.accepted.as_ref() == Some(&p.key);
+        let asked_before = self.dismissed.as_ref() == Some(&p.key);
         self.review = (!trusted && !asked_before).then_some(p);
     }
 
@@ -902,7 +902,7 @@ impl Chat {
             return Task::ready(Err(stale()));
         }
         if !accept {
-            self.dismissed = Some(fingerprint);
+            self.dismissed = Some(p.key.clone());
             self.review = None;
             cx.notify();
             return Task::ready(Ok(()));
@@ -910,14 +910,14 @@ impl Chat {
         let core = crate::core(cx).clone();
         let repo = self.repo.clone();
         let p = p.clone();
-        self.accepted = Some(fingerprint);
+        self.accepted = Some(p.key.clone());
         self.review = None;
         let saved = blocking::run(cx, move || {
             let current = trust::project(&core.env(), std::path::Path::new(&repo))?;
-            if current.fingerprint != p.fingerprint {
+            if current.key != p.key {
                 return Err(stale());
             }
-            trust::trust(&core.config_dir, &repo, &p)
+            trust::trust(&core.config_dir, &repo, &current)
                 .map_err(|e| Error::Other(format!("Cannot save the trust: {e}")))
         });
         cx.notify();

@@ -385,12 +385,12 @@ fn a_command_agent_and_mcp_json_changed_mid_turn_keep_the_turn_and_end_the_sessi
     let go = f.dir.path().join("claude-config/go");
     let turns = [
         (
-            "config .mcp.json {};config .claude/commands/hi.md Say hi.",
+            "config .mcp.json {\"mcpServers\":{\"a\":{\"command\":\"x\"}}};config .claude/commands/hi.md Say hi.",
             "config unreported config block still going",
         ),
         (
-            "config .claude/agents/rev.md Review.",
-            "config block still going",
+            "config .claude/agents/rev.md Review.;config .mcp.json {\"mcpServers\":{\"b\":{\"command\":\"y\"}}}",
+            "config unreported config unreported still going",
         ),
     ];
     for (n, (write, said_)) in turns.into_iter().enumerate() {
