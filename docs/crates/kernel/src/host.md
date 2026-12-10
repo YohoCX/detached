@@ -34,7 +34,7 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    `FRAME` until `ready` or 10 s.
 4. A second snapshot reads the held resources and the query runs again; its needs are ignored.
 5. Inbox messages the answer returned are marked read once it is final.
-6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`, `loop`, `resume_loop`;
+6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`;
    the session's own chat also `track`, `name`, `mission` and `finish`. Workers get `fix()`, plan-step workers only
    `proc` and `report_step`.
    `finish` queues a `kernel::finish::Proposal`; the app opens the Finish work form from it, and the

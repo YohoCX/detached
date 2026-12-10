@@ -17,6 +17,12 @@ checkout's defined check and recorded in the repository's run-record store.
   `check`, optional repo-relative `paths` for doc lookup) and an optional positive token `budget`.
 - `report_step` takes the full commit `sha` and a `summary`; one per worker attempt.
 - `resume_loop` takes the `plan` id and an optional retry `hint`; only the conductor chat can resume.
+  With a full-SHA `commit` the failed step counts as reported with it (the `hint` is the summary):
+  `Run::resumed` runs `verify`, and a pass goes on to the next step while a failure pauses again
+  and reports why.
+- `stop_loop` takes the `plan` id and stops a plan of the caller's named session (any chat of it)
+  as the owner's Stop does, then waits until the plan is gone and its checkout free. Another
+  session's plan is refused by name. It does not need an app-started turn.
 - `plans(scope, cx)` lists `StepView`s (workset, conductor, step, total, `StepState`) from the
   local kernel or the subscribed host.
 
@@ -58,7 +64,10 @@ checkout's defined check and recorded in the repository's run-record store.
 - Launch and patience/budget resumes go through `ask_action`, allowed at once in Auto or Full
   mode; trust checkpoints use `ask_user` and always wait. `CouncilStart::Never` refuses workers.
 - One plan loop owns the checkout until it stops or completes; `busy` also blocks during startup
-  recovery. The worker commits its own changes.
+  recovery, and `holder` words the refusal with the plan, its state and `resume_loop` or
+  `stop_loop`. The worker commits its own changes.
+- A step's brief and retry prompt tell the worker to run commands in the foreground: ending the
+  turn ends the step and kills a background command.
 - Worker, its processes and the check run with Git transports off through `GIT_ALLOW_PROTOCOL`;
   orchestrator mode still gives the worker a full shell.
 - `Guard` compares local branches checked out in no worktree to the baseline; one that moves or
@@ -88,7 +97,10 @@ checkout's defined check and recorded in the repository's run-record store.
   and chat priority.
 - `crates/kernel/src/session/plan_loop.rs`: `auto_mode_resumes_a_budget_pause_and_a_trust_checkpoint_still_waits`,
   `a_dropped_loop_reports_and_recovers_once_on_a_new_host`, `recovery_reuses_a_landed_steps_completed_gate`,
-  `recovery_backs_up_dirty_edits_and_dispatches_the_step_again`.
+  `recovery_backs_up_dirty_edits_and_dispatches_the_step_again`,
+  `stop_loop_ends_its_own_session_s_plan_outside_a_turn_and_refuses_another_s`.
+- `crates/kernel/src/session/tests.rs`: `resume_with_a_commit_accepts_a_step_that_is_already_done`,
+  `stop_loop_frees_the_checkout_of_a_paused_plan`.
 - `crates/app/tests/chat.rs`: `a_plan_loop_shows_its_stage_branch_steps_and_budget_before_launch`,
   `a_plan_loop_shows_why_trust_needs_a_new_confirmation`.
 - Run: `make check`, or `cargo test -p detached-kernel plan`.

@@ -44,6 +44,7 @@ pub enum Act {
     Work(WorkAct),
     Loop(Plan),
     ResumeLoop(ResumeLoop),
+    StopLoop(StopLoop),
     ReportStep(StepReport),
     Track(Edit),
     Name(NameAct),
@@ -73,6 +74,7 @@ impl Act {
             Act::Work(_) => "work",
             Act::Loop(_) => "loop",
             Act::ResumeLoop(_) => "resume_loop",
+            Act::StopLoop(_) => "stop_loop",
             Act::ReportStep(_) => "report_step",
             Act::Track(_) => "track",
             Act::Name(_) => "name",
@@ -317,6 +319,13 @@ pub struct TitleAct {
 pub struct ResumeLoop {
     pub plan: String,
     pub hint: Option<String>,
+    pub commit: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopLoop {
+    pub plan: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -647,7 +656,7 @@ fn tools(role: Role) -> Value {
          and 256 KB of result.",
     );
     if role != Role::Chat {
-        actions.extend(["work", "loop", "resume_loop"]);
+        actions.extend(["work", "loop", "resume_loop", "stop_loop"]);
         let agent = object(
             json!({"provider": one_of(&crate::adapters::PROVIDERS.map(|p| p.id)),
                 "model": s("A model id of that provider"),
@@ -680,9 +689,11 @@ fn tools(role: Role) -> Value {
                 &["repo", "branch", "steps"],
             ),
             object(
-                json!({"plan": s("The loop id"), "hint": s("Optional guidance for retrying the paused step")}),
+                json!({"plan": s("The loop id"), "hint": s("Optional guidance for retrying the paused step; the summary when `commit` is given"),
+                    "commit": s("Full SHA of a commit that already finishes the paused step: Detached verifies it like a reported step and goes on to the next one")}),
                 &["plan"],
             ),
+            object(json!({"plan": s("The loop id")}), &["plan"]),
         ]);
         act_description.push_str(
             " `work` launches a worker in a trusted worktree of this session under the Council \
@@ -693,9 +704,10 @@ fn tools(role: Role) -> Value {
              it leaves out comes from this chat, and another provider starts on its defaults. \
              `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
              progress and any pause arrive as inbox reports. Use `resume_loop` to retry a paused \
-             step with the same worker conversation. The user confirms `work`, `loop` and \
-             `resume_loop` unless this chat is in Auto or Full mode; resuming after a trust \
-             checkpoint always waits for the user.",
+             step with the same worker conversation, or with `commit` to accept a step that is \
+             already done. `stop_loop` stops a plan of this session and frees its checkout. The \
+             user confirms `work`, `loop`, `resume_loop` and `stop_loop` unless this chat is in \
+             Auto or Full mode; resuming after a trust checkpoint always waits for the user.",
         );
     }
     if role == Role::Mission {
@@ -876,6 +888,7 @@ mod tests {
                 .unwrap();
             assert_eq!(actions.contains(&json!("work")), work);
             assert_eq!(actions.contains(&json!("resume_loop")), work);
+            assert_eq!(actions.contains(&json!("stop_loop")), work);
             let description = tool["description"].as_str().unwrap();
             assert_eq!(
                 description.contains("mission conductor"),
@@ -883,6 +896,15 @@ mod tests {
             );
         }
         let tools = server(Role::Session);
+        let stop =
+            |args| serde_json::from_value::<Act>(json!({"action": "stop_loop", "args": args}));
+        assert!(stop(json!({"plan": "p1"})).is_ok());
+        assert!(stop(json!({"plan": "p1", "hint": "x"})).is_err());
+        let accept =
+            json!({"action": "resume_loop", "args": {"plan": "p1", "commit": "ab", "hint": "h"}});
+        assert!(
+            matches!(serde_json::from_value(accept), Ok(Act::ResumeLoop(r)) if r.commit.as_deref() == Some("ab"))
+        );
         let args = json!({"action": "work", "args": {"repo": "/checkout", "brief": "Change it\nCheck it"}});
         let answer = call(&tools, ACT, args.clone());
         assert_eq!(answer["isError"], false);

@@ -320,7 +320,10 @@ pub(super) fn start(
             let prompt = format!(
                 "{}\n\nCarry out this brief in the current worktree. End your turn with a report of \
                  what changed, what you checked, and any blockers. Detached saves your final reply \
-                 for the conductor.",
+                 for the conductor. Run every command in the foreground and wait for it; give a \
+                 long command a long timeout instead of sending it to the background. Ending your \
+                 turn ends your work and kills what still runs, so never end it to wait for \
+                 something.",
                 act.brief
             );
             let mut result = json!({"worker": id, "repo": act.repo});
@@ -366,10 +369,7 @@ pub(super) fn start(
 }
 
 fn check_plan(cx: &App, repo: &str) -> Result<(), String> {
-    if super::plan_loop::busy(cx, repo) {
-        return Err("A plan loop already uses this checkout.".into());
-    }
-    Ok(())
+    super::plan_loop::holder(cx, repo).map_or(Ok(()), Err)
 }
 
 fn last_action(session: &Session) -> Option<String> {

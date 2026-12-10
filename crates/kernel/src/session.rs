@@ -627,6 +627,17 @@ fn host_tools(
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
+            Call::Act(Act::StopLoop(act)) => {
+                who.may(&Act::StopLoop(act.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = plan_loop::stop_plan(cx, me, act);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
             Call::Act(Act::ReportStep(report)) => {
                 who.may(&Act::ReportStep(report.clone()))?;
                 Box::new(move |cx| {
@@ -1159,6 +1170,7 @@ impl Session {
                         "work",
                         "loop",
                         "resume_loop",
+                        "stop_loop",
                         "track",
                         "name",
                         "mission",
@@ -1176,6 +1188,7 @@ impl Session {
                         "work",
                         "loop",
                         "resume_loop",
+                        "stop_loop",
                         "title",
                     ],
                 };

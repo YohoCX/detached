@@ -4204,3 +4204,78 @@ fn archiving_a_session_ends_its_chats(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(cx.read(mine), 0);
 }
+
+/// A two-step plan whose first worker commits but ends without `report_step`, paused.
+#[cfg(unix)]
+fn paused_plan(f: &Fixture, cx: &mut TestAppContext) -> (Entity<Session>, String, String, String) {
+    let (chat, checkout) = plan_chat(f, "true", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [
+            {"item": "fake: write result.txt done; commit result", "check": "result.txt exists"},
+            {"item": "fake: write second.txt done; commit second; report-step Second", "check": "true"},
+        ]
+    }});
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&plan), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        chat.read(cx).state == State::Idle && reported(cx, &conductor, "without report_step")
+    });
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    let id = store.active_plans::<Value>().unwrap().remove(0).unwrap().0;
+    let git = |args: &[&str]| {
+        use detached_core::git::runner::{Kind, out};
+        out(&f.core.env(), Path::new(&checkout), args, Kind::Read).unwrap()
+    };
+    let sha = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    (chat, id, checkout, sha)
+}
+
+#[cfg(unix)]
+fn reported(cx: &App, conductor: &str, text: &str) -> bool {
+    inbox::Messages::get(cx)
+        .inbox(conductor)
+        .iter()
+        .any(|m| m.report && m.text.contains(text))
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn resume_with_a_commit_accepts_a_step_that_is_already_done(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, id, _, sha) = paused_plan(&f, cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let bad = json!({"action": "resume_loop", "args": {"plan": id, "commit": "1".repeat(40)}});
+    assert!(turn(&chat, &act_prompt(&bad), cx).contains(r#""resuming":true"#));
+    let reports = |cx: &App| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .filter(|m| m.report && m.text.contains("paused at step 1"))
+            .count()
+    };
+    wait_until(cx, |cx| reports(cx) == 2);
+
+    let good = json!({"action": "resume_loop", "args": {"plan": id, "commit": sha, "hint": "Done by hand"}});
+    assert!(turn(&chat, &act_prompt(&good), cx).contains(r#""accepting""#));
+    wait_until(cx, |cx| reported(cx, &conductor, "passed step 2 of 2"));
+    assert!(cx.read(|cx| reported(cx, &conductor, "passed step 1 of 2 at")));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn stop_loop_frees_the_checkout_of_a_paused_plan(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, id, checkout, _) = paused_plan(&f, cx);
+    assert!(cx.read(|cx| plan_loop::busy(cx, &checkout)));
+    let held = cx.read(|cx| plan_loop::holder(cx, &checkout)).unwrap();
+    assert!(held.contains(&format!("Plan {id} is paused")) && held.contains("stop_loop"));
+    let stop = json!({"action": "stop_loop", "args": {"plan": id}});
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&stop), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    assert!(!cx.read(|cx| plan_loop::busy(cx, &checkout)));
+}

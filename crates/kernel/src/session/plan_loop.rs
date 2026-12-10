@@ -7,7 +7,7 @@ use detached_core::adapters::{self, Config, CouncilStart, PROVIDERS};
 use detached_core::backend::{self, Answer, Cause, Mode, Reply, Spec, StopReason, Tool};
 use detached_core::council::record::now;
 use detached_core::error::Error;
-use detached_core::host::{Act, ResumeLoop};
+use detached_core::host::{Act, ResumeLoop, StopLoop};
 use detached_core::processes::gate;
 use detached_core::run_record::{GateResult, Metrics, PlanStep, StepRecord, Store, TurnOutcome};
 use detached_core::sessions::plan_loop::{Guard, Plan, Recovery, StepReport};
@@ -33,6 +33,8 @@ pub(super) struct Control {
     view: StepView,
     stop: Option<oneshot::Sender<()>>,
     resume: Option<Pause>,
+    /// Dropped with the plan, which wakes whoever waits for its checkout.
+    ended: Vec<oneshot::Sender<()>>,
     worker: Option<WeakEntity<Session>>,
     gate: Option<blocking::QueryId>,
     workers: HashSet<String>,
@@ -78,15 +80,35 @@ pub fn plans<'a>(scope: &'a ScopeId, cx: &'a App) -> impl Iterator<Item = &'a St
 }
 
 struct Pause {
-    reply: oneshot::Sender<Option<String>>,
+    reply: oneshot::Sender<ResumeLoop>,
     approval: Option<String>,
+    /// A failed step, which `commit` can accept.
+    step: bool,
     /// A trust checkpoint, which the user answers in any mode.
     trust: bool,
 }
 
 pub(super) fn busy(cx: &App, repo: &str) -> bool {
+    holder(cx, repo).is_some()
+}
+
+/// Why a plan holds the checkout, for the refusal that tells the agent what to do.
+pub(super) fn holder(cx: &App, repo: &str) -> Option<String> {
     let sessions = cx.global::<Sessions>();
-    sessions.recovering_plans || sessions.loops.values().any(|c| c.view.repo == repo)
+    if sessions.recovering_plans {
+        return Some("Saved plans are still being recovered; try again shortly.".into());
+    }
+    let (id, c) = sessions.loops.iter().find(|(_, c)| c.view.repo == repo)?;
+    let state = match &c.view.state {
+        StepState::Paused(_) => "paused",
+        StepState::Stopping => "stopping",
+        _ => "running",
+    };
+    Some(format!(
+        "Plan {id} is {state} at step {} of {} and holds this checkout. Resume it with \
+         resume_loop or stop it with stop_loop.",
+        c.view.step.index, c.view.total,
+    ))
 }
 
 pub(crate) fn recover(cx: &mut App) {
@@ -164,16 +186,20 @@ pub(crate) fn recover(cx: &mut App) {
 }
 
 pub(crate) fn stop(cx: &mut App, group: &[String]) -> Vec<Entity<Session>> {
+    stop_where(cx, |_, c| {
+        group
+            .iter()
+            .any(|id| *id == c.view.conductor || c.workers.contains(id))
+    })
+}
+
+fn stop_where(cx: &mut App, hit: impl Fn(&str, &Control) -> bool) -> Vec<Entity<Session>> {
     let workers = cx
         .global_mut::<Sessions>()
         .loops
-        .values_mut()
-        .filter(|c| {
-            group
-                .iter()
-                .any(|id| *id == c.view.conductor || c.workers.contains(id))
-        })
-        .filter_map(|c| {
+        .iter_mut()
+        .filter(|(id, c)| hit(id, c))
+        .filter_map(|(_, c)| {
             if let Some(stop) = c.stop.take() {
                 _ = stop.send(());
             }
@@ -203,13 +229,14 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             return Err("The turn ended before the plan started.".to_string());
         }
         work::policy(cx)?;
-        if busy(cx, repo)
-            || all(cx).any(|s| {
-                let s = s.read(cx);
-                s.is_worker() && s.spec.repo == repo && !matches!(s.state, State::Ended(_))
-            })
-        {
-            return Err("A worker or plan loop already uses this checkout.".into());
+        if let Some(plan) = holder(cx, repo) {
+            return Err(plan);
+        }
+        if all(cx).any(|s| {
+            let s = s.read(cx);
+            s.is_worker() && s.spec.repo == repo && !matches!(s.state, State::Ended(_))
+        }) {
+            return Err("A worker already uses this checkout.".into());
         }
         Ok(())
     };
@@ -411,6 +438,7 @@ fn launch_run(
             view,
             stop: Some(stop),
             resume: None,
+            ended: vec![],
             worker: None,
             gate: None,
             workers,
@@ -448,6 +476,15 @@ pub(super) fn resume(
     let Some(pause) = pause else {
         return Task::ready(Err("This chat has no paused step for that plan.".into()));
     };
+    if let Some(sha) = &act.commit
+        && !(pause.step
+            && matches!(sha.len(), 40 | 64)
+            && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Task::ready(Err(
+            "`commit` takes the full SHA and only a failed step accepts one.".into(),
+        ));
+    }
     let Some(reason) = &pause.approval else {
         return Task::ready(unpause(cx, act));
     };
@@ -482,8 +519,61 @@ fn unpause(cx: &mut App, act: ResumeLoop) -> Result<Value, String> {
         .get_mut(&act.plan)
         .and_then(|c| c.resume.take())
         .ok_or("This chat has no paused step for that plan.")?;
-    pause.reply.send(act.hint).map_err(|_| STOPPED)?;
-    Ok(json!({"plan": act.plan, "resuming": true}))
+    let result = json!({"plan": act.plan, "resuming": true, "accepting": act.commit});
+    pause.reply.send(act).map_err(|_| STOPPED)?;
+    Ok(result)
+}
+
+pub(super) fn stop_plan(
+    cx: &mut App,
+    me: Entity<Session>,
+    act: StopLoop,
+) -> Task<Result<Value, String>> {
+    let at = me.read(cx).turn_at();
+    let Some((workspace, workset)) = me.read(cx).who.workset.clone() else {
+        return Task::ready(Err("Only a named session's chat can stop its plans.".into()));
+    };
+    let Some(c) = cx.global::<Sessions>().loops.get(&act.plan) else {
+        return Task::ready(Err(format!("There is no running plan {}.", act.plan)));
+    };
+    if c.workspace != workspace || c.view.workset != workset {
+        return Task::ready(Err(format!(
+            "Plan {} belongs to session {}, not this one.",
+            act.plan, c.view.workset
+        )));
+    }
+    let (said, answer) = oneshot::channel();
+    let tool = Tool {
+        id: KIND.into(),
+        kind: Some(KIND.into()),
+        title: Some("Stop the plan".into()),
+        input: Some(json!({"plan": act.plan, "stop": true})),
+        ..Default::default()
+    };
+    let reply = Reply::new(move |a| _ = said.send(a));
+    me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
+    cx.spawn(async move |cx| {
+        match answer.await {
+            Ok(Answer::Allow) => {}
+            Ok(Answer::Reject) => return Err("Declined by the user.".into()),
+            _ => return Err("The turn ended before the plan stopped.".into()),
+        }
+        let ended = cx.update(|cx| {
+            if !me.read(cx).same_turn(at) {
+                return Err("The turn ended before the plan stopped.".to_string());
+            }
+            let c = cx.global_mut::<Sessions>().loops.get_mut(&act.plan);
+            let c = c.ok_or_else(|| format!("Plan {} already ended.", act.plan))?;
+            let (end, ended) = oneshot::channel();
+            c.ended.push(end);
+            for worker in stop_where(cx, |id, _| id == act.plan) {
+                worker.update(cx, |run, cx| run.cancel_and_end(cx));
+            }
+            Ok(ended)
+        })?;
+        _ = ended.await;
+        Ok(json!({"plan": act.plan, "stopped": true}))
+    })
 }
 
 pub(super) fn report(
@@ -845,6 +935,7 @@ impl Run {
                                 control.resume = Some(Pause {
                                     reply,
                                     approval: None,
+                                    step: false,
                                     trust: false,
                                 });
                                 inbox::changed(cx);
@@ -906,6 +997,7 @@ impl Run {
                             self.control(cx).resume = Some(Pause {
                                 reply,
                                 approval: approval.clone(),
+                                step: p.step.failure.is_some(),
                                 trust: false,
                             });
                             Some(resume)
@@ -923,9 +1015,13 @@ impl Run {
                         .await?;
                     let (hint, reset) = match next {
                         Next::Stop => break,
-                        Next::Pause { reset, .. } => {
+                        Next::Pause { reset, approval } => {
                             let Some(resume) = paused else { break };
-                            let Ok(hint) = resume.await else { break };
+                            let approval = approval.clone();
+                            let Some(hint) = self.resumed(cx, &mut p, resume, approval).await?
+                            else {
+                                break;
+                            };
                             (hint, reset)
                         }
                         Next::Sleep(at) => (None, Some(at)),
@@ -957,6 +1053,102 @@ impl Run {
         let (store, id) = (self.store.clone(), self.id.clone());
         cx.update(|cx| blocking::run(cx, move || store.finish_plan(&id)))
             .await
+    }
+
+    /// Waits for the resume; a `commit` is verified as a reported step, and a failure pauses again.
+    async fn resumed(
+        &self,
+        cx: &mut AsyncApp,
+        p: &mut Progress,
+        mut resume: oneshot::Receiver<ResumeLoop>,
+        approval: Option<String>,
+    ) -> Result<Option<Option<String>>, Error> {
+        loop {
+            let Ok(ResumeLoop { hint, commit, .. }) = resume.await else {
+                return Ok(None);
+            };
+            let Some(sha) = commit else {
+                return Ok(Some(hint));
+            };
+            let mut step = p.step.clone();
+            step.report = Some(StepReport {
+                sha: sha.to_ascii_lowercase(),
+                summary: hint.unwrap_or_else(|| "Accepted by the conductor.".into()),
+            });
+            let guard = p
+                .baseline
+                .clone()
+                .expect("a paused step has a trust checkpoint");
+            let result = self
+                .verify(
+                    cx,
+                    &mut step,
+                    &mut Attempt::default(),
+                    &backend::random(),
+                    &guard,
+                )
+                .await;
+            if cx.update(|cx| self.running(cx)).is_err() {
+                return Ok(None);
+            }
+            let text = match result {
+                Ok(()) => {
+                    step.failure = None;
+                    p.step = step;
+                    p.phase = Phase::Settled {
+                        at: now(),
+                        gate: Some(GateResult::Passed),
+                        next: Next::Continue,
+                    };
+                    self.save(cx, p).await?;
+                    let task = p.tasks.as_deref().and_then(|t| t.get(p.step.index - 1));
+                    if let Some(&task) = task {
+                        let owner = self.launch.owner.clone();
+                        cx.update(|cx| tasks::step_passed(cx, owner, task));
+                    }
+                    let text = self.outcome(&p.step, &Next::Continue);
+                    _ = cx.update(|cx| self.report(cx, text)).await;
+                    return Ok(Some(None));
+                }
+                Err(why) => {
+                    p.step.failure = Some(why.clone());
+                    p.step.log_id = step.log_id;
+                    let (reply, next) = oneshot::channel();
+                    resume = next;
+                    cx.update(|cx| {
+                        let control = self.control(cx);
+                        control.view.step.clone_from(&p.step);
+                        control.view.state = StepState::Paused(why.clone());
+                        control.resume = Some(Pause {
+                            reply,
+                            approval: approval.clone(),
+                            step: true,
+                            trust: false,
+                        });
+                        inbox::changed(cx);
+                    });
+                    self.outcome(
+                        &p.step,
+                        &Next::Pause {
+                            approval: None,
+                            reset: None,
+                        },
+                    )
+                }
+            };
+            _ = cx.update(|cx| self.report(cx, text)).await;
+        }
+    }
+
+    fn report(&self, cx: &mut App, text: String) -> Task<Result<(), Error>> {
+        let conductor = &self.launch.conductor;
+        inbox::report_as(
+            cx,
+            conductor,
+            conductor,
+            format!("report:{}", backend::random()),
+            text,
+        )
     }
 
     async fn guard(&self, cx: &mut AsyncApp) -> Result<Guard, Error> {
@@ -1017,6 +1209,7 @@ impl Run {
                 self.control(cx).resume = Some(Pause {
                     reply,
                     approval: Some(reason.clone()),
+                    step: false,
                     trust: true,
                 });
                 Some(resume)
@@ -1041,7 +1234,7 @@ impl Run {
             if let Err(e) = saved.await {
                 cx.update(|cx| notice(cx, format!("Could not save the plan report. {e}")));
             }
-            let Ok(hint) = resume.await else {
+            let Ok(ResumeLoop { hint, .. }) = resume.await else {
                 return Ok(false);
             };
             match self.guard(cx).await {
@@ -1253,6 +1446,9 @@ impl Run {
                 concat!(
                     "Retry this step in the same checkout at {head}.\n{why}\n{}\n\nSTATE\n{}\n\n",
                     "Commit any correction on the stage branch. Keep all other refs unchanged and leave pushing to the owner. \
+                     Run every command in the foreground and wait for it; give a long command a long \
+                     timeout instead of sending it to the background. Ending your turn ends the step \
+                     and kills what still runs, so never end it to wait for something. \
                      Call report_step with the full SHA and a summary."
                 ),
                 hint.as_deref().unwrap_or_default(),
@@ -1526,8 +1722,10 @@ mod tests {
                 resume: Some(Pause {
                     reply,
                     approval: Some("Paused.".into()),
+                    step: false,
                     trust,
                 }),
+                ended: vec![],
                 worker: None,
                 gate: None,
                 workers: HashSet::new(),
@@ -1547,7 +1745,7 @@ mod tests {
 
         let mut budget = pause(cx, "budget", false);
         assert!(turn(&chat, &resume("budget"), cx).contains(r#""resuming":true"#));
-        assert_eq!(budget.try_recv(), Ok(Some(None)));
+        assert_eq!(budget.try_recv().unwrap().unwrap().plan, "budget");
         chat.read_with(cx, |s, _| {
             assert!(s.items.iter().any(|i| matches!(i,
                 Item::Ask { answer: SessionAnswer::Auto, tool, .. } if tool.id == KIND)));
@@ -1562,7 +1760,85 @@ mod tests {
             s.answer(&ask, SessionAnswer::Once, cx).unwrap();
         });
         wait_until(cx, |cx| chat.read(cx).state == State::Idle);
-        assert_eq!(trust.try_recv(), Ok(Some(None)));
+        assert_eq!(trust.try_recv().unwrap().unwrap().plan, "trust");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn stop_loop_ends_its_own_session_s_plan_outside_a_turn_and_refuses_another_s(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use detached_core::backend::Setting;
+
+        use super::super::tests::{Fake, boot_fake, plan_chat};
+        use crate::wait_until;
+
+        let f = boot_fake(cx, Fake::Claude);
+        let (chat, checkout) = plan_chat(&f, "true", cx);
+        chat.update(cx, |s, _| s.set(Setting::Mode(Mode::Auto.as_str().into())))
+            .unwrap();
+        wait_until(cx, |cx| chat.read(cx).option("mode") == Some("auto"));
+        let (workspace, workset) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+        let plan = |cx: &mut gpui::TestAppContext, id: &str, workset: &str, repo: &str| {
+            let step = PlanStep {
+                plan: id.into(),
+                index: 2,
+                item: String::new(),
+                branch: String::new(),
+                base_sha: String::new(),
+                worker: None,
+                attempts: 1,
+                report: None,
+                failure: None,
+                log_id: None,
+            };
+            let (stop, _) = oneshot::channel();
+            let control = Control {
+                workspace: workspace.clone(),
+                view: StepView {
+                    repo: repo.into(),
+                    workset: workset.into(),
+                    conductor: "someone".into(),
+                    total: 3,
+                    step,
+                    state: StepState::Paused("Paused.".into()),
+                },
+                stop: Some(stop),
+                resume: None,
+                ended: vec![],
+                worker: None,
+                gate: None,
+                workers: HashSet::new(),
+                _run: Task::ready(()),
+            };
+            cx.update(|cx| cx.global_mut::<Sessions>().loops.insert(id.into(), control));
+        };
+        plan(cx, "mine", &workset, &checkout);
+        plan(cx, "theirs", "other", "/elsewhere");
+        let stop = |cx: &mut gpui::TestAppContext, id: &str| {
+            let (chat, act) = (chat.clone(), StopLoop { plan: id.into() });
+            cx.update(|cx| stop_plan(cx, chat, act))
+        };
+        let theirs = stop(cx, "theirs");
+        let refused = cx.foreground_executor().block_test(theirs);
+        assert_eq!(
+            refused,
+            Err("Plan theirs belongs to session other, not this one.".into())
+        );
+        assert!(chat.read_with(cx, |s, _| s.turn_at().is_none()));
+        assert!(cx.read(|cx| {
+            holder(cx, &checkout)
+                .unwrap()
+                .contains("Plan mine is paused at step 2 of 3")
+        }));
+        let stopped = stop(cx, "mine");
+        wait_until(cx, |cx| {
+            cx.global::<Sessions>().loops["mine"].view.state == StepState::Stopping
+        });
+        cx.update(|cx| cx.global_mut::<Sessions>().loops.remove("mine"));
+        let done = cx.foreground_executor().block_test(stopped).unwrap();
+        assert_eq!(done, json!({"plan": "mine", "stopped": true}));
+        assert!(!cx.read(|cx| busy(cx, &checkout)));
     }
 
     #[cfg(unix)]
@@ -1647,6 +1923,7 @@ mod tests {
             stop: None,
             resume: None,
             worker: None,
+            ended: vec![],
             gate: None,
             workers: HashSet::new(),
             _run: Task::ready(()),

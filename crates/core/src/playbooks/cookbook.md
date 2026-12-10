@@ -231,6 +231,20 @@ arrive as inbox reports.
 After a trust checkpoint the owner confirms; after a patience pause or a spent budget too, unless
 you are in Auto or Full mode.
 
+If the step is already done and committed on the stage branch, accept it instead of rerunning it:
+```json
+{"action": "resume_loop", "args": {"plan": "<plan id>", "commit": "<full SHA>", "hint": "Summary of the step"}}
+```
+Detached verifies the commit like a reported step (on the stage branch, after the step's start,
+clean worktree, the check); if it passes the plan goes on, otherwise the pause stays with the reason.
+
+### Stop a plan
+```json
+{"action": "stop_loop", "args": {"plan": "<plan id>"}}
+```
+Ends the running step and the plan, and frees its checkout for a new `loop` or `work`. Only a plan
+of your own session; at once in Auto or Full mode, otherwise the owner confirms.
+
 ### Keep the mission's task list (mission conductor)
 ```json
 {"action": "track", "args": {"items": [{"title": "Parse the new config key"}, {"id": 1, "done": true}], "remove": [3]}}
@@ -264,8 +278,8 @@ answers with an error: report your summary and leave finishing to the owner. Do 
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
 - Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`; a named
-  session's chat adds `assemble`, `work`, `loop`, `resume_loop`; a mission conductor adds `track`,
-  `name`, `mission` and `finish`; a worker has no `define` or `council`; a plan step has `proc` and `report_step`
+  session's chat adds `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`; a mission conductor adds
+  `track`, `name`, `mission` and `finish`; a worker has no `define` or `council`; a plan step has `proc` and `report_step`
   alone, and no reads.
 - No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

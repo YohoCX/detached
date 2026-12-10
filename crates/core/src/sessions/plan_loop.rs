@@ -313,6 +313,9 @@ impl Plan {
              Previous report\n{previous}\n\nDocs that may need an update\n{}\n\n\
              Work in this checkout and commit the step on the stage branch. Keep the worktree clean. \
              Keep all other refs unchanged and leave pushing to the owner. \
+             Run every command in the foreground and wait for it; give a long command a long \
+             timeout instead of sending it to the background. Ending your turn ends the step and \
+             kills what still runs, so never end it to wait for something. \
              Call report_step with the full commit SHA and a summary, then end your turn. \
              Detached runs the repository check before advancing.",
             step.item,
@@ -586,6 +589,8 @@ mod tests {
             &report.summary,
             "docs/status.md (Flow)",
             "report_step",
+            "Run every command in the foreground",
+            "never end it to wait",
         ] {
             assert!(brief.contains(expected), "{brief}");
         }
