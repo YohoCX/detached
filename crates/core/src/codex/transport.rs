@@ -10,6 +10,10 @@ use crate::error::{Error, Result};
 use crate::proc::{self, GRACE, Proc};
 
 pub(super) const WAIT: Duration = Duration::from_secs(5);
+/// A turn's start may queue behind a loaded machine's work.
+pub(super) const TURN_START: Duration = Duration::from_secs(60);
+/// A turn's end waits this long for the limits; a later answer only updates them.
+pub(super) const LIMITS: Duration = Duration::from_secs(2);
 
 pub(super) enum Input {
     Frame(Value),

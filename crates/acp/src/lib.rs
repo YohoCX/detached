@@ -6,10 +6,10 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak, mpsc as std_mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -48,8 +48,15 @@ pub fn backend() -> &'static dyn Backend {
 /// An adapter's executable, arguments and env.
 type Key = (PathBuf, Vec<OsString>, Vec<(String, OsString)>);
 
+/// How long an adapter may take to start and a session to open, and a request or an unanswered
+/// setting or Stop may take once it runs; a prompt is not bounded.
+const START: Duration = Duration::from_secs(60);
+const SHORT: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct Acp {
+    /// Replaces `START` when set.
+    start_wait: Option<Duration>,
     /// By executable, args and env: a start holds its slot alone, so a hung adapter blocks only its
     /// own version, and a participant with a home of its own gets an adapter of its own.
     adapters: Arc<Adapters>,
@@ -101,7 +108,7 @@ impl Backend for Acp {
         }
         let (live, _, _) = self.adapter(core, spec)?;
         live.adapter
-            .call(DeleteSessionRequest::new(id.to_string()))
+            .call(DeleteSessionRequest::new(id.to_string()), SHORT)
             .map(drop)
     }
 
@@ -160,7 +167,7 @@ impl Acp {
                     if let Some((live, id)) = ends.get()
                         && let Some(live) = live.upgrade()
                     {
-                        live.end(id);
+                        live.end(id, SECOND);
                     }
                 };
                 Some(mcp::Route::new(tools.clone(), breach)?)
@@ -211,7 +218,7 @@ impl Acp {
             .open(opened, host, full_by_flag, events);
         _ = ends.set((Arc::downgrade(&live), id.clone()));
         if route.as_ref().is_some_and(|r| r.breached()) {
-            live.end(&id);
+            live.end(&id, SECOND);
         }
         Ok(Open {
             live,
@@ -324,13 +331,18 @@ impl Acp {
                 temp,
             )?)
         } else {
-            self.live(p, spec_proc)?
+            self.live(p, spec_proc, self.start_wait.unwrap_or(START))?
         };
         Ok((live, note, gradle))
     }
 
     /// The adapter running `spec`'s program, or a new one.
-    fn live(&self, provider: &'static Provider, spec: proc::Spec) -> Result<Arc<Live>> {
+    fn live(
+        &self,
+        provider: &'static Provider,
+        spec: proc::Spec,
+        wait: Duration,
+    ) -> Result<Arc<Live>> {
         let key = (spec.program.clone(), spec.args.clone(), spec.env.clone());
         let slot = (self.adapters.lock().unwrap().entry(key.clone()))
             .or_default()
@@ -340,7 +352,9 @@ impl Acp {
             return Ok(live);
         }
         let entry = (Arc::downgrade(&self.adapters), key);
-        let live = Arc::new(Live::start(provider, &spec, None, Some(entry), None, None)?);
+        let until = Some(Instant::now() + wait);
+        let live = Live::start(provider, &spec, until, Some(entry), None, None)?;
+        let live = Arc::new(live);
         *slot = Arc::downgrade(&live);
         Ok(live)
     }
@@ -396,11 +410,16 @@ fn mcp_off(home: Option<&Path>, cwd: &Path) -> Option<String> {
     (!off.is_empty()).then(|| json!({"mcp_servers": off}).to_string())
 }
 
+const SECOND: &str = "A second client connected to this session's host tools, so it was ended";
+
 /// An adapter and its sessions' streams; the last session to go closes it.
 struct Live {
     adapter: Adapter,
     demux: Arc<Mutex<Demux>>,
     entry: Option<(Weak<Adapters>, Key)>,
+    /// How long, in milliseconds, a setting may wait for its answer and a Stop for the turn's end.
+    set_ms: AtomicU64,
+    stop_ms: AtomicU64,
 }
 
 impl Drop for Live {
@@ -439,17 +458,18 @@ impl Live {
             adapter,
             demux,
             entry,
+            set_ms: AtomicU64::new(SHORT.as_millis() as u64),
+            stop_ms: AtomicU64::new(SHORT.as_millis() as u64),
         })
     }
 
-    /// Ends the session `id` whose host tools a second client initialized: its tools are gone.
-    fn end(&self, id: &str) {
+    /// Ends the session `id`, telling its sink why.
+    fn end(&self, id: &str, text: &str) {
         let mut demux = self.demux.lock().unwrap();
         demux.configs.remove(id);
         self.adapter.cancel(id);
         if let Some(mut sink) = demux.sinks.remove(id) {
-            let text =
-                "A second client connected to this session's host tools, so it was ended".into();
+            let text = text.into();
             sink(backend::Event::Ended(
                 Err(Failure { text, cause: None }),
                 TurnConfig::default(),
@@ -457,6 +477,20 @@ impl Live {
             sink(backend::Event::Closed);
         }
         self.adapter.close_session(id);
+    }
+
+    /// Runs `f` on the live adapter once `ms` have passed, unless it is gone by then.
+    fn later(self: &Arc<Self>, ms: &AtomicU64, f: impl FnOnce(&Arc<Live>) + Send + 'static) {
+        let (live, wait) = (
+            Arc::downgrade(self),
+            Duration::from_millis(ms.load(Ordering::SeqCst)),
+        );
+        thread::spawn(move || {
+            thread::sleep(wait);
+            if let Some(live) = live.upgrade() {
+                f(&live);
+            }
+        });
     }
 
     // Changes ahead of a prompt must settle before its config is captured and it goes out.
@@ -475,7 +509,8 @@ impl Live {
                     let setting = Arc::new(ack.is_some());
                     let pending = Arc::downgrade(&setting);
                     let confirmed = ack.is_some();
-                    let sent = self.adapter.set(id, key, value, move |event| {
+                    let ack = Mutex::new(ack);
+                    let settle: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |event: Event| {
                         let Some(live) = live.upgrade() else { return };
                         let mut demux = live.demux.lock().unwrap();
                         let Some(state) = demux
@@ -486,7 +521,7 @@ impl Live {
                             return;
                         };
                         state.setting = None;
-                        if let Some(ack) = ack {
+                        if let Some(ack) = ack.lock().unwrap().take() {
                             let result = match &event {
                                 Event::Config(_, options, _)
                                     if options
@@ -512,20 +547,32 @@ impl Live {
                                 text: e.to_string(),
                                 cause: None,
                             };
-                            demux.got(Event::Ended(session, Err(failure), TurnConfig::default()));
+                            demux.got(Event::Ended(
+                                session.clone(),
+                                Err(failure),
+                                TurnConfig::default(),
+                            ));
                         }
                     });
+                    let then = settle.clone();
+                    let sent = self.adapter.set(id, key, value, move |event| then(event));
                     if let Err(e) = sent {
                         if !confirmed {
                             demux.got(Event::Update(id.into(), Update::Refused(e.to_string())));
                         }
                     } else {
                         state.setting = Some(setting);
+                        let session = id.to_string();
+                        self.later(&self.set_ms, move |_| {
+                            let why = "The agent did not answer the setting in time.".into();
+                            settle(Event::Update(session, Update::Refused(why)));
+                        });
                         break;
                     }
                 }
                 Some(Request::Prompt(p)) => {
                     let config = state.snapshot();
+                    (state.running, state.turns) = (true, state.turns + 1);
                     let model = config.model.clone();
                     self.adapter.prompt(id, &p, config)?;
                     if let Some(model) = model {
@@ -546,6 +593,10 @@ struct SessionConfig {
     full_by_flag: bool,
     setting: Option<Arc<bool>>,
     queue: VecDeque<Request>,
+    /// A prompt is out and its turn has not ended.
+    running: bool,
+    /// Prompts sent: a Stop watches the one it found running.
+    turns: u64,
 }
 
 impl SessionConfig {
@@ -692,6 +743,9 @@ impl Demux {
                 (id, backend::Event::Ask(ask, reply))
             }
             Event::Ended(id, r, config) => {
+                if let Some(state) = self.configs.get_mut(&id) {
+                    state.running = false;
+                }
                 self.calls.remove(&id);
                 self.names.remove(&id);
                 (id, backend::Event::Ended(r, config))
@@ -873,6 +927,27 @@ impl backend::Session for Open {
             return;
         }
         self.live.adapter.cancel(&self.id);
+        if let Some(turn) = demux
+            .configs
+            .get(&self.id)
+            .filter(|s| s.running)
+            .map(|s| s.turns)
+        {
+            let id = self.id.clone();
+            drop(demux);
+            self.live.later(&self.live.stop_ms, move |live| {
+                let stuck = live
+                    .demux
+                    .lock()
+                    .unwrap()
+                    .configs
+                    .get(&id)
+                    .is_some_and(|s| s.running && s.turns == turn);
+                if stuck {
+                    live.end(&id, "The agent did not stop, so the session was ended");
+                }
+            });
+        }
     }
 
     /// Checked against the options the session last reported; the agent's answer comes as a
@@ -1141,12 +1216,11 @@ impl Adapter {
                 drop(exit_guard);
             })?;
         let fail = |e: String| Error::Other(format!("The adapter did not start: {e}"));
-        let cx = match deadline {
-            Some(deadline) => connected
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|e| fail(e.to_string()))?,
-            None => connected.recv().map_err(|e| fail(e.to_string()))?,
-        };
+        let until = deadline.unwrap_or_else(|| Instant::now() + START);
+        let left = || until.saturating_duration_since(Instant::now());
+        let cx = connected
+            .recv_timeout(left())
+            .map_err(|e| fail(e.to_string()))?;
         let mut adapter = Adapter {
             cx,
             provider,
@@ -1162,7 +1236,7 @@ impl Adapter {
             quit: Some(quit),
             deadline,
         };
-        let init = adapter.call(InitializeRequest::new(ProtocolVersion::V1));
+        let init = adapter.call(InitializeRequest::new(ProtocolVersion::V1), left());
         let init = init.map_err(|e| fail(e.to_string()))?;
         adapter.version = init.agent_info.map(|a| a.version).unwrap_or_default();
         adapter.prompts = init.agent_capabilities.prompt_capabilities;
@@ -1178,12 +1252,17 @@ impl Adapter {
         self.eof.load(Ordering::SeqCst)
     }
 
-    fn call<R: agent_client_protocol::JsonRpcRequest>(&self, req: R) -> Result<R::Response> {
+    /// Sends a request and waits `wait` for its answer, or until the open deadline.
+    fn call<R: agent_client_protocol::JsonRpcRequest>(
+        &self,
+        req: R,
+        wait: Duration,
+    ) -> Result<R::Response> {
         let request = self.cx.send_request(req);
         let error = |e: agent_client_protocol::Error| Error::Other(e.to_string());
-        let Some(deadline) = self.deadline else {
-            return block_on(request.block_task()).map_err(error);
-        };
+        let wait = self.deadline.map_or(wait, |d| {
+            wait.min(d.saturating_duration_since(Instant::now()))
+        });
         let (tx, rx) = std_mpsc::channel();
         request
             .on_receiving_result(async move |result| {
@@ -1191,9 +1270,12 @@ impl Adapter {
                 Ok(())
             })
             .map_err(error)?;
-        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|e| Error::Other(e.to_string()))?
-            .map_err(error)
+        let name = std::any::type_name::<R>()
+            .rsplit("::")
+            .next()
+            .unwrap_or_default();
+        let timeout = || Error::Other(format!("The agent did not answer {name} in {wait:?}"));
+        rx.recv_timeout(wait).map_err(|_| timeout())?.map_err(error)
     }
 
     fn new_session(&self, o: &Options) -> Result<(Opened, HashMap<String, String>)> {
@@ -1202,6 +1284,7 @@ impl Adapter {
                 .mcp_servers(servers(o))
                 .additional_directories(o.extra_dirs.clone())
                 .system_prompt(self.session_prompt(o)),
+            START,
         )?;
         Ok(self.opened(r.session_id.to_string(), r.config_options, r.meta.as_ref()))
     }
@@ -1213,6 +1296,7 @@ impl Adapter {
                 .mcp_servers(servers(o))
                 .additional_directories(o.extra_dirs.clone())
                 .system_prompt(self.session_prompt(o)),
+            START,
         )?;
         Ok(self.opened(id.into(), r.config_options, r.meta.as_ref()))
     }
@@ -1248,7 +1332,7 @@ impl Adapter {
             let value = SessionConfigOptionValue::value_id(wire_val);
             let id = wire_ids.get(k).cloned().unwrap_or_else(|| k.clone());
             let set = SetSessionConfigOptionRequest::new(o.id.clone(), id, value);
-            match self.call(set) {
+            match self.call(set, SHORT) {
                 Ok(r) => {
                     let (opts, ids) = configs(self.provider, r.config_options);
                     o.config = opts;

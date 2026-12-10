@@ -30,8 +30,8 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
    turns off each MCP server of the user's and the project's config by name (`mcp_off`).
 4. Trusted local chats get private adapters with per-run scratch. A session with a deadline or
    exit guard also gets a private adapter. Other sessions share by executable, args and env.
-5. `Adapter::start` spawns it, runs the connection on thread `acp-<pid>` and sends `initialize`,
-   keeping the version, prompt capabilities and system-prompt support.
+5. `Adapter::start` spawns it, runs the connection on thread `acp-<pid>` and sends `initialize`
+   within the caller's deadline or 60 s (a shared start that fails frees its slot), keeping the version, prompt capabilities and system-prompt support.
 6. `Acp::start` refuses an untrusted chat for a provider with `RepoTrust::RequireTrust`, opens the
    host tools' loopback route as `detached-host-<random>`, then `session/new` or `session/load`
    with that server, the extra dirs and, when supported, the system prompt. Trusted local chats
@@ -45,7 +45,10 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
 10. A permission request fills in title, kind and input from the call's earlier updates. A host
     tool call is allowed unasked by the provider's `HostToolMatch`; others become ask cards
     answered `allow_once` or `reject_once`, never an `_always`.
-11. Cancel drops a queued prompt (ending it `Cancelled`) or sends `session/cancel`.
+11. Cancel drops a queued prompt (ending it `Cancelled`) or sends `session/cancel`; a turn still
+    running 30 s later ends the session with a failed turn. A setting unanswered for 30 s is
+    refused and the queue goes on. `call` always has a bound: 60 s to open, 30 s otherwise;
+    prompts have none.
 12. Dropping a session sends `session/close`; `Closed` follows. The last session gone drops the
     adapter: stdin closes, `GRACE`, then a kill; its exit reaches every open session.
 

@@ -22,6 +22,8 @@
 //! - `wait <name>` waits for `$CLAUDE_CONFIG_DIR/<name>`;
 //! - `mcp [<json message>]` sends the message, else `tools/list`, to the host's tools over
 //!   `mcp_message` and says the answer;
+//! - `mcp-die` sends a `tools/list` without waiting for it and exits with code 3; `bad` writes a
+//!   line that is not UTF-8;
 //! - `out-of-usage` fails the turn as Claude does once extra usage has run out;
 //! - `hold` keeps the CLI after stdin's EOF until SIGTERM;
 //! - `tools` runs two commands, one failing, and an edit; `deny` has a command denied, and `read
@@ -796,6 +798,18 @@ impl Turn<'_> {
             "hang" => loop {
                 std::thread::park();
             },
+            "mcp-die" if self.shared.lock().unwrap().mcp => {
+                let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+                self.send(json!({"type": "control_request", "request_id": "fake-die",
+                    "request": {"subtype": "mcp_message", "server_name": "detached-host",
+                    "message": message}}));
+                quit(3);
+            }
+            "bad" => {
+                let mut o = self.out.lock().unwrap();
+                let _ = o.write_all(b"\xff\xfe not utf8\n");
+                let _ = o.flush();
+            }
             "die" => {
                 eprintln!("fake_claude: died mid-turn");
                 quit(3);

@@ -1,4 +1,5 @@
-//! Scripted Codex app-server for Detached's tests.
+//! Scripted Codex app-server for Detached's tests. The files `no-limits` and `refuse-clean` in its
+//! home make it ignore `account/rateLimits/read` and refuse `thread/backgroundTerminals/clean`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
@@ -72,6 +73,7 @@ impl Fake {
             Some("initialized") => return,
             Some("config/read") => self.config(p),
             Some("account/read") => json!({"account": {"type": "chatgpt", "planType": "pro"}}),
+            Some("account/rateLimits/read") if self.home.join("no-limits").exists() => return,
             Some("account/rateLimits/read") => {
                 let limited = self.turns.last().is_some_and(|t| t["status"] == "failed");
                 let used = if limited { 100 } else { 12 + self.turns.len() };
@@ -138,6 +140,9 @@ impl Fake {
                     self.clean();
                 }
                 json!({"terminated": terminated})
+            }
+            Some("thread/backgroundTerminals/clean") if self.home.join("refuse-clean").exists() => {
+                return error(id, "clean refused");
             }
             Some("thread/backgroundTerminals/clean") => {
                 self.clean();

@@ -451,6 +451,23 @@ pub enum Setting {
 /// The host's tools: an MCP request in, its response out.
 pub type Tools = Arc<dyn Fn(Value) -> Value + Send + Sync>;
 
+thread_local!(static END: std::cell::RefCell<Option<Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) });
+
+/// Runs a tool call that a backend ends by setting `end`; the call sees it through `call_ended`.
+pub fn with_end<R>(end: &Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> R) -> R {
+    END.with(|e| *e.borrow_mut() = Some(end.clone()));
+    f()
+}
+
+/// Whether the agent that made the running tool call is gone, so a call that waits can stop.
+pub fn call_ended() -> bool {
+    END.with(|e| {
+        e.borrow()
+            .as_ref()
+            .is_some_and(|f| f.load(std::sync::atomic::Ordering::SeqCst))
+    })
+}
+
 /// A session's stream: called in the order the agent sent each event, from a backend's thread.
 pub type Events = Box<dyn FnMut(Event) + Send>;
 
@@ -697,6 +714,8 @@ pub enum Update {
     Trust,
     /// The agent refused a switch: what it said. The session keeps what it had.
     Refused(String),
+    /// A line for the chat: something the host could not do; nothing else changed.
+    Note(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

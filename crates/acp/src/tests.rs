@@ -848,7 +848,10 @@ fn a_codex_prompt_uses_a_model_switch_still_waiting_for_its_ack() {
     open.set(Setting::Model("gpt-5.5-mini".into())).unwrap();
     open.set(Setting::Effort("high".into())).unwrap();
     open.prompt(&"model; effort".into()).unwrap();
-    open.live.adapter.call(ListSessionsRequest::new()).unwrap();
+    open.live
+        .adapter
+        .call(ListSessionsRequest::new(), SHORT)
+        .unwrap();
 
     let mut said = String::new();
     let config = until(&rx, |e| match e {
@@ -1514,4 +1517,73 @@ fn always_rule_requires_raw_input_and_names_the_tool() {
         always.as_deref(),
         Some("this exact Edit call with the same input in this session")
     );
+}
+
+#[test]
+fn a_hung_start_fails_at_its_deadline_and_frees_the_slot_for_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let hang = dir.path().join("hang");
+    std::fs::write(&hang, "").unwrap();
+    let hung = || {
+        let mut s = spec(dir.path());
+        s.env.push(("FAKE_ACP_HANG".into(), hang.clone().into()));
+        s
+    };
+    let acp = Acp::default();
+    let short = detached_core::testutil::scaled(Duration::from_millis(500));
+    let e = acp.live(&CODEX, hung(), short).err().unwrap();
+    assert!(e.to_string().contains("did not start"), "{e}");
+    std::fs::remove_file(&hang).unwrap();
+    assert!(acp.live(&CODEX, hung(), wait()).is_ok());
+}
+
+#[test]
+fn a_request_the_agent_never_answers_fails_with_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (adapter, _rx, id) = start(dir.path());
+    std::fs::write(dir.path().join("hold-config"), "").unwrap();
+    let set = SetSessionConfigOptionRequest::new(
+        id,
+        "model",
+        SessionConfigOptionValue::value_id("gpt-5.5-mini"),
+    );
+    let e = adapter.call(set, Duration::from_millis(300)).unwrap_err();
+    assert!(
+        e.to_string().contains("SetSessionConfigOptionRequest"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_setting_the_agent_never_acknowledges_fails_and_the_prompt_goes_on() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    open.live.set_ms.store(300, Ordering::SeqCst);
+    std::fs::write(sb.path("hold-config"), "").unwrap();
+    let (tx, refused) = mpsc::channel();
+    let setting = Setting::Model("gpt-5.5-mini".into());
+    open.set_with_ack(setting, Some(Box::new(move |r| _ = tx.send(r))))
+        .unwrap();
+    open.prompt(&"say go".into()).unwrap();
+    assert!(refused.recv_timeout(wait()).unwrap().is_err());
+    assert_eq!(said(&rx), "go");
+}
+
+#[test]
+fn a_stop_the_agent_ignores_ends_the_session() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    open.live.stop_ms.store(300, Ordering::SeqCst);
+    std::fs::write(sb.path("deaf-cancel"), "").unwrap();
+    open.prompt(&"stall".into()).unwrap();
+    until(&rx, |e| {
+        matches!(e, backend::Event::Update(Update::Tool(_))).then_some(())
+    });
+    open.cancel();
+    let text = until(&rx, |e| match e {
+        backend::Event::Ended(Err(f), _) => Some(f.text),
+        _ => None,
+    });
+    assert!(text.contains("did not stop"), "{text}");
+    closed(&rx);
 }

@@ -25,6 +25,9 @@
 //! - `act <json>` calls the host's `detached_act` with those arguments through the session's first
 //!   MCP server, over HTTP, initialized once per session as Codex does, and says its answer.
 //!
+//! While the file `$FAKE_ACP_HANG` exists it never answers `initialize`; a session whose cwd holds
+//! `deaf-cancel` ignores `session/cancel`.
+//!
 //! A prompt's `acp-wake: <steps>` line is what the host's wake line, `You have new messages`, runs
 //! in that session from then on.
 //!
@@ -122,6 +125,9 @@ fn main() {
         let reply =
             |result: Value| send(&out, json!({"jsonrpc": "2.0", "id": id, "result": result}));
         match method {
+            "initialize"
+                if std::env::var_os("FAKE_ACP_HANG")
+                    .is_some_and(|f| fs::exists(f).unwrap_or(false)) => {}
             "initialize" => reply(json!({
                 "protocolVersion": 1,
                 "agentCapabilities": {"loadSession": true,
@@ -324,6 +330,15 @@ fn main() {
             }
             "session/cancel" => {
                 let sid = params["sessionId"].as_str().unwrap_or_default();
+                let deaf = |s: &Session| fs::exists(PathBuf::from(&s.cwd).join("deaf-cancel"));
+                if sessions
+                    .lock()
+                    .unwrap()
+                    .get(sid)
+                    .is_some_and(|s| deaf(s).unwrap_or(false))
+                {
+                    continue;
+                }
                 if let Some((cancel, ..)) = turns.get(sid) {
                     let _ = cancel.send(());
                 }

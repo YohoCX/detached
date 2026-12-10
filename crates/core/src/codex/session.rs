@@ -12,8 +12,15 @@ use crate::backend::{
 use crate::error::{Error, Result};
 use crate::host::http::Route;
 
-use super::transport::{Input, SteerReply, Transport, WAIT, response};
+use super::transport::{Input, LIMITS, SteerReply, TURN_START, Transport, WAIT, response};
 use super::wire::{self, array, policy, text};
+
+pub(super) fn wait(method: &str) -> Duration {
+    match method {
+        "turn/start" => TURN_START,
+        _ => WAIT,
+    }
+}
 
 type Outcome = std::result::Result<Turn, Failure>;
 
@@ -282,7 +289,8 @@ impl Live {
 
     fn request(&mut self, method: &str, params: Value, request: Request) -> Result<()> {
         let id = self.rpc.request(method, params)?;
-        self.pending.insert(id, (Instant::now() + WAIT, request));
+        self.pending
+            .insert(id, (Instant::now() + wait(method), request));
         Ok(())
     }
 
@@ -293,6 +301,11 @@ impl Live {
             .filter_map(|(id, (at, _))| (*at <= now).then_some(*id))
             .collect();
         for id in expired {
+            if let Some((_, Request::Limits(Some((outcome, config))))) = self.pending.get(&id) {
+                (self.events)(Event::Ended(outcome.clone(), config.clone()));
+                self.pending.insert(id, (now + WAIT, Request::Limits(None)));
+                continue;
+            }
             if let Some((_, request)) = self.pending.remove(&id)
                 && !matches!(request, Request::Set(_, Some(_)) | Request::Steer(..))
             {
@@ -543,11 +556,10 @@ impl Live {
                 // The turn can complete before its interrupt reaches Codex.
             }
             Request::Clean(outcome) => {
-                result.map_err(|why| {
-                    Error::Other(format!(
-                        "Codex could not stop its background commands: {why}"
-                    ))
-                })?;
+                if let Err(why) = result {
+                    let note = format!("Codex could not stop its background commands: {why}");
+                    self.update(Update::Note(note));
+                }
                 self.pending
                     .retain(|_, (_, r)| !matches!(r, Request::Tasks));
                 self.tasks_at = None;
@@ -815,7 +827,7 @@ impl Live {
                 && let Ok(id) = self.rpc.request("account/rateLimits/read", json!({}))
             {
                 let ended = Request::Limits(Some((outcome, turn.config)));
-                self.pending.insert(id, (Instant::now() + WAIT, ended));
+                self.pending.insert(id, (Instant::now() + LIMITS, ended));
                 return;
             }
             (self.events)(Event::Ended(outcome, turn.config));

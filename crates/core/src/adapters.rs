@@ -809,6 +809,9 @@ pub fn resume_command(core: &AppState, provider: &Provider, id: &str) -> Result<
     Ok(command)
 }
 
+/// How long `--version` may take when the caller names no deadline.
+const CLI_PROBE: Duration = Duration::from_secs(10);
+
 /// The version `exe --version` prints.
 pub fn cli_version(provider: &Provider, exe: &Path, env: &Env) -> Result<Version> {
     cli_version_until(provider, exe, env, None)
@@ -821,10 +824,9 @@ pub fn cli_version_until(
     deadline: Option<Instant>,
 ) -> Result<Version> {
     let mut cmd = cli_command(provider, exe, env, &["--version"]);
-    let out = match deadline {
-        Some(deadline) => cli_probe(&mut cmd, deadline.saturating_duration_since(Instant::now()))?,
-        None => cmd.output()?,
-    };
+    let left = deadline.map_or(CLI_PROBE, |d| d.saturating_duration_since(Instant::now()));
+    let out = cli_probe(&mut cmd, left)
+        .map_err(|e| Error::Other(format!("{} --version failed: {e}", provider.name)))?;
     parse_version(&String::from_utf8_lossy(&out.stdout))
         .ok_or_else(|| Error::Other(format!("{} printed no version", exe.display())))
 }
@@ -923,6 +925,18 @@ mod tests {
 
     use super::testutil::{self, Fixture};
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_cli_version_fails_at_its_deadline_naming_the_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("hung");
+        fs::write(&exe, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+        fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let until = Instant::now() + crate::testutil::scaled(Duration::from_millis(300));
+        let e = cli_version_until(&CLAUDE, &exe, &Env::default(), Some(until)).unwrap_err();
+        assert!(e.to_string().contains("Claude"), "{e}");
+    }
 
     #[cfg(unix)]
     #[test]

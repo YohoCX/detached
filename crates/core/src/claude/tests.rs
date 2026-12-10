@@ -356,6 +356,34 @@ fn the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv() {
     assert!(!argv.iter().any(|a| a.contains("http")), "{argv:?}");
 }
 
+#[test]
+fn a_waiting_host_tool_call_neither_stops_the_reader_nor_outlives_the_cli() {
+    let run = boot();
+    let (called, ended) = mpsc::channel();
+    let tools = move |_: Value| {
+        called.send(()).unwrap();
+        while !crate::backend::call_ended() {
+            thread::yield_now();
+        }
+        called.send(()).unwrap();
+        json!({})
+    };
+    let mut spec = chat(&run);
+    spec.tools = Some(Arc::new(tools));
+    let s = open(&run, &spec).unwrap();
+    s.0.prompt(&"mcp-die".into()).unwrap();
+    until(&s.1, |_, e| matches!(e, Event::Exited(_)));
+    ended.recv_timeout(WAIT).unwrap();
+    ended.recv_timeout(WAIT).unwrap();
+}
+
+#[test]
+fn a_stdout_line_that_is_not_utf8_does_not_end_the_reader() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    assert_eq!(turn(&s, "bad;say fine").0, "fine");
+}
+
 /// Whether a process of the session `id` runs: its CLI, the leash or the child, which carries no
 /// id and is checked by pid.
 #[cfg(unix)]

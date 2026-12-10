@@ -38,7 +38,9 @@ docs/decisions/2026-11-16-claude-direct-connection.md and 2026-11-12-claude-own-
 9. A prompt samples limits before the turn and sends the user frame. Stream deltas become text and
    thought; assistant and user frames become tool calls and results (`claude.rs:1105`).
 10. The CLI's control requests: `can_use_tool` becomes an ask card, `hook_callback` answers
-    `ConfigChange`, `mcp_message` goes to the host tools, anything else gets an error.
+    `ConfigChange`, `mcp_message` goes to the host tools on a thread of its own (the reader goes on;
+    its `backend::call_ended` turns true when stdout ends, so a waiting call can give up), anything
+    else gets an error.
 11. `result` ends the turn: context usage, then limits, then `Event::Ended` (`claude.rs:1243`).
 12. Cancel sends `interrupt` and stops the tasks the turn started; a task started after it is
     stopped as it starts.
@@ -58,6 +60,8 @@ docs/decisions/2026-11-16-claude-direct-connection.md and 2026-11-12-claude-own-
   `Update::Trust`; the CLI keeps what it loaded and the kernel ends the session at the turn's end.
 - Host tools run on the session's own pipes (`mcp_message`), allowed as `mcp__detached-host__*`;
   nothing goes in argv.
+- A stdout line that is not UTF-8 is decoded lossily and counts as a stray line; only the end of
+  the stream ends the reader.
 - Frames are loose: unknown ones are skipped, a subagent's frames are dropped (they show as the
   parent's call). A request answered "unsupported" drops that piece for the session (`Lacks`).
 - Non-JSON on stdout or a refused `initialize` means another protocol: the error names the

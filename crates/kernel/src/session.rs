@@ -779,7 +779,16 @@ fn host_tools(
         });
         let gone = || "Detached closed before it answered".to_string();
         tx.unbounded_send(job).map_err(|_| gone())?;
-        answer.recv().map_err(|_| gone())?
+        loop {
+            match answer.recv_timeout(Duration::from_secs(1)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if backend::call_ended() => {
+                    return Err("The agent exited before the call finished".into());
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return Err(gone()),
+                Ok(done) => return done,
+            }
+        }
     };
     tools::server_as(role, answer)
 }
@@ -2989,6 +2998,7 @@ impl Session {
                 }
                 self.refused = true;
             }
+            Update::Note(text) => self.note(text),
             Update::Config(c) => self.config = c,
             Update::Mode(m) => {
                 if let Some(c) = self.config.iter_mut().find(|c| c.id == "mode") {

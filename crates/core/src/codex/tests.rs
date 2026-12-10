@@ -655,6 +655,50 @@ fn settings_are_confirmed_before_prompts_and_a_missing_ack_expires() {
 }
 
 #[test]
+fn a_turn_start_may_wait_longer_than_other_requests() {
+    use super::session::wait;
+    assert!(wait("turn/start") >= Duration::from_secs(60));
+    assert_eq!(wait("model/list"), super::transport::WAIT);
+}
+
+#[test]
+fn a_refused_clean_is_a_note_and_the_session_goes_on() {
+    let (sb, home, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    std::fs::write(home.join("refuse-clean"), "").unwrap();
+    session.cancel();
+    let note = until(&rx, |e| match e {
+        Event::Update(Update::Note(n)) => Some(n),
+        _ => None,
+    });
+    assert!(note.contains("clean refused"), "{note}");
+    session.prompt(&"say two".into()).unwrap();
+    assert_eq!(turn(&rx).0, "two");
+    close(session, &rx);
+}
+
+#[test]
+fn a_turn_ends_without_waiting_out_the_limits_read() {
+    let (sb, home, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    until(&rx, |e| {
+        matches!(e, Event::Update(Update::Limits { .. })).then_some(())
+    });
+    std::fs::write(home.join("no-limits"), "").unwrap();
+    session.prompt(&"say hi".into()).unwrap();
+    assert_eq!(turn(&rx).0, "hi");
+    // The read gives up only after the turn's end went out.
+    until(&rx, |e| {
+        matches!(
+            e,
+            Event::Update(Update::Lacks(crate::backend::Piece::Limits))
+        )
+        .then_some(())
+    });
+    close(session, &rx);
+}
+
+#[test]
 fn a_refused_setting_keeps_the_confirmed_mode() {
     let (sb, home, spec) = setup();
     let (session, rx, _) = open(&sb, &spec, None);

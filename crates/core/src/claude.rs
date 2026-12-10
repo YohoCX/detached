@@ -712,6 +712,8 @@ struct Client {
     next: AtomicU64,
     state: Mutex<State>,
     closing: AtomicBool,
+    /// Stdout ended: the host's tool calls still waiting give up.
+    ended: Arc<AtomicBool>,
     /// Stdout carried a line that is not JSON.
     stray: AtomicBool,
     tools: Option<backend::Tools>,
@@ -772,6 +774,7 @@ impl Live {
             next: AtomicU64::new(1),
             state: Default::default(),
             closing: AtomicBool::new(false),
+            ended: Arc::default(),
             stray: AtomicBool::new(false),
             tools: spec.tools.clone(),
             full: may_run_full(spec),
@@ -1107,15 +1110,23 @@ impl Client {
     }
 
     fn read(self: Arc<Self>, stdout: std::process::ChildStdout) {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            wire('<', &line);
-            match serde_json::from_str::<Value>(&line) {
+        let mut stdout = BufReader::new(stdout);
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            if !matches!(stdout.read_until(b'\n', &mut bytes), Ok(n) if n > 0) {
+                break;
+            }
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line.trim_end_matches(['\r', '\n']);
+            wire('<', line);
+            match serde_json::from_str::<Value>(line) {
                 Ok(v) => self.on(&v),
                 Err(_) if !line.trim().is_empty() => self.stray.store(true, Ordering::SeqCst),
                 Err(_) => {}
             }
         }
+        self.ended.store(true, Ordering::SeqCst);
         self.pending.lock().unwrap().clear();
         let steers = std::mem::take(&mut self.state.lock().unwrap().steers);
         steers
@@ -1447,7 +1458,16 @@ impl Client {
                 }
             }
             ("mcp_message", Some(tools)) => {
-                self.respond(rid, json!({"mcp_response": tools(r["message"].clone())}));
+                let (me, rid, tools, message) = (
+                    self.clone(),
+                    rid.clone(),
+                    tools.clone(),
+                    r["message"].clone(),
+                );
+                thread::spawn(move || {
+                    let response = backend::with_end(&me.ended, || tools(message));
+                    me.respond(&rid, json!({"mcp_response": response}));
+                });
             }
             _ => {
                 let error = json!({"subtype": "error", "request_id": rid,

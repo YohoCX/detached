@@ -24,12 +24,15 @@ and one-turn drafts. One process owns one live thread.
    mode confirmed; an unanswered ack is left for the kernel to retry.
 3. A turn streams text, reasoning, tool output and usage. Approvals and questions become ask
    cards whose answers reuse the server's request id.
-4. Stop interrupts the turn and cleans its background terminals; the thread stays open. One task
+4. Stop interrupts the turn and cleans its background terminals (a refused clean is an
+   `Update::Note`); the thread stays open. One task
    can be stopped by process id.
 5. Past and archive read active and archived rollouts without a process. Resume replays the
    thread's turns, falling back to the rollout. Deleting an owned chat archives its thread.
 6. Continue in terminal runs `codex resume <id>`.
-7. Limits are read at open and after each turn while that works; updates are forwarded.
+7. Limits are read at open and after each turn while that works; updates are forwarded. A request
+   waits `WAIT` (5 s), `turn/start` 60 s; a turn's end waits 2 s for the limits read, and a later
+   answer only updates them.
 
 ## Gotchas
 
