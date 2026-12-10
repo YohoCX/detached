@@ -943,6 +943,35 @@ pub enum Cause {
     RateLimited {
         resets: u64,
     },
+    /// The provider's API was overloaded, failed on its side, timed out or was unreachable: a retry can work.
+    Transient,
+}
+
+/// Whether an API failure passes: its HTTP status and error type where the agent gives them,
+/// else its text. A status or type that is not transient decides alone.
+pub fn transient(status: Option<u64>, kind: Option<&str>, text: &str) -> bool {
+    match (status, kind) {
+        (Some(s), _) => s == 408 || (500..600).contains(&s) && s != 501,
+        (_, Some(k)) => matches!(k, "overloaded_error" | "api_error" | "timeout_error"),
+        _ => {
+            let t = text.to_lowercase();
+            [
+                "overloaded",
+                "connection error",
+                "unable to connect",
+                "request timed out",
+            ]
+            .iter()
+            .chain(&[
+                "stream idle timeout",
+                "etimedout",
+                "econnreset",
+                "internal server error",
+            ])
+            .any(|p| t.contains(p))
+                || t.contains("api error: 5") && !t.contains("api error: 501")
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -954,6 +983,34 @@ pub struct Exit {
 
 #[cfg(test)]
 mod tests {
+    use super::transient;
+
+    #[test]
+    fn a_status_or_type_decides_before_the_text() {
+        assert!(transient(Some(529), None, ""));
+        assert!(transient(Some(408), Some("invalid_request_error"), ""));
+        assert!(!transient(
+            Some(401),
+            Some("overloaded_error"),
+            "Overloaded"
+        ));
+        assert!(!transient(Some(501), None, "API Error: 501"));
+        assert!(transient(None, Some("overloaded_error"), ""));
+        assert!(!transient(
+            None,
+            Some("authentication_error"),
+            "connection error"
+        ));
+        assert!(transient(
+            None,
+            None,
+            "API Error: 500 Internal server error"
+        ));
+        assert!(transient(None, None, "API Error: Connection error."));
+        assert!(!transient(None, None, "Prompt is too long"));
+        assert!(!transient(None, None, "Invalid API key"));
+    }
+
     #[test]
     fn auto_gradle_scope_is_shared_by_worktrees_but_not_other_repositories() {
         let sb = crate::git::testutil::Sandbox::new();

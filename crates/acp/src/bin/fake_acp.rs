@@ -1,6 +1,7 @@
 //! A scripted ACP agent for the tests. A prompt is steps split by `;`, each a verb and its
 //! arguments; a prompt with a line `acp: <steps>` runs those alone:
 //! - `say <text>` streams the text in three chunks with a usage update;
+//! - `fail <text>` fails the turn with the text as an error response;
 //! - `stall` runs a foreground command until `session/cancel`, which kills it;
 //! - `die` exits with code 3 mid-turn;
 //! - `ask [<path>|-]` asks permission to write the path (notes.txt), its title always the same and
@@ -627,6 +628,7 @@ impl Turn<'_> {
                 self.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t-stall", "status": "failed"}));
                 return Err(Stop::Cancelled);
             }
+            "fail" => return Err(Stop::Error(rest.into())),
             "die" => {
                 eprintln!("fake_acp: died mid-turn");
                 std::process::exit(3);

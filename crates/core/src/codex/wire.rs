@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::backend::{
-    self, Answer, Ask, Choice, Failure, Kind, Limit, Mode, Model, Part, Prompt, Question,
+    self, Answer, Ask, Cause, Choice, Failure, Kind, Limit, Mode, Model, Part, Prompt, Question,
     StopReason, Tool, Turn, TurnConfig, Update,
 };
 
@@ -340,15 +340,37 @@ pub(super) fn turn(v: &Value, tokens: Option<(u64, u64)>) -> std::result::Result
                     .as_str()
                     .unwrap_or("Codex did not finish the turn.")
                     .into(),
-                cause: matches!(
-                    v["error"]["codexErrorInfo"].as_str(),
-                    Some("usageLimitExceeded" | "rateLimitExceeded")
-                )
-                .then_some(crate::backend::Cause::UsageLimitExceeded),
+                cause: cause(&v["error"]),
             });
         }
     };
     Ok(Turn { stop, tokens })
+}
+
+/// A failed turn's cause from `codexErrorInfo`: a name, or an object with the name as its key.
+fn cause(error: &Value) -> Option<Cause> {
+    let info = &error["codexErrorInfo"];
+    let (kind, body) = match info.as_object().and_then(|m| m.iter().next()) {
+        Some((k, v)) => (k.as_str(), v),
+        None => (info.as_str().unwrap_or_default(), &Value::Null),
+    };
+    let status = body["httpStatusCode"].as_u64();
+    let transient = |status| backend::transient(Some(status), None, "");
+    match kind {
+        "usageLimitExceeded" | "rateLimitExceeded" => Some(Cause::UsageLimitExceeded),
+        "serverOverloaded"
+        | "internalServerError"
+        | "responseStreamConnectionFailed"
+        | "responseStreamDisconnected" => Some(Cause::Transient),
+        "httpConnectionFailed" | "responseTooManyFailedAttempts" => status
+            .map_or(kind == "httpConnectionFailed", transient)
+            .then_some(Cause::Transient),
+        "" | "other" => {
+            backend::transient(None, None, error["message"].as_str().unwrap_or_default())
+                .then_some(Cause::Transient)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn limits(v: &Value) -> Vec<Limit> {

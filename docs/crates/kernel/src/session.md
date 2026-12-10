@@ -68,6 +68,10 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
    [inbox](inbox.md).
 10. Crash (`Exited`): unattended chats and `work` workers `restart_later` (session.rs:1585); the
     chat opens a new session and calls `take_over`. A limit failure waits with `wait_for_reset`.
+    A `Cause::Transient` failure (overloaded, 5xx, timeout, connection) of a chat, worker or step waits
+    `RETRY_AFTER` (30 s, 2 min, 10 min) in `retry_later`, then sends `go_on`, or the wake again for a woken turn
+    with an unread message, which also gives its cap count back; the fourth failure in a row stops with a note
+    ([decision](../../../decisions/2026-12-11-retry-transient-failures.md)).
 11. `close` (session.rs:2253) cancels a running turn, answers asks `Gone`, records an interrupted
     run, and returns or keeps the queue by `End`.
 12. Remote: `Transcripts::chat` diffs each session's `items` against a per-owner baseline
@@ -93,6 +97,8 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)). A woken turn runs in the
   owner's mode only if the agent reports it; otherwise Ask.
 - An agent that drops to another mode gets a note; a plan step running then fails.
+- The retry wait is `busy` (not `is_waiting`, which means a question for the owner). Stop, `close` and a typed
+  prompt clear `retry_at`; the prompt runs at once. Seats and non-chat kinds do not retry.
 - Plan steps run in Full: `set` refuses another mode, and a step does not restart itself.
 - `unattended` excludes Council seats, non-chat kinds and plan steps.
 - `close` while `Starting` after `Opened` drops replayed rows except notes and errors.
@@ -122,7 +128,11 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   `a_turn_that_changed_a_covered_file_says_which_doc_may_need_an_update`.
 - `session/tests/resilience.rs`: `an_auto_chat_restarts_after_a_crash_keeps_its_queue_and_stops_after_three`,
   `an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on`,
-  `a_restart_preserves_a_quota_wait_and_group_stop_cancels_a_worker_backoff`.
+  `a_restart_preserves_a_quota_wait_and_group_stop_cancels_a_worker_backoff`,
+  `a_turn_failed_by_an_overloaded_api_goes_on_by_itself_after_the_delay`,
+  `a_fourth_failure_in_a_row_stops_the_retries_and_says_so`,
+  `stop_cancels_the_wait_and_a_typed_prompt_replaces_the_retry`,
+  `an_authentication_or_invalid_request_failure_is_not_retried`.
 - `session/tests/claude.rs` (direct backend on the fake CLI):
   `prompts_given_during_a_turn_queue_and_go_one_turn_each_in_order`,
   `a_settings_change_mid_turn_is_blocked_until_the_turn_ends_and_one_between_turns_ends_unsent`,

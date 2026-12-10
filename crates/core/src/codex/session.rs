@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::adapters::CODEX;
 use crate::backend::{
-    Answer, Cause, Config, Event, Events, Failure, Kind, Mode, Opened, Piece, Reply, Setting,
+    self, Answer, Cause, Config, Event, Events, Failure, Kind, Mode, Opened, Piece, Reply, Setting,
     SettingAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
@@ -549,7 +549,10 @@ impl Live {
                 Err(text) if text == "Codex did not answer in time." => {
                     return Err(Error::Other(text));
                 }
-                Err(text) => self.finish(Err(Failure { text, cause: None })),
+                Err(text) => {
+                    let cause = backend::transient(None, None, &text).then_some(Cause::Transient);
+                    self.finish(Err(Failure { text, cause }))
+                }
             },
             Request::Steer(..) => unreachable!("Steer replies use their response frame."),
             Request::Interrupt => {

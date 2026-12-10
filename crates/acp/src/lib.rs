@@ -20,9 +20,9 @@ use detached_core::adapters::{
 };
 use detached_core::backend::codex_isolation::{codex_home, isolate};
 use detached_core::backend::{
-    self, Account, Answer, Ask, Backend, Chip, ChipKind, Config, Events, Exit, Failure, Kind, Mode,
-    Model, Opened, Part, Past, Prompt, Reply, Setting, SlashCommand, Spec, StopReason, Tool, Turn,
-    TurnConfig, Update,
+    self, Account, Answer, Ask, Backend, Cause, Chip, ChipKind, Config, Events, Exit, Failure,
+    Kind, Mode, Model, Opened, Part, Past, Prompt, Reply, Setting, SlashCommand, Spec, StopReason,
+    Tool, Turn, TurnConfig, Update,
 };
 use detached_core::chat_index;
 use detached_core::error::{Error, Result};
@@ -1445,9 +1445,10 @@ impl Adapter {
                     stop: stop(r.stop_reason),
                     tokens: r.usage.map(|u| (u.input_tokens, u.output_tokens)),
                 });
-                let turn = turn.map_err(|e| Failure {
-                    text: e.to_string(),
-                    cause: None,
+                let turn = turn.map_err(|e| {
+                    let text = e.to_string();
+                    let cause = backend::transient(None, None, &text).then_some(Cause::Transient);
+                    Failure { text, cause }
                 });
                 ended(Event::Ended(id, turn, config));
                 Ok(())

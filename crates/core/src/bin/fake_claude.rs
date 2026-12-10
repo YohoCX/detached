@@ -37,7 +37,8 @@
 //! - `probe` does what the CLI does with the probe's responder: asks it, runs the Bash call it
 //!   returns, and sends the result back; sandboxed by `--settings`, the call writes elsewhere,
 //!   unless `fake.json`'s `sandbox` is `off`, or is not run when it is `unavailable`;
-//! - `fail <text>` fails the turn with the text;
+//! - `fail <text>` fails the turn with the text; `api-error <status> <text>` as the CLI fails on an API
+//!   error, with `api_error_status`;
 //! - `queued [<step>]` waits until a message is queued, then runs the step;
 //! - `first <name> <step>` runs the step once, while `$CLAUDE_CONFIG_DIR/<name>` does not exist;
 //! - any other step says `said <step>`.
@@ -562,6 +563,7 @@ enum Stop {
     Refusal,
     Cancelled,
     Error(String),
+    Api(u64, String),
 }
 
 struct Turn<'a> {
@@ -674,6 +676,10 @@ impl Turn<'_> {
         s.turned = true;
         let id = s.id.clone();
         drop(s);
+        let status = match &result {
+            Err(Stop::Api(status, _)) => Some(*status),
+            _ => None,
+        };
         let (subtype, reason, error, result) = match result {
             Ok(()) => ("success", "end_turn", false, said),
             Err(Stop::MaxTokens) => ("success", "max_tokens", false, said),
@@ -681,12 +687,15 @@ impl Turn<'_> {
             Err(Stop::Refusal) => ("success", "refusal", false, said),
             Err(Stop::Cancelled) => ("error_during_execution", "end_turn", true, String::new()),
             Err(Stop::Error(e)) => ("success", "end_turn", true, e),
+            Err(Stop::Api(_, e)) => ("success", "end_turn", true, e),
         };
-        self.send(
-            json!({"type": "result", "subtype": subtype, "is_error": error,
+        let mut frame = json!({"type": "result", "subtype": subtype, "is_error": error,
             "result": result, "stop_reason": reason, "total_cost_usd": 0.01,
-            "usage": {"input_tokens": 100, "output_tokens": 10}, "session_id": id}),
-        );
+            "usage": {"input_tokens": 100, "output_tokens": 10}, "session_id": id});
+        if let Some(status) = status {
+            frame["api_error_status"] = json!(status);
+        }
+        self.send(frame);
     }
 
     fn say(&self, text: &str) {
@@ -1004,6 +1013,10 @@ impl Turn<'_> {
             "max-turns" => return Err(Stop::MaxTurns),
             "refusal" => return Err(Stop::Refusal),
             "fail" => return Err(Stop::Error(rest.into())),
+            "api-error" => {
+                let (status, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                return Err(Stop::Api(status.parse().map_err(err)?, text.into()));
+            }
             "queued" => {
                 while self.shared.lock().unwrap().inbox.is_empty() {
                     match self.cancelled.recv_timeout(Duration::from_millis(10)) {

@@ -1065,8 +1065,7 @@ fn live(cx: &App, id: &str) -> Option<Entity<Session>> {
 
 /// An explicit Stop holds all wakes. The count holds ordinary wakes only.
 pub(crate) fn spend(cx: &mut App, id: &str, why: Wake, mode: backend::Mode) -> bool {
-    let capped = why == Wake::Message
-        || (why == Wake::Watch && !matches!(mode, backend::Mode::Auto | backend::Mode::Full));
+    let capped = counts(why, mode);
     Messages::global(cx).update(cx, |m, _| {
         let key = m.circle(id);
         let budget = m.woken.entry(key).or_default();
@@ -1076,6 +1075,21 @@ pub(crate) fn spend(cx: &mut App, id: &str, why: Wake, mode: backend::Mode) -> b
         budget.turns += u32::from(capped);
         true
     })
+}
+
+pub(crate) fn counts(why: Wake, mode: backend::Mode) -> bool {
+    why == Wake::Message
+        || (why == Wake::Watch && !matches!(mode, backend::Mode::Auto | backend::Mode::Full))
+}
+
+/// Gives back the count of a woken turn that failed before the agent ran.
+pub(crate) fn refund(cx: &mut App, id: &str) {
+    Messages::global(cx).update(cx, |m, _| {
+        let key = m.circle(id);
+        if let Some(budget) = m.woken.get_mut(&key) {
+            budget.turns = budget.turns.saturating_sub(1);
+        }
+    });
 }
 
 /// A user's turn in `id`: its group may be woken again.

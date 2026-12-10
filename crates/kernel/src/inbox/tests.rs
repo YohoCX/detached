@@ -1266,3 +1266,28 @@ fn a_limited_wake_waits_for_reset_before_retrying_the_unread_report(cx: &mut Tes
     wait_until(cx, |cx| Messages::get(cx).inbox(&id)[0].read);
     assert_eq!(cx.read(|cx| woken(&s, cx)), 2);
 }
+
+#[gpui::test]
+fn a_woken_turn_failed_by_the_api_gives_its_wake_back_and_is_woken_again(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (a, x) = open(&f, "default", "fake: say here", cx);
+    let wake =
+        "fake-wake: first once api-error 529 API Error: Overloaded; query { inbox { text } }";
+    let (b, y) = open(&f, "default", &format!("fake: say ready\n{wake}"), cx);
+    group(&[&x, &y], &[&y], cx);
+    let spent = |cx: &App| {
+        let m = Messages::global(cx).read(cx);
+        m.woken.values().map(|b| b.turns).sum::<u32>()
+    };
+    turn(&a, &format!("fake: {}", send(&y, "ping")), cx);
+    wait_until(cx, |cx| {
+        let mut notes = b.read(cx).items.iter();
+        notes.any(|i| matches!(i, Item::Note(n) if n.contains("tried again")))
+    });
+    assert_eq!((cx.read(|cx| woken(&b, cx)), cx.read(spent)), (1, 0));
+    assert!(!inbox_of(&y, cx)[0].read);
+    cx.executor().advance_clock(Duration::from_secs(30));
+    wait_until(cx, |cx| Messages::get(cx).inbox(&y)[0].read);
+    settled(&[&a, &b], cx);
+    assert_eq!((cx.read(|cx| woken(&b, cx)), cx.read(spent)), (2, 1));
+}

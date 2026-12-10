@@ -362,6 +362,63 @@ fn a_turn_failed_on_a_usage_limit_carries_the_window_s_reset() {
 }
 
 #[test]
+fn a_turn_failed_on_an_overloaded_model_is_transient() {
+    let (sb, _, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"overloaded".into()).unwrap();
+    let failed = until(&rx, |e| match e {
+        Event::Ended(r, _) => Some(r.unwrap_err()),
+        _ => None,
+    });
+    assert_eq!(failed.cause, Some(seam::Cause::Transient));
+    close(session, &rx);
+}
+
+#[test]
+fn codex_error_info_decides_which_failures_pass() {
+    let cause = |info: Value, message: &str| {
+        let turn =
+            json!({"status": "failed", "error": {"message": message, "codexErrorInfo": info}});
+        super::wire::turn(&turn, None).unwrap_err().cause
+    };
+    let transient = Some(seam::Cause::Transient);
+    assert_eq!(cause(json!("internalServerError"), "x"), transient);
+    assert_eq!(
+        cause(
+            json!({"httpConnectionFailed": {"httpStatusCode": 502}}),
+            "x"
+        ),
+        transient
+    );
+    assert_eq!(
+        cause(
+            json!({"httpConnectionFailed": {"httpStatusCode": null}}),
+            "x"
+        ),
+        transient
+    );
+    assert_eq!(
+        cause(
+            json!({"httpConnectionFailed": {"httpStatusCode": 404}}),
+            "x"
+        ),
+        None
+    );
+    assert_eq!(
+        cause(
+            json!({"responseTooManyFailedAttempts": {"httpStatusCode": 429}}),
+            "x"
+        ),
+        None
+    );
+    assert_eq!(cause(json!("unauthorized"), "stream disconnected"), None);
+    assert_eq!(cause(json!("badRequest"), "x"), None);
+    assert_eq!(cause(json!("contextWindowExceeded"), "x"), None);
+    assert_eq!(cause(json!("other"), "Request timed out"), transient);
+    assert_eq!(cause(Value::Null, "boom"), None);
+}
+
+#[test]
 fn a_session_chat_passes_writable_roots_when_starting_resuming_and_prompting() {
     let (sb, home, mut spec) = setup();
     spec.session_chat = true;

@@ -1587,3 +1587,25 @@ fn a_stop_the_agent_ignores_ends_the_session() {
     assert!(text.contains("did not stop"), "{text}");
     closed(&rx);
 }
+
+#[test]
+fn a_turn_failed_by_the_provider_s_overload_is_transient_and_a_bad_key_is_not() {
+    let (acp, sb) = (Acp::default(), sandbox());
+    let (s, rx) = open(&acp, &sb, None);
+    let cause = |step: &str| {
+        s.prompt(&step.into()).unwrap();
+        until(&rx, |e| match e {
+            backend::Event::Ended(Err(f), _) => Some(f.cause),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        cause("fail API Error: 529 Overloaded"),
+        Some(backend::Cause::Transient)
+    );
+    assert_eq!(
+        cause("fail Request timed out"),
+        Some(backend::Cause::Transient)
+    );
+    assert_eq!(cause("fail Invalid API key"), None);
+}

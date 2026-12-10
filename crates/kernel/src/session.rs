@@ -77,6 +77,12 @@ const WAKE_RETRIES: u8 = 3;
 /// Restarts after crashes within `RESTART_WINDOW`; past them the session stays ended.
 const RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// The waits before the retries of a turn that failed on a passing API error.
+const RETRY_AFTER: [Duration; 3] = [
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+];
 
 /// The prompt of a turn the host starts by itself after a crash or a limit's reset.
 pub const CONTINUE: &str = "Continue where you left off.";
@@ -366,6 +372,11 @@ pub struct Session {
     resume: bool,
     /// When the limit that failed its turn resets, in ms since the epoch: the turn goes on then.
     resume_at: Option<u64>,
+    /// When a turn that failed on a passing API error is tried again, and how many tries in a row.
+    retry_at: Option<Instant>,
+    retries: usize,
+    /// The woken turn running counted against its group's cap.
+    wake_counted: bool,
     /// Asks for a trust recheck, from the watcher or the agent's own report.
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
@@ -1364,6 +1375,9 @@ impl Session {
             restart_at: None,
             resume: false,
             resume_at: None,
+            retry_at: None,
+            retries: 0,
+            wake_counted: false,
             changed,
             changes: Some(changes),
             _watch: vec![],
@@ -1660,6 +1674,7 @@ impl Session {
         self.restart_at.is_some()
             || self.resume
             || self.resume_at.is_some()
+            || self.retry_at.is_some()
             || self.assembly_resume.is_some()
     }
 
@@ -1783,6 +1798,38 @@ impl Session {
         });
     }
 
+    /// Tries a turn that failed on a passing API error again after a growing wait: the wake of a
+    /// woken turn, else a go-on. An owner's prompt in the meantime replaces it.
+    fn retry_later(&mut self, wake: bool, cx: &mut Context<Self>) {
+        let delay = RETRY_AFTER[self.retries];
+        self.retries += 1;
+        let at = cx.background_executor().now() + delay;
+        self.retry_at = Some(at);
+        let when = council_record::now().max(0) as u64 + delay.as_millis() as u64;
+        self.note(format!(
+            "The provider's API failed. The turn is tried again at {}.",
+            detached_core::limits::reset_time(when)
+        ));
+        self.task(cx, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |s, cx| {
+                if s.retry_at != Some(at) || s.state != State::Idle {
+                    return;
+                }
+                s.retry_at = None;
+                if wake {
+                    s.next_turn(cx);
+                    s.arm_hibernation(cx);
+                } else {
+                    s.go_on(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
     /// Starts a turn by itself to go on after a crash or a limit's reset.
     fn go_on(&mut self, cx: &mut Context<Self>) {
         self.items.push(Item::User(CONTINUE.into()));
@@ -1867,6 +1914,7 @@ impl Session {
         if let Some(id) = &self.id {
             inbox::user_turn(cx, id);
         }
+        self.retries = 0;
         self.record_prompt(&submission, self.items.len());
         self.begin(submission, cx);
     }
@@ -2015,6 +2063,7 @@ impl Session {
         if self.state != State::Idle
             || self.pending_prompts().next().is_some()
             || self.resume_at.is_some()
+            || self.retry_at.is_some()
         {
             if self.state == State::Ended(End::Trust) {
                 self.note(TRUST_WAKE.into());
@@ -2046,6 +2095,7 @@ impl Session {
             self.unwake();
             return cx.notify();
         }
+        self.wake_counted = inbox::counts(why, mode);
         (self.state, self.woken, self.cancelled) = (State::Running, true, false);
         self.hibernation = None;
         self.confirm_wake(mode, true, cx);
@@ -2143,7 +2193,7 @@ impl Session {
 
     fn prepare_prompt(&mut self, prompt: Submission, assembly: bool, cx: &mut Context<Self>) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
-        self.resume_at = None;
+        (self.resume_at, self.retry_at) = (None, None);
         self.hibernation = None;
         let core = crate::core(cx).clone();
         let (spec, was) = (self.spec.clone(), self.access.clone());
@@ -2429,6 +2479,7 @@ impl Session {
             return;
         }
         (self.wake_due, self.restart_at, self.resume_at) = (None, None, None);
+        (self.retry_at, self.retries) = (None, 0);
         self.resume = false;
         self.assembly_resume = None;
         self.assembly = None;
@@ -2757,6 +2808,7 @@ impl Session {
             self.assembly_resume = None;
             self.wake_due = None;
             self.resume_at = None;
+            self.retry_at = None;
             self.resume = false;
         }
         if let Some(o) = self.open.take()
@@ -3062,7 +3114,7 @@ impl Session {
             return;
         }
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
-        (self.resume_at, self.hibernation) = (None, None);
+        (self.resume_at, self.retry_at, self.hibernation) = (None, None, None);
         self.turn = Some(ActiveTurn {
             began: cx.background_executor().now(),
             starts: vec![],
@@ -3100,6 +3152,7 @@ impl Session {
             _ => None,
         };
         let tokens = r.as_ref().ok().and_then(|t| t.tokens);
+        let transient = matches!(&r, Err(f) if f.cause == Some(Cause::Transient));
         let stop = match r {
             Ok(t) => Some(t.stop),
             Err(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
@@ -3243,19 +3296,43 @@ impl Session {
                     None if trust_moved => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
                         s.state = State::Idle;
+                        let id = s.id.clone();
+                        let transient = transient
+                            && !s.cancelled
+                            && s.seat.is_none()
+                            && s.spec.kind == backend::Kind::Chat;
+                        if !transient {
+                            s.retries = 0;
+                        }
+                        if transient && s.woken && take(&mut s.wake_counted) {
+                            inbox::refund(cx, id.as_deref().unwrap_or_default());
+                        }
+                        let exhausted = transient && s.retries >= RETRY_AFTER.len();
+                        if exhausted {
+                            s.retries = 0;
+                            s.note(format!(
+                                "The provider's API failed {} times in a row, so the turn stays stopped.",
+                                RETRY_AFTER.len() + 1
+                            ));
+                        }
+                        let report = id.as_deref().is_some_and(|id| inbox::pending_report(cx, id));
+                        let unread = id.as_deref().is_some_and(|id| inbox::unread(cx, id));
                         let retry_wake = stop.is_none()
                             && s.woken
                             && !s.cancelled
-                            && s.id
-                                .as_deref()
-                                .is_some_and(|id| inbox::pending_report(cx, id));
+                            && !exhausted
+                            && (report || transient && unread);
                         if retry_wake {
-                            s.wake_due.get_or_insert(Wake::Retry);
+                            s.wake_due
+                                .get_or_insert(if report { Wake::Retry } else { Wake::Message });
                         }
                         if let Some(at) = reset.filter(|_| !s.cancelled) {
                             s.wait_for_reset(at, retry_wake, cx);
+                        } else if transient && !exhausted && s.queue.is_empty() && s.steering.is_none() {
+                            s.retry_later(retry_wake, cx);
                         } else {
-                            let keep_queue = stop == Some(StopReason::EndTurn)
+                            let keep_queue = transient
+                                || stop == Some(StopReason::EndTurn)
                                 || s.unattended()
                                     && matches!(
                                         stop,

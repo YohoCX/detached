@@ -356,9 +356,12 @@ impl Fake {
                 );
                 self.end("completed", &String::from_utf8(out.stdout).unwrap());
             }
-            "limit" => {
-                let error =
-                    json!({"message": "Limit reached.", "codexErrorInfo": "usageLimitExceeded"});
+            s @ ("limit" | "overloaded") => {
+                let (message, info) = match s {
+                    "limit" => ("Limit reached.", "usageLimitExceeded"),
+                    _ => ("Selected model is at capacity.", "serverOverloaded"),
+                };
+                let error = json!({"message": message, "codexErrorInfo": info});
                 let turn =
                     json!({"id": self.turn, "status": "failed", "items": [], "error": error});
                 self.turns.push(turn.clone());

@@ -173,6 +173,28 @@ fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_
 }
 
 #[test]
+fn only_a_passing_api_failure_is_transient() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    let cause = |step: &str| match turn(&s, step).1.last() {
+        Some(Event::Ended(Err(f), _)) => f.cause,
+        _ => panic!("the turn did not fail"),
+    };
+    let transient = Some(Cause::Transient);
+    assert_eq!(cause("api-error 529 API Error: Overloaded"), transient);
+    assert_eq!(cause("api-error 503 upstream"), transient);
+    assert_eq!(cause("fail API Error: Connection error."), transient);
+    assert_eq!(cause("fail Request timed out"), transient);
+    assert_eq!(cause("api-error 401 Invalid API key"), None);
+    assert_eq!(
+        cause("api-error 400 API Error: overloaded prompt is too long"),
+        None
+    );
+    assert_eq!(cause("fail Prompt is too long"), None);
+    assert_eq!(cause("fail Credit balance is too low"), None);
+}
+
+#[test]
 fn a_rate_limit_reset_is_attached_to_its_failed_turn_only() {
     let run = boot();
     let s = open(&run, &chat(&run)).unwrap();

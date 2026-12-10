@@ -522,3 +522,116 @@ fn a_restart_preserves_a_quota_wait_and_group_stop_cancels_a_worker_backoff(
         }));
     });
 }
+
+fn retries(s: &Entity<Session>, cx: &impl AppContext) -> usize {
+    let said = s.read_with(cx, |s, _| lines(&s.items));
+    said.iter().filter(|l| l.contains("tried again at")).count()
+}
+
+fn continued(s: &Entity<Session>, cx: &impl AppContext) -> usize {
+    let items = s.read_with(cx, |s, _| s.items.clone());
+    items
+        .iter()
+        .filter(|i| **i == Item::User(CONTINUE.into()))
+        .count()
+}
+
+#[gpui::test]
+fn a_turn_failed_by_an_overloaded_api_goes_on_by_itself_after_the_delay(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(
+        &chat,
+        "fake: first once api-error 529 API Error: Overloaded",
+        cx,
+    );
+    let s = current(&chat, cx);
+    wait_until(cx, |cx| s.read(cx).retry_at.is_some());
+    assert_eq!(chat_state(&chat, cx), ChatState::Working);
+    assert_eq!(continued(&s, cx), 0);
+    cx.executor().advance_clock(Duration::from_secs(29));
+    cx.run_until_parked();
+    assert_eq!(continued(&s, cx), 0);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    assert_eq!((continued(&s, cx), retries(&s, cx)), (1, 1));
+    send(&chat, "api-error 529 API Error: Overloaded", cx);
+    wait_until(cx, |cx| retries(&s, cx) == 2);
+    cx.executor().advance_clock(Duration::from_secs(30));
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    assert_eq!(
+        s.read_with(cx, |s, _| s.retries),
+        0,
+        "a good turn resets the count"
+    );
+}
+
+#[gpui::test]
+fn a_fourth_failure_in_a_row_stops_the_retries_and_says_so(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    std::fs::write(
+        f.dir.path().join("claude-config/fake.json"),
+        r#"{"prompt_script":"fail API Error: Connection error."}"#,
+    )
+    .unwrap();
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "go", cx);
+    let s = current(&chat, cx);
+    for (n, secs) in [(1, 30), (2, 120), (3, 600)] {
+        wait_until(cx, |cx| retries(&s, cx) == n);
+        cx.executor().advance_clock(Duration::from_secs(secs));
+    }
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    let said = s.read_with(cx, |s, _| lines(&s.items));
+    assert!(
+        said.iter().any(|l| l.contains("4 times in a row")),
+        "{said:?}"
+    );
+    assert_eq!(
+        (
+            continued(&s, cx),
+            s.read_with(cx, |s, _| s.retry_at.is_none())
+        ),
+        (3, true)
+    );
+    assert!(!s.read_with(cx, |s, _| s.busy()));
+}
+
+#[gpui::test]
+fn stop_cancels_the_wait_and_a_typed_prompt_replaces_the_retry(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "api-error 503 upstream", cx);
+    let s = current(&chat, cx);
+    wait_until(cx, |cx| s.read(cx).retry_at.is_some());
+    chat.update(cx, |c, cx| c.stop(cx));
+    wait_until(cx, |cx| chat.read(cx).state(cx) != ChatState::Working);
+    assert!(s.read_with(cx, |s, _| s.retry_at.is_none() && !s.busy()));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(continued(&s, cx), 0);
+
+    send(&chat, "api-error 503 upstream", cx);
+    wait_until(cx, |cx| s.read(cx).retry_at.is_some());
+    send(&chat, "say mine", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(continued(&s, cx), 0);
+    assert!(s.read_with(cx, |s, _| s.retry_at.is_none()));
+}
+
+#[gpui::test]
+fn an_authentication_or_invalid_request_failure_is_not_retried(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Full, cx);
+    for step in ["api-error 401 Invalid API key", "fail Prompt is too long"] {
+        send(&chat, step, cx);
+        wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+        let s = current(&chat, cx);
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        assert!(s.read_with(cx, |s, _| s.retry_at.is_none() && s.retries == 0));
+        assert_eq!(continued(&s, cx), 0);
+    }
+}

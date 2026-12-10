@@ -1408,12 +1408,16 @@ impl Client {
             let errors = v["errors"].as_array().into_iter().flatten();
             let text = v["result"].as_str().map(String::from);
             let text = text.unwrap_or_else(|| errors.filter_map(Value::as_str).collect());
+            let (status, kind) = (v["api_error_status"].as_u64(), v["api_error_type"].as_str());
             Err(Failure {
                 cause: limit_reset
                     .map(|resets| Cause::RateLimited { resets })
                     .or_else(|| {
                         text.contains("out of extra usage")
                             .then_some(Cause::OutOfExtraUsage)
+                    })
+                    .or_else(|| {
+                        backend::transient(status, kind, &text).then_some(Cause::Transient)
                     }),
                 text,
             })

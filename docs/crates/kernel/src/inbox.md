@@ -41,6 +41,8 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
    The backend must acknowledge the mode switch before `Item::Woken` and `WAKE`; after 10 s without
    it the session retries once, then leaves the message unread and the session idle; an unread report
    is tried again after 30 s (`WAKE_RETRY`) until it is read or the owner stops the turn.
+   A woken turn that fails on a passing API error (`Cause::Transient`) gives its count back and is woken
+   again after the session's retry delay; `retry_later` in [session](session.md).
    A wake whose conductor has no unread message left when it is about to start is skipped.
    A wake for a chat that ended on a trust change waits and says so; the owner's next message reopens it.
 6. Once idle with no wake due, `unwake` restores the owner's mode and applies settings picked meanwhile.
@@ -70,7 +72,7 @@ messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE
 ## Tests
 - `crates/kernel/src/inbox/tests.rs` on `fake_claude`, Codex and Antigravity: reload, a report through a
   failed save, wake only with wake on, the sixth woken turn held, always-rules suspended, wake modes per
-  provider, a missing ack, Stop ending both sessions, process and pipeline watches, the interrupted worker.
+  provider, a transient failure's refund and rewake, a missing ack, Stop ending both sessions, process and pipeline watches, the interrupted worker.
 - `crates/kernel/src/host/tests.rs`: `inbox_pages_mark_only_returned_text_and_keep_the_cursor_across_arrivals`,
   `oversized_inbox_report_reassembles_across_retries_and_reload`.
 - `crates/app/tests/chat.rs` (`message_group_and_wake_survive_closing_and_reopening_a_chat`,
