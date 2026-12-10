@@ -692,6 +692,35 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     send(cx, 0, "hi");
     wait_state(cx, 0, chat::State::Done);
     status(cx, "Done");
+    let title = SharedString::from(format!("sessions.row.{session}.title"));
+    let rename = SharedString::from(format!("sessions.rename.{session}"));
+    cx.update(|w, cx| {
+        let name = w.find(title.clone()).bounds();
+        assert!(
+            w.find(badge.clone()).bounds().top() >= name.bottom(),
+            "counters sit below the name"
+        );
+        assert!(
+            name.right() > w.find(rename.clone()).bounds().left(),
+            "the name spans the top row"
+        );
+        w.hover("sessions.new", cx);
+        assert!(!w.find(rename.clone()).visible());
+        w.hover(SharedString::from(format!("sessions.row.{session}")), cx);
+        assert!(w.find(rename.clone()).visible());
+    });
+    cx.update(|w, cx| w.hover("sessions.new", cx));
+    let mut visited = Vec::new();
+    while !cx.find(rename.clone()).unwrap().visible() {
+        let focus = cx.update(|w, cx| w.focused(cx));
+        assert!(
+            !visited.contains(&focus),
+            "Tab must reveal the rename button"
+        );
+        visited.push(focus);
+        cx.press("tab");
+    }
+    cx.press("escape");
     let chat = cx.workspace(|w, _| w.shown().cloned()).unwrap();
     cx.workspace(|w, cx| w.show(Doc::SessionOverview, cx));
     cx.workspace(|w, cx| w.show(chat, cx));

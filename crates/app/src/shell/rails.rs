@@ -1190,31 +1190,39 @@ fn session_row(
         }
     };
     let menu_chat = new_chat.clone();
-    let chat_button = ui::titled(
-        ui::icon_button(
-            SharedString::from(format!("sessions.newChat.{id}")),
-            Icon::Chat.size(control::SMALL_ICON),
-            cx,
+    // Kept in the tab order while hidden; drawn over the title's end on the row's own background.
+    let hover_button = |button_id: String, icon: Icon, title: String| {
+        ui::titled(
+            ui::icon_button(
+                SharedString::from(button_id),
+                icon.size(control::SMALL_ICON),
+                cx,
+            )
+            .h_auto()
+            .min_w_0()
+            .p(space::XS),
+            title,
         )
-        .h_auto()
-        .min_w_0()
-        .p(space::XS),
+        .test_support()
+        .tab_index(0)
+        .bg(if selected { t.active_bg } else { t.hover })
+        .opacity(0.)
+        .group_hover(ui::HOVER, |s| s.opacity(1.))
+        .focus(|s| s.opacity(1.))
+        .on_key_down(|e, _, cx| {
+            // Overview handles the same keys while the button waits for key-up.
+            if !e.keystroke.modifiers.modified()
+                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+            {
+                cx.stop_propagation();
+            }
+        })
+    };
+    let chat_button = hover_button(
+        format!("sessions.newChat.{id}"),
+        Icon::Chat,
         format!("New chat in {name}"),
     )
-    .test_support()
-    .tab_index(0)
-    // Keep the button in the tab order while its row is idle.
-    .opacity(0.)
-    .group_hover(ui::HOVER, |s| s.opacity(1.))
-    .focus(|s| s.opacity(1.))
-    .on_key_down(|e, _, cx| {
-        // Overview handles the same keys while the button waits for key-up.
-        if !e.keystroke.modifiers.modified()
-            && matches!(e.keystroke.key.as_str(), "enter" | "space")
-        {
-            cx.stop_propagation();
-        }
-    })
     .on_hint_click(move |_, window, cx| {
         cx.stop_propagation();
         new_chat(window, cx);
@@ -1228,6 +1236,17 @@ fn session_row(
         actions::dispatch(window, cx, "session.rename");
     };
     let context = rename.clone();
+    let rename_button = editable.then(|| {
+        hover_button(
+            format!("sessions.rename.{id}"),
+            Icon::Edit,
+            "Rename session".into(),
+        )
+        .on_hint_click(move |_, window, cx| {
+            rename(window, cx);
+            cx.stop_propagation();
+        })
+    });
     let operations = set.cloned();
     let title = name.to_string();
 
@@ -1323,6 +1342,7 @@ fn session_row(
                 .test_support()
                 .track_focus(focus)
                 .group(ui::HOVER)
+                .relative()
                 .role(Role::ListItem)
                 .aria_label(title.clone())
                 .aria_description(detail.clone())
@@ -1405,9 +1425,11 @@ fn session_row(
                                 cx.stop_propagation();
                             }),
                         )
-                        .children((!narrow || badge.is_none()).then_some(leading))
+                        .child(leading)
                         .child(
                             div()
+                                .id(SharedString::from(format!("sessions.row.{label_id}.title")))
+                                .test_support()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1418,29 +1440,7 @@ fn session_row(
                                     FontWeight::MEDIUM
                                 })
                                 .child(title),
-                        )
-                        .children(progress)
-                        .children(badge_el)
-                        .when(editable && selected && !narrow, |d| {
-                            d.child(
-                                ui::titled(
-                                    ui::icon_button(
-                                        "sessions.rename",
-                                        Icon::Edit.size(theme::control::SMALL_ICON),
-                                        cx,
-                                    )
-                                    .on_hint_click(
-                                        move |_, window, cx| {
-                                            rename(window, cx);
-                                            cx.stop_propagation();
-                                        },
-                                    ),
-                                    "Rename session",
-                                )
-                                .test_support(),
-                            )
-                        })
-                        .child(chat_button),
+                        ),
                 )
                 .child(
                     div()
@@ -1454,8 +1454,20 @@ fn session_row(
                         .text_size(text::label())
                         .text_color(t.muted)
                         .font_family(mono(cx))
-                        .child(div().min_w_0().truncate().child(meta.sub_left))
+                        .child(div().flex_1().min_w_0().truncate().child(meta.sub_left))
+                        .children(progress)
+                        .children(badge_el)
                         .child(sub_right),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(space::SM)
+                        .right(space::SM)
+                        .flex()
+                        .gap(space::XXS)
+                        .children(rename_button)
+                        .child(chat_button),
                 )
                 .when(narrow && keyboard_focused, |row| {
                     row.child(
