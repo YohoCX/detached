@@ -22,7 +22,7 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
 ## Public API
 - `Session::open(spec, past, cx)`, `open_scoped` (fixed repos), `open_in_workset` (a named
   session's chat), `open_as` (a Council seat): starts, or resumes `past`, with the kind's host tools.
-- `Session::past(spec, id, cx)`: a passive session, ended, holding the transcript read from disk.
+- `Session::past(spec, id, cx)`: a passive session, ended, holding the transcript read from disk, on the backend the settings configure for its provider.
 - `prompt`, `prompt_parts`: send now when idle, else queue (`queue`); `unqueue(i)` takes one back.
 - `cancel` stops the turn and returns the queue to `returned`; `end` closes; `cancel_and_end`
   closes once the cancelled turn has listed its changes.

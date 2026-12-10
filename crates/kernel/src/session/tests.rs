@@ -3862,6 +3862,24 @@ fn a_link_in_codex_s_layer_refuses_a_codex_session_and_no_claude_one(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_past_codex_session_takes_the_configured_backend(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Acp);
+    let past = |acp: bool, cx: &mut TestAppContext| {
+        let mut cfg: Config = f.core.get_settings().block(BLOCK).unwrap_or_default();
+        cfg.codex_acp = acp;
+        f.core.set_block(BLOCK, cfg).unwrap();
+        cx.update(crate::settings::refresh);
+        wait_until(cx, |cx| {
+            Settings::get(cx).block::<Config>(BLOCK).unwrap().codex_acp == acp
+        });
+        let s = cx.update(|cx| Session::past(f.spec(Kind::Chat), "missing".into(), cx));
+        s.read_with(cx, |s, _| s.supports_limits())
+    };
+    assert!(past(false, cx));
+    assert!(!past(true, cx));
+}
+
+#[gpui::test]
 fn switching_antigravity_to_full_mid_session_is_refused_with_a_note(cx: &mut TestAppContext) {
     use detached_core::adapters::ANTIGRAVITY;
     let f = boot_fake(cx, Fake::Acp);

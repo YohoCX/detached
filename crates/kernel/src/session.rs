@@ -1031,7 +1031,7 @@ impl Session {
         cx.new(|cx| {
             let who = Identity::of(spec.kind, &spec.repo);
             let workspace = Workspace::get(cx).local_id().clone();
-            let backend = backend(adapters::Config::default().backend(spec.provider));
+            let backend = configured(spec.provider, cx);
             let mut s = Self::new(spec, Some(id), who, None, workspace, backend);
             s.state = State::Ended(End::Closed);
             s.task(cx, async move |this, cx| {
@@ -1263,9 +1263,7 @@ impl Session {
             who.workset = workset;
             let tx = cx.global::<Sessions>().tx.clone();
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
-            let config: adapters::Config =
-                Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
-            let backend = backend(config.backend(spec.provider));
+            let backend = configured(spec.provider, cx);
             let mut s = Self::new(spec, past, who, seat, scope, backend);
             s.worker = worker;
             if matches!(s.worker, Some(Worker::Step(_))) {
@@ -4155,6 +4153,11 @@ pub(crate) fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn 
         .get_settings()
         .block(adapters::BLOCK)
         .unwrap_or_default();
+    backend(config.backend(provider))
+}
+
+fn configured(provider: &Provider, cx: &App) -> &'static dyn Backend {
+    let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
     backend(config.backend(provider))
 }
 
