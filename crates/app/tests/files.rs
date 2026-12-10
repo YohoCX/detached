@@ -1728,6 +1728,27 @@ fn explorer_double_click_and_enter_keep_their_file_tabs(cx: &mut TestAppContext)
     assert!(cx.find("doc.file.c.txt").is_some());
 }
 
+#[gpui_kit::test]
+fn collapsing_a_folder_folds_its_descendants(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let repo = repo(sb, "solo");
+        sb.commit_files(&repo, "files", [("a/b/c/d.txt", "d")]);
+    });
+    open_tree(cx, "solo");
+    wait_until(cx, |cx| tree(cx).iter().any(|name| name == "a"));
+    for dir in ["a", "b", "c"] {
+        click_row(cx, dir);
+        wait_until(cx, |cx| tree_row(cx, dir).1.expanded() == Some(true));
+    }
+    wait_until(cx, |cx| tree(cx).iter().any(|name| name == "d.txt"));
+    click_row(cx, "a");
+    wait_until(cx, |cx| !tree(cx).iter().any(|name| name == "b"));
+    click_row(cx, "a");
+    wait_until(cx, |cx| tree(cx).iter().any(|name| name == "b"));
+    assert_eq!(tree_row(cx, "b").1.expanded(), Some(false));
+    assert!(!tree(cx).iter().any(|name| name == "c"));
+}
+
 /// Makes `repo` current and shows its Files in the session explorer.
 fn open_tree(cx: &mut TestApp, repo: &str) {
     let repo = cx.sb.repo(repo);

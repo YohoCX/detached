@@ -545,7 +545,8 @@ impl Tree {
                     _ = this.update(cx, |t, _| t.opened = None);
                 }));
             } else {
-                set.remove(path);
+                let sub = format!("{path}/");
+                set.retain(|p| p != path && !p.starts_with(&sub));
             }
             ui_state::set(&key, set, cx);
         }
