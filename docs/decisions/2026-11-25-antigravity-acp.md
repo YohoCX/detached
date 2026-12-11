@@ -15,8 +15,14 @@
   never with one that prompts; Council participants, Fixes and loop workers get their own (their
   exit guard). Switching an open session into or out of `Full` is refused with a note.
 - Host MCP calls are auto-allowed by how each provider names them (`HostToolMatch`): for
-  Antigravity, only a tool name starting with `mcp_<host>_`, where `<host>` is random per session
-  so a repo's `mcp_config.json` cannot predict it. Without a name the user is asked.
+  Antigravity, either a tool name starting with `mcp_<host>_` or `call_mcp_tool` with
+  `rawInput.ServerName == <host>` (added 2026-12-11 for `agy 1.5.26+`, which defaults client MCP
+  servers to lazy `call_mcp_tool`), where `<host>` stays random per session so a repo's
+  `mcp_config.json` cannot predict it. Without a matching tool name the user is asked.
+- On `session/new` and `session/load`, Antigravity receives `_meta.antigravity.eagerMcpServers` for
+  the host server (so `agy 1.5.26+` exposes `detached_read` and `detached_act` directly instead of
+  lazily) and `_meta.antigravity.systemPrompt.append` for session instructions when `initialize`
+  advertises it (added 2026-12-11).
 - Repo trust covers `.agents/`, `.agent/`, `_agents/` and `_agent/` whole, where `agy` finds hooks,
   MCP servers, plugins, rules, workflows and skills, stopping at the repo root. A refused layer
   keeps its reason beside the others. A problem in `.agents/` refuses Codex too, whose globs

@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-11
 covers:
   - crates/acp/src/lib.rs
   - crates/acp/src/testutil.rs
@@ -31,11 +31,14 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
 4. Trusted local chats get private adapters with per-run scratch. A session with a deadline or
    exit guard also gets a private adapter. Other sessions share by executable, args and env.
 5. `Adapter::start` spawns it, runs the connection on thread `acp-<pid>` and sends `initialize`
-   within the caller's deadline or 60 s (a shared start that fails frees its slot), keeping the version, prompt capabilities and system-prompt support.
+   within the caller's deadline or 60 s (a shared start that fails frees its slot), keeping the
+   version, prompt capabilities and system-prompt support (including Antigravity's
+   `_meta.antigravity.systemPrompt.append`).
 6. `Acp::start` refuses an untrusted chat for a provider with `RepoTrust::RequireTrust`, opens the
    host tools' loopback route as `detached-host-<random>`, then `session/new` or `session/load`
-   with that server, the extra dirs and, when supported, the system prompt. Trusted local chats
-   get the scratch guidance in that prompt.
+   with that server, the extra dirs, the system prompt when supported, and for Antigravity
+   `_meta.antigravity` (`eagerMcpServers` for the host server, and `systemPrompt.append` when
+   advertised). Trusted local chats get the scratch guidance in that prompt.
 7. `configure` sets mode, model and effort from `config_of`; a refused one fails the open and
    closes the session, unless `validate_choices` lets model or effort stay at the default.
 8. `Demux` routes the adapter's events to each session's sink; events before the open's answer
@@ -43,8 +46,9 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
 9. Prompts and setting changes queue per session; `dispatch` sends one change at a time and a
    prompt only once the changes ahead of it are answered, with their model and effort.
 10. A permission request fills in title, kind and input from the call's earlier updates. A host
-    tool call is allowed unasked by the provider's `HostToolMatch`; others become ask cards
-    answered `allow_once` or `reject_once`, never an `_always`.
+    tool call is allowed unasked by the provider's `HostToolMatch` (for Antigravity, either
+    `mcp_<server>_` or `call_mcp_tool` with `rawInput.ServerName == server`); others become ask
+    cards answered `allow_once` or `reject_once`, never an `_always`.
 11. Cancel drops a queued prompt (ending it `Cancelled`) or sends `session/cancel`; a turn still
     running 30 s later ends the session with a failed turn. A setting unanswered for 30 s is
     refused and the queue goes on. `call` always has a bound: 60 s to open, 30 s otherwise;

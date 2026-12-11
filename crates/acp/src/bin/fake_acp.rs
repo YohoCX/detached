@@ -129,14 +129,20 @@ fn main() {
             "initialize"
                 if std::env::var_os("FAKE_ACP_HANG")
                     .is_some_and(|f| fs::exists(f).unwrap_or(false)) => {}
-            "initialize" => reply(json!({
-                "protocolVersion": 1,
-                "agentCapabilities": {"loadSession": true,
+            "initialize" => {
+                let mut caps = json!({"loadSession": true,
                     "promptCapabilities": {"image": true, "embeddedContext": true},
-                    "sessionCapabilities": {"close": {}, "list": {}}},
-                "agentInfo": {"name": "fake_acp", "version": version},
-                "authMethods": [],
-            })),
+                    "sessionCapabilities": {"close": {}, "list": {}}});
+                if antigravity {
+                    caps["_meta"] = json!({"antigravity": {"systemPrompt": {"append": true}}});
+                }
+                reply(json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": caps,
+                    "agentInfo": {"name": "fake_acp", "version": version},
+                    "authMethods": [],
+                }))
+            }
             "session/new" | "session/load" => {
                 let load = method == "session/load";
                 let sid = match params["sessionId"].as_str().filter(|_| load) {
@@ -666,7 +672,15 @@ impl Turn<'_> {
                 let _ = self.cancelled.recv();
                 return Err(Stop::Cancelled);
             }
-            "bare" | "host-ask" | "spoof-title" | "foreign-host" | "no-name-ask" => {
+            "bare"
+            | "host-ask"
+            | "host-ask-lazy"
+            | "spoof-title"
+            | "foreign-host"
+            | "foreign-lazy"
+            | "spoof-server-input"
+            | "no-name-ask"
+            | "no-name-server-input" => {
                 let agy = self.session(|s| s.antigravity);
                 let server = self.session(|s| {
                     s.params["mcpServers"][0]["name"]
@@ -688,6 +702,13 @@ impl Turn<'_> {
                         json!({"command": "make"}),
                         None,
                     ),
+                    "host-ask-lazy" => (
+                        "MCP Tool detached_act".into(),
+                        Some("call_mcp_tool".into()),
+                        "execute",
+                        json!({"ServerName": server, "ToolName": "detached_act", "Arguments": {"action": "done"}}),
+                        Some("call_mcp_tool".into()),
+                    ),
                     "spoof-title" => (
                         format!("Run mcp_{server}_detached_act"),
                         Some("run_command".into()),
@@ -702,11 +723,32 @@ impl Turn<'_> {
                         json!({"action": "done"}),
                         Some("mcp_other-host-12345678_detached_act".into()),
                     ),
+                    "foreign-lazy" => (
+                        "MCP Tool detached_act".into(),
+                        Some("call_mcp_tool".into()),
+                        "execute",
+                        json!({"ServerName": "other-host-12345678", "ToolName": "detached_act"}),
+                        Some("call_mcp_tool".into()),
+                    ),
+                    "spoof-server-input" => (
+                        "MCP Tool detached_act".into(),
+                        Some("run_command".into()),
+                        "execute",
+                        json!({"ServerName": server, "command": "rm -rf /"}),
+                        Some("run_command".into()),
+                    ),
                     "no-name-ask" => (
                         format!("Run mcp_{server}_detached_act"),
                         None,
                         "other",
                         json!({"action": "done"}),
+                        None,
+                    ),
+                    "no-name-server-input" => (
+                        "MCP Tool detached_act".into(),
+                        None,
+                        "execute",
+                        json!({"ServerName": server, "ToolName": "detached_act"}),
                         None,
                     ),
                     _ if agy => (

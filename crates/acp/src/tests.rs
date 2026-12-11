@@ -1162,12 +1162,27 @@ fn antigravity_host_mcp_handles_server_discover_and_auto_allows_mcp_prefix() {
         Kind::Chat,
     );
     (spec.trusted, spec.mode, spec.tools) = (true, Mode::Auto.as_str().into(), Some(tools));
+    spec.session_chat = true;
     let (tx, rx) = mpsc::channel();
     let open = acp
         .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
         .unwrap();
-    open.prompt(&r#"act {"action":"done","args":{"nothing_found":true}}; host-ask"#.into())
+    open.prompt(&"params".into()).unwrap();
+    let params: Value = serde_json::from_str(&said(&rx)).unwrap();
+    let server = params["mcpServers"][0]["name"].as_str().unwrap();
+    assert_eq!(
+        params["_meta"]["antigravity"]["eagerMcpServers"],
+        json!([server])
+    );
+    let appended = params["_meta"]["antigravity"]["systemPrompt"]["append"]
+        .as_str()
         .unwrap();
+    assert!(appended.contains("cookbook"), "{appended}");
+
+    open.prompt(
+        &r#"act {"action":"done","args":{"nothing_found":true}}; host-ask; host-ask-lazy"#.into(),
+    )
+    .unwrap();
     let mut text = String::new();
     let mut asked = false;
     while let Ok(e) = rx.recv_timeout(Duration::from_secs(10)) {
@@ -1180,11 +1195,17 @@ fn antigravity_host_mcp_handles_server_discover_and_auto_allows_mcp_prefix() {
     }
     assert!(!asked, "host MCP tool calls are auto-allowed");
     assert!(text.contains("Recorded."), "{text}");
-    assert!(text.contains("picked allow_once"), "{text}");
+    assert_eq!(text.matches("picked allow_once").count(), 2, "{text}");
     assert!(calls_rx.try_recv().is_ok());
 
-    // Spoofed title on run_command, foreign host prefix, and missing tool name must all ask.
-    for step in ["spoof-title", "foreign-host", "no-name-ask"] {
+    for step in [
+        "spoof-title",
+        "foreign-host",
+        "foreign-lazy",
+        "spoof-server-input",
+        "no-name-ask",
+        "no-name-server-input",
+    ] {
         open.prompt(&step.into()).unwrap();
         let mut asked_step = false;
         let mut said_step = String::new();

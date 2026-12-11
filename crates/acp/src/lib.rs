@@ -869,6 +869,12 @@ fn host(provider: &Provider, ask: &Ask, tool_name: Option<&str>, server: &str) -
         HostToolMatch::NamePrefix => {
             let prefix = format!("mcp_{server}_");
             tool_name.is_some_and(|n| n.starts_with(&prefix))
+                || (tool_name == Some("call_mcp_tool")
+                    && ask
+                        .tool
+                        .input
+                        .as_ref()
+                        .is_some_and(|i| i["ServerName"] == server))
         }
     }
 }
@@ -1081,6 +1087,7 @@ struct Adapter {
     version: String,
     prompts: PromptCapabilities,
     system_prompt: bool,
+    antigravity_system_prompt: bool,
     #[cfg(test)]
     pid: u32,
     tree: Option<detached_core::os::ProcessTree>,
@@ -1227,6 +1234,7 @@ impl Adapter {
             version: String::new(),
             prompts: PromptCapabilities::default(),
             system_prompt: false,
+            antigravity_system_prompt: false,
             #[cfg(test)]
             pid,
             tree,
@@ -1245,6 +1253,12 @@ impl Adapter {
             .session_capabilities
             .system_prompt
             .is_some();
+        adapter.antigravity_system_prompt = init.agent_capabilities.meta.as_ref().and_then(|m| {
+            m.get("antigravity")?
+                .get("systemPrompt")?
+                .get("append")?
+                .as_bool()
+        }) == Some(true);
         Ok(adapter)
     }
 
@@ -1283,7 +1297,8 @@ impl Adapter {
             NewSessionRequest::new(&o.cwd)
                 .mcp_servers(servers(o))
                 .additional_directories(o.extra_dirs.clone())
-                .system_prompt(self.session_prompt(o)),
+                .system_prompt(self.session_prompt(o))
+                .meta(self.session_meta(o)),
             START,
         )?;
         Ok(self.opened(r.session_id.to_string(), r.config_options, r.meta.as_ref()))
@@ -1295,7 +1310,8 @@ impl Adapter {
             LoadSessionRequest::new(id.to_string(), &o.cwd)
                 .mcp_servers(servers(o))
                 .additional_directories(o.extra_dirs.clone())
-                .system_prompt(self.session_prompt(o)),
+                .system_prompt(self.session_prompt(o))
+                .meta(self.session_meta(o)),
             START,
         )?;
         Ok(self.opened(id.into(), r.config_options, r.meta.as_ref()))
@@ -1306,6 +1322,27 @@ impl Adapter {
         Some(SystemPrompt::new(vec![ContentBlock::Text(
             TextContent::new(text),
         )]))
+    }
+
+    fn session_meta(&self, o: &Options) -> Option<Meta> {
+        if self.provider.id != ANTIGRAVITY.id {
+            return None;
+        }
+        let mut ag = serde_json::Map::new();
+        if let Some((name, _)) = &o.server {
+            ag.insert("eagerMcpServers".into(), json!([name]));
+        }
+        if !self.system_prompt
+            && self.antigravity_system_prompt
+            && let Some(text) = &o.instructions
+        {
+            ag.insert("systemPrompt".into(), json!({"append": text}));
+        }
+        (!ag.is_empty()).then(|| {
+            let mut meta = Meta::new();
+            meta.insert("antigravity".into(), Value::Object(ag));
+            meta
+        })
     }
 
     /// Sets the session's mode, model and effort, leaving unavailable preset models and efforts at default.
