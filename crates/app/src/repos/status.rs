@@ -1,12 +1,12 @@
 use detached_core::types::RepoStatus;
 use gpui_kit::App;
 use kernel::remote::{LinkState, Remote};
-use kernel::{invalidate, repo::Repo, workspace::Workspace};
+use kernel::{repo::Repo, workspace::Workspace};
 
 #[derive(Clone, Copy)]
 pub(crate) enum CheckoutStatus<'a> {
     Loading,
-    Refreshing(&'a RepoStatus),
+    /// The last loaded status, kept while a refresh runs so views do not flicker.
     Checked(&'a RepoStatus),
     Failed(&'a str),
     Offline(Option<&'a RepoStatus>),
@@ -18,17 +18,16 @@ impl<'a> CheckoutStatus<'a> {
         if !Workspace::get(cx).scope().is_connected() {
             return Self::Offline(result.and_then(|r| r.as_ref().ok()));
         }
-        match (result, invalidate::status_loading(cx, path)) {
-            (Some(Ok(s)), true) => Self::Refreshing(s),
-            (Some(Ok(s)), false) => Self::Checked(s),
-            (Some(Err(e)), false) => Self::Failed(e),
-            _ => Self::Loading,
+        match result {
+            Some(Ok(s)) => Self::Checked(s),
+            Some(Err(e)) => Self::Failed(e),
+            None => Self::Loading,
         }
     }
 
     pub(crate) fn value(self) -> Option<&'a RepoStatus> {
         match self {
-            Self::Checked(s) | Self::Refreshing(s) => Some(s),
+            Self::Checked(s) => Some(s),
             Self::Offline(s) => s,
             _ => None,
         }

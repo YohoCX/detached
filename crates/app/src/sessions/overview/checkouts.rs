@@ -373,7 +373,6 @@ impl Overview {
             CheckoutStatus::Checked(s) => checkout_status(ix, s, row.conflicts, compact, cx),
             CheckoutStatus::Failed(_) => note("Status unavailable", t.error),
             CheckoutStatus::Loading => note("Loading status…", t.muted),
-            CheckoutStatus::Refreshing(_) => note("Refreshing status…", t.muted),
             CheckoutStatus::Offline(_) => note("Host offline", t.muted),
         };
         let local = local

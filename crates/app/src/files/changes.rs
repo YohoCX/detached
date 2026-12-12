@@ -206,7 +206,6 @@ impl Changes {
         }
         match CheckoutStatus::read(path, cx) {
             CheckoutStatus::Loading => Some(("Loading status…".into(), false)),
-            CheckoutStatus::Refreshing(_) => Some(("Refreshing status…".into(), false)),
             CheckoutStatus::Failed(e) => Some((format!("Status unavailable · {e}"), true)),
             CheckoutStatus::Offline(s) => offline(s.map(|s| s.changes.is_empty())),
             CheckoutStatus::Checked(s) if s.changes.is_empty() => {

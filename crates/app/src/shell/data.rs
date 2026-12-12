@@ -783,7 +783,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         .flat_map(|s| s.members.iter().map(|m| (m.path.as_str(), m.state)));
     let mut seen = HashSet::new();
     let (mut checked, mut changed) = (0, 0);
-    let (mut problems, mut failed, mut refreshing) = (false, false, false);
+    let (mut problems, mut failed) = (false, false);
     for (path, state) in main.chain(members) {
         problems |= state != MemberState::Ready;
         let key = Repo::get(cx, path).map_or(path, |r| r.path.as_str());
@@ -797,7 +797,6 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
                 problems |= set.is_some() && s.in_progress.is_some();
             }
             CheckoutStatus::Failed(_) => failed = true,
-            CheckoutStatus::Refreshing(_) => refreshing = true,
             _ => {}
         }
     }
@@ -824,8 +823,6 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     let (sub_right, sub_right_signal) = if let Some(partial) = &partial {
         let (state, signal) = if failed {
             ("Unavailable", Signal::Fail)
-        } else if refreshing {
-            ("Refreshing…", Signal::Neutral)
         } else {
             ("Loading…", Signal::Neutral)
         };
@@ -842,12 +839,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     } else if failed {
         ("Status unavailable".into(), Some(Signal::Fail))
     } else if checked < total {
-        let label = if refreshing {
-            "Refreshing…"
-        } else {
-            "Loading status…"
-        };
-        (label.into(), None)
+        ("Loading status…".into(), None)
     } else if changed > 0 {
         (format!("●{changed}"), None)
     } else if set.is_some_and(|s| has_commits_ahead(s, cx)) {

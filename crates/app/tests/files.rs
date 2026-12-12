@@ -1173,10 +1173,12 @@ fn local_changes_wait_for_each_checkout_and_keep_the_list_during_refresh(cx: &mu
     app.update(|w, cx| {
         w.click("changes.refresh", cx);
         w.render_frame(cx);
-        assert_eq!(w.find("changes.status").label(), Some("Refreshing status…"));
+        assert!(w.try_find("changes.status").is_none());
         assert_eq!(w.find(("changes.row", 1usize)).label(), Some("draft.txt"));
     });
-    wait_until(&mut app, |app| app.find("changes.status").is_none());
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| !invalidate::status_loading(cx, dirty.to_str().unwrap()))
+    });
     make_current(&mut app, &clean);
     assert!(changes(&mut app).is_empty());
     assert_eq!(
