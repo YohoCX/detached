@@ -25,6 +25,10 @@ impl Panel {
             watches: HashMap::new(),
         }
     }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -195,7 +199,7 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) ->
 }
 
 impl ChatView {
-    fn close_workers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_workers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workers.open = false;
         self.workers.report = None;
         self.workers.watches.clear();

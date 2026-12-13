@@ -19,7 +19,7 @@ use gpui_kit::{
 
 pub(crate) use kernel::chat::provider_config;
 pub use kernel::chat::{Chat, State, done, provider, providers};
-pub(crate) use view::{ChatView, ask_input, tool_summary};
+pub(crate) use view::{ChatView, ask_diff, ask_input, diff_text, render_diff, tool_summary};
 
 use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec, DocKind};
@@ -240,7 +240,28 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 actions::dispatch(w, cx, "session.switch");
             },
         ),
+        actions::register_when(
+            cx,
+            "chat.stop",
+            "Stop Agent",
+            actions::Group::View,
+            |cx| active_stoppable(cx).is_some(),
+            |window, cx| {
+                if let Some(chat) = active_stoppable(cx) {
+                    stop(&chat, window, cx);
+                }
+            },
+        ),
     ]
+}
+
+fn active_stoppable(cx: &App) -> Option<Entity<Chat>> {
+    let Doc::Chat { repo, n } = Workspace::get(cx).shown()? else {
+        return None;
+    };
+    let chat = find(repo, *n, cx)?;
+    let c = chat.read(cx);
+    (c.can_stop(cx) && connected(c, cx)).then_some(chat)
 }
 
 /// Shows `repo`'s first open chat, or a new one.

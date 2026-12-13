@@ -227,6 +227,13 @@ struct ActiveTurn {
     scope: Option<run_record::Scope>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendMode {
+    Send,
+    Steer,
+    Queue,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PromptState {
     Queued,
@@ -2428,6 +2435,30 @@ impl Session {
         matches!(self.state, State::Starting | State::Running)
             || self.resume_at.is_some()
             || self.steering.is_some()
+    }
+
+    pub fn send_mode(&self) -> SendMode {
+        if !self.can_reinsert() {
+            return SendMode::Send;
+        }
+        let steers = if self.is_mirror() {
+            self.state == State::Running
+                && self.mirrored_queue.is_empty()
+                && !self.is_waiting()
+                && self.backend.caps().steer
+        } else {
+            self.step_active()
+                && self.steering.is_none()
+                && self.queue.is_empty()
+                && self.backend.caps().steer
+                && self.assembly.is_none()
+                && self.replies.is_empty()
+        };
+        if steers {
+            SendMode::Steer
+        } else {
+            SendMode::Queue
+        }
     }
 
     pub(crate) fn reinsert_queued(&mut self, submission: Submission, cx: &mut Context<Self>) {

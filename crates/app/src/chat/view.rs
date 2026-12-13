@@ -30,7 +30,7 @@ use detached_core::docs::Need;
 use detached_core::git::snapshot::Skip;
 use detached_core::host::Act;
 use detached_core::limits::Snapshot;
-use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
+use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope, TurnRecord};
 use detached_core::types::Side;
 
 use super::Chat;
@@ -54,7 +54,7 @@ use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::inbox::{MessageAction, Messages};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
-use kernel::session::{Answer, Back, Item, PromptState, RestoreAction, State};
+use kernel::session::{Answer, Back, Item, PromptState, RestoreAction, SendMode, State};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
@@ -204,11 +204,15 @@ pub struct ChatView {
     room: usize,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
+    /// Whether the transcript follows the bottom.
+    stick: bool,
     suggest: Option<Suggest>,
     /// Groups of tool calls opened or closed against their default, by their first call's id.
     toggled: HashSet<String>,
     /// Tool calls whose output shows.
     outputs: HashSet<String>,
+    /// Thought blocks expanded by the user.
+    expanded_thoughts: HashSet<(EntityId, usize)>,
     /// Ask cards whose folded input is expanded, by ask id.
     expanded_asks: HashSet<String>,
     transcript: Option<Rc<Transcript>>,
@@ -362,6 +366,18 @@ impl ChatView {
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
             .map(|scope| Interest::shared_view(kernel::session::limits::get(cx, scope), cx));
+        let list = ListState::new(0, ListAlignment::Bottom, px(200.));
+        let me = cx.weak_entity();
+        list.set_scroll_handler(move |event, _, cx| {
+            let stick = !event.is_scrolled;
+            me.update(cx, |this, cx| {
+                if this.stick != stick {
+                    this.stick = stick;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
         let mut view = ChatView {
             session,
             input,
@@ -372,10 +388,12 @@ impl ChatView {
             provider_focus: cx.focus_handle(),
             menu: None,
             room: 0,
-            list: ListState::new(0, ListAlignment::Bottom, px(200.)),
+            list,
+            stick: true,
             suggest: None,
             toggled: HashSet::new(),
             outputs: HashSet::new(),
+            expanded_thoughts: HashSet::new(),
             expanded_asks: HashSet::new(),
             transcript: None,
             texts: HashMap::new(),
@@ -478,7 +496,19 @@ impl ChatView {
         self.attached.clear();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.composer_changed(cx);
+        self.stick = true;
         self.list.scroll_to_end();
+    }
+
+    fn composer_empty(&self, cx: &App) -> bool {
+        self.input.read(cx).value().trim().is_empty()
+            && self.pasted.is_empty()
+            && self.attached.is_empty()
+    }
+
+    fn can_stop_now(&self, cx: &App) -> bool {
+        let chat = self.session.read(cx);
+        chat.can_stop(cx) && super::connected(chat, cx)
     }
 
     /// Whether the open session's agent is known to take no images; before it opens, it is not.
@@ -874,12 +904,12 @@ impl ChatView {
     fn textarea(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = self.me.clone();
         div()
-            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+            .capture_action(cx.listener(|this, e: &Enter, window, cx| {
                 if this.suggest.is_some() {
                     cx.stop_propagation();
                     let hi = this.suggest.as_ref().map_or(0, |s| s.hi);
                     this.accept(hi, window, cx);
-                } else if !window.modifiers().shift {
+                } else if !(e.shift || window.modifiers().shift) {
                     cx.stop_propagation();
                     this.send(window, cx);
                 }
@@ -890,10 +920,20 @@ impl ChatView {
                     this.accept(hi, window, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.suggest.take().is_some() {
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.suggest.take().is_some() || this.menu.take().is_some() {
                     cx.stop_propagation();
                     cx.notify();
+                } else if this.workers.is_open() {
+                    cx.stop_propagation();
+                    this.close_workers(window, cx);
+                } else if this.queue_edit.is_none()
+                    && !window.has_active_prompt()
+                    && this.composer_empty(cx)
+                    && this.can_stop_now(cx)
+                {
+                    cx.stop_propagation();
+                    super::stop(&this.session, window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
@@ -1046,21 +1086,22 @@ impl ChatView {
             Some(mode.about),
             Some(modes),
         );
-        let ctx = (s.filter(|_| self.room >= 2))
-            .and_then(|s| s.usage.filter(|(_, max)| *max > 0))
-            .map(|(used, _)| {
-                let label = format!("{} ctx", tokens(used));
-                div()
-                    .id("chat.ctx")
-                    .test_support()
-                    .aria_label(SharedString::from(label.clone()))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(size::control())
-                    .text_color(t.muted)
-                    .child(label)
-            });
+        let usage_vals = s.and_then(|s| s.usage.filter(|(_, max)| *max > 0));
+        let high_ctx = usage_vals.is_some_and(|(used, max)| used * 100 >= max * 85);
+        let ctx = usage_vals.filter(|_| self.room >= 2).map(|(used, max)| {
+            let pct = (used * 100 / max) as f32;
+            let label = format!("{} / {} ({pct:.0}%)", tokens(used), tokens(max));
+            div()
+                .id("chat.ctx")
+                .test_support()
+                .aria_label(SharedString::from(label.clone()))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(size::control())
+                .text_color(if high_ctx { t.warning } else { t.muted })
+                .child(label)
+        });
         let usage = s.and_then(|s| {
             let (used, max) = s.usage.filter(|(_, max)| *max > 0)?;
             let pct = (used * 100 / max) as f32;
@@ -1077,8 +1118,8 @@ impl ChatView {
                 .items_center()
                 .gap(space::XS)
                 .child("Context")
-                .child(number(format!("{pct:.0}%"), pct >= 90., cx))
-                .child(meter(pct, pct >= 90., cx).ml(space::XXS))
+                .child(number(format!("{pct:.0}%"), pct >= 85., cx))
+                .child(meter(pct, pct >= 85., cx).ml(space::XXS))
                 .child(
                     div()
                         .ml_auto()
@@ -1115,6 +1156,10 @@ impl ChatView {
             .filter(in_bar)
             .map(|l| ui::quota_meter(l, ui::QuotaLayout::Inline, cx))
             .collect::<Vec<_>>();
+        let hidden_limit_warn = limits
+            .iter()
+            .any(|l| !in_bar(&l) && l.used.clamp(0., 100.) >= 90.);
+        let more_warn = (high_ctx && self.room < 2) || hidden_limit_warn;
         let limits = limits.iter().filter_map(|l| {
             let shown_inline = in_bar(&l);
             (!shown_inline || l.resets.is_some())
@@ -1144,15 +1189,10 @@ impl ChatView {
                 super::session::continue_in_terminal(&chat, window, cx);
             });
         }
-        let empty = self.input.read(cx).value().trim().is_empty()
-            && self.pasted.is_empty()
-            && self.attached.is_empty();
-        // A pill puts its label first.
+        let empty = self.composer_empty(cx);
         let online = super::connected(chat, cx);
         let stop = (chat.can_stop(cx) && online).then(|| {
-            ui::button("chat.stop", "Stop", cx)
-                .role(Role::Button)
-                .aria_label("Stop")
+            ui::titled_action(ui::button("chat.stop", "Stop", cx), "Stop", "chat.stop")
                 .test_support()
                 .flex_none()
                 .flex_row_reverse()
@@ -1185,12 +1225,17 @@ impl ChatView {
                     this.focus(window, cx);
                 }))
         });
+        let send_label = match s.map(kernel::session::Session::send_mode) {
+            Some(SendMode::Steer) => "Steer",
+            Some(SendMode::Queue) => "Queue",
+            _ => "Send",
+        };
         let send = {
-            let send = ui::primary_button("chat.send", "Send", cx)
+            let send = ui::primary_button("chat.send", send_label, cx)
                 .when(empty, |b| b.opacity(0.5))
                 .flex_none()
                 .role(Role::Button)
-                .aria_label("Send")
+                .aria_label(send_label)
                 .flex_row_reverse()
                 .gap(space::XS)
                 .child(Icon::Up.size(px(12.)))
@@ -1203,7 +1248,20 @@ impl ChatView {
                 .into_any_element()
         };
         let more_button = ui::titled(
-            ui::icon_button("chat.more", Icon::More.size(px(14.)), cx),
+            ui::icon_button("chat.more", Icon::More.size(px(14.)), cx)
+                .relative()
+                .when(more_warn, |b| {
+                    b.child(
+                        div()
+                            .id("chat.more.alert")
+                            .test_support()
+                            .aria_label("Context or quota warning")
+                            .absolute()
+                            .top(space::XS)
+                            .right(space::XS)
+                            .child(ui::signal_dot(ui::Signal::Wait, cx)),
+                    )
+                }),
             "More",
         )
         .test_support();
@@ -1526,6 +1584,12 @@ impl ChatView {
                 .iter()
                 .find(|s| s.entity_id() == *id)
                 .is_some_and(|s| matches!(s.read(cx).items.get(*i), Some(Item::Text(_))))
+        });
+        self.expanded_thoughts.retain(|(id, i)| {
+            chat.sessions
+                .iter()
+                .find(|s| s.entity_id() == *id)
+                .is_some_and(|s| matches!(s.read(cx).items.get(*i), Some(Item::Thought(_))))
         });
         let feed: Vec<_> = chat.feed(cx).collect();
         let tool = |it: &Item| matches!(it, Item::Tool(t) if t.status.as_deref() != Some("denied"));
@@ -1907,13 +1971,84 @@ impl ChatView {
                     .child(body)
                     .into_any_element()
             }
-            Item::Thought(text) => self
-                .row(i, format!("Thinking: {text}"))
-                .text_size(text::small())
-                .text_color(t.muted)
-                .italic()
-                .child(text.clone())
-                .into_any_element(),
+            Item::Thought(text) => {
+                let chat = self.session.read(cx);
+                let s = chat.sessions[at.0].read(cx);
+                let streaming = at.0 + 1 == chat.sessions.len()
+                    && at.1 + 1 == s.items.len()
+                    && at.1 >= s.history
+                    && s.state == State::Running;
+                let thought_key = (session, at.1);
+                let expanded = self.expanded_thoughts.contains(&thought_key);
+                let preview = first_line(text.trim().to_owned());
+                let me = self.me.clone();
+                let header = ui::pressable(("chat.thought", i))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(if streaming { "Thinking" } else { "Thought" })
+                    .aria_expanded(expanded)
+                    .h(theme::scale(px(24.)))
+                    .gap(space::SM)
+                    .px(space::MD)
+                    .rounded(radius::WIDGET)
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover).text_color(t.fg))
+                    .on_hint_click(move |_, _, cx| {
+                        me.update(cx, |this, cx| {
+                            if !this.expanded_thoughts.remove(&thought_key) {
+                                this.expanded_thoughts.insert(thought_key);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .child(if expanded { Icon::Down } else { Icon::Chevron }.size(px(12.)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(if streaming { "Thinking…" } else { "Thought" }),
+                    )
+                    .when(!expanded && !streaming && !preview.is_empty(), |d| {
+                        d.child(div().min_w_0().truncate().italic().child(preview))
+                    });
+                let body = if expanded {
+                    Some(text.clone())
+                } else if streaming {
+                    Some(thought_tail(text, 4))
+                } else {
+                    None
+                }
+                .filter(|b| !b.trim().is_empty());
+                let line_h = theme::scale(px(18.));
+                self.row(i, format!("Thinking: {text}"))
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .child(header)
+                    .children(body.map(|body| {
+                        div()
+                            .id(("chat.thought.body", i))
+                            .test_support()
+                            .aria_label(SharedString::from(body.clone()))
+                            .ml(space::LG)
+                            .pl(space::MD)
+                            .border_l_1()
+                            .border_color(t.line)
+                            .text_size(text::small())
+                            .line_height(line_h)
+                            .text_color(t.muted)
+                            .italic()
+                            .whitespace_normal()
+                            .when(!expanded && streaming, |d| {
+                                d.max_h(line_h * 4.).overflow_hidden()
+                            })
+                            .child(body)
+                    }))
+                    .into_any_element()
+            }
             Item::Tool(tool) if tool.status.as_deref() == Some("denied") => {
                 let icon = div().child(Icon::Close.size(px(12.))).into_any_element();
                 let name = kind(tool);
@@ -1928,7 +2063,7 @@ impl ChatView {
             }
             Item::Tool(tool) => {
                 let (name, detail, output) = (kind(tool), title(tool), output(tool));
-                let file = self.file_of(&name, &detail, cx);
+                let file = self.file_of(&name, &detail, tool, cx);
                 let detail = first_line(detail);
                 let status = self.tool_state(at, tool, cx);
                 let label = format!("{name} {detail} {}", status.label());
@@ -1943,35 +2078,42 @@ impl ChatView {
                         .child(div().text_color(t.success).child(format!("+{add}")))
                         .child(div().text_color(t.error).child(format!("−{del}")))
                 });
+                let open = file.map(|loc| {
+                    ui::quiet_button(("chat.tool.open", i), "Open", cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Open")
+                        .flex_none()
+                        .h(theme::scale(px(20.)))
+                        .px(space::SM)
+                        .text_size(text::label())
+                        .on_hint_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            kernel::nav::open(cx, loc.clone());
+                        })
+                });
                 let head = line(label, status.icon(cx), name, detail)
                     .children(stats)
                     .when(!output.is_empty(), |d| {
-                        d.child(if shown { Icon::Down } else { Icon::Chevron }.size(px(12.)))
-                    })
-                    .when(file.is_some() || !output.is_empty(), |d| {
                         let me = self.me.clone();
-                        let has_output = !output.is_empty();
-                        d.cursor_pointer()
+                        d.child(if shown { Icon::Down } else { Icon::Chevron }.size(px(12.)))
+                            .cursor_pointer()
                             .role(Role::Button)
                             .hover(|s| s.text_color(t.fg))
-                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
                             .on_hint_click(move |_, _, cx| {
-                                if has_output {
-                                    me.update(cx, |this, cx| {
-                                        if !this.outputs.remove(&key) {
-                                            this.outputs.insert(key.clone());
-                                        }
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                }
-                                if let Some(loc) = &file {
-                                    kernel::nav::open(cx, loc.clone());
-                                }
+                                me.update(cx, |this, cx| {
+                                    if !this.outputs.remove(&key) {
+                                        this.outputs.insert(key.clone());
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
                             })
-                    });
+                    })
+                    .children(open);
                 let out = (shown && !output.is_empty()).then(|| {
                     div()
                         .id(("chat.output", i))
@@ -2001,9 +2143,20 @@ impl ChatView {
                     .into_any_element()
             }
             Item::End {
-                stop, ms, config, ..
-            } => self.end(i, at, super::done(*stop), Some(*ms), config, cx),
-            Item::PastTurn(config) => self.end(i, at, true, None, config, cx),
+                stop,
+                ms,
+                config,
+                record,
+            } => self.end(
+                i,
+                at,
+                super::done(*stop),
+                Some(*ms),
+                config,
+                record.as_deref(),
+                cx,
+            ),
+            Item::PastTurn(config) => self.end(i, at, true, None, config, None, cx),
             Item::Ask {
                 id,
                 tool,
@@ -2104,10 +2257,10 @@ impl ChatView {
         }
     }
 
-    /// The file a file tool worked on, to open on a click; None outside the repo.
-    fn file_of(&self, name: &str, detail: &str, cx: &App) -> Option<Location> {
+    /// The file a file tool worked on, resolved across all repos in the session.
+    fn file_of(&self, name: &str, detail: &str, tool: &Tool, cx: &App) -> Option<Location> {
         let chat = self.session.read(cx);
-        if chat.is_mirror()
+        if (chat.is_mirror() && !super::connected(chat, cx))
             || !matches!(
                 name,
                 "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit"
@@ -2115,20 +2268,48 @@ impl ChatView {
         {
             return None;
         }
-        let repo = &chat.repo;
-        let path = detail
-            .strip_prefix(repo.as_str())?
-            .trim_start_matches(['/', '\\']);
-        Some(Location {
-            repo: repo.clone(),
-            rev: None,
-            path: path.to_string(),
-            line: None,
-            doc: None,
-        })
+        let (raw, allow_relative) = match tool.input.as_ref() {
+            Some(v) => {
+                if let Some(p) = v["file_path"]
+                    .as_str()
+                    .or_else(|| v["notebook_path"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    (p, true)
+                } else if let Some(changes) = v.as_array().or_else(|| v["changes"].as_array()) {
+                    let [only] = changes.as_slice() else {
+                        return None;
+                    };
+                    (only["path"].as_str().filter(|s| !s.is_empty())?, true)
+                } else {
+                    (detail, false)
+                }
+            }
+            None => (detail, false),
+        };
+        if raw.is_empty() {
+            return None;
+        }
+        let mut repos: Vec<String> = chat.checkouts.iter().map(|r| r.path.clone()).collect();
+        if let Some(s) = chat.current() {
+            repos.extend(s.read(cx).repos(cx));
+        }
+        let w = Workspace::get(cx);
+        if w.scope().id() == chat.scope()
+            && chat
+                .owner()
+                .is_none_or(|(ws, id)| w.id() == Some(ws) && w.session_id() == id)
+        {
+            repos.extend(w.session_repos().iter().map(|r| r.path.clone()));
+        }
+        if !repos.iter().any(|r| r == &chat.repo) {
+            repos.push(chat.repo.clone());
+        }
+        resolve_file(&repos, &chat.repo, raw, allow_relative)
     }
 
     /// How the turn went and how long it took, and a button that copies its answer.
+    #[allow(clippy::too_many_arguments)]
     fn end(
         &self,
         i: usize,
@@ -2136,6 +2317,7 @@ impl ChatView {
         ok: bool,
         ms: Option<u64>,
         config: &TurnConfig,
+        record: Option<&TurnRecord>,
         cx: &App,
     ) -> AnyElement {
         let t = theme(cx);
@@ -2167,6 +2349,13 @@ impl ChatView {
                 true => format!("Done in {}", seconds(ms)),
                 false => format!("Stopped after {}", seconds(ms)),
             });
+        }
+        if let Some(total) = record
+            .filter(|r| r.metrics.tokens.is_some())
+            .map(|r| r.metrics.total_tokens())
+            .filter(|&n| n > 0)
+        {
+            details.push(format!("{} tokens", tokens(total)));
         }
         let label = details.join(" · ");
         let copy = (!answer.is_empty()).then(|| {
@@ -2300,41 +2489,71 @@ impl ChatView {
             .into_iter()
             .map(|l| div().text_size(text::small()).text_color(t.muted).child(l));
         let detail = title_of(tool, asking);
-        let body = (asking && !council && !assembly)
+        let diff = (asking && !council && !assembly)
+            .then(|| ask_diff(tool))
+            .flatten();
+        let body = (asking && !council && !assembly && diff.is_none())
             .then(|| ask_input(tool))
             .flatten();
+        let diff_has_file_header = diff.as_ref().and_then(|d| d.first()).is_some_and(|(k, s)| {
+            *k == DiffLine::Header && (s.starts_with("---") || s.starts_with("+++"))
+        });
         let header_detail = (!tool_title.is_empty()
+            && !diff_has_file_header
             && Some(tool_title.as_str()) != body.as_ref().map(|(s, _)| s.as_str()))
         .then(|| {
             div()
+                .id(("chat.ask.detail", i))
+                .test_support()
+                .aria_label(SharedString::from(tool_title.clone()))
                 .text_size(text::small())
                 .font_family(theme::mono(cx))
                 .whitespace_normal()
                 .child(tool_title)
         });
-        let input_block = body.map(|(full_text, full)| {
-            let folded = (!full).then(|| fold_input(&full_text)).flatten();
-            let expanded = self.expanded_asks.contains(id);
-            let (shown, toggle) = match folded {
+        let expanded = self.expanded_asks.contains(id);
+        let input_block = if let Some(lines) = diff {
+            let (shown, toggle) = match fold_diff(&lines) {
                 Some((preview, more)) => (
-                    if expanded { full_text } else { preview },
+                    if expanded { lines } else { preview },
                     Some(if expanded { "Show less".into() } else { more }),
                 ),
-                None => (full_text, None),
+                None => (lines, None),
             };
+            Some((
+                diff_text(&shown),
+                render_diff(&shown, cx).into_any_element(),
+                toggle,
+            ))
+        } else {
+            body.map(|(full_text, full)| {
+                let (shown, toggle) = match (!full).then(|| fold_input(&full_text)).flatten() {
+                    Some((preview, more)) => (
+                        if expanded { full_text } else { preview },
+                        Some(if expanded { "Show less".into() } else { more }),
+                    ),
+                    None => (full_text, None),
+                };
+                let el = div()
+                    .whitespace_normal()
+                    .child(shown.clone())
+                    .into_any_element();
+                (shown, el, toggle)
+            })
+        }
+        .map(|(aria, content, toggle)| {
             let code = div()
                 .id(("chat.ask.input", i))
                 .test_support()
-                .aria_label(SharedString::from(shown.clone()))
-                .px(px(10.))
-                .py(px(8.))
+                .aria_label(SharedString::from(aria))
+                .px(space::MD)
+                .py(space::SM)
                 .rounded(radius::ITEM)
                 .bg(t.code_block_bg)
                 .text_size(theme::doc::code())
                 .line_height(theme::scale(px(18.)))
                 .font_family(theme::mono(cx))
-                .whitespace_normal()
-                .child(shown);
+                .child(content);
             let toggle = toggle.map(|label| {
                 let (me, ask_id) = (self.me.clone(), id.to_string());
                 div().flex().child(
@@ -2357,7 +2576,7 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(space::XS)
                 .child(code)
                 .children(toggle)
         });
@@ -3600,6 +3819,291 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     (!text.is_empty()).then_some((text, bash || work || define))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffLine {
+    Header,
+    Context,
+    Added,
+    Removed,
+}
+
+pub(crate) fn ask_diff(tool: &Tool) -> Option<Vec<(DiffLine, String)>> {
+    let input = tool.input.as_ref().filter(|v| !v.is_null())?;
+    let kind = tool.kind.as_deref()?;
+    if !matches!(kind, "Edit" | "MultiEdit" | "Write" | "edit") {
+        return None;
+    }
+    let path = input["file_path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| tool.title.as_deref().filter(|s| !s.is_empty()));
+    let mut out = Vec::new();
+    match kind {
+        "Write" => {
+            let content = input["content"].as_str()?;
+            if let Some(p) = path {
+                out.push((DiffLine::Header, format!("+++ {p}")));
+            }
+            for line in content.lines() {
+                out.push((DiffLine::Added, line.to_string()));
+            }
+        }
+        "MultiEdit" => {
+            let edits = input["edits"].as_array().filter(|a| !a.is_empty())?;
+            if let Some(p) = path {
+                out.push((DiffLine::Header, format!("--- {p}")));
+            }
+            for (idx, edit) in edits.iter().enumerate() {
+                if idx > 0 {
+                    out.push((DiffLine::Header, "@@".into()));
+                }
+                let old = edit["old_string"].as_str().unwrap_or_default();
+                let new = edit["new_string"].as_str().unwrap_or_default();
+                diff_hunk(old, new, &mut out);
+            }
+        }
+        _ => {
+            if let (Some(old), Some(new)) =
+                (input["old_string"].as_str(), input["new_string"].as_str())
+            {
+                if let Some(p) = path {
+                    let note = if input["replace_all"].as_bool() == Some(true) {
+                        format!("--- {p} (replace all)")
+                    } else {
+                        format!("--- {p}")
+                    };
+                    out.push((DiffLine::Header, note));
+                }
+                diff_hunk(old, new, &mut out);
+            } else if let Some(changes) = input["changes"].as_array().or_else(|| input.as_array()) {
+                for change in changes {
+                    let Some(patch) = change["diff"].as_str().filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if let Some(p) = change["path"].as_str().filter(|s| !s.is_empty())
+                        && !patch.starts_with("--- ")
+                        && !patch.starts_with("+++ ")
+                    {
+                        out.push((DiffLine::Header, format!("--- {p}")));
+                    }
+                    parse_unified_diff(patch, &mut out);
+                }
+            } else {
+                let patch = input["patch"].as_str().or_else(|| input["diff"].as_str())?;
+                parse_unified_diff(patch, &mut out);
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn parse_unified_diff(patch: &str, out: &mut Vec<(DiffLine, String)>) {
+    for line in patch.lines() {
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+            out.push((DiffLine::Header, line.to_string()));
+        } else if let Some(rest) = line.strip_prefix('+') {
+            out.push((DiffLine::Added, rest.to_string()));
+        } else if let Some(rest) = line.strip_prefix('-') {
+            out.push((DiffLine::Removed, rest.to_string()));
+        } else {
+            let rest = line.strip_prefix(' ').unwrap_or(line);
+            out.push((DiffLine::Context, rest.to_string()));
+        }
+    }
+}
+
+fn fold_diff(lines: &[(DiffLine, String)]) -> Option<(Vec<(DiffLine, String)>, String)> {
+    let mut preview = Vec::new();
+    let mut left = ASK_FOLD_CHARS;
+    let mut cut_chars = false;
+    for (kind, text) in lines.iter().take(ASK_FOLD_LINES) {
+        if let Some((cut, _)) = text.char_indices().nth(left) {
+            preview.push((*kind, format!("{}…", &text[..cut])));
+            cut_chars = true;
+            break;
+        }
+        left -= text.chars().count();
+        preview.push((*kind, text.clone()));
+    }
+    if lines.len() > ASK_FOLD_LINES {
+        Some((preview, format!("Show all {} lines", lines.len())))
+    } else if cut_chars {
+        Some((preview, "Show full diff".into()))
+    } else {
+        None
+    }
+}
+
+fn diff_hunk(old: &str, new: &str, out: &mut Vec<(DiffLine, String)>) {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let mut pre = 0;
+    while pre < old.len() && pre < new.len() && old[pre] == new[pre] {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < old.len() - pre
+        && suf < new.len() - pre
+        && old[old.len() - 1 - suf] == new[new.len() - 1 - suf]
+    {
+        suf += 1;
+    }
+    for &l in &old[pre.saturating_sub(2)..pre] {
+        out.push((DiffLine::Context, l.to_string()));
+    }
+    let a = &old[pre..old.len() - suf];
+    let b = &new[pre..new.len() - suf];
+    if a.len() * b.len() <= 20_000 && !a.is_empty() && !b.is_empty() {
+        let (n, m) = (a.len(), b.len());
+        let mut dp = vec![0u16; (n + 1) * (m + 1)];
+        let w = m + 1;
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                dp[i * w + j] = if a[i] == b[j] {
+                    dp[(i + 1) * w + j + 1] + 1
+                } else {
+                    dp[(i + 1) * w + j].max(dp[i * w + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n && j < m {
+            if a[i] == b[j] {
+                out.push((DiffLine::Context, a[i].to_string()));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
+                out.push((DiffLine::Removed, a[i].to_string()));
+                i += 1;
+            } else {
+                out.push((DiffLine::Added, b[j].to_string()));
+                j += 1;
+            }
+        }
+        for &l in &a[i..] {
+            out.push((DiffLine::Removed, l.to_string()));
+        }
+        for &l in &b[j..] {
+            out.push((DiffLine::Added, l.to_string()));
+        }
+    } else {
+        for &l in a {
+            out.push((DiffLine::Removed, l.to_string()));
+        }
+        for &l in b {
+            out.push((DiffLine::Added, l.to_string()));
+        }
+    }
+    let tail = old.len() - suf;
+    for &l in &old[tail..(tail + 2).min(old.len())] {
+        out.push((DiffLine::Context, l.to_string()));
+    }
+}
+
+pub(crate) fn diff_text(lines: &[(DiffLine, String)]) -> String {
+    lines
+        .iter()
+        .map(|(kind, text)| match kind {
+            DiffLine::Header => text.clone(),
+            DiffLine::Context => format!(" {text}"),
+            DiffLine::Added => format!("+{text}"),
+            DiffLine::Removed => format!("-{text}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn render_diff(lines: &[(DiffLine, String)], cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .children(lines.iter().map(|(kind, text)| {
+            match kind {
+                DiffLine::Header => div()
+                    .w_full()
+                    .px(space::XS)
+                    .text_color(t.muted)
+                    .whitespace_normal()
+                    .child(text.clone()),
+                DiffLine::Context => div()
+                    .w_full()
+                    .px(space::XS)
+                    .text_color(t.fg)
+                    .whitespace_normal()
+                    .child(format!(" {text}")),
+                DiffLine::Added => div()
+                    .flex()
+                    .w_full()
+                    .px(space::XS)
+                    .bg(t.added_bg)
+                    .child(div().flex_none().text_color(t.added).child("+"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_color(t.fg)
+                            .whitespace_normal()
+                            .child(text.clone()),
+                    ),
+                DiffLine::Removed => div()
+                    .flex()
+                    .w_full()
+                    .px(space::XS)
+                    .bg(t.deleted_bg)
+                    .child(div().flex_none().text_color(t.deleted).child("-"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_color(t.fg)
+                            .whitespace_normal()
+                            .child(text.clone()),
+                    ),
+            }
+        }))
+}
+
+fn thought_tail(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
+}
+
+fn resolve_file(
+    repos: &[String],
+    default_repo: &str,
+    raw: &str,
+    allow_relative: bool,
+) -> Option<Location> {
+    let p = Path::new(raw);
+    let candidate = if p.is_absolute() {
+        p.to_path_buf()
+    } else if !allow_relative
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    } else {
+        Path::new(default_repo).join(p)
+    };
+    let best = repos
+        .iter()
+        .filter_map(|repo| {
+            let rel = candidate.strip_prefix(Path::new(repo)).ok()?;
+            let path = rel.to_str()?.trim_start_matches(['/', '\\']);
+            (!path.is_empty()).then(|| (repo.len(), repo.clone(), path.replace('\\', "/")))
+        })
+        .max_by_key(|(len, ..)| *len);
+    let (_, repo, path) = best?;
+    Some(Location {
+        repo,
+        rev: None,
+        path,
+        line: None,
+        doc: None,
+    })
+}
+
 fn assembly_lines(tool: &Tool) -> Vec<String> {
     let Some(input) = &tool.input else {
         return vec![];
@@ -3821,9 +4325,40 @@ impl Render for ChatView {
                 )
                 .into_any_element()
         });
+        let latest = (!self.stick && empty.is_none()).then(|| {
+            let label = if self.session.read(cx).busy(cx) {
+                "↓ Streaming…"
+            } else {
+                "↓ Latest"
+            };
+            div()
+                .absolute()
+                .bottom(space::MD)
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    ui::pill("chat.latest", label)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .bg(t.popover_bg)
+                        .border_color(t.panel_edge)
+                        .text_color(t.fg)
+                        .shadow(t.shadow.clone())
+                        .hover(|s| s.bg(t.popover_bg.blend(t.hover)))
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
+                            this.stick = true;
+                            this.list.scroll_to_end();
+                            cx.notify();
+                        })),
+                )
+        });
         let transcript = div()
             .id("chat.items")
             .test_support()
+            .relative()
             .flex()
             .flex_col()
             .items_center()
@@ -3845,7 +4380,8 @@ impl Render for ChatView {
                             .child(empty),
                     ),
                 None => d.child(rows.size_full()),
-            });
+            })
+            .children(latest);
         let panel = div()
             .id("chat")
             .test_support()
@@ -4151,5 +4687,135 @@ mod tests {
         let (preview, label) = fold_input(&wide).unwrap();
         assert_eq!(preview, format!("{}…", "a".repeat(480)));
         assert_eq!(label, "Show full input");
+    }
+
+    #[test]
+    fn ask_diff_builds_unified_diff_for_edit_multiedit_and_write() {
+        use super::{DiffLine, ask_diff, diff_text};
+
+        let edit = Tool {
+            kind: Some("Edit".into()),
+            title: Some("src/lib.rs".into()),
+            input: Some(json!({
+                "file_path": "src/lib.rs",
+                "old_string": "a\nb\nc",
+                "new_string": "a\nB\nc",
+                "replace_all": true
+            })),
+            ..Tool::default()
+        };
+        let lines = ask_diff(&edit).unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                (DiffLine::Header, "--- src/lib.rs (replace all)".into()),
+                (DiffLine::Context, "a".into()),
+                (DiffLine::Removed, "b".into()),
+                (DiffLine::Added, "B".into()),
+                (DiffLine::Context, "c".into()),
+            ]
+        );
+        assert_eq!(
+            diff_text(&lines),
+            "--- src/lib.rs (replace all)\n a\n-b\n+B\n c"
+        );
+
+        let multi = Tool {
+            kind: Some("MultiEdit".into()),
+            input: Some(json!({
+                "file_path": "a.rs",
+                "edits": [
+                    {"old_string": "x", "new_string": "y"},
+                    {"old_string": "p", "new_string": "q"}
+                ]
+            })),
+            ..Tool::default()
+        };
+        assert_eq!(
+            diff_text(&ask_diff(&multi).unwrap()),
+            "--- a.rs\n-x\n+y\n@@\n-p\n+q"
+        );
+
+        let write = Tool {
+            kind: Some("Write".into()),
+            input: Some(json!({"file_path": "notes.txt", "content": "one\ntwo"})),
+            ..Tool::default()
+        };
+        assert_eq!(
+            diff_text(&ask_diff(&write).unwrap()),
+            "+++ notes.txt\n+one\n+two"
+        );
+
+        let changes = Tool {
+            kind: Some("edit".into()),
+            title: Some("a.rs, b.rs".into()),
+            input: Some(json!({
+                "changes": [
+                    {"path": "a.rs", "diff": "@@ -1 +1 @@\n-old\n+new"},
+                    {"path": "b.rs", "diff": "--- b.rs\n+++ b.rs\n@@ -1 +1 @@\n-x\n+y"}
+                ]
+            })),
+            ..Tool::default()
+        };
+        assert_eq!(
+            diff_text(&ask_diff(&changes).unwrap()),
+            "--- a.rs\n@@ -1 +1 @@\n-old\n+new\n--- b.rs\n+++ b.rs\n@@ -1 +1 @@\n-x\n+y"
+        );
+
+        let bash = Tool {
+            kind: Some("Bash".into()),
+            input: Some(json!({"command": "ls"})),
+            ..Tool::default()
+        };
+        assert!(ask_diff(&bash).is_none());
+    }
+
+    #[test]
+    fn fold_diff_folds_by_lines_and_char_budget() {
+        use super::{DiffLine, diff_text, fold_diff};
+
+        let short = vec![
+            (DiffLine::Header, "+++ a.rs".into()),
+            (DiffLine::Added, "ok".into()),
+        ];
+        assert!(fold_diff(&short).is_none());
+
+        let wide = vec![
+            (DiffLine::Header, "+++ min.js".into()),
+            (DiffLine::Added, "x".repeat(500)),
+        ];
+        let (preview, label) = fold_diff(&wide).unwrap();
+        assert_eq!(label, "Show full diff");
+        assert!(diff_text(&preview).ends_with('…'));
+
+        let many: Vec<_> = (1..=8)
+            .map(|n| (DiffLine::Added, format!("line {n}")))
+            .collect();
+        let (preview, label) = fold_diff(&many).unwrap();
+        assert_eq!(preview.len(), 6);
+        assert_eq!(label, "Show all 8 lines");
+    }
+
+    #[test]
+    fn resolve_file_matches_longest_session_repo_and_relative_paths() {
+        use super::resolve_file;
+
+        let repos = vec!["/ws".into(), "/ws/api".into(), "/ws/api-v2".into()];
+        let loc = resolve_file(&repos, "/ws/api", "/ws/api-v2/src/main.rs", false).unwrap();
+        assert_eq!(loc.repo, "/ws/api-v2");
+        assert_eq!(loc.path, "src/main.rs");
+
+        let rel = resolve_file(&repos, "/ws", "api/README.md", true).unwrap();
+        assert_eq!(rel.repo, "/ws/api");
+        assert_eq!(rel.path, "README.md");
+
+        let local = resolve_file(&repos, "/ws/api", "lib.rs", true).unwrap();
+        assert_eq!(local.repo, "/ws/api");
+        assert_eq!(local.path, "lib.rs");
+
+        assert!(resolve_file(&repos, "/ws/api", "a.rs, b.rs", false).is_none());
+        assert!(resolve_file(&repos, "/ws/api", "Edit notes.txt", false).is_none());
+        assert!(resolve_file(&repos, "/ws/api", "/etc/hosts", true).is_none());
+        assert!(resolve_file(&repos, "/ws/api", "../api-v2/src/main.rs", true).is_none());
     }
 }

@@ -2690,11 +2690,10 @@ fn the_repo_s_settings_load_once_trusted_and_a_change_asks_again(cx: &mut TestAp
     wait_for_item(cx, "settings changed, so the session ended");
     wait_until(cx, |cx| {
         let got = items(cx);
-        let mut answers = got.iter().rev().skip_while(|i| {
-            i.rsplit(" · ")
-                .next()
-                .is_some_and(|part| part.starts_with("Done "))
-        });
+        let mut answers = got
+            .iter()
+            .rev()
+            .skip_while(|i| i.split(" · ").any(|part| part.starts_with("Done ")));
         answers.next().is_some_and(|i| i == "project settings off")
     });
     assert_eq!(
@@ -5518,4 +5517,541 @@ fn closing_a_chat_change_diff_restores_composer_typing(cx: &mut TestAppContext) 
     cx.input("typed immediately after closing diff");
     let editor = composer(cx);
     assert_eq!(editor.value(), Some("typed immediately after closing diff"));
+}
+
+#[gpui_kit::test]
+fn thought_blocks_stream_tail_collapse_after_turn_and_toggle_on_click(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, HANG);
+    working(cx);
+    let solo = cx.sb.solo().display().to_string();
+    let full = "l1\nl2\nl3\nl4\nl5\nl6";
+    let long_para = "thinking ".repeat(160);
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Thought("intro\n\n\n\n\n".into()));
+            cx.notify();
+        });
+    });
+    let blank_idx = index_of(cx, "Thinking: intro");
+    assert!(
+        cx.find(("chat.thought.body", blank_idx)).is_none(),
+        "blank streaming thought tail does not draw an empty body"
+    );
+
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Thought(long_para.clone()));
+            cx.notify();
+        });
+    });
+    let para_idx = index_of(cx, "Thinking: thinking ");
+    let capped_h = cx
+        .find(("chat.thought.body", para_idx))
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    assert!(
+        capped_h <= px(73.),
+        "long single-line streaming thought is capped to ~4 lines: {capped_h:?}"
+    );
+    cx.click(("chat.thought", para_idx));
+    let expanded_h = cx
+        .find(("chat.thought.body", para_idx))
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    assert!(
+        expanded_h > capped_h,
+        "expanding a long streaming thought lifts the height cap: {expanded_h:?} <= {capped_h:?}"
+    );
+
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Thought(full.into()));
+            cx.notify();
+        });
+    });
+    let idx = index_of(cx, "Thinking: l1");
+    assert_eq!(
+        label(cx, ("chat.thought", idx)).as_deref(),
+        Some("Thinking")
+    );
+    let streaming_body = label(cx, ("chat.thought.body", idx)).unwrap();
+    assert_eq!(streaming_body, "l3\nl4\nl5\nl6");
+
+    cx.click("chat.stop");
+    idle(cx);
+    assert_eq!(label(cx, ("chat.thought", idx)).as_deref(), Some("Thought"));
+    assert!(cx.find(("chat.thought.body", idx)).is_none());
+
+    cx.click(("chat.thought", idx));
+    assert_eq!(label(cx, ("chat.thought.body", idx)).as_deref(), Some(full));
+
+    // Removing an earlier session shifts session indices; expanded state stays keyed by EntityId.
+    cx.click("chat.composer");
+    say(cx, "die");
+    wait_until(cx, |cx| cx.find("chat.restart").is_some());
+    cx.click("chat.restart");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let c = chat::find(&solo, 0, cx).unwrap().read(cx);
+            c.sessions.len() >= 2 && c.current().unwrap().read(cx).state == Run::Idle
+        })
+    });
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let second = chat.read(cx).current().unwrap().clone();
+        second.update(cx, |s, cx| {
+            s.items.push(Item::Thought("kept-across-shift".into()));
+            cx.notify();
+        });
+    });
+    let kept_idx = index_of(cx, "Thinking: kept-across-shift");
+    cx.click(("chat.thought", kept_idx));
+    assert_eq!(
+        label(cx, ("chat.thought.body", kept_idx)).as_deref(),
+        Some("kept-across-shift")
+    );
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        chat.update(cx, |c, cx| {
+            c.sessions.remove(0);
+            cx.notify();
+        });
+    });
+    let shifted_idx = index_of(cx, "Thinking: kept-across-shift");
+    assert_eq!(
+        label(cx, ("chat.thought.body", shifted_idx)).as_deref(),
+        Some("kept-across-shift")
+    );
+    cx.click(("chat.thought", shifted_idx));
+    assert!(cx.find(("chat.thought.body", shifted_idx)).is_none());
+}
+
+#[gpui_kit::test]
+fn scrolled_up_chat_shows_latest_pill_and_returns_to_bottom(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, &format!("say {}last line", "line\n".repeat(60)));
+    wait_for_item(cx, "last line");
+    idle(cx);
+    assert!(cx.find("chat.latest").is_none());
+
+    cx.update(|w, cx| {
+        w.scroll(
+            "chat.items",
+            ScrollDelta::Pixels(point(px(0.), px(4000.))),
+            cx,
+        );
+    });
+    assert_eq!(label(cx, "chat.latest").as_deref(), Some("↓ Latest"));
+    cx.click("chat.latest");
+    assert!(cx.find("chat.latest").is_none());
+
+    say(cx, HANG);
+    working(cx);
+    cx.update(|w, cx| {
+        w.scroll(
+            "chat.items",
+            ScrollDelta::Pixels(point(px(0.), px(4000.))),
+            cx,
+        );
+    });
+    assert_eq!(label(cx, "chat.latest").as_deref(), Some("↓ Streaming…"));
+    cx.click("chat.stop");
+    idle(cx);
+}
+
+#[gpui_kit::test]
+fn context_indicator_warns_at_85_percent_alerts_more_when_narrow_and_end_shows_tokens(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_seeded(cx, |sb| {
+        let context = json!({
+            "totalTokens": 170000,
+            "maxTokens": 200000,
+            "categories": [
+                {"name": "Messages", "tokens": 170000},
+                {"name": "Free space", "tokens": 30000}
+            ]
+        });
+        fake(sb, json!({"context": context}));
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+
+    let end = index_of(cx, "Done in");
+    assert!(
+        items(cx)[end].contains("110 tokens"),
+        "expected turn tokens in end row: {:?}",
+        items(cx)[end]
+    );
+    wait_until(cx, |cx| {
+        label(cx, "chat.ctx").as_deref() == Some("170.0k / 200.0k (85%)")
+    });
+    assert!(cx.find("chat.more.alert").is_none());
+
+    cx.simulate_resize(size(px(700.), px(800.)));
+    wait_until(cx, |cx| cx.find("chat.ctx").is_none());
+    assert!(cx.find("chat.more.alert").is_some());
+}
+
+#[gpui_kit::test]
+fn hidden_quota_at_90_percent_alerts_more_button(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| {
+        let limits = json!({
+            "five_hour": {"utilization": 92, "resets_at": "2099-01-01T00:00:00Z"},
+            "seven_day": {"utilization": 20, "resets_at": "2099-01-03T00:00:00Z"},
+        });
+        fake(sb, json!({"rate_limits": limits}));
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+
+    wait_until(cx, |cx| cx.find("chat.limit.5h").is_some());
+    assert!(cx.find("chat.more.alert").is_none());
+
+    cx.simulate_resize(size(px(800.), px(900.)));
+    wait_until(cx, |cx| cx.find("chat.limit.5h").is_none());
+    assert!(cx.find("chat.more.alert").is_some());
+}
+
+#[gpui_kit::test]
+fn chat_stop_shortcut_empty_escape_queue_steer_labels_and_queue_enter_save(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    assert_eq!(label(cx, "chat.send").as_deref(), Some("Send"));
+
+    say(cx, "one; wait g1");
+    wait_for_item(cx, "said one");
+    cx.input("zero");
+    assert_eq!(label(cx, "chat.send").as_deref(), Some("Steer"));
+    cx.press("enter");
+    assert!(cx.find("chat.queue.steering").is_some());
+
+    cx.input("two");
+    assert_eq!(label(cx, "chat.send").as_deref(), Some("Queue"));
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("chat.queue.0").is_some());
+
+    cx.click("chat.queue.0");
+    wait_until(cx, |cx| cx.find("chat.queue.editor").is_some());
+    cx.press("secondary-a");
+    cx.input("two via enter");
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("chat.queue.editor").is_none());
+    assert_eq!(label(cx, "chat.queue.0").as_deref(), Some("two via enter"));
+
+    cx.click("chat.queue.0");
+    wait_until(cx, |cx| cx.find("chat.queue.editor").is_some());
+    cx.press("secondary-a");
+    cx.input("two via cmd-enter");
+    cx.press("shift-enter");
+    cx.input("second line");
+    assert!(
+        cx.find("chat.queue.editor").is_some(),
+        "Shift+Enter inserts a newline without saving the queued edit"
+    );
+    cx.press("secondary-enter");
+    wait_until(cx, |cx| cx.find("chat.queue.editor").is_none());
+    assert_eq!(
+        label(cx, "chat.queue.0").as_deref(),
+        Some("two via cmd-enter")
+    );
+    let solo = cx.sb.solo().display().to_string();
+    let saved = cx.update(|_, cx| {
+        chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .queue[0]
+            .prompt
+            .text
+            .clone()
+    });
+    assert_eq!(saved, "two via cmd-enter\nsecond line");
+
+    cx.click("chat.composer");
+    cx.input("keep me");
+    cx.press("escape");
+    assert!(
+        cx.find("chat.stop").is_some(),
+        "non-empty composer does not stop on Escape"
+    );
+
+    cx.press("secondary-a");
+    cx.press("backspace");
+    cx.click("chat.workers.open");
+    wait_until(cx, |cx| cx.find("chat.workers").is_some());
+    cx.click("chat.composer");
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("chat.workers").is_none());
+    assert!(
+        cx.find("chat.stop").is_some(),
+        "Escape closes the open workers panel instead of stopping the agent"
+    );
+
+    cx.click("chat.composer");
+    cx.press("escape");
+    idle(cx);
+
+    cx.press("secondary-a");
+    cx.press("backspace");
+    say(cx, HANG);
+    working(cx);
+    cx.input("draft stays");
+    cx.press("secondary-.");
+    idle(cx);
+    assert_eq!(composer(cx).value(), Some("draft stays"));
+}
+
+#[gpui_kit::test]
+fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_repos(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_seeded(cx, |sb| {
+        let extra = repo(sb, "api");
+        std::fs::write(extra.join("api.txt"), "hello api\n").unwrap();
+        sb.state
+            .add_folder(None, extra.display().to_string())
+            .unwrap();
+    });
+    let api = cx.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .find(|r| r.name == "api")
+            .unwrap()
+            .path
+            .clone()
+    });
+    let solo = cx.sb.solo().display().to_string();
+
+    say(
+        cx,
+        &format!(
+            "ask Edit {}",
+            json!({
+                "file_path": "README.md",
+                "old_string": "old1\nold2",
+                "new_string": "old1\nnew2"
+            })
+        ),
+    );
+    let ask_idx = index_of(cx, "asks to use Edit: README.md waiting");
+    let diff = label(cx, ("chat.ask.input", ask_idx)).unwrap();
+    assert_eq!(diff, "--- README.md\n old1\n-old2\n+new2");
+    assert!(cx.find(("chat.ask.detail", ask_idx)).is_none());
+
+    cx.press("secondary-j");
+    wait_until(cx, |cx| cx.find("ask.sheet.command").is_some());
+    assert_eq!(
+        label(cx, "ask.sheet.command").as_deref(),
+        Some("--- README.md\n old1\n-old2\n+new2")
+    );
+    cx.press("escape");
+    cx.click(("chat.deny", ask_idx));
+    idle(cx);
+
+    say(
+        cx,
+        &format!(
+            "ask edit {}",
+            json!({
+                "changes": [{"path": "a.rs", "diff": "@@ -1 +1 @@\n-old\n+new"}]
+            })
+        ),
+    );
+    wait_for_item(cx, "waiting");
+    let changes_idx = items(cx)
+        .iter()
+        .rposition(|s| s.contains("asks to use Edit") && s.contains("waiting"))
+        .unwrap();
+    assert_eq!(
+        label(cx, ("chat.ask.input", changes_idx)).as_deref(),
+        Some("--- a.rs\n@@ -1 +1 @@\n-old\n+new")
+    );
+    cx.press("secondary-j");
+    wait_until(cx, |cx| cx.find("ask.sheet.command").is_some());
+    assert_eq!(
+        label(cx, "ask.sheet.command").as_deref(),
+        Some("--- a.rs\n@@ -1 +1 @@\n-old\n+new")
+    );
+    cx.press("escape");
+    cx.click(("chat.deny", changes_idx));
+    idle(cx);
+
+    // Minified single-line Write folds by char budget, and headerless patch keeps its title.
+    let minified = "z".repeat(600);
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Ask {
+                id: "ask-min".into(),
+                tool: Tool {
+                    id: "ask-min".into(),
+                    kind: Some("Write".into()),
+                    title: Some("min.js".into()),
+                    input: Some(json!({"file_path": "min.js", "content": minified})),
+                    ..Tool::default()
+                },
+                always: None,
+                questions: vec![],
+                answer: Answer::Waiting,
+            });
+            s.items.push(Item::Ask {
+                id: "ask-patch".into(),
+                tool: Tool {
+                    id: "ask-patch".into(),
+                    kind: Some("edit".into()),
+                    title: Some("src/patch.rs".into()),
+                    input: Some(json!({"patch": "@@ -1 +1 @@\n-before\n+after"})),
+                    ..Tool::default()
+                },
+                always: None,
+                questions: vec![],
+                answer: Answer::Waiting,
+            });
+            cx.notify();
+        });
+    });
+    let min_idx = index_of(cx, "asks to use Write: min.js waiting");
+    assert_eq!(
+        label(cx, ("chat.ask.more", min_idx)).as_deref(),
+        Some("Show full diff")
+    );
+    cx.click(("chat.ask.more", min_idx));
+    assert!(
+        label(cx, ("chat.ask.input", min_idx))
+            .unwrap()
+            .contains(&minified)
+    );
+    let patch_idx = index_of(cx, "asks to use Edit: src/patch.rs waiting");
+    assert_eq!(
+        label(cx, ("chat.ask.detail", patch_idx)).as_deref(),
+        Some("src/patch.rs")
+    );
+
+    let api_file = format!("{api}/api.txt");
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Tool(Tool {
+                id: "read-api".into(),
+                kind: Some("Read".into()),
+                title: Some(api_file.clone()),
+                status: Some("completed".into()),
+                input: Some(json!({"file_path": api_file})),
+                output: Some(json!("hello api")),
+                lines: None,
+            }));
+            s.items.push(Item::Text("sep1".into()));
+            s.items.push(Item::Tool(Tool {
+                id: "multi-change".into(),
+                kind: Some("edit".into()),
+                title: Some("a.rs, b.rs".into()),
+                status: Some("completed".into()),
+                input: Some(json!([{"path": "a.rs"}, {"path": "b.rs"}])),
+                ..Tool::default()
+            }));
+            s.items.push(Item::Text("sep2".into()));
+            s.items.push(Item::Tool(Tool {
+                id: "acp-edit".into(),
+                kind: Some("edit".into()),
+                title: Some("Edit notes.txt".into()),
+                status: Some("completed".into()),
+                ..Tool::default()
+            }));
+            s.items.push(Item::Text("sep3".into()));
+            s.items.push(Item::Tool(Tool {
+                id: "single-change".into(),
+                kind: Some("edit".into()),
+                title: Some("README.md".into()),
+                status: Some("completed".into()),
+                input: Some(json!([{"path": "README.md"}])),
+                ..Tool::default()
+            }));
+            s.items.push(Item::Text("sep4".into()));
+            s.items.push(Item::Tool(Tool {
+                id: "nb-edit".into(),
+                kind: Some("NotebookEdit".into()),
+                title: Some("nb.ipynb".into()),
+                status: Some("completed".into()),
+                input: Some(json!({"notebook_path": "nb.ipynb"})),
+                ..Tool::default()
+            }));
+            s.items.push(Item::Text("sep5".into()));
+            s.items.push(Item::Tool(Tool {
+                id: "abs-detail".into(),
+                kind: Some("Read".into()),
+                title: Some(api_file.clone()),
+                status: Some("completed".into()),
+                ..Tool::default()
+            }));
+            cx.notify();
+        });
+    });
+    let tool_idx = index_of(cx, "Read ");
+    let multi_idx = index_of(cx, "Edit a.rs, b.rs");
+    let acp_idx = index_of(cx, "Edit Edit notes.txt");
+    let single_idx = index_of(cx, "Edit README.md");
+    let nb_idx = index_of(cx, "NotebookEdit nb.ipynb");
+    let abs_idx = items(cx)
+        .iter()
+        .rposition(|s| s.starts_with("Read "))
+        .unwrap();
+    assert!(cx.find(("chat.tool.open", tool_idx)).is_some());
+    assert!(
+        cx.find(("chat.tool.open", multi_idx)).is_none(),
+        "multi-file change must not show a bogus Open button"
+    );
+    assert!(
+        cx.find(("chat.tool.open", acp_idx)).is_none(),
+        "unstructured prose tool title must not show a bogus Open button"
+    );
+    assert!(
+        cx.find(("chat.tool.open", single_idx)).is_some(),
+        "single-file change shows Open"
+    );
+    assert!(
+        cx.find(("chat.tool.open", nb_idx)).is_some(),
+        "NotebookEdit resolves notebook_path"
+    );
+    assert!(
+        cx.find(("chat.tool.open", abs_idx)).is_some(),
+        "absolute path detail without input still shows Open"
+    );
+
+    cx.click(("chat.item", tool_idx));
+    assert_eq!(
+        label(cx, ("chat.output", tool_idx)).as_deref(),
+        Some("hello api")
+    );
+    assert!(
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { .. }))),
+        "clicking tool row toggles output without navigating away"
+    );
+
+    cx.click(("chat.tool.open", tool_idx));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| {
+            matches!(w.shown(), Some(Doc::File(loc)) if loc.repo == api && loc.path == "api.txt")
+        })
+    });
 }

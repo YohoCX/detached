@@ -184,6 +184,12 @@ impl ChatView {
                         .when(!files.is_empty(), |d| {
                             d.child(div().text_color(t.muted).child(files.join(", ")))
                         })
+                        .capture_action(cx.listener(|this, e: &Enter, window, cx| {
+                            if e.secondary || !(e.shift || window.modifiers().shift) {
+                                cx.stop_propagation();
+                                this.finish_queued(true, window, cx);
+                            }
+                        }))
                         .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                             cx.stop_propagation();
                             this.finish_queued(false, window, cx);

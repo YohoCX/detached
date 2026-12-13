@@ -106,6 +106,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("workspace.switch", "Cmd+Shift+H"),
     ("remote.connect", "Cmd+Shift+C"),
     ("hints.open", "F"),
+    ("chat.stop", "Cmd+."),
 ];
 
 const LEADER: &str = "Cmd+Shift+Space";

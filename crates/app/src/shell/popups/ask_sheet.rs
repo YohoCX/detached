@@ -599,24 +599,32 @@ impl AskSheet {
                             primary = "Allow once";
                             secondary = "Deny";
                             scope = rule.map(|rule| format!("Always allows {rule}."));
-                            let command = chat::ask_input(tool)
-                                .map(|(text, _)| text)
+                            let diff = chat::ask_diff(tool);
+                            let command = diff
+                                .as_deref()
+                                .map(chat::diff_text)
+                                .or_else(|| chat::ask_input(tool).map(|(text, _)| text))
                                 .or_else(|| tool.title.clone())
                                 .unwrap_or_default();
+                            let body = match &diff {
+                                Some(lines) => chat::render_diff(lines, cx).into_any_element(),
+                                None => SelectableText::new("ask.sheet.cmdText", command.clone())
+                                    .into_any_element(),
+                            };
                             detail = detail
                                 .child(section_label("Whole command / action", cx))
                                 .child(
                                     ui::card_inset(div(), cx)
                                         .id("ask.sheet.command")
                                         .test_support()
-                                        .aria_label(command.clone())
+                                        .aria_label(command)
                                         .max_h(space::PAGE * 6.)
                                         .overflow_y_scroll()
                                         .px(space::MD)
                                         .py(space::SM)
                                         .font_family(mono(cx))
                                         .text_size(text::small())
-                                        .child(SelectableText::new("ask.sheet.cmdText", command)),
+                                        .child(body),
                                 );
                         }
                     }
