@@ -29,6 +29,13 @@ use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, util, waiting};
 
+pub(super) struct SessionFocus {
+    pub row: FocusHandle,
+    pub rename: FocusHandle,
+    pub chat: FocusHandle,
+    pub action_focused: bool,
+}
+
 pub(super) struct LeftData<'a> {
     pub view: ShellView,
     pub explorer_open: bool,
@@ -37,7 +44,7 @@ pub(super) struct LeftData<'a> {
     pub waiting: &'a [Entry],
     pub attention: &'a [sessions::attention::MissionAttention],
     pub overview: &'a Entity<OverviewState>,
-    pub row_focus: &'a HashMap<String, FocusHandle>,
+    pub row_focus: &'a HashMap<String, SessionFocus>,
     pub keyboard_row: Option<&'a str>,
     pub ready_count: usize,
     pub plugins: &'a [Plugin],
@@ -54,6 +61,8 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let browsing = d.view == ShellView::Session && new.is_none();
     let in_overview = d.view == ShellView::Overview;
     let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
+    let repos_active =
+        browsing && matches!(w.shown(), Some(Doc::Tool { name, .. }) if name == "repos");
     let selected_session = if browsing && !archived {
         Some(w.session_id())
     } else {
@@ -106,6 +115,15 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             (d.ready_count > 0).then_some((d.ready_count, Some(Signal::Ready))),
             |_, w, cx| actions::dispatch(w, cx, "panel.review"),
             cx,
+        ))
+        .child(nav_item(
+            "rail.repos",
+            Icon::Repo,
+            "Repositories",
+            repos_active,
+            (!w.repos().is_empty()).then_some((w.repos().len(), None)),
+            |_, w, cx| actions::dispatch(w, cx, "panel.repositories"),
+            cx,
         ));
 
     let add_session = ui::titled_action(
@@ -128,6 +146,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .child(section_label("Sessions", cx))
         .child(add_session);
 
+    let expanded = sessions::expanded(cx);
     let sessions_rows = div()
         .id("sessions.rows")
         .test_support()
@@ -136,7 +155,14 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(space::XXS)
-        .child(session_row(None, selected_session, selected_chat, &d, cx))
+        .child(session_row(
+            None,
+            selected_session,
+            selected_chat,
+            &expanded,
+            &d,
+            cx,
+        ))
         .when_some(provisional, |list, (name, _)| {
             list.child(
                 div()
@@ -155,12 +181,16 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .child(name.clone()),
             )
         })
-        .children(
-            w.sessions()
-                .iter()
-                .filter(|s| s.visible())
-                .map(|set| session_row(Some(set), selected_session, selected_chat, &d, cx)),
-        );
+        .children(w.sessions().iter().filter(|s| s.visible()).map(|set| {
+            session_row(
+                Some(set),
+                selected_session,
+                selected_chat,
+                &expanded,
+                &d,
+                cx,
+            )
+        }));
 
     let enabled_plugins: Vec<_> = d
         .plugins
@@ -431,6 +461,8 @@ pub(super) fn slim_left(
         .flatten();
     let browsing = view == ShellView::Session && new.is_none();
     let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
+    let repos_active =
+        browsing && matches!(w.shown(), Some(Doc::Tool { name, .. }) if name == "repos");
     let selected_session = if browsing && !archived {
         Some(w.session_id())
     } else {
@@ -469,6 +501,17 @@ pub(super) fn slim_left(
     )
     .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.review"));
 
+    let repos = slim_button(
+        "rail.repos",
+        Icon::Repo,
+        "Repositories",
+        Some("panel.repositories"),
+        repos_active,
+        None,
+        cx,
+    )
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.repositories"));
+
     let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", false, cx));
     let sets = w.sessions().iter().filter(|s| s.visible());
     let labels: Vec<_> = sets.clone().map(|s| s.name.trim()).collect();
@@ -497,6 +540,7 @@ pub(super) fn slim_left(
             name.to_string(),
         )
         .relative()
+        .flex_none()
         .size(rail::SLIM_ICON)
         .test_support()
         .aria_selected(active)
@@ -509,6 +553,14 @@ pub(super) fn slim_left(
         .when_some(signal, |b, sig| b.child(pip(sig, cx)))
         .on_hint_click(move |_, w, cx| sessions::select_from_rail(&id, w, cx))
     });
+
+    let add_session = ui::titled_action(
+        ui::icon_button("sessions.new", Icon::Plus.size(rail::ICON), cx),
+        "New session",
+        "session.new",
+    )
+    .test_support()
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.new"));
 
     let archive = ui::icon_button("sessions.archive", Icon::Archive.size(rail::ICON), cx)
         .test_support()
@@ -543,16 +595,42 @@ pub(super) fn slim_left(
         .flex()
         .flex_col()
         .items_center()
+        .overflow_hidden()
         .py(space::MD)
         .gap(space::SM)
         .child(fold)
         .child(overview)
         .child(review)
-        .children(session_buttons)
+        .child(repos)
         .children(explorer)
-        .child(div().flex_1())
-        .child(archive)
-        .child(settings)
+        .child(
+            div()
+                .id("rail.sessions")
+                .test_support()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .gap(space::SM)
+                .overflow_y_scroll()
+                .children(session_buttons),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .items_center()
+                .gap(space::SM)
+                .pt(space::XS)
+                .border_t_1()
+                .border_color(t.line)
+                .child(add_session)
+                .child(archive)
+                .child(settings),
+        )
         .into_any_element()
 }
 
@@ -1061,6 +1139,7 @@ fn session_row(
     set: Option<&Workset>,
     selected_session: Option<&str>,
     selected_chat: Option<&Doc>,
+    expanded_ids: &[String],
     d: &LeftData<'_>,
     cx: &App,
 ) -> AnyElement {
@@ -1089,7 +1168,7 @@ fn session_row(
     ]
     .into_iter()
     .find(|state| chats.iter().any(|c| c.state(cx) == *state));
-    let expanded = sessions::expanded(cx).as_deref() == Some(id);
+    let expanded = expanded_ids.iter().any(|open| open == id);
     let active_chat = |c: &chat::SessionChat| {
         selected_session == Some(id)
             && !c.past_only
@@ -1190,8 +1269,7 @@ fn session_row(
         }
     };
     let menu_chat = new_chat.clone();
-    // Kept in the tab order while hidden; drawn over the title's end on the row's own background.
-    let hover_button = |button_id: String, icon: Icon, title: String| {
+    let hover_button = |button_id: String, icon: Icon, title: String, handle: &FocusHandle| {
         ui::titled(
             ui::icon_button(
                 SharedString::from(button_id),
@@ -1204,8 +1282,7 @@ fn session_row(
             title,
         )
         .test_support()
-        .tab_index(0)
-        .bg(if selected { t.active_bg } else { t.hover })
+        .track_focus(handle)
         .opacity(0.)
         .group_hover(ui::HOVER, |s| s.opacity(1.))
         .focus(|s| s.opacity(1.))
@@ -1222,6 +1299,7 @@ fn session_row(
         format!("sessions.newChat.{id}"),
         Icon::Chat,
         format!("New chat in {name}"),
+        &focus.chat,
     )
     .on_hint_click(move |_, window, cx| {
         cx.stop_propagation();
@@ -1241,6 +1319,7 @@ fn session_row(
             format!("sessions.rename.{id}"),
             Icon::Edit,
             "Rename session".into(),
+            &focus.rename,
         )
         .on_hint_click(move |_, window, cx| {
             rename(window, cx);
@@ -1269,7 +1348,7 @@ fn session_row(
     .flatten()
     .collect::<Vec<_>>();
     let detail = summary.join("\n");
-    let row_focus = focus.clone();
+    let row_focus = focus.row.clone();
     let progress = tasks.filter(|_| !narrow).map(|(done, total)| {
         let label = format!("{done}/{total}");
         let summary = format!("Tasks: {done} of {total} complete");
@@ -1340,7 +1419,7 @@ fn session_row(
         .child(
             ui::pressable(SharedString::from(format!("sessions.row.{id}")))
                 .test_support()
-                .track_focus(focus)
+                .track_focus(&focus.row)
                 .group(ui::HOVER)
                 .relative()
                 .role(Role::ListItem)
@@ -1420,7 +1499,7 @@ fn session_row(
                             .aria_expanded(expanded)
                             .child(ui::tree::chevron(expanded))
                             .on_hint_click(move |_, window, cx| {
-                                sessions::expand((!expanded).then_some(&*toggle_id), cx);
+                                sessions::set_expanded(&toggle_id, !expanded, cx);
                                 window.refresh();
                                 cx.stop_propagation();
                             }),
@@ -1447,6 +1526,7 @@ fn session_row(
                         .flex()
                         .w_full()
                         .min_w_0()
+                        .min_h(rail::meta_row())
                         .items_center()
                         .justify_between()
                         .gap(space::SM)
@@ -1455,19 +1535,29 @@ fn session_row(
                         .text_color(t.muted)
                         .font_family(mono(cx))
                         .child(div().flex_1().min_w_0().truncate().child(meta.sub_left))
-                        .children(progress)
-                        .children(badge_el)
-                        .child(sub_right),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(space::SM)
-                        .right(space::SM)
-                        .flex()
-                        .gap(space::XXS)
-                        .children(rename_button)
-                        .child(chat_button),
+                        .child(ui::hover_slot_tabbable(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(space::SM)
+                                .children(progress)
+                                .children(badge_el)
+                                .child(sub_right),
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(space::XXS)
+                                .children(rename_button)
+                                .child(chat_button),
+                            if selected {
+                                t.active_bg
+                            } else {
+                                t.panel_bg.blend(t.hover)
+                            },
+                            focus.action_focused,
+                        )),
                 )
                 .when(narrow && keyboard_focused, |row| {
                     row.child(

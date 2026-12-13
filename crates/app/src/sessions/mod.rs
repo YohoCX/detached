@@ -105,20 +105,32 @@ pub(super) fn open_archive(window: &mut Window, cx: &mut App) {
     dock::show(Doc::SessionArchive, window, cx);
 }
 
-/// The one session the Sessions sidebar shows expanded; `None` when all are folded.
-pub(crate) fn expanded(cx: &App) -> Option<String> {
+pub(crate) fn expanded(cx: &App) -> Vec<String> {
     let key = Workspace::get(cx).scope().id().ui_key("sidebar.open", &[]);
-    kernel::ui_state::get::<String>(&key, cx).filter(|id| !id.is_empty())
+    kernel::ui_state::get::<Vec<String>>(&key, cx).unwrap_or_else(|| {
+        kernel::ui_state::get::<String>(&key, cx)
+            .filter(|id| !id.is_empty())
+            .into_iter()
+            .collect()
+    })
 }
 
-pub(crate) fn expand(id: Option<&str>, cx: &mut App) {
+pub(crate) fn set_expanded(id: &str, open: bool, cx: &mut App) {
     let key = Workspace::get(cx).scope().id().ui_key("sidebar.open", &[]);
-    kernel::ui_state::set(&key, id.unwrap_or_default(), cx);
+    let mut list = expanded(cx);
+    if open {
+        if !list.iter().any(|s| s == id) {
+            list.push(id.to_owned());
+        }
+    } else {
+        list.retain(|s| s != id);
+    }
+    kernel::ui_state::set(&key, list, cx);
 }
 
 pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
     provision::dismiss_new(cx);
-    expand(Some(id), cx);
+    set_expanded(id, true, cx);
     shell::enter_session(window, cx);
     let w = Workspace::get(cx);
     if w.session_id() == id && w.shown() == Some(&Doc::SessionArchive) {

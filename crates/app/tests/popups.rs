@@ -577,13 +577,31 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
     assert!(app.find("ql.peek").is_none());
     wait_until(app, |cx| cx.find("doc.file.b_guide.md").is_some());
 
-    // Space on a diff row in Changes opens Quick Look.
+    // Space on a diff row in Changes opens Quick Look as a DiffView, with toggle to full file.
     open_tab(app, "tool.Changes");
     wait_until(app, |cx| cx.find(("changes.row", 1usize)).is_some());
     app.click(("changes.row", 1usize));
     app.press("space");
     assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
+    let diff_line = |cx: &mut VisualTestContext, wanted| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.within("ql.diff")
+                .find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some(wanted))
+        })
+    };
+    wait_until(app, |cx| {
+        cx.find("ql.diff").is_some()
+            && diff_line(cx, "pub fn greet() -> &'static str { \"hello\" }")
+    });
+    assert_eq!(label(app, "ql.toggleMode").as_deref(), Some("Full file"));
+    app.click("ql.toggleMode");
     wait_until(app, |cx| cx.find("ql.code").is_some());
+    assert_eq!(label(app, "ql.toggleMode").as_deref(), Some("Show diff"));
+    app.click("ql.toggleMode");
+    wait_until(app, |cx| cx.find("ql.diff").is_some());
     app.press("escape");
     assert!(app.find("ql.peek").is_none());
 
@@ -613,6 +631,26 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
     );
     app.press("space");
     assert!(app.find("ql.peek").is_none());
+}
+
+#[gpui_kit::test]
+fn quick_look_hides_full_file_toggle_for_deleted_diff(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        sb.commit_files(&r, "gone", [("gone.rs", "pub fn old() {}\n")]);
+        std::fs::remove_file(r.join("gone.rs")).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("sessions.row.main");
+    open_tab(app, "tool.Changes");
+    wait_until(app, |cx| cx.find(("changes.row", 1usize)).is_some());
+    app.click(("changes.row", 1usize));
+    app.press("space");
+    wait_until(app, |cx| cx.find("ql.diff").is_some());
+    assert!(
+        app.find("ql.toggleMode").is_none(),
+        "deleted file diff must not offer Full file"
+    );
 }
 
 #[gpui_kit::test]

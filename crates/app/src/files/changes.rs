@@ -19,7 +19,7 @@ use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::ui::key_hints::HintClick;
 use crate::ui::suggest::Commit;
 use crate::ui::{self, Icon, Suggest, space, text, theme};
-use crate::util::{Status, base_name, dir_name, status_of};
+use crate::util::{base_name, status_of};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::invalidate;
@@ -482,19 +482,26 @@ impl Changes {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let t = theme(cx);
         let st = status_of(c);
         let name = base_name(&c.path).to_string();
-        let tip: SharedString = match &c.orig_path {
-            Some(orig) => format!("{orig} → {}", c.path),
-            None => c.path.clone(),
-        }
-        .into();
+        let tip = ui::change_tip(&c.path, c.orig_path.as_deref());
+        let menu_doc = Workspace::get(cx).current().map(|repo| {
+            let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+                rev: info.merge_base.clone(),
+            });
+            DiffDoc {
+                repo: repo.to_owned(),
+                path: c.path.clone(),
+                orig_path: c.orig_path.clone(),
+                left,
+                right: Side::Worktree,
+            }
+        });
         let change = c.clone();
         ui::list_row(("changes.row", i), on, focused, cx)
             .test_support()
             .role(Role::ListItem)
-            .aria_label(name.clone())
+            .aria_label(name)
             .aria_description(format!("{st:?}").to_lowercase())
             .aria_selected(on)
             .w_full()
@@ -503,28 +510,18 @@ impl Changes {
             .pr(space::MD)
             .whitespace_nowrap()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_aux_click(move |e, w, cx| {
+                if e.is_secondary()
+                    && let Some(doc) = &menu_doc
+                {
+                    ui::menu::change_menu(doc.clone(), st).show(e.position(), w, cx);
+                }
+            })
             .on_hint_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.select(change.clone(), e.click_count() > 1, w, cx);
             }))
             .child(ui::status(st, cx))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(st == Status::Deleted, |d| {
-                        d.line_through().text_color(t.muted)
-                    })
-                    .when(st == Status::Conflict, |d| d.text_color(t.conflict))
-                    .child(name),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(dir_name(&c.path).to_string()),
-            )
+            .child(ui::change_label(&c.path, c.orig_path.as_deref(), st, cx))
             .into_any_element()
     }
 }

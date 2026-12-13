@@ -83,7 +83,7 @@ press, scrolling or a focus change dismisses the labels.
 | `review.next` / `review.prev` | Next / previous session in Review | J / K | 0.8.0 | F |
 | `review.rework` | Rework the Review session via Diff Notes | C | 0.8.0 | F |
 | `review.skip` | Skip to the next session in Review | S | 0.8.0 | F |
-| `panel.rightRail` | Show or Hide Right Rail | — | 0.8.0 | F |
+| `panel.rightRail` | Show or Hide Right Rail | Cmd+Alt+B | 0.8.0 | F |
 | `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
 | `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |
 | `session.switch` | Switch Session or Tab | Cmd+K / Ctrl+Shift+K on Linux, Cmd+Shift+Space S | Sessions | F |

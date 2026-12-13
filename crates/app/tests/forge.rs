@@ -330,7 +330,7 @@ fn a_running_pipeline_polls_every_5_s_while_shown(cx: &mut TestAppContext) {
     wait_until(cx, |cx| shows(cx, "●"));
     let count = || requested(&forge, "/gitlab/api/v4/projects/group/app/pipelines");
     assert_eq!(count(), 1);
-    assert!(cx.find("pipeline.badge").is_none());
+    assert_eq!(label(cx, "pipeline.badge").as_deref(), Some("●running"));
     // The slack is for the request itself.
     let tick = |cx: &mut VisualTestContext| {
         let (n, start) = (count(), cx.executor().now());
@@ -1704,4 +1704,31 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
                 })
         })
     });
+}
+
+#[gpui_kit::test]
+fn mr_chip_and_pipeline_badge_show_open_mr_and_running_success_ci(cx: &mut TestAppContext) {
+    let (mut app, forge, mut seed) = open_forge(cx);
+    let cx = &mut app;
+    seed.projects[0].pipelines[0].status = Status::Running;
+    forge.reset(seed.clone());
+    show(cx, "gitlab");
+
+    wait_until(cx, |cx| {
+        label(cx, "mr.chip").as_deref() == Some("!1 Add feature")
+            && label(cx, "pipeline.badge").as_deref() == Some("●running")
+    });
+    cx.click("mr.chip");
+    wait_until(cx, |cx| cx.find("doc.mr.1").is_some());
+
+    seed.projects[0].pipelines[0].status = Status::Success;
+    forge.reset(seed);
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.update(|_, cx| kernel::invalidate::activated(cx));
+    wait_until(cx, |cx| {
+        label(cx, "pipeline.badge").as_deref() == Some("✓success")
+    });
+    cx.click("pipeline.badge");
+    settle(cx);
+    assert!(on_screen(cx, "bottom.Pipelines"));
 }

@@ -1816,3 +1816,60 @@ fn the_sidebar_filter_keeps_matching_repos_in_their_folders_and_escape_clears_it
     cx.press("escape");
     assert_eq!(shown(cx), all);
 }
+
+#[gpui_kit::test]
+fn branch_trigger_stays_visible_without_shift_and_sync_tooltip_names_session_scope(
+    cx: &mut TestAppContext,
+) {
+    let mut session = String::new();
+    let mut app_path = String::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"vcs.fetchAll": "Cmd+Alt+F", "vcs.pullAll": "Cmd+Alt+P"}"#,
+        )
+        .unwrap();
+        let app = sb.clone_pair("app");
+        app_path = path(&app);
+        api::add_folder(&sb.state, None, app_path.clone()).unwrap();
+        sb.commit(&app, "ahead.txt", "1\n", "ahead");
+        let tree = path(sb.path("work"));
+        sb.git(&app, &["worktree", "add", "-b", "work", &tree]);
+        let workspace = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, workspace, "Work", &[tree])
+            .unwrap()
+            .id;
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    cx.workspace(|w, cx| w.set_current(Some(app_path.clone()), cx));
+    wait_until(cx, |cx| {
+        cx.find("branches")
+            .is_some_and(|e| e.visible() && e.label() == Some("main ↑1"))
+    });
+    let before = cx.find("branches").unwrap().bounds();
+    cx.click("branches");
+    wait_until(cx, |cx| cx.find("branches.popup").is_some());
+    assert_eq!(
+        cx.find("branches").unwrap().bounds(),
+        before,
+        "opening branches popup must not shift the trigger"
+    );
+    cx.press("escape");
+
+    cx.workspace(|w, cx| w.switch_session(&session, cx));
+    settle(cx);
+    let fetch_tip = cx
+        .find("sync.fetch")
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_string();
+    let pull_tip = cx
+        .find("sync.pull")
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_string();
+    assert_eq!(fetch_tip, "Fetch 1 repository in Work");
+    assert_eq!(pull_tip, "Pull 1 repository in Work");
+}

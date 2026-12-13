@@ -80,8 +80,7 @@ pub(super) fn register(cx: &mut App) -> Registration {
 
 /// The Log on the shown file's repo and path; refs, text and author stay.
 fn file_history(window: &mut Window, cx: &mut App) {
-    let workspace = Workspace::global(cx);
-    let (repo, path) = match workspace.read(cx).shown() {
+    let (repo, path) = match Workspace::get(cx).shown() {
         Some(Doc::File(l)) => (l.repo.clone(), l.path.clone()),
         Some(Doc::Diff(d)) => (d.repo.clone(), d.path.clone()),
         _ => {
@@ -90,6 +89,11 @@ fn file_history(window: &mut Window, cx: &mut App) {
             });
         }
     };
+    open_file_history(repo, path, window, cx);
+}
+
+pub(super) fn open_file_history(repo: String, path: String, window: &mut Window, cx: &mut App) {
+    let workspace = Workspace::global(cx);
     let scope = workspace.read(cx).scope().id().clone();
     let f = cx
         .default_global::<LogFilters>()

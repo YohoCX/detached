@@ -5,7 +5,6 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Editor, EditorState};
@@ -101,6 +100,7 @@ impl QuickLookItem {
 
 enum Loaded {
     Loading,
+    Diff(Entity<DiffView>),
     Code {
         lang: &'static str,
         bytes: usize,
@@ -133,6 +133,7 @@ pub(crate) struct QuickLook {
     items: Vec<QuickLookItem>,
     index: usize,
     loaded: Loaded,
+    full_file: bool,
     commit_diff: Option<(usize, Entity<DiffView>)>,
     on_select: Option<OnSelect>,
     _load: Task<()>,
@@ -152,6 +153,7 @@ impl QuickLook {
             items,
             index: idx,
             loaded: Loaded::Loading,
+            full_file: false,
             commit_diff: None,
             on_select,
             _load: Task::ready(()),
@@ -170,6 +172,7 @@ impl QuickLook {
         }
         let len = self.items.len() as isize;
         self.index = ((self.index as isize + delta) % len + len) as usize % self.items.len();
+        self.full_file = false;
         if let Some(cb) = self.on_select.clone() {
             cb(self.index, window, cx);
         }
@@ -240,32 +243,37 @@ impl QuickLook {
             QuickLookItem::Loose { path, .. } => {
                 load_file(&self.scope, cx, FileSource::Loose(path))
             }
+            QuickLookItem::Diff { doc, .. } if !self.full_file => {
+                let view = cx.new(|cx| {
+                    DiffView::in_scope(
+                        self.scope.clone(),
+                        doc,
+                        DiffOptions {
+                            side_by_side: Some(false),
+                            ..DiffOptions::default()
+                        },
+                        cx,
+                    )
+                });
+                self.loaded = Loaded::Diff(view);
+                self._load = Task::ready(());
+                return;
+            }
             QuickLookItem::Diff { doc, .. } => {
                 let rev = match &doc.right {
                     Side::Worktree | Side::Index => None,
                     Side::Head => Some("HEAD".into()),
                     Side::Rev { rev } => Some(rev.clone()),
                 };
-                let source = FileSource::Repo {
-                    repo: doc.repo.clone(),
-                    rev,
-                    path: doc.path.clone(),
-                };
-                let read = load_file(&self.scope, cx, source);
-                let scope = self.scope.clone();
-                cx.spawn(async move |_, cx| {
-                    let loaded = read.await;
-                    if !matches!(loaded, RawLoaded::Placeholder(_)) {
-                        return loaded;
-                    }
-                    let lang = language_for(&doc.path);
-                    let patch = cx.update(|cx| scope.file_patch(cx, doc));
-                    match patch.await {
-                        Ok(FilePatch::Patch(text)) => RawLoaded::Code { lang: "diff", text },
-                        Ok(FilePatch::Unchanged(text)) => RawLoaded::Code { lang, text },
-                        _ => loaded,
-                    }
-                })
+                load_file(
+                    &self.scope,
+                    cx,
+                    FileSource::Repo {
+                        repo: doc.repo.clone(),
+                        rev,
+                        path: doc.path.clone(),
+                    },
+                )
             }
         };
         self._load = cx.spawn_in(window, async move |this, cx| {
@@ -343,6 +351,7 @@ impl QuickLook {
     fn meta(&self) -> String {
         match &self.loaded {
             Loaded::Loading => "Loading…".into(),
+            Loaded::Diff(_) => "Diff".into(),
             Loaded::Code { lang, bytes, .. } => format!("{lang} · {}", human_bytes(*bytes)),
             Loaded::Markdown { bytes, .. } => {
                 format!("Markdown · rendered · {}", human_bytes(*bytes))
@@ -487,6 +496,16 @@ impl Render for QuickLook {
             Loaded::Loading => ui::loading(cx)
                 .id("ql.loading")
                 .test_support()
+                .into_any_element(),
+            Loaded::Diff(view) => div()
+                .id("ql.diff")
+                .test_support()
+                .aria_label(format!("Diff · {path_label}"))
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .overflow_hidden()
+                .child(view.clone())
                 .into_any_element(),
             Loaded::Code { lang, editor, .. } => div()
                 .id("ql.code")
@@ -719,13 +738,45 @@ impl Render for QuickLook {
                     ),
             )
             .child(
-                ui::primary_button("ql.openTab", "Open in tab", cx)
-                    .test_support()
-                    .h(segment::height())
-                    .px(space::LG)
-                    .gap(space::XS)
-                    .on_hint_click(cx.listener(|this, _, w, cx| this.open_in_tab(w, cx)))
-                    .child(kbd_on_primary("↵", cx)),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .when(
+                        matches!(
+                            self.current(),
+                            Some(QuickLookItem::Diff { status, .. })
+                                if *status != Some(Status::Deleted)
+                        ),
+                        |bar| {
+                            let label = if self.full_file {
+                                "Show diff"
+                            } else {
+                                "Full file"
+                            };
+                            bar.child(
+                                ui::quiet_button("ql.toggleMode", label, cx)
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label(label)
+                                    .h(segment::height())
+                                    .on_hint_click(cx.listener(|this, _, w, cx| {
+                                        this.full_file = !this.full_file;
+                                        this.load_current(w, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    )
+                    .child(
+                        ui::primary_button("ql.openTab", "Open in tab", cx)
+                            .test_support()
+                            .h(segment::height())
+                            .px(space::LG)
+                            .gap(space::XS)
+                            .on_hint_click(cx.listener(|this, _, w, cx| this.open_in_tab(w, cx)))
+                            .child(kbd_on_primary("↵", cx)),
+                    ),
             );
 
         div()

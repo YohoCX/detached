@@ -65,6 +65,7 @@ const PASS: &[&str] = &[
     "panel.sessions",
     "panel.changes",
     "panel.log",
+    "panel.rightRail",
     "app.settings",
     "panel.terminal",
     "panel.terminalLocal",

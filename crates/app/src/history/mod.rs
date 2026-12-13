@@ -30,6 +30,10 @@ pub(crate) fn open_commit(repo: &str, sha: &str, window: &mut Window, cx: &mut A
     }
 }
 
+pub(crate) fn open_file_history(repo: String, path: String, window: &mut Window, cx: &mut App) {
+    log::open_file_history(repo, path, window, cx);
+}
+
 pub(crate) fn open_line_history(
     repo: String,
     path: String,

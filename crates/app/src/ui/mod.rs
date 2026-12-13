@@ -450,6 +450,26 @@ pub(crate) fn hover_slot_pinned(
     ground: Hsla,
     action_focused: bool,
 ) -> Div {
+    hover_slot_inner(marks, actions, ground, action_focused, false)
+}
+
+/// Like `hover_slot_pinned`, using opacity so focusable actions stay in the tab order.
+pub(crate) fn hover_slot_tabbable(
+    marks: impl IntoElement,
+    actions: impl IntoElement,
+    ground: Hsla,
+    action_focused: bool,
+) -> Div {
+    hover_slot_inner(marks, actions, ground, action_focused, true)
+}
+
+fn hover_slot_inner(
+    marks: impl IntoElement,
+    actions: impl IntoElement,
+    ground: Hsla,
+    action_focused: bool,
+    tabbable: bool,
+) -> Div {
     let group = || div().flex().flex_none().items_center().gap(space::XS);
     group()
         .relative()
@@ -467,8 +487,19 @@ pub(crate) fn hover_slot_pinned(
                 .right_0()
                 .pl(space::XS)
                 .bg(ground)
-                .when(!action_focused, |s| s.invisible())
-                .group_hover(HOVER, |s| s.visible())
+                .when(!action_focused, |s| {
+                    if tabbable {
+                        s.opacity(0.)
+                    } else {
+                        s.invisible()
+                    }
+                })
+                .group_hover(
+                    HOVER,
+                    |s| {
+                        if tabbable { s.opacity(1.) } else { s.visible() }
+                    },
+                )
                 .child(actions),
         )
 }
@@ -538,6 +569,56 @@ pub fn status(s: Status, cx: &App) -> Div {
         .text_size(text::letter())
         .font_weight(FontWeight::SEMIBOLD)
         .child(util::letter(s))
+}
+
+pub fn change_tip(path: &str, orig_path: Option<&str>) -> SharedString {
+    match orig_path {
+        Some(orig) => format!("{orig} → {path}").into(),
+        None => path.to_owned().into(),
+    }
+}
+
+/// A changed file's non-shrinking filename followed by its muted, truncating directory.
+pub fn change_label(path: &str, orig_path: Option<&str>, status: Status, cx: &App) -> Div {
+    let t = theme(cx);
+    let name = util::base_name(path).to_owned();
+    let dir = util::dir_name(path);
+    let detail = match (dir.is_empty(), orig_path) {
+        (true, None) => String::new(),
+        (false, None) => dir.to_owned(),
+        (true, Some(orig)) => format!("← {orig}"),
+        (false, Some(orig)) => format!("{dir} ← {orig}"),
+    };
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(space::SM)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.fg)
+                .when(status == Status::Deleted, |d| {
+                    d.line_through().text_color(t.muted)
+                })
+                .when(status == Status::Conflict, |d| d.text_color(t.conflict))
+                .child(name),
+        )
+        .when(!detail.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child(detail),
+            )
+        })
 }
 
 /// A text field on the kit's input state, as wide as its parent and 32px high.

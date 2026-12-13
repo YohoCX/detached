@@ -89,9 +89,6 @@ impl Widget {
 
 impl Render for Widget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.open.is_none() {
-            return div().into_any_element();
-        }
         let t = theme(cx);
         let current = Workspace::get(cx).current().is_some();
         let st = Repo::current(cx).and_then(Repo::status);
@@ -99,41 +96,45 @@ impl Render for Widget {
             let head = st.head.as_deref().map_or("?", |h| h.get(..8).unwrap_or(h));
             st.branch.clone().unwrap_or(format!("{head} (detached)"))
         });
-        let counts = st.map_or(vec![], |st| {
-            let counts = [("↑", st.ahead), ("↓", st.behind)].into_iter();
-            counts
+        let counts: Vec<_> = st.map_or(vec![], |st| {
+            [("↑", st.ahead), ("↓", st.behind)]
+                .into_iter()
                 .filter(|(_, n)| *n > 0)
                 .map(|(a, n)| format!("{a}{n}"))
                 .collect()
         });
-        let trigger = widget(
-            "branches",
-            "Branches",
-            label.clone(),
-            self.open.is_some(),
-            cx,
-        )
-        .map(|b| match current {
-            false => b.opacity(0.5),
-            true => b.on_hint_click(cx.listener(|this, _, window, cx| {
-                let shown = State::global(cx).read(cx).branches.is_some();
-                open((!shown).then_some(Intent::Checkout), cx);
-                this.sync(window, cx);
-            })),
-        })
-        .child(
-            div()
-                .flex()
-                .text_color(t.accent)
-                .child(Icon::Branch.size(px(14.))),
-        )
-        .child(div().min_w_0().truncate().child(label))
-        .children(
-            counts
-                .into_iter()
-                .map(|c| div().text_color(t.muted).child(c)),
-        )
-        .child(caret(cx));
+        let aria = if counts.is_empty() {
+            label.clone()
+        } else {
+            format!("{label} {}", counts.join(" "))
+        };
+        let trigger = widget("branches", "Branches", aria, self.open.is_some(), cx)
+            .max_w(theme::control::branch_max())
+            .map(|b| match current {
+                false => b.opacity(0.5),
+                true => b.on_hint_click(cx.listener(|this, _, window, cx| {
+                    let shown = State::global(cx).read(cx).branches.is_some();
+                    open((!shown).then_some(Intent::Checkout), cx);
+                    this.sync(window, cx);
+                })),
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .text_color(t.accent)
+                    .child(Icon::Branch.size(theme::control::ICON)),
+            )
+            .child(div().min_w_0().truncate().child(label))
+            .children(counts.into_iter().map(|c| {
+                div()
+                    .flex_none()
+                    .font_family(mono(cx))
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(c)
+            }))
+            .child(caret(cx));
         let content = self.open.as_ref().map(|o| o.1.clone().into_any_element());
         ui::popup(
             "branches",

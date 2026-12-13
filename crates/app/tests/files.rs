@@ -2671,3 +2671,71 @@ fn renaming_a_nesting_rule_moves_its_children_and_cancel_dismisses_a_conflict(
     );
     assert_eq!(rules(), expected);
 }
+
+#[gpui_kit::test]
+fn change_rows_share_context_menu_and_tree_shows_file_status(cx: &mut TestAppContext) {
+    let mut app_path = std::path::PathBuf::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "app");
+        app_path = r.clone();
+        sb.commit_files(&r, "nested", [("src/deep/widget.rs", "fn a() {}\n")]);
+        write(
+            &r,
+            [
+                ("src/deep/widget.rs", "fn b() {}\n"),
+                ("src/deep/z_new.rs", "fn c() {}\n"),
+            ],
+        );
+    });
+    cx.click("sessions.row.main");
+    open_tree(cx, "app");
+    for dir in ["src", "deep"] {
+        let i = tree_row(cx, dir).0;
+        assert!(
+            cx.find(("tree.fileStatus", i)).is_none(),
+            "directory {dir} must not show a file status letter"
+        );
+        cx.click(("tree.chevron", i));
+    }
+    wait_until(cx, |cx| {
+        tree_rows(cx).iter().any(|r| r.label() == Some("widget.rs"))
+    });
+    let (idx, _) = tree_row(cx, "widget.rs");
+    assert_eq!(
+        cx.find(("tree.fileStatus", idx))
+            .and_then(|e| e.label().map(str::to_owned)),
+        Some("M".into())
+    );
+    let (new_idx, _) = tree_row(cx, "z_new.rs");
+    assert_eq!(
+        cx.find(("tree.fileStatus", new_idx))
+            .and_then(|e| e.label().map(str::to_owned)),
+        Some("U".into())
+    );
+
+    cx.click("tree.changes");
+    wait_until(cx, |cx| cx.find(("tree.change", 0usize)).is_some());
+    cx.update(|w, cx| w.right_click(("tree.change", 0usize), cx));
+    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("Copy Relative Path", w, cx)));
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|c| c.text().map(|s| s.to_string()))
+            .as_deref(),
+        Some("src/deep/widget.rs")
+    );
+    cx.update(|w, cx| w.right_click(("tree.change", 0usize), cx));
+    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("Open File", w, cx)));
+    wait_until(cx, |cx| cx.find("doc.file.src/deep/widget.rs").is_some());
+
+    make_current(cx, &app_path);
+    open_changes(cx);
+    wait_until(cx, |cx| cx.find(("changes.row", 1usize)).is_some());
+    cx.update(|w, cx| w.right_click(("changes.row", 1usize), cx));
+    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("File History", w, cx)));
+    wait_until(cx, |cx| {
+        cx.find("log.path")
+            .and_then(|e| e.value().map(str::to_owned))
+            .as_deref()
+            == Some("src/deep/widget.rs")
+    });
+}

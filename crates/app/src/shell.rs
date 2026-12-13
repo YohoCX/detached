@@ -37,14 +37,16 @@ use crate::status_bar::StatusBar;
 use crate::ui::grip::{Pane, Size};
 use crate::ui::key_hints::{self, HintClick, Labels};
 use crate::ui::theme::{mono, rail, segment};
-use crate::ui::{self, Signal, radius, space, text, theme};
+use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{chat, dock, keymap, sessions};
 
 const MAC: bool = cfg!(target_os = "macos");
 
 struct SessionRowFocus {
-    handle: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    row: FocusHandle,
+    rename: FocusHandle,
+    chat: FocusHandle,
+    _subscriptions: [Subscription; 6],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +133,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "panel.rightRail",
             "Show or Hide Right Rail",
             Group::View,
-            |w, cx| toggle_side(Side::Right, w, cx),
+            |w, cx| {
+                if current_view(w, cx).is_some_and(|v| right_rail_allowed(v, cx)) {
+                    toggle_side(Side::Right, w, cx);
+                }
+            },
         ),
         actions::register(
             cx,
@@ -531,6 +537,11 @@ fn window_columns(window: &Window, cx: &App, minimum: Pixels) -> [Option<Pixels>
 
 pub(crate) fn explorer_fold_gain(window: &Window, cx: &App, minimum: Pixels) -> Option<Pixels> {
     window_columns(window, cx, minimum)[Side::Explorer as usize].map(|w| w + space::MD)
+}
+
+fn right_rail_allowed(view: ShellView, cx: &App) -> bool {
+    !matches!(view, ShellView::ChatOnly | ShellView::Review)
+        && sessions::provision::page(cx).is_none()
 }
 
 pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {
@@ -961,7 +972,7 @@ impl Shell {
         let [list_size, files_size, right_size] = &self.side_sizes;
         let width = window.viewport_size().width;
         let empty = Workspace::get(cx).session_tab_only();
-        let creating = sessions::provision::page(cx).is_some() || empty;
+        let provision = sessions::provision::page(cx).is_some();
         let overview = self.view == ShellView::Overview;
         let review = self.view == ShellView::Review;
         let chat_only = self.view == ShellView::ChatOnly;
@@ -971,12 +982,11 @@ impl Shell {
             && ui_state::get(Side::Sessions.key_for(width, self.view), cx).unwrap_or(wide);
         let prefers_explorer = !overview
             && !review
-            && !creating
+            && !provision
+            && !empty
             && ui_state::get(Side::Explorer.key_for(width, self.view), cx)
                 .unwrap_or(!chat_only && wide);
-        let prefers_right = (!creating || empty)
-            && !chat_only
-            && !review
+        let prefers_right = right_rail_allowed(self.view, cx)
             && ui_state::get(Side::Right.key_for(width, self.view), cx).unwrap_or(overview && wide);
 
         // Reserve outer padding, left gap and the center panel's 1px left+right border.
@@ -1008,6 +1018,8 @@ impl Shell {
         &self,
         waiting_count: usize,
         files_open: bool,
+        right_open: bool,
+        live_turns: usize,
         active_host: Option<&crate::remote::HostView>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1163,6 +1175,45 @@ impl Shell {
             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.chatOnly"))
         });
 
+        let right_rail_btn = right_rail_allowed(self.view, cx).then(|| {
+            let tip = if right_open {
+                "Hide right rail"
+            } else {
+                "Show right rail"
+            };
+            let aria = if live_turns > 0 {
+                format!("{tip} · {live_turns} live")
+            } else {
+                tip.into()
+            };
+            ui::titled_action(
+                ui::icon_button("title.rightRail", Icon::PanelRight.size(rail::ICON), cx),
+                tip,
+                "panel.rightRail",
+            )
+            .test_support()
+            .aria_label(aria)
+            .aria_toggled(right_open.into())
+            .when(right_open, |b| {
+                b.bg(t.active_bg)
+                    .text_color(t.fg)
+                    .shadow(vec![ui::marker(cx)])
+            })
+            .when(live_turns > 0, |b| {
+                b.gap(space::XS)
+                    .px(space::SM)
+                    .child(ui::signal_dot(Signal::Pulse, cx))
+                    .child(
+                        div()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.fg)
+                            .child(live_turns.to_string()),
+                    )
+            })
+            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail"))
+        });
+
         let crumb = (self.view == ShellView::Session).then(|| breadcrumb(cx));
         let new_chord = keymap::chord_for("mission.new", cx);
         let new_mission = ui::primary_button("title.newMission", "New mission", cx)
@@ -1215,6 +1266,7 @@ impl Shell {
                             .children(chat_only_btn)
                             .child(needs)
                             .children(self.right.iter().cloned())
+                            .children(right_rail_btn)
                             .child(new_mission),
                     ),
             )
@@ -1337,7 +1389,7 @@ impl Render for Shell {
         } else {
             data::ready_count(cx)
         };
-        let turns = if self.view == ShellView::Overview || right_col.is_some() {
+        let turns = if self.view != ShellView::ChatOnly && self.view != ShellView::Review {
             data::live_turns(cx)
         } else {
             vec![]
@@ -1381,21 +1433,48 @@ impl Render for Shell {
                         .into_iter()
                         .map(|(id, key)| {
                             let state = window.use_keyed_state(key, cx, |window, cx| {
-                                let handle = cx.focus_handle().tab_index(0).tab_stop(true);
+                                let mut make = |cx: &mut Context<SessionRowFocus>| {
+                                    let handle = cx.focus_handle().tab_index(0).tab_stop(true);
+                                    let subs = [
+                                        cx.on_focus_in(&handle, window, |_, window, cx| {
+                                            window.refresh();
+                                            cx.notify();
+                                        }),
+                                        cx.on_focus_out(&handle, window, |_, _, window, cx| {
+                                            window.refresh();
+                                            cx.notify();
+                                        }),
+                                    ];
+                                    (handle, subs)
+                                };
+                                let (row, [r1, r2]) = make(cx);
+                                let (rename, [n1, n2]) = make(cx);
+                                let (chat, [c1, c2]) = make(cx);
                                 SessionRowFocus {
-                                    _subscriptions: [
-                                        cx.on_focus_in(&handle, window, |_, _, cx| cx.notify()),
-                                        cx.on_focus_out(&handle, window, |_, _, _, cx| cx.notify()),
-                                    ],
-                                    handle,
+                                    row,
+                                    rename,
+                                    chat,
+                                    _subscriptions: [r1, r2, n1, n2, c1, c2],
                                 }
                             });
-                            (id, state.read(cx).handle.clone())
+                            let s = state.read(cx);
+                            let focus = rails::SessionFocus {
+                                row: s.row.clone(),
+                                rename: s.rename.clone(),
+                                chat: s.chat.clone(),
+                                action_focused: s.rename.is_focused(window)
+                                    || s.chat.is_focused(window),
+                            };
+                            (id, focus)
                         })
                         .collect::<HashMap<_, _>>();
                     let keyboard_row = window
                         .last_input_was_keyboard()
-                        .then(|| row_focus.iter().find(|(_, focus)| focus.is_focused(window)))
+                        .then(|| {
+                            row_focus
+                                .iter()
+                                .find(|(_, focus)| focus.row.is_focused(window))
+                        })
                         .flatten()
                         .map(|(id, _)| id.as_str());
                     let plugins = self
@@ -1565,7 +1644,14 @@ impl Render for Shell {
             .text_size(text::body())
             .line_height(relative(1.4))
             .font_weight(FontWeight::NORMAL)
-            .child(self.title_bar(waiting_count, files.is_some(), active_host.as_ref(), cx))
+            .child(self.title_bar(
+                waiting_count,
+                files.is_some(),
+                right_col.is_some(),
+                turns.len(),
+                active_host.as_ref(),
+                cx,
+            ))
             .children(link_banner)
             .child(
                 div()

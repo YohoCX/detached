@@ -740,7 +740,7 @@ impl Palette {
             Item::Tab(_, id) => dock::select_tab(id, window, cx),
             Item::Recent(tab) => {
                 if matches!(tab.doc, Doc::Chat { .. }) {
-                    crate::sessions::expand(Some(&tab.session), cx);
+                    crate::sessions::set_expanded(&tab.session, true, cx);
                 }
                 crate::shell::enter_session(window, cx);
                 let w = Workspace::get(cx);
@@ -758,14 +758,14 @@ impl Palette {
             }
             Item::Chat(_, _, chat) => {
                 if let Some((_, id)) = &chat.tab.owner {
-                    crate::sessions::expand(Some(id), cx);
+                    crate::sessions::set_expanded(id, true, cx);
                 }
                 crate::shell::enter_session(window, cx);
                 chat.open(cx);
             }
             Item::Waiting(_, entry) => {
                 if let Some((_, id)) = crate::waiting::owner(&entry, cx) {
-                    crate::sessions::expand(Some(&id), cx);
+                    crate::sessions::set_expanded(&id, true, cx);
                 }
                 crate::waiting::open(&entry, cx);
             }

@@ -191,7 +191,23 @@ impl TreeRow {
         &self,
         cx: &App,
     ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + use<> {
-        let path = checkout_path(&self.repo, self.path());
+        let change = match &self.kind {
+            TreeRowKind::Change(c) => Some((
+                DiffDoc {
+                    repo: self.repo.clone(),
+                    path: c.path.clone(),
+                    orig_path: c.orig_path.clone(),
+                    left: Side::Head,
+                    right: Side::Worktree,
+                },
+                status_of(c),
+            )),
+            _ => None,
+        };
+        let repo = self.repo.clone();
+        let rel = self.path().to_owned();
+        let abs = ui::menu::checkout_path(&self.repo, &rel);
+        let file = matches!(&self.kind, TreeRowKind::File(row) if !row.dir && !row.path.is_empty());
         let hidden = match &self.kind {
             TreeRowKind::File(row) => {
                 Some(base_name(&row.path)).filter(|name| name.starts_with('.'))
@@ -201,8 +217,26 @@ impl TreeRow {
         .map(|name| (name.to_owned(), Workspace::get(cx).scope().clone()));
 
         move |event, window, cx| {
-            let mut menu =
-                ui::Menu::default().item("Copy Absolute Path", ui::menu::copy_path(&path));
+            if !event.is_secondary() {
+                return;
+            }
+            if let Some((doc, status)) = &change {
+                ui::menu::change_menu(doc.clone(), *status).show(event.position(), window, cx);
+                return;
+            }
+            let mut menu = ui::Menu::default();
+            if file {
+                let (repo, rel) = (repo.clone(), rel.clone());
+                menu = menu
+                    .item("File History", move |w, cx| {
+                        crate::history::open_file_history(repo.clone(), rel.clone(), w, cx);
+                    })
+                    .separator();
+            }
+            if !rel.is_empty() {
+                menu = menu.item("Copy Relative Path", ui::menu::copy_path(&rel));
+            }
+            menu = menu.item("Copy Absolute Path", ui::menu::copy_path(&abs));
             if let Some((name, scope)) = &hidden {
                 let (name, scope) = (name.clone(), scope.clone());
                 menu = menu.item(
@@ -226,22 +260,6 @@ impl TreeRow {
             TreeRowKind::File(r) if r.dir || r.kids => Some(r.open),
             _ => None,
         }
-    }
-}
-
-/// Git entries use slash-separated names. Keep the checkout owner's path syntax in Remote.
-fn checkout_path(repo: &str, path: &str) -> String {
-    if path.is_empty() {
-        return repo.to_owned();
-    }
-    if repo.starts_with('\\') || repo.as_bytes().get(1..3) == Some(b":\\") {
-        format!(
-            "{}\\{}",
-            repo.trim_end_matches('\\'),
-            path.replace('/', "\\")
-        )
-    } else {
-        format!("{}/{}", repo.trim_end_matches('/'), path)
     }
 }
 
@@ -965,11 +983,7 @@ impl Tree {
             TreeRowKind::Change(change) => {
                 let (repo, change) = (entry.repo.clone(), change.clone());
                 let status = status_of(&change);
-                let color = if status == Status::Conflict {
-                    t.error
-                } else {
-                    t.muted
-                };
+                let tip = ui::change_tip(&change.path, change.orig_path.as_deref());
                 return ui::list_row(("tree.change", i), on, focused, cx)
                     .w_full()
                     .test_support()
@@ -979,15 +993,19 @@ impl Tree {
                     .pl(space::XXL)
                     .pr(space::MD)
                     .gap(space::SM)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .child(
                         ui::status(status, cx)
                             .id("tree.changeStatus")
                             .test_support()
-                            .aria_label(letter(status))
-                            .border_0()
-                            .text_color(color),
+                            .aria_label(letter(status)),
                     )
-                    .child(div().truncate().child(change.path.clone()))
+                    .child(ui::change_label(
+                        &change.path,
+                        change.orig_path.as_deref(),
+                        status,
+                        cx,
+                    ))
                     .on_aux_click(entry.context_menu(cx))
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.open_change(&repo, &change, cx)),
@@ -1168,10 +1186,25 @@ impl Tree {
                 div()
                     .id("name")
                     .test_support()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .child(name),
             )
+            .when_some(r.status.filter(|_| !r.ignored && !r.dir), |d, s| {
+                d.child(
+                    div()
+                        .id(("tree.fileStatus", i))
+                        .test_support()
+                        .aria_label(letter(s))
+                        .flex_none()
+                        .font_family(ui::theme::mono(cx))
+                        .text_size(text::letter())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.status(s))
+                        .child(letter(s)),
+                )
+            })
             .when(r.ignored, |d| {
                 d.child(
                     div()
@@ -1582,6 +1615,7 @@ mod tests {
 
     #[test]
     fn copied_paths_keep_the_checkout_owners_separators() {
+        use crate::ui::menu::checkout_path;
         assert_eq!(checkout_path("/", "a/b.txt"), "/a/b.txt");
         assert_eq!(checkout_path(r"/work/a\b", "c/d"), r"/work/a\b/c/d");
         assert_eq!(checkout_path(r"C:\", "a/b.txt"), r"C:\a\b.txt");

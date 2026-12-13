@@ -399,6 +399,6 @@ fn a_failed_forge_refresh_keeps_the_failed_badge_until_fresh_success(cx: &mut Te
     app.update(|_, cx| invalidate::activated(cx));
     wait_until(&mut app, |cx| {
         label(cx, pipeline).as_deref() == Some("Pipeline #100 · success")
-            && cx.find("pipeline.badge").is_none()
+            && label(cx, "pipeline.badge").as_deref() == Some("✓success")
     });
 }

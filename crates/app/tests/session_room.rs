@@ -1128,3 +1128,33 @@ fn changes_lens_arrows_keep_the_selected_file_in_view(cx: &mut TestAppContext) {
             && in_view(app, 0)
     });
 }
+
+#[gpui_kit::test]
+fn session_room_change_rows_share_the_context_menu(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let mut tree = std::path::PathBuf::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        tree = worktree(sb, "api", "ctx");
+        sb.commit_files(&tree, "add item", [("src/item.rs", "fn a() {}\n")]);
+        write(&tree, [("src/item.rs", "fn b() {}\n")]);
+        session = sessions::adopt(&sb.state, &ws, "Ctx", &[tree.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let row = SharedString::from(format!("overview.file.{}/src/item.rs", tree.display()));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    wait_until(app, |app| app.find(row.clone()).is_some());
+    app.update(|w, cx| w.right_click(row.clone(), cx));
+    assert!(app.update(|w, cx| detached_app::ui::menu::pick("Copy Relative Path", w, cx)));
+    assert_eq!(
+        app.read_from_clipboard()
+            .and_then(|c| c.text().map(|s| s.to_string()))
+            .as_deref(),
+        Some("src/item.rs")
+    );
+    app.update(|w, cx| w.right_click(row, cx));
+    assert!(app.update(|w, cx| detached_app::ui::menu::pick("Show Diff", w, cx)));
+    wait_until(app, |app| app.find("doc.diff.src/item.rs").is_some());
+}

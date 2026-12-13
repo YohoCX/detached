@@ -79,7 +79,13 @@ impl Render for PipelineBadge {
         let Some(p) = latest.and_then(|l| l.value.as_ref()?.first()) else {
             return div().hidden().into_any_element();
         };
-        if p.status != PipelineStatus::Failed {
+        if !matches!(
+            p.status,
+            PipelineStatus::Failed
+                | PipelineStatus::Running
+                | PipelineStatus::Pending
+                | PipelineStatus::Success
+        ) {
             return div().hidden().into_any_element();
         }
         let t = theme(cx);
@@ -99,6 +105,11 @@ impl Render for PipelineBadge {
                 )
             },
         );
+        let text_color = if p.status == PipelineStatus::Success && stale.is_none() {
+            t.muted
+        } else {
+            t.fg
+        };
         ui::pressable("pipeline.badge")
             .test_support()
             .role(Role::Button)
@@ -114,7 +125,7 @@ impl Render for PipelineBadge {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(|_, window, cx| dock::open("pipelines", window, cx))
             .child(div().text_color(color(&p.status, cx)).child(glyph))
-            .child(label)
+            .child(div().text_color(text_color).child(label))
             .into_any_element()
     }
 }

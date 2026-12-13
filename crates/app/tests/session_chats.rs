@@ -139,22 +139,30 @@ fn explorer_modes_keep_their_labels_and_show_their_shortcuts_on_hover(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn selecting_a_session_expands_it_and_folds_the_others(cx: &mut TestAppContext) {
+fn multiple_sessions_stay_expanded_and_persist_in_sidebar_open(cx: &mut TestAppContext) {
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     let expanded = |app: &mut VisualTestContext, id: &str| {
         app.find(SharedString::from(format!("sessions.expand.{id}")))
             .and_then(|e| e.expanded())
     };
-    app.click("sessions.row.main");
-    assert_eq!(expanded(app, "main"), Some(true));
-    assert_eq!(expanded(app, &session), Some(false));
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let key = app.workspace(|w, _| w.scope().id().ui_key("sidebar.open", &[]));
+    app.update(|w, cx| {
+        ui_state::set(&key, session.clone(), cx);
+        w.refresh();
+    });
     assert_eq!(expanded(app, &session), Some(true));
     assert_eq!(expanded(app, "main"), Some(false));
-    let key = app.workspace(|w, _| w.scope().id().ui_key("sidebar.open", &[]));
-    let saved = app.update(|_, cx| ui_state::get::<String>(&key, cx));
-    assert_eq!(saved.as_deref(), Some(session.as_str()));
+
+    app.click("sessions.row.main");
+    assert_eq!(expanded(app, "main"), Some(true));
+    assert_eq!(expanded(app, &session), Some(true));
+    let saved = app.update(|_, cx| ui_state::get::<Vec<String>>(&key, cx));
+    assert_eq!(saved, Some(vec![session.clone(), "main".into()]));
+
+    app.click("sessions.expand.main");
+    assert_eq!(expanded(app, "main"), Some(false));
+    assert_eq!(expanded(app, &session), Some(true));
 }
 
 #[gpui_kit::test]
@@ -704,6 +712,10 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
             name.right() > w.find(rename.clone()).bounds().left(),
             "the name spans the top row"
         );
+        assert!(
+            w.find(rename.clone()).bounds().top() >= name.bottom(),
+            "hover buttons do not cover the session title"
+        );
         w.hover("sessions.new", cx);
         assert!(!w.find(rename.clone()).visible());
         w.hover(SharedString::from(format!("sessions.row.{session}")), cx);
@@ -735,6 +747,8 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     status(cx, "Working");
     assert_eq!(cx.find(row(0)).unwrap().description(), Some("Done · solo"));
     cx.click("sessions.row.main");
+    assert!(cx.find(row(0)).is_some());
+    cx.click(SharedString::from(format!("sessions.expand.{session}")));
     assert!(cx.find(row(0)).is_none());
     cx.click(SharedString::from(format!("sessions.expand.{session}")));
     cx.workspace(|w, cx| w.show(Doc::NewTab, cx));

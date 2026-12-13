@@ -3,10 +3,29 @@
 
 use std::rc::Rc;
 
+use detached_core::types::Side;
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{App, ClipboardItem, Global, Pixels, Point, SharedString, Window};
 
+use crate::util::Status;
 use kernel::activity::Activity;
+use kernel::doc::{DiffDoc, Doc, Location};
+
+/// Git entries use slash-separated names. Keep the checkout owner's path syntax in Remote.
+pub(crate) fn checkout_path(repo: &str, path: &str) -> String {
+    if path.is_empty() {
+        return repo.to_owned();
+    }
+    if repo.starts_with('\\') || repo.as_bytes().get(1..3) == Some(b":\\") {
+        format!(
+            "{}\\{}",
+            repo.trim_end_matches('\\'),
+            path.replace('/', "\\")
+        )
+    } else {
+        format!("{}/{}", repo.trim_end_matches('/'), path)
+    }
+}
 
 pub(crate) fn copy_path(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
     let path = path.to_string();
@@ -15,6 +34,37 @@ pub(crate) fn copy_path(path: &str) -> impl Fn(&mut Window, &mut App) + 'static 
         let said = format!("Copied {path}");
         Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
     }
+}
+
+pub(crate) fn change_menu(doc: DiffDoc, status: Status) -> Menu {
+    let abs = checkout_path(&doc.repo, &doc.path);
+    let rel = doc.path.clone();
+    let rev = match &doc.right {
+        Side::Worktree | Side::Index => None,
+        Side::Head => Some("HEAD".into()),
+        Side::Rev { rev } => Some(rev.clone()),
+    };
+    let loc = Location {
+        repo: doc.repo.clone(),
+        rev,
+        path: doc.path.clone(),
+        line: None,
+        doc: None,
+    };
+    let (hist_repo, hist_path) = (doc.repo.clone(), doc.path.clone());
+    Menu::default()
+        .item("Show Diff", move |w, cx| {
+            crate::dock::open_doc(Doc::Diff(doc.clone()), true, w, cx);
+        })
+        .item_if(status != Status::Deleted, "Open File", move |w, cx| {
+            crate::dock::open_doc(Doc::File(loc.clone()), true, w, cx);
+        })
+        .item("File History", move |w, cx| {
+            crate::history::open_file_history(hist_repo.clone(), hist_path.clone(), w, cx);
+        })
+        .separator()
+        .item("Copy Relative Path", copy_path(&rel))
+        .item("Copy Absolute Path", copy_path(&abs))
 }
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;

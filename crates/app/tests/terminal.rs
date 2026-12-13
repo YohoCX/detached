@@ -4,7 +4,7 @@ use common::*;
 use detached_app::terminal::{Rgb, Session, Terminals};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Modifiers, MouseButton, Role, ScrollDelta, TestAppContext, VisualTestContext, point,
+    Modifiers, MouseButton, Role, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
 };
 
 /// A plain shell, so no rc file slows the tests or changes the prompt.
@@ -238,10 +238,17 @@ fn the_session_outlives_the_panel_switching_to_the_log(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn app_chords_go_to_the_shell_except_the_short_list(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
     // Recent files and Go to Line stay in the terminal.
     cx.press("secondary-e");
     cx.press("secondary-l");
     assert!(cx.find("palette").is_none());
+    // Right rail toggle reaches the app from the focused terminal.
+    assert!(cx.find("shell.right").is_none());
+    cx.press("secondary-alt-b");
+    assert!(cx.find("shell.right").is_some());
+    cx.press("secondary-alt-b");
+    assert!(cx.find("shell.right").is_none());
     // Cmd+9 still reaches the app.
     cx.press("secondary-9");
     assert!(cx.find("doc.log").is_some());

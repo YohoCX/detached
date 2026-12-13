@@ -387,14 +387,22 @@ impl Render for SyncButtons {
         let state = State::global(cx);
         let w = Workspace::get(cx);
         let bulk = state.read(cx).sync.get(w.scope().id()).copied();
-        let idle = bulk.is_none() && !w.session_repos().is_empty();
+        let count = w.session_repos().len();
+        let target = w.session_name().to_owned();
+        let idle = bulk.is_none() && count > 0;
         let t = theme(cx);
-        let button = |kind, id: &'static str, icon: Icon, verb: &str, action: &str| {
+        let button = |kind, id: &'static str, icon: Icon, verb: &str| {
             let progress = bulk.filter(|b| b.kind == kind);
             let title = match progress {
                 Some(b) => format!("{verb}: {} of {} repositories", b.done, b.total),
+                None if count == 0 => format!("No repositories in {target}"),
                 None => {
-                    crate::keymap::tip(&format!("{verb} the session's repositories"), action, cx)
+                    let noun = if count == 1 {
+                        "repository"
+                    } else {
+                        "repositories"
+                    };
+                    format!("{verb} {count} {noun} in {target}")
                 }
             };
             let label = match progress {
@@ -430,20 +438,8 @@ impl Render for SyncButtons {
             .flex_none()
             .items_center()
             .gap(control::GAP)
-            .child(button(
-                Kind::Fetch,
-                "sync.fetch",
-                Icon::Fetch,
-                "Fetch",
-                "vcs.fetchAll",
-            ))
-            .child(button(
-                Kind::Pull,
-                "sync.pull",
-                Icon::Pull,
-                "Pull",
-                "vcs.pullAll",
-            ))
+            .child(button(Kind::Fetch, "sync.fetch", Icon::Fetch, "Fetch"))
+            .child(button(Kind::Pull, "sync.pull", Icon::Pull, "Pull"))
     }
 }
 

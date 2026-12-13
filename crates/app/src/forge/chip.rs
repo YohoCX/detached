@@ -451,21 +451,71 @@ impl Form {
 
 impl Render for MrChip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(form) = self.form.as_ref().filter(|f| !f.hidden) else {
+        if let Some(form) = self.form.as_ref().filter(|f| !f.hidden) {
+            return div()
+                .relative()
+                .min_w_0()
+                .child(
+                    ui::icon_button("mr.new", Icon::Mr.size(theme::control::ICON), cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Create Merge Request")
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Create Merge Request").build(window, cx)
+                        })
+                        .child(Icon::Plus.size(theme::control::SMALL_ICON)),
+                )
+                .children(self.popup(form, window, cx))
+                .into_any_element();
+        }
+        let (Some(repo), Some(Some(mr))) = (self.repo.clone(), self.mr(cx)) else {
             return div().hidden().into_any_element();
         };
-        div()
-            .relative()
-            .min_w_0()
+        let t = theme(cx);
+        let num = super::mr::number(&mr);
+        let title = super::mr::bare_title(&mr);
+        let label = format!("{num} {title}");
+        let tip = if mr.draft {
+            format!("Draft {label}")
+        } else {
+            label.clone()
+        };
+        let number = mr.number;
+        ui::pressable("mr.chip")
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_description(tip.clone())
+            .tab_index(0)
+            .gap(ui::space::SM)
+            .h(ui::theme::control::height())
+            .px(ui::space::MD)
+            .rounded(ui::radius::WIDGET)
+            .whitespace_nowrap()
+            .hover(|s| s.bg(t.hover))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_hint_click(move |_, w, cx| show_mr(cx, w, repo.clone(), number))
             .child(
-                ui::icon_button("mr.new", Icon::Mr.size(px(14.)), cx)
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label("Create Merge Request")
-                    .tooltip(|window, cx| Tooltip::new("Create Merge Request").build(window, cx))
-                    .child(Icon::Plus.size(px(12.))),
+                div()
+                    .flex()
+                    .text_color(if mr.draft { t.muted } else { t.accent })
+                    .child(Icon::Mr.size(theme::control::ICON)),
             )
-            .children(self.popup(form, window, cx))
+            .child(
+                div()
+                    .font_family(theme::mono(cx))
+                    .text_size(text::small())
+                    .text_color(if mr.draft { t.muted } else { t.fg })
+                    .child(num),
+            )
+            .when(mr.draft, |d| {
+                d.child(
+                    div()
+                        .text_size(text::label())
+                        .text_color(t.muted)
+                        .child("Draft"),
+                )
+            })
             .into_any_element()
     }
 }

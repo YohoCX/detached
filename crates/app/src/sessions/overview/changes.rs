@@ -294,14 +294,16 @@ impl WorkingChanges {
                 .child("Binary")
                 .into_any_element(),
         });
-        let tip = path.clone();
+        let st = util::status_of(change);
+        let tip = ui::change_tip(&doc.path, doc.orig_path.as_deref());
+        let menu_doc = doc.clone();
         ui::pressable(SharedString::from(format!(
             "overview.file.{}/{}",
             doc.repo, doc.path
         )))
         .test_support()
         .role(Role::Button)
-        .aria_label(path.clone())
+        .aria_label(path)
         .aria_selected(selected)
         .w_full()
         .min_w_0()
@@ -314,18 +316,19 @@ impl WorkingChanges {
         .when(selected, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-        .child(ui::status(util::status_of(change), cx))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_family(mono(cx))
-                .text_size(text::small())
-                .text_color(t.fg)
-                .child(path),
-        )
+        .child(ui::status(st, cx))
+        .child(ui::change_label(
+            &doc.path,
+            doc.orig_path.as_deref(),
+            st,
+            cx,
+        ))
         .children(stats)
+        .on_aux_click(move |e, w, cx| {
+            if e.is_secondary() {
+                ui::menu::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
+            }
+        })
         .on_hint_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
             w.focus(&this.focus, cx);
             if e.modifiers().alt {

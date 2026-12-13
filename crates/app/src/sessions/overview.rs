@@ -14,6 +14,7 @@ use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
 use detached_core::types::{FileChange, RepoStatus};
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
@@ -887,6 +888,7 @@ fn sync_line(s: &RepoStatus) -> Option<String> {
 
 fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use<> {
     let t = theme(cx);
+    let st = util::status_of(change);
     let diff = DiffDoc {
         repo: repo.into(),
         path: change.path.clone(),
@@ -894,6 +896,8 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
         left: Side::Head,
         right: Side::Worktree,
     };
+    let menu_doc = diff.clone();
+    let tip = ui::change_tip(&change.path, change.orig_path.as_deref());
     ui::pressable(SharedString::from(format!(
         "overview.file.{repo}/{}",
         change.path
@@ -903,19 +907,25 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
     .aria_label(change.path.clone())
     .h(room_size::row())
     .w_full()
+    .min_w_0()
     .gap(space::SM)
     .pl(space::XL)
+    .pr(space::MD)
     .rounded(radius::BADGE)
     .hover(|d| d.bg(t.hover))
-    .child(ui::status(util::status_of(change), cx))
-    .child(
-        div()
-            .min_w_0()
-            .truncate()
-            .font_family(mono(cx))
-            .text_size(text::small())
-            .child(change.path.clone()),
-    )
+    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+    .child(ui::status(st, cx))
+    .child(ui::change_label(
+        &change.path,
+        change.orig_path.as_deref(),
+        st,
+        cx,
+    ))
+    .on_aux_click(move |e, w, cx| {
+        if e.is_secondary() {
+            ui::menu::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
+        }
+    })
     .on_hint_click(move |e, w, cx| {
         if e.modifiers().alt {
             dock::open_beside(Doc::Diff(diff.clone()), true, true, w, cx);

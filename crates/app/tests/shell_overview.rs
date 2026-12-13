@@ -10,7 +10,10 @@ use detached_core::backend::Limit;
 use detached_core::limits;
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
-use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    ElementId, ScrollDelta, SharedString, TestAppContext, VisualTestContext, point, px, size,
+};
 use kernel::activity::Level;
 use kernel::doc::Doc;
 
@@ -795,4 +798,142 @@ fn the_conductor_names_its_mission_once(cx: &mut TestAppContext) {
         again.to_string(),
         "The owner named this session; keep its name."
     );
+}
+
+#[gpui_kit::test]
+fn title_bar_right_rail_button_and_hotkey_toggle_rail_with_live_turn_count(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    assert!(app.find("title.rightRail").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.right").is_some());
+
+    app.click("title.rightRail");
+    assert!(app.find("shell.right").is_none());
+    app.press("secondary-alt-b");
+    assert!(app.find("shell.right").is_some());
+    app.click("title.rightRail");
+    assert!(app.find("shell.right").is_none());
+
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo_path.clone(), "wait turn-gate; hi".into(), cx));
+    wait_until(app, |cx| {
+        label(cx, "title.rightRail").is_some_and(|l| l.contains("1 live"))
+    });
+    std::fs::write(app.sb.path("claude/turn-gate"), "").unwrap();
+    wait_until(app, |cx| {
+        label(cx, "title.rightRail").is_some_and(|l| !l.contains("live"))
+    });
+}
+
+#[gpui_kit::test]
+fn right_rail_hidden_and_hotkey_ignored_in_review_chat_only_and_new_session(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("sessions.row.main");
+    assert!(app.find("shell.right").is_none());
+
+    app.click("rail.review");
+    assert!(app.find("title.rightRail").is_none());
+    app.press("secondary-alt-b");
+    assert!(app.find("shell.right").is_none());
+    app.click("sessions.row.main");
+    assert!(app.find("shell.right").is_none());
+
+    app.click("title.chatOnly");
+    wait_until(app, |cx| cx.find("chat.only").is_some());
+    assert!(app.find("title.rightRail").is_none());
+    app.press("secondary-alt-b");
+    assert!(app.find("shell.right").is_none());
+    app.click("title.sessionRoom");
+    assert!(app.find("shell.right").is_none());
+
+    app.click("sessions.new");
+    wait_until(app, |cx| cx.find("title.rightRail").is_none());
+    app.press("secondary-alt-b");
+    assert!(app.find("shell.right").is_none());
+    app.click("sessions.row.main");
+    assert!(app.find("shell.right").is_none());
+}
+
+#[gpui_kit::test]
+fn slim_rail_scrolls_many_sessions_with_pinned_footer_and_repos_entry(cx: &mut TestAppContext) {
+    let mut last_id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = repo(sb, "api");
+        for i in 0..16 {
+            let branch = format!("s-{i:02}");
+            let tree = sb.path(&format!("worktrees/api-{branch}"));
+            sb.git(
+                &api,
+                &["worktree", "add", "-b", &branch, tree.to_str().unwrap()],
+            );
+            let set = sessions::adopt(
+                &sb.state,
+                &ws,
+                &format!("Session {i:02}"),
+                &[tree.display().to_string()],
+            )
+            .unwrap();
+            if i == 15 {
+                last_id = set.id;
+            }
+        }
+    });
+    app.simulate_resize(size(px(1400.), px(700.)));
+    assert!(app.find("rail.repos").is_some_and(|e| e.visible()));
+    app.click("rail.repos");
+    wait_until(app, |cx| cx.find("tab.repos").is_some());
+
+    app.click("sessions.fold");
+    assert!(app.find("shell.rail").is_some());
+    assert!(app.find("rail.sessions").is_some());
+    let rail = app.find("shell.rail").unwrap().bounds();
+    for id in [
+        "rail.repos",
+        "sessions.new",
+        "sessions.archive",
+        "rail.settings",
+    ] {
+        let btn = app.find(id).unwrap_or_else(|| panic!("missing {id}"));
+        assert!(btn.visible(), "{id} must stay visible");
+        assert!(
+            btn.bounds().bottom() <= rail.bottom() + px(1.),
+            "{id} overflowed bottom of slim rail: {:?} > {:?}",
+            btn.bounds().bottom(),
+            rail.bottom()
+        );
+    }
+
+    let last = SharedString::from(format!("rail.session.{last_id}"));
+    let viewport = app.find("rail.sessions").unwrap().bounds();
+    let before = app.find(last.clone()).unwrap().bounds();
+    assert!(
+        before.bottom() > viewport.bottom(),
+        "16th session should start below the scroll viewport"
+    );
+    app.update(|w, cx| {
+        w.scroll(
+            "rail.sessions",
+            ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+            cx,
+        );
+    });
+    let after = app.find(last.clone()).unwrap().bounds();
+    assert!(
+        after.top() >= viewport.top() && after.bottom() <= viewport.bottom() + px(1.),
+        "16th session should scroll into view: {after:?} vs {viewport:?}"
+    );
+    app.click(last);
+    assert_eq!(app.workspace(|w, _| w.session_id().to_owned()), last_id);
 }

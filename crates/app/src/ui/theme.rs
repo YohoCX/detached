@@ -158,6 +158,9 @@ pub mod control {
     pub const ICON: Pixels = px(14.);
     pub const SMALL_ICON: Pixels = px(12.);
     pub const TEXT_PAD: Pixels = px(14.);
+    pub fn branch_max() -> Pixels {
+        super::scale(px(220.))
+    }
 }
 
 pub mod segment {
@@ -198,6 +201,10 @@ pub mod rail {
     pub const TITLEBAR_MAC_PL: Pixels = px(80.);
     pub fn row() -> Pixels {
         super::scale(px(29.))
+    }
+
+    pub fn meta_row() -> Pixels {
+        super::scale(px(20.))
     }
 
     pub const SLIM_ICON: Pixels = px(30.);
