@@ -10,7 +10,7 @@ use gpui_kit::component::{IndexPath, Sizable};
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder, px, relative, transparent_black,
+    Window, div, prelude::FluentBuilder, relative, transparent_black,
 };
 
 use super::mr::{bare_title, location, number};
@@ -32,6 +32,19 @@ const FILTERS: [(MrFilter, &str); 5] = [
     (MrFilter::Assigned, "Assigned to me"),
     (MrFilter::All, "All states"),
 ];
+
+fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {
+    match status {
+        Some(PipelineStatus::Pending) => "The CI pipeline is waiting to start.",
+        Some(PipelineStatus::Running) => "The CI pipeline is running.",
+        Some(PipelineStatus::Success) => "The CI pipeline passed.",
+        Some(PipelineStatus::Failed) => "The CI pipeline failed.",
+        Some(PipelineStatus::Canceled) => "The CI pipeline was canceled.",
+        Some(PipelineStatus::Skipped) => "The CI pipeline was skipped.",
+        Some(PipelineStatus::Manual) => "The CI pipeline needs manual action.",
+        None => "No CI pipeline is reported for this merge request.",
+    }
+}
 
 /// The current repo's MRs. Search and filter belong to the view, so they reset when it remounts.
 pub struct MrList {
@@ -104,7 +117,7 @@ impl MrList {
             .flex_none()
             .items_center()
             .gap(ui::space::XS)
-            .h(ui::theme::scale(px(44.)))
+            .h(theme::forge::bar())
             .pl(ui::space::XL)
             .pr(ui::space::MD)
             .child(
@@ -131,7 +144,6 @@ impl MrList {
         m: &MergeRequest,
         shown: bool,
         focus: &FocusHandle,
-        window: &Window,
         cx: &App,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
@@ -160,16 +172,7 @@ impl MrList {
             Some(status) => format!("{} · {status}", m.title),
             None => m.title.clone(),
         };
-        let explanation = match m.pipeline.as_ref() {
-            Some(PipelineStatus::Pending) => "The CI pipeline is waiting to start.",
-            Some(PipelineStatus::Running) => "The CI pipeline is running.",
-            Some(PipelineStatus::Success) => "The CI pipeline passed.",
-            Some(PipelineStatus::Failed) => "The CI pipeline failed.",
-            Some(PipelineStatus::Canceled) => "The CI pipeline was canceled.",
-            Some(PipelineStatus::Skipped) => "The CI pipeline was skipped.",
-            Some(PipelineStatus::Manual) => "The CI pipeline needs manual action.",
-            None => "No CI pipeline is reported for this merge request.",
-        };
+        let explanation = pipeline_explanation(m.pipeline.as_ref());
         let approved = format!("Approved by {}", m.approved_by.join(", "));
         let pipeline = m.pipeline.as_ref().zip(pipeline_status).map(|(s, label)| {
             div()
@@ -240,7 +243,13 @@ impl MrList {
                 line()
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child(div().max_w(relative(0.6)).truncate().child(branch))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(relative(0.6))
+                            .truncate()
+                            .child(branch),
+                    )
                     .child(div().min_w_0().truncate().child(m.author.clone()))
                     .children(approvals.map(|a| {
                         div()
@@ -254,20 +263,6 @@ impl MrList {
                             .child(a)
                     }))
                     .child(div().flex_none().ml_auto().child(when)),
-            )
-            .when(
-                focus.is_focused(window) && window.last_input_was_keyboard(),
-                |d| {
-                    d.child(
-                        div()
-                            .id("pipeline.explanation")
-                            .test_support()
-                            .aria_label(explanation)
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child(explanation),
-                    )
-                },
             )
     }
 }
@@ -312,24 +307,73 @@ impl Render for MrList {
                 match (hits.is_empty(), query.is_empty()) {
                     (true, true) => note("mrs.note", "No merge requests", t.muted),
                     (true, false) => note("mrs.note", "No merge requests match", t.muted),
-                    _ => div()
-                        .id("mrs.rows")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(hits.iter().map(|h| {
-                            let m = h.item.1;
-                            let (handle, _, _) =
-                                self.row_focus.entry(m.number).or_insert_with(|| {
-                                    let focus = cx.focus_handle().tab_stop(true);
-                                    let on = cx.on_focus(&focus, window, |_, _, cx| cx.notify());
-                                    let off = cx.on_blur(&focus, window, |_, _, cx| cx.notify());
-                                    (focus, on, off)
-                                });
-                            let handle = handle.clone();
-                            self.row(m, shown == Some(m.number), &handle, window, cx)
-                        }))
-                        .into_any_element(),
+                    _ => {
+                        let rows = div()
+                            .id("mrs.rows")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(hits.iter().map(|h| {
+                                let m = h.item.1;
+                                let (handle, _, _) =
+                                    self.row_focus.entry(m.number).or_insert_with(|| {
+                                        let focus = cx.focus_handle().tab_stop(true);
+                                        let on =
+                                            cx.on_focus(&focus, window, |_, _, cx| cx.notify());
+                                        let off =
+                                            cx.on_blur(&focus, window, |_, _, cx| cx.notify());
+                                        (focus, on, off)
+                                    });
+                                let handle = handle.clone();
+                                self.row(m, shown == Some(m.number), &handle, cx)
+                            }));
+                        let explanation = window
+                            .last_input_was_keyboard()
+                            .then(|| {
+                                hits.iter()
+                                    .find(|h| {
+                                        self.row_focus
+                                            .get(&h.item.1.number)
+                                            .is_some_and(|(handle, _, _)| handle.is_focused(window))
+                                    })
+                                    .map(|h| pipeline_explanation(h.item.1.pipeline.as_ref()))
+                            })
+                            .flatten();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(rows)
+                            .child(
+                                div()
+                                    .id("mrs.footer")
+                                    .test_support()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .h(theme::forge::mr_footer())
+                                    .px(ui::space::MD)
+                                    .border_t_1()
+                                    .border_color(t.line)
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .when_some(explanation, |d, text| {
+                                        d.child(
+                                            div()
+                                                .id("pipeline.explanation")
+                                                .test_support()
+                                                .aria_label(text)
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(text::small())
+                                                .text_color(t.muted)
+                                                .child(text),
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
+                    }
                 }
             }
         };
@@ -359,21 +403,25 @@ impl Render for MrList {
                     div()
                         .flex()
                         .flex_none()
+                        .min_w_0()
                         .gap(ui::space::SM)
                         .px(ui::space::MD)
                         .py(ui::space::MD)
                         .text_size(text::small())
-                        .child(Input::new(&self.query).id("mrs.search").small().flex_1())
-                        // The kit's Select fills its parent whatever its own width.
                         .child(
-                            div()
-                                .flex_none()
-                                .w(px(110.))
-                                .child(ui::key_hints::hint_select(
-                                    Select::new(&self.pick).id("mrs.filter").small(),
-                                    &self.pick,
-                                )),
-                        ),
+                            Input::new(&self.query)
+                                .id("mrs.search")
+                                .small()
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        // The kit's Select fills its parent whatever its own width.
+                        .child(div().flex_none().w(theme::forge::mr_filter()).child(
+                            ui::key_hints::hint_select(
+                                Select::new(&self.pick).id("mrs.filter").small(),
+                                &self.pick,
+                            ),
+                        )),
                 )
             })
             .children(stale)

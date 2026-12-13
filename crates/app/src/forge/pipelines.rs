@@ -468,8 +468,10 @@ impl Pipelines {
             div()
                 .flex()
                 .items_center()
+                .min_w_0()
+                .max_w_full()
                 .gap(ui::space::XS)
-                .child(label)
+                .child(div().flex_none().child(label))
                 .child(e)
         };
         let workflow: SharedString = f
@@ -487,7 +489,12 @@ impl Pipelines {
                         .flex()
                         .flex_col()
                         .gap(ui::space::XS)
-                        .child(Input::new(&var.key).id(("run.key", i)).small().w(px(120.)))
+                        .child(
+                            Input::new(&var.key)
+                                .id(("run.key", i))
+                                .small()
+                                .w(theme::forge::run_var()),
+                        )
                         .when(missing, |d| {
                             d.child(
                                 div()
@@ -503,84 +510,111 @@ impl Pipelines {
                     Input::new(&var.value)
                         .id(("run.value", i))
                         .small()
-                        .w(px(120.)),
+                        .w(theme::forge::run_var()),
                 )
                 .child(
-                    ui::icon_button(("run.remove", i), Icon::Close.size(px(12.)), cx)
-                        .test_support()
-                        .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
-                        .on_hint_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(f) = &mut this.run {
-                                f.vars.remove(i);
-                            }
-                            cx.notify();
-                        })),
+                    ui::icon_button(
+                        ("run.remove", i),
+                        Icon::Close.size(theme::control::SMALL_ICON),
+                        cx,
+                    )
+                    .test_support()
+                    .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(f) = &mut this.run {
+                            f.vars.remove(i);
+                        }
+                        cx.notify();
+                    })),
                 )
         });
         div()
+            .id("run.form")
+            .test_support()
             .flex()
+            .flex_col()
             .flex_none()
-            .flex_wrap()
-            .items_center()
+            .min_w_0()
             .gap(ui::space::SM)
             .px(ui::space::MD)
             .py(ui::space::SM)
             .border_b_1()
             .border_color(t.line)
             .text_size(text::small())
-            .child(field(
-                "Branch",
-                Input::new(&f.branch)
-                    .id("run.branch")
-                    .small()
-                    .w(px(160.))
-                    .into_any_element(),
-            ))
-            .when(f.github, |d| {
-                let pick = ui::pressable("run.workflow")
-                    .test_support()
-                    .role(Role::ComboBox)
-                    .aria_value(workflow.clone())
-                    .gap(ui::space::XS)
-                    .h(ui::theme::scale(px(24.)))
-                    .px(ui::space::MD)
-                    .border_1()
-                    .border_color(t.line)
-                    .rounded(radius::ITEM)
-                    .bg(t.input)
-                    .on_hint_click(
-                        cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)),
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .min_w_0()
+                    .gap(ui::space::SM)
+                    .child(field(
+                        "Branch",
+                        Input::new(&f.branch)
+                            .id("run.branch")
+                            .small()
+                            .w(theme::forge::run_branch())
+                            .into_any_element(),
+                    ))
+                    .when(f.github, |d| {
+                        let tip = workflow.clone();
+                        let pick =
+                            ui::pressable_shrink("run.workflow")
+                                .test_support()
+                                .role(Role::ComboBox)
+                                .aria_value(workflow.clone())
+                                .max_w(theme::forge::workflow_max())
+                                .gap(ui::space::XS)
+                                .h(theme::forge::sub_row())
+                                .px(ui::space::MD)
+                                .border_1()
+                                .border_color(t.line)
+                                .rounded(radius::ITEM)
+                                .bg(t.input)
+                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                .on_hint_click(cx.listener(|this, e, window, cx| {
+                                    this.pick_workflow(e, window, cx)
+                                }))
+                                .child(div().min_w_0().truncate().child(workflow))
+                                .child(Icon::Down.size(theme::control::SMALL_ICON));
+                        d.child(field("Workflow", pick.into_any_element()))
+                    })
+                    .children(vars)
+                    .child(
+                        ui::icon_button("run.add", Icon::Plus.size(theme::control::SMALL_ICON), cx)
+                            .test_support()
+                            .child(if f.github { "Input" } else { "Variable" })
+                            .on_hint_click(
+                                cx.listener(|this, _, window, cx| this.add_var(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .gap(ui::space::SM)
+                    .child(
+                        ui::primary_button("run.start", "Run", cx)
+                            .test_support()
+                            .when(!can_submit || has_invalid_key, |b| b.opacity(0.5))
+                            .when(can_submit, |b| {
+                                b.tab_index(0)
+                                    .on_hint_click(cx.listener(|this, _, window, cx| {
+                                        this.start(window, cx);
+                                    }))
+                            }),
                     )
-                    .child(workflow)
-                    .child(Icon::Down.size(px(12.)));
-                d.child(field("Workflow", pick.into_any_element()))
-            })
-            .children(vars)
-            .child(
-                ui::icon_button("run.add", Icon::Plus.size(px(12.)), cx)
-                    .test_support()
-                    .child(if f.github { "Input" } else { "Variable" })
-                    .on_hint_click(cx.listener(|this, _, window, cx| this.add_var(window, cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                ui::primary_button("run.start", "Run", cx)
-                    .test_support()
-                    .when(!can_submit || has_invalid_key, |b| b.opacity(0.5))
-                    .when(can_submit, |b| {
-                        b.tab_index(0)
-                            .on_hint_click(cx.listener(|this, _, window, cx| {
-                                this.start(window, cx);
-                            }))
-                    }),
-            )
-            .child(
-                ui::button("run.cancel", "Cancel", cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(|this, _, _, cx| {
-                        this.run = None;
-                        cx.notify();
-                    })),
+                    .child(
+                        ui::button("run.cancel", "Cancel", cx)
+                            .test_support()
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
+                                this.run = None;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -624,6 +658,8 @@ impl Pipelines {
             ))
             .flex()
             .items_center()
+            .min_w_0()
+            .overflow_hidden()
             .gap(ui::space::XXS)
             .h(ui::theme::control::height())
             .px(ui::space::MD)
@@ -635,24 +671,29 @@ impl Pipelines {
                     .flex()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .h_full()
                     .items_center()
                     .gap(ui::space::MD)
                     .px(ui::space::XS)
                     .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(&p1, cx)))
                     .child(match self.stages.contains_key(&p.id) {
-                        true => Icon::Down.size(px(12.)),
-                        false => Icon::Chevron.size(px(12.)),
+                        true => Icon::Down.size(theme::control::SMALL_ICON),
+                        false => Icon::Chevron.size(theme::control::SMALL_ICON),
                     })
                     .child(status(&p.status, cx))
                     .child(
                         div()
+                            .flex_none()
+                            .whitespace_nowrap()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("#{}", p.id)),
                     )
                     .child(div().min_w_0().truncate().child(p.ref_.clone()))
                     .child(
                         div()
+                            .flex_none()
+                            .whitespace_nowrap()
                             .font_family(theme::mono(cx))
                             .text_color(t.muted)
                             .child(sha),
@@ -707,6 +748,8 @@ impl Pipelines {
             .aria_label(format!("{}{} {duration}", glyph(&j.status), j.name))
             .flex()
             .items_center()
+            .min_w_0()
+            .overflow_hidden()
             .gap(ui::space::XXS)
             .h(ui::theme::control::height())
             .pl(ui::space::XXL * 2.)
@@ -719,6 +762,7 @@ impl Pipelines {
                     .flex()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .h_full()
                     .items_center()
                     .gap(ui::space::MD)
@@ -734,6 +778,7 @@ impl Pipelines {
                     .when(j.allow_failure, |d| {
                         d.child(
                             div()
+                                .flex_none()
                                 .px(ui::space::SM)
                                 .border_1()
                                 .border_color(t.line)
@@ -744,7 +789,7 @@ impl Pipelines {
                                 .child("allowed to fail"),
                         )
                     })
-                    .child(div().text_color(t.muted).child(duration)),
+                    .child(ui::metric(duration, theme::forge::dur_min(), cx).text_color(t.muted)),
             )
             .when(!self.read_only && j.playable, |d| {
                 d.child(button("play", "Play", JobAction::Play))
@@ -768,9 +813,12 @@ impl Pipelines {
             div()
                 .flex()
                 .items_center()
+                .min_w_0()
+                .overflow_hidden()
                 .gap(ui::space::MD)
-                .h(ui::theme::scale(px(24.)))
+                .h(theme::forge::sub_row())
                 .pl(ui::space::PAGE)
+                .pr(ui::space::MD)
                 .text_size(text::small())
         };
         let error = jobs
@@ -778,12 +826,23 @@ impl Pipelines {
             .as_ref()
             .filter(|_| self.scope.is_connected() || jobs.value.is_none());
         let rows: Vec<AnyElement> = match (&jobs.value, error) {
-            (_, Some(e)) => vec![
-                sub()
-                    .text_color(t.error)
-                    .child(e.clone())
-                    .into_any_element(),
-            ],
+            (_, Some(e)) => {
+                let tip = e.clone();
+                vec![
+                    sub()
+                        .text_color(t.error)
+                        .child(
+                            div()
+                                .id(("jobs.error", p.id))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                .child(e.clone()),
+                        )
+                        .into_any_element(),
+                ]
+            }
             (None, None) => vec![
                 sub()
                     .text_color(t.muted)
@@ -803,19 +862,24 @@ impl Pipelines {
                 .iter()
                 .enumerate()
                 .flat_map(|(i, g)| {
+                    let tip = g.name.clone();
                     let stage = sub()
                         .id(("stage", i))
                         .test_support()
                         .aria_label(format!("{}{}", glyph(&g.status), g.name))
                         .text_color(t.muted)
                         .font_weight(FontWeight::SEMIBOLD)
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         .child(
                             div()
+                                .flex_none()
                                 .text_color(color(&g.status, cx))
                                 .child(glyph(&g.status)),
                         )
-                        .child(g.name.clone())
-                        .when(g.jobs.is_empty(), |d| d.child("0 jobs"));
+                        .child(div().flex_1().min_w_0().truncate().child(g.name.clone()))
+                        .when(g.jobs.is_empty(), |d| {
+                            d.child(div().flex_none().whitespace_nowrap().child("0 jobs"))
+                        });
                     let jobs = g.jobs.iter().map(|j| self.job(p, j, cx).into_any_element());
                     std::iter::once(stage.into_any_element()).chain(jobs)
                 })
@@ -907,6 +971,7 @@ pub(super) fn status(s: &PipelineStatus, cx: &App) -> impl IntoElement + use<> {
     let tip = name(s);
     div()
         .id("status")
+        .flex_none()
         .text_color(color(s, cx))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(glyph(s))

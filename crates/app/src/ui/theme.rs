@@ -330,6 +330,68 @@ pub mod review {
     use gpui_kit::{Pixels, px};
 
     pub const QUEUE: Pixels = px(280.);
+
+    pub fn detail_min() -> Pixels {
+        super::scale(px(640.))
+    }
+
+    pub fn summary_line() -> Pixels {
+        super::scale(px(16.))
+    }
+}
+
+pub mod forge {
+    use gpui_kit::{Pixels, px};
+
+    pub const MR_FORM: Pixels = px(440.);
+
+    pub fn bar() -> Pixels {
+        super::scale(px(44.))
+    }
+
+    pub fn meta_row() -> Pixels {
+        super::scale(px(20.))
+    }
+
+    pub fn author_max() -> Pixels {
+        super::scale(px(140.))
+    }
+
+    pub fn fact_label() -> Pixels {
+        super::scale(px(80.))
+    }
+
+    pub fn dur_min() -> Pixels {
+        super::scale(px(48.))
+    }
+
+    pub fn sub_row() -> Pixels {
+        super::scale(px(24.))
+    }
+
+    pub fn workflow_max() -> Pixels {
+        super::scale(px(200.))
+    }
+
+    pub fn run_branch() -> Pixels {
+        super::scale(px(160.))
+    }
+
+    pub fn run_var() -> Pixels {
+        super::scale(px(120.))
+    }
+
+    pub fn mr_filter() -> Pixels {
+        super::scale(px(148.))
+    }
+
+    pub fn mr_footer() -> Pixels {
+        super::scale(px(24.))
+    }
+
+    pub fn cancel_min() -> Pixels {
+        super::scale(px(124.))
+    }
 }
 
 pub mod history {

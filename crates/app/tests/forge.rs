@@ -1732,3 +1732,191 @@ fn mr_chip_and_pipeline_badge_show_open_mr_and_running_success_ci(cx: &mut TestA
     settle(cx);
     assert!(on_screen(cx, "bottom.Pipelines"));
 }
+
+#[gpui_kit::test]
+fn forge_headers_merge_thread_and_run_form_stay_stable_at_narrow_130_text(cx: &mut TestAppContext) {
+    use gpui_kit::size;
+
+    let (mut app, forge, mut seed) = open_forge_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    let cx = &mut app;
+    let long_file = "deep/nested/directory/structure/very_long_component_implementation_and_layout_stability_file.rs";
+    let repo = cx.sb.root().join("forge/gitlab");
+    cx.sb
+        .commit_files(&repo, "long file", [(long_file, "line 1\n")]);
+    let head = cx.sb.git(&repo, &["rev-parse", "HEAD"]);
+    cx.sb
+        .git(&repo, &["update-ref", "refs/remotes/origin/feature", &head]);
+    seed.projects[0].mrs[0].head_sha = head.clone();
+    seed.projects[0].pipelines[0].sha = head.clone();
+    seed.projects[0].mrs[0].author =
+        "alexandria-bartholomew-montgomery-the-third-long-username".into();
+    seed.projects[0].mrs[0].title =
+        "Refactor every pipeline and merge request layout with very long descriptive title".into();
+    seed.projects[0].pipelines[0].jobs[0].name =
+        "build-and-verify-all-platforms-with-integration-and-security-audit-suite".into();
+    seed.projects[0].pipelines[0].jobs[0].stage =
+        "very-long-stage-name-for-end-to-end-verification".into();
+    forge.reset(seed.clone());
+
+    cx.simulate_resize(size(px(920.), px(760.)));
+    show(cx, "gitlab");
+
+    // MrChip draft toggle keeps identical width.
+    wait_until(cx, |cx| cx.find("mr.chip").is_some());
+    let chip_ready_w = cx.find("mr.chip").unwrap().bounds().size.width;
+    seed.projects[0].mrs[0].draft = true;
+    forge.reset(seed.clone());
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.update(|_, cx| invalidate::activated(cx));
+    wait_until(cx, |cx| {
+        cx.find("mr.chip")
+            .and_then(|e| e.description().map(str::to_owned))
+            .is_some_and(|d| d.starts_with("Draft "))
+    });
+    let chip_draft_w = cx.find("mr.chip").unwrap().bounds().size.width;
+    assert!((chip_draft_w - chip_ready_w).abs() <= px(1.));
+
+    // MR page header/meta stay bounded at narrow 130% and merge submit stays on its row.
+    seed.projects[0].mrs[0].draft = false;
+    let base_sha = seed.projects[0].mrs[0].base_sha.clone();
+    forge.reset(seed);
+    api::mr_action(
+        &cx.sb.state,
+        repo.to_str().unwrap(),
+        1,
+        &MrAction::LineComment {
+            body: "Check truncation".into(),
+            path: long_file.into(),
+            old_path: long_file.into(),
+            old_line: None,
+            new_line: Some(1),
+            base_sha: base_sha.clone(),
+            start_sha: base_sha,
+            head_sha: head,
+        },
+    )
+    .unwrap();
+    cx.click("mr.chip");
+    wait_until(cx, |cx| {
+        cx.find("mr.open").is_some() && cx.find("merge.submit").is_some()
+    });
+    let header_b = cx.find("mr.header").unwrap().bounds();
+    let refresh_b = cx.find("mr.refresh").unwrap().bounds();
+    let meta_b = cx.find("mr.meta").unwrap().bounds();
+    let open_b = cx.find("mr.open").unwrap().bounds();
+    assert!(refresh_b.right() <= header_b.right() + px(1.));
+    assert!(open_b.right() <= meta_b.right() + px(1.));
+
+    let submit_y = cx.find("merge.submit").unwrap().bounds().origin.y;
+    cx.click("merge.delete");
+    settle(cx);
+    assert_eq!(cx.find("merge.submit").unwrap().bounds().origin.y, submit_y);
+
+    // Changes file row truncates long basename/dir so the comment count pill stays inside the list.
+    click_in(cx, "mr.tabs", 2usize);
+    wait_until(cx, |cx| label(cx, "mr.files_head").is_some());
+    let long_row = (0usize..10)
+        .map(|i| ("file", i))
+        .find(|&id| label(cx, id).as_deref() == Some(long_file))
+        .expect("long file row");
+    let row_b = cx.find(long_row).unwrap().bounds();
+    let count_b = find_in(cx, long_row, "count").unwrap().bounds();
+    let files_head = cx.find("mr.files_head").unwrap().bounds();
+    assert!(row_b.right() <= files_head.right() + px(1.));
+    assert!(count_b.right() <= files_head.right() + px(1.));
+
+    // Thread cancel button keeps stable width across Cancel <-> Discard draft without shifting Reply.
+    click_in(cx, "mr.tabs", 0usize);
+    wait_until(cx, |cx| {
+        find_in(cx, ("thread", 0usize), "thread.reply").is_some()
+    });
+    click_in(cx, ("thread", 0usize), "thread.reply");
+    wait_until(cx, |cx| {
+        find_in(cx, ("thread", 0usize), "thread.cancel").is_some()
+    });
+    let cancel_before = find_in(cx, ("thread", 0usize), "thread.cancel")
+        .unwrap()
+        .bounds();
+    let send_before = find_in(cx, ("thread", 0usize), "thread.send")
+        .unwrap()
+        .bounds();
+    click_in(cx, ("thread", 0usize), "thread.text");
+    cx.input("draft text");
+    settle(cx);
+    let cancel_after = find_in(cx, ("thread", 0usize), "thread.cancel")
+        .unwrap()
+        .bounds();
+    let send_after = find_in(cx, ("thread", 0usize), "thread.send")
+        .unwrap()
+        .bounds();
+    assert!((cancel_after.size.width - cancel_before.size.width).abs() <= px(1.));
+    assert!((send_after.origin.x - send_before.origin.x).abs() <= px(1.));
+
+    // Job log header keeps trailing controls inside bounds with long job name.
+    open_pipeline(cx, 100);
+    cx.click("pipelines.run");
+    wait_until(cx, |cx| cx.find("run.start").is_some());
+    let run_form = cx.find("run.form").unwrap().bounds();
+    let run_start = cx.find("run.start").unwrap().bounds();
+    let run_cancel = cx.find("run.cancel").unwrap().bounds();
+    assert!((run_start.origin.y - run_cancel.origin.y).abs() <= px(2.));
+    assert!(run_cancel.right() <= run_form.right() + px(1.));
+    cx.click("run.cancel");
+
+    click_in(cx, ("job", 101u64), "open");
+    wait_until(cx, |cx| {
+        cx.find("job.header").is_some() && cx.find("job.open").is_some()
+    });
+    let jh = cx.find("job.header").unwrap().bounds();
+    let jname = cx.find("job.name").unwrap().bounds();
+    let jat = cx.find("job.at").unwrap().bounds();
+    let jopen = cx.find("job.open").unwrap().bounds();
+    assert!((jname.center().y - jat.center().y).abs() <= px(2.));
+    assert!((jopen.center().y - jname.center().y).abs() <= px(2.));
+    assert!(jat.right() <= jh.right() + px(1.));
+    assert!(jopen.right() <= jh.right() + px(1.));
+}
+
+#[gpui_kit::test]
+fn mr_list_filter_scales_and_keyboard_focus_keeps_row_height_stable(cx: &mut TestAppContext) {
+    use gpui_kit::size;
+
+    let (mut app, _forge, _seed) = open_forge_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    let cx = &mut app;
+    cx.simulate_resize(size(px(1100.), px(760.)));
+    show(cx, "gitlab");
+    open_tab(cx, "tool.MRs");
+    wait_until(cx, |cx| cx.find(("mr", 1u64)).is_some());
+
+    // Filter width scales with 130% text size.
+    let filter_b = cx.find("mrs.filter").unwrap().bounds();
+    assert!(
+        filter_b.size.width >= px(180.),
+        "mrs.filter must scale at 130%: {filter_b:?}"
+    );
+
+    let row_before = cx.find(("mr", 1u64)).unwrap().bounds();
+    let footer_before = cx.find("mrs.footer").unwrap().bounds();
+    assert!(cx.find("pipeline.explanation").is_none());
+
+    // Tab to focus the MR row via keyboard; explanation mounts in the fixed footer without growing the row.
+    cx.click("mrs.search");
+    let mut visited = Vec::new();
+    while cx.find("pipeline.explanation").is_none() {
+        let focus = cx.update(|w, cx| w.focused(cx));
+        assert!(!visited.contains(&focus), "Tab must reach MR row");
+        visited.push(focus);
+        cx.press("tab");
+    }
+    let row_after = cx.find(("mr", 1u64)).unwrap().bounds();
+    let footer_after = cx.find("mrs.footer").unwrap().bounds();
+    let explain = cx.find("pipeline.explanation").unwrap().bounds();
+    assert_eq!(row_after.size.height, row_before.size.height);
+    assert_eq!(footer_after.size.height, footer_before.size.height);
+    assert!(explain.top() >= footer_after.top() - px(1.));
+    assert!(explain.bottom() <= footer_after.bottom() + px(1.));
+}

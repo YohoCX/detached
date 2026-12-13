@@ -268,8 +268,19 @@ pub fn layout(sb: &Sandbox) {
 /// fetches from the fake. Keep the `Forge` bound: dropping it stops the fake.
 #[track_caller]
 pub fn open_forge(cx: &mut TestAppContext) -> (TestApp, Forge, Seed) {
+    open_forge_with(cx, |_| {})
+}
+
+#[track_caller]
+pub fn open_forge_with(
+    cx: &mut TestAppContext,
+    init: impl FnOnce(&Sandbox),
+) -> (TestApp, Forge, Seed) {
     let mut out = None;
-    let app = open_app_with(cx, |sb| out = Some(make_forge(sb)));
+    let app = open_app_with(cx, |sb| {
+        init(sb);
+        out = Some(make_forge(sb));
+    });
     let (forge, seed) = out.unwrap();
     (app, forge, seed)
 }

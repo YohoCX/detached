@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use detached_core::types::{Job, JobLogChunk, PipelineStatus, Project, Step};
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
     ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Task,
@@ -275,72 +276,105 @@ impl JobLog {
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let at = format!("{} #{}", self.project.path, self.id);
+        let name = self.name.clone();
+        let (name_tip, at_tip) = (name.clone(), at.clone());
         let url = self
             .job
             .as_ref()
             .map(|j| j.web_url.clone())
             .filter(|u| !u.is_empty());
         div()
+            .id("job.header")
+            .test_support()
             .flex()
             .flex_none()
             .items_center()
             .gap(ui::space::MD)
-            .h(theme::scale(px(44.)))
+            .h(theme::forge::bar())
             .px(ui::space::XL)
             .border_b_1()
             .border_color(t.line)
+            .min_w_0()
+            .overflow_hidden()
             .whitespace_nowrap()
-            .children(self.job.as_ref().map(|j| status(&j.status, cx)))
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.name.clone()),
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .gap(ui::space::MD)
+                    .children(self.job.as_ref().map(|j| status(&j.status, cx)))
+                    .child(
+                        div()
+                            .id("job.name")
+                            .test_support()
+                            .aria_label(name.clone())
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tooltip(move |w, cx| Tooltip::new(name_tip.clone()).build(w, cx))
+                            .child(name),
+                    )
+                    .child(
+                        labeled("job.at", at)
+                            .min_w_0()
+                            .truncate()
+                            .text_color(t.muted)
+                            .tooltip(move |w, cx| Tooltip::new(at_tip.clone()).build(w, cx)),
+                    ),
             )
-            .child(labeled("job.at", at).text_color(t.muted))
-            .child(div().flex_1())
-            .when(self.following, |d| {
-                let label = if self.job.as_ref().is_some_and(|job| !job.live_log) {
-                    "Refreshing job steps…"
-                } else {
-                    "Following live output…"
-                };
-                d.child(labeled("job.following", label).text_color(t.muted))
-            })
-            .when(self.cut, |d| {
-                let stamp = self.received.map(crate::util::when).unwrap_or_default();
-                d.child(
-                    labeled("job.cut", format!("Log snapshot · last 1 MB · {stamp}"))
-                        .text_color(t.warning),
-                )
-                .child(
-                    ui::quiet_button("job.refresh", "Refresh log", cx)
-                        .test_support()
-                        .tab_index(0)
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.fetch(true, cx))),
-                )
-            })
-            .when_some(url, |d, url| {
-                let live = self.cut
-                    && self.job.as_ref().is_some_and(|job| {
-                        job.live_log
-                            && matches!(
-                                job.status,
-                                PipelineStatus::Pending | PipelineStatus::Running
-                            )
-                    });
-                let label = if live {
-                    "Open live log"
-                } else {
-                    "Open in Browser"
-                };
-                d.child(
-                    ui::button("job.open", label, cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .on_hint_click(move |_, _, cx| cx.open_url(&url)),
-                )
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(ui::space::MD)
+                    .when(self.following, |d| {
+                        let label = if self.job.as_ref().is_some_and(|job| !job.live_log) {
+                            "Refreshing job steps…"
+                        } else {
+                            "Following live output…"
+                        };
+                        d.child(labeled("job.following", label).text_color(t.muted))
+                    })
+                    .when(self.cut, |d| {
+                        let stamp = self.received.map(crate::util::when).unwrap_or_default();
+                        d.child(
+                            labeled("job.cut", format!("Log snapshot · last 1 MB · {stamp}"))
+                                .text_color(t.warning),
+                        )
+                        .child(
+                            ui::quiet_button("job.refresh", "Refresh log", cx)
+                                .test_support()
+                                .tab_index(0)
+                                .on_hint_click(cx.listener(|this, _, _, cx| this.fetch(true, cx))),
+                        )
+                    })
+                    .when_some(url, |d, url| {
+                        let live = self.cut
+                            && self.job.as_ref().is_some_and(|job| {
+                                job.live_log
+                                    && matches!(
+                                        job.status,
+                                        PipelineStatus::Pending | PipelineStatus::Running
+                                    )
+                            });
+                        let label = if live {
+                            "Open live log"
+                        } else {
+                            "Open in Browser"
+                        };
+                        d.child(
+                            ui::button("job.open", label, cx)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(label)
+                                .on_hint_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    }),
+            )
     }
 
     fn line(&self, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {

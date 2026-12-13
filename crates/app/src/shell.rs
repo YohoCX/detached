@@ -1297,9 +1297,18 @@ impl Shell {
                                     .children(self.workspaces.iter().cloned())
                                     .children(host)
                                     .children(self.branches.iter().cloned())
-                                    .children(crumb)
-                                    .children(self.center.iter().cloned()),
+                                    .children(crumb),
                             )
+                            .when(!self.center.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(space::SM)
+                                        .children(self.center.iter().cloned()),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex()

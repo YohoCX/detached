@@ -937,3 +937,111 @@ fn a_repo_without_an_upstream_says_it_has_no_base(cx: &mut TestAppContext) {
     );
     assert!(app.find("review.merge").is_none());
 }
+
+#[gpui_kit::test]
+fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let (_, api) = member(sb, "very-long-backend-service-repository", true);
+        let (_, web) = member(sb, "very-long-frontend-dashboard-repository", true);
+        adopt_as(
+            sb,
+            "Very long review session title that must truncate inside the queue card",
+            &[&api, &web],
+        );
+    });
+    app.simulate_resize(size(px(1600.), px(900.)));
+    app.click("rail.review");
+    wait_until(app, |app| {
+        app.find("review.merge").is_some()
+            && app.find(("review.availability", 0usize)).is_some()
+            && app.find("review.diff").is_some()
+    });
+    assert!(app.find("review.toggleDetails").is_none());
+
+    // Queue card clips inside queue and reserves merge_summary height across None <-> Some.
+    let queue_b = app.find("review.queue").unwrap().bounds();
+    let card_loaded = app.find(("review.session", 0usize)).unwrap().bounds();
+    assert!(card_loaded.right() <= queue_b.right() + px(1.));
+    let card_unloaded = app.update(|w, cx| {
+        let ws = kernel::workspace::Workspace::get(cx);
+        let (scope, set) = (ws.scope().clone(), ws.sessions()[0].clone());
+        let preview = kernel::workset::acceptance::preview(cx, scope, &set);
+        let saved = preview.update(cx, |p, cx| {
+            let v = p.value.take();
+            cx.notify();
+            v
+        });
+        w.render_frame(cx);
+        assert!(w.try_find(("review.availability", 0usize)).is_none());
+        let card = w.find(("review.session", 0usize)).bounds();
+        preview.update(cx, |p, cx| {
+            p.value = saved;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        card
+    });
+    assert_eq!(card_unloaded.size.height, card_loaded.size.height);
+    wait_until(app, |app| app.find("review.diff").is_some());
+
+    let diff_top = app.find("review.diff").unwrap().bounds().origin.y;
+    let actions_h = app.find("review.actions").unwrap().bounds().size.height;
+
+    // Confirmation keeps stable height and buttons inside detail on one row.
+    app.click("review.merge");
+    wait_until(app, |app| app.find("review.confirmation").is_some());
+    let detail_b = app.find("review.detail").unwrap().bounds();
+    let confirm_bar = app.find("review.confirmation").unwrap().bounds();
+    let cancel_b = app.find("review.cancel").unwrap().bounds();
+    let confirm_b = app.find("review.confirm").unwrap().bounds();
+    assert!((confirm_bar.size.height - actions_h).abs() <= px(2.));
+    assert!((cancel_b.origin.y - confirm_b.origin.y).abs() <= px(2.));
+    assert!(confirm_b.right() <= detail_b.right() + px(1.));
+    app.click("review.cancel");
+    wait_until(app, |app| app.find("review.actions").is_some());
+
+    // Refresh disables instead of unmounting and keeps diff position stable.
+    let (refresh_disabled, diff_top_reloading) = app.update(|w, cx| {
+        let ws = kernel::workspace::Workspace::get(cx);
+        let (scope, set) = (ws.scope().clone(), ws.sessions()[0].clone());
+        let preview = kernel::workset::acceptance::preview(cx, scope, &set);
+        preview.update(cx, |p, cx| p.refresh(cx));
+        assert!(preview.read(cx).loading());
+        w.render_frame(cx);
+        let refresh = w.try_find("review.refresh").and_then(|e| e.disabled());
+        let diff_y = w.find("review.diff").bounds().origin.y;
+        (refresh, diff_y)
+    });
+    assert_eq!(refresh_disabled, Some(true));
+    assert_eq!(diff_top_reloading, diff_top);
+    wait_until(app, |app| {
+        app.find("review.refresh")
+            .is_some_and(|b| b.disabled().is_none())
+    });
+
+    // At 1280px + 130% text, center >= 960px yet detail beside queue < detail_min(), so it stacks.
+    app.simulate_resize(size(px(1280.), px(800.)));
+    wait_until(app, |app| app.find("review.toggleDetails").is_some());
+    let queue_narrow = app.find("review.queue").unwrap().bounds();
+    let detail_narrow = app.find("review.detail").unwrap().bounds();
+    assert!(queue_narrow.bottom() <= detail_narrow.top() + px(2.));
+
+    app.click("review.toggleDetails");
+    wait_until(app, |app| app.find("review.table").is_some());
+    let table_b = app.find("review.table").unwrap().bounds();
+    let base_b = app.find(("review.base", 0usize)).unwrap().bounds();
+    let result_b = app.find(("review.result", 0usize)).unwrap().bounds();
+    assert!((base_b.origin.y - result_b.origin.y).abs() <= px(4.));
+    assert!(result_b.right() <= table_b.right() + px(1.));
+    assert!(result_b.size.height < px(36.));
+
+    // One-step shrink narrower than queue width still flips narrow instead of collapsing detail to 0px.
+    app.simulate_resize(size(px(1600.), px(900.)));
+    wait_until(app, |app| app.find("review.toggleDetails").is_none());
+    app.simulate_resize(size(px(340.), px(800.)));
+    wait_until(app, |app| app.find("review.toggleDetails").is_some());
+    let queue_tiny = app.find("review.queue").unwrap().bounds();
+    let detail_tiny = app.find("review.detail").unwrap().bounds();
+    assert!(queue_tiny.bottom() <= detail_tiny.top() + px(2.));
+}

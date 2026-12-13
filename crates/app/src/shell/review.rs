@@ -5,11 +5,12 @@ use detached_core::processes::gate::Status;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection};
 use detached_core::sessions::{ComparisonBase, Overlap, Workset};
 use detached_core::types::{FileChange, Side};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ElementExt, TestSupportExt};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::DiffDoc;
@@ -31,11 +32,14 @@ pub(super) struct Review {
     skipped: Vec<String>,
     current: Option<Current>,
     selections: HashMap<(ScopeId, String), DiffSelection>,
+    narrow: bool,
     show_table: bool,
     confirm: Option<(Action, Vec<Selection>)>,
     overlaps: HashMap<String, Interest<Vec<Overlap>>>,
     _workspace: Subscription,
 }
+
+const COL_WEIGHTS: [f32; 6] = [1.2, 1.4, 1.0, 1.2, 0.8, 1.8];
 
 #[derive(Clone)]
 struct DiffSelection {
@@ -95,6 +99,7 @@ impl Review {
             skipped: vec![],
             current: None,
             selections: HashMap::new(),
+            narrow: false,
             show_table: false,
             confirm: None,
             overlaps: HashMap::new(),
@@ -400,17 +405,21 @@ impl Review {
 
         let resource = current.rows.read(cx);
         let loaded = current.rows.loaded(cx);
-        let refresh = |id, label| {
-            ui::quiet_button(id, label, cx)
-                .test_support()
-                .tab_index(0)
-                .on_hint_click(cx.listener(|this, _, _, cx| {
-                    if let Some(current) = &this.current
-                        && !current.rows.read(cx).loading()
-                    {
-                        current.rows.refresh(cx);
-                    }
-                }))
+        let refresh = |id, label: &'static str, enabled: bool| {
+            let b = ui::quiet_button(id, label, cx)
+                .role(Role::Button)
+                .aria_label(label)
+                .when(!enabled, |b| b.opacity(0.5).cursor_default())
+                .when(enabled, |b| {
+                    b.tab_index(0).on_hint_click(cx.listener(|this, _, _, cx| {
+                        if let Some(current) = &this.current
+                            && !current.rows.read(cx).loading()
+                        {
+                            current.rows.refresh(cx);
+                        }
+                    }))
+                });
+            ui::disabled(b, !enabled).test_support()
         };
         let Some(rows) = resource.value.as_deref() else {
             return div().flex().flex_col().gap(space::LG).child(head).child(
@@ -420,10 +429,7 @@ impl Review {
                         .items_center()
                         .gap(space::SM)
                         .child(ui::placeholder(error.to_string(), cx))
-                        .when(!resource.loading(), |d| {
-                            d.child(refresh("review.retry", "Retry"))
-                        })
-                        .when(resource.loading(), |d| d.child("Retrying…")),
+                        .child(refresh("review.retry", "Retry", !resource.loading())),
                     None => div().child(ui::placeholder("Loading repository acceptance…", cx)),
                 },
             );
@@ -435,13 +441,14 @@ impl Review {
             .filter(|r| readiness::can_merge(r))
             .collect();
         let merge = merge_targets.len();
-        let merge_label = match merge_targets.as_slice() {
+        let merge_label = format!("Accept & merge ({})", repos(merge));
+        let merge_aria = match merge_targets.as_slice() {
             [row] if rows.len() > 1 => format!(
                 "Accept & merge {} · {} excluded",
                 Workspace::get(cx).name_of(&row.repo),
                 rows.len() - 1,
             ),
-            _ => format!("Accept & merge ({})", repos(merge)),
+            _ => merge_label.clone(),
         };
         let availability = if !online {
             "Reconnect to check merge availability".into()
@@ -469,82 +476,103 @@ impl Review {
                 cx,
             )
             .into_any_element(),
-            None => div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(space::SM)
-                .when(queue_len > 1, |d| {
-                    d.child(hinted(
-                        "review.skip",
-                        "Move to end of queue",
-                        cx.listener(|this, _, _, cx| this.skip(cx)),
+            None => {
+                let left = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space::SM)
+                    .when(queue_len > 1, |d| {
+                        d.child(hinted(
+                            "review.skip",
+                            "Move to end of queue",
+                            cx.listener(|this, _, _, cx| this.skip(cx)),
+                            cx,
+                        ))
+                    })
+                    .child(hinted(
+                        "review.rework",
+                        "Rework via Diff Notes",
+                        cx.listener(|this, _, w, cx| this.rework(w, cx)),
                         cx,
                     ))
-                })
-                .child(hinted(
-                    "review.rework",
-                    "Rework via Diff Notes",
-                    cx.listener(|this, _, w, cx| this.rework(w, cx)),
-                    cx,
-                ))
-                .when(!resource.loading(), |d| {
-                    d.child(refresh("review.refresh", "Refresh"))
-                })
-                .child(div().flex_1())
-                .when(running, |d| {
-                    d.child(div().text_color(t.muted).child("Working…"))
-                })
-                .when(online && !running && publish > 0, |d| {
-                    let title = set.name.clone();
-                    d.child(
-                        ui::button(
-                            "review.publish",
-                            format!("Push & MR set ({})…", repos(publish)),
-                            cx,
-                        )
-                        .test_support()
-                        .on_hint_click(cx.listener(
-                            move |this, _, _, cx| {
-                                let title = title.clone();
-                                this.request(Action::Publish { title }, cx);
-                            },
-                        )),
-                    )
-                })
-                .when(online && !running && rebase > 0, |d| {
-                    d.child(
-                        ui::button(
-                            "review.rebase",
-                            format!("Rebase & accept ({})…", repos(rebase)),
-                            cx,
-                        )
-                        .test_support()
-                        .on_hint_click(
-                            cx.listener(|this, _, _, cx| this.request(Action::Rebase, cx)),
-                        ),
-                    )
-                })
-                .when(online && !running && merge > 0, |d| {
-                    let chord = keymap::chord_for("review.merge", cx);
-                    d.child(
-                        ui::primary_button("review.merge", merge_label.clone(), cx)
+                    .child(refresh("review.refresh", "Refresh", !resource.loading()));
+                let right = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::SM)
+                    .when(running, |d| {
+                        d.child(div().text_color(t.muted).child("Working…"))
+                    })
+                    .when(online && !running && publish > 0, |d| {
+                        let title = set.name.clone();
+                        d.child(
+                            ui::button(
+                                "review.publish",
+                                format!("Push & MR set ({})…", repos(publish)),
+                                cx,
+                            )
                             .test_support()
-                            .role(Role::Button)
-                            .aria_label(merge_label)
-                            .gap(space::SM)
-                            .when(!chord.is_empty(), |b| {
-                                b.child(
-                                    ui::kbd(chord.clone(), cx)
-                                        .id("review.merge.hint")
-                                        .test_support()
-                                        .aria_label(chord),
-                                )
-                            })
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
-                    )
-                })
-                .into_any_element(),
+                            .on_hint_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let title = title.clone();
+                                    this.request(Action::Publish { title }, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .when(online && !running && rebase > 0, |d| {
+                        d.child(
+                            ui::button(
+                                "review.rebase",
+                                format!("Rebase & accept ({})…", repos(rebase)),
+                                cx,
+                            )
+                            .test_support()
+                            .on_hint_click(
+                                cx.listener(|this, _, _, cx| this.request(Action::Rebase, cx)),
+                            ),
+                        )
+                    })
+                    .when(online && !running && merge > 0, |d| {
+                        let chord = keymap::chord_for("review.merge", cx);
+                        let tip = (merge_aria != merge_label).then(|| merge_aria.clone());
+                        d.child(
+                            ui::primary_button("review.merge", merge_label.clone(), cx)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(merge_aria)
+                                .gap(space::SM)
+                                .when_some(tip, |b, tip| {
+                                    b.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                })
+                                .when(!chord.is_empty(), |b| {
+                                    b.child(
+                                        ui::kbd(chord.clone(), cx)
+                                            .id("review.merge.hint")
+                                            .test_support()
+                                            .aria_label(chord),
+                                    )
+                                })
+                                .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
+                        )
+                    });
+                div()
+                    .id("review.actions")
+                    .test_support()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SM)
+                    .min_h(ui::theme::control::height())
+                    .min_w_0()
+                    .child(left)
+                    .child(right)
+                    .into_any_element()
+            }
         };
 
         let header = [
@@ -555,34 +583,39 @@ impl Review {
             "Council",
             "Merge result",
         ];
-        let table = div()
-            .id("review.table")
-            .test_support()
-            .flex()
-            .flex_col()
-            .px(space::LG)
-            .rounded(radius::ITEM)
-            .bg(t.card)
-            .child(
-                div()
-                    .flex()
-                    .gap(space::LG)
-                    .py(space::MD)
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .children(header.map(|h| div().flex_1().min_w_0().truncate().child(h))),
-            )
-            .children(rows.iter().enumerate().map(|(i, row)| {
-                Self::row(
-                    current,
-                    row,
-                    i,
-                    online && !running && self.confirm.is_none(),
-                    merge_rows.is_some(),
-                    cx,
+        let table =
+            div()
+                .id("review.table")
+                .test_support()
+                .flex()
+                .flex_col()
+                .px(space::LG)
+                .rounded(radius::ITEM)
+                .bg(t.card)
+                .child(
+                    div()
+                        .flex()
+                        .gap(space::LG)
+                        .py(space::MD)
+                        .text_size(text::label())
+                        .text_color(t.muted)
+                        .children(header.into_iter().zip(COL_WEIGHTS).map(|(h, w)| {
+                            div().flex_1().flex_grow(w).min_w_0().truncate().child(h)
+                        })),
                 )
-            }));
+                .children(rows.iter().enumerate().map(|(i, row)| {
+                    Self::row(
+                        current,
+                        row,
+                        i,
+                        online && !running && self.confirm.is_none(),
+                        merge_rows.is_some(),
+                        cx,
+                    )
+                }));
 
+        let avail_tip = availability.clone();
+        let show_refreshing = resource.loading() && availability != "Checking merge availability…";
         let diff = Self::diff(current, narrow, cx);
         div()
             .flex()
@@ -600,6 +633,7 @@ impl Review {
                         },
                         cx,
                     )
+                    .test_support()
                     .tab_index(0)
                     .on_hint_click(cx.listener(|this, _, _, cx| {
                         this.show_table = !this.show_table;
@@ -613,17 +647,24 @@ impl Review {
                     .id("review.availability")
                     .test_support()
                     .aria_label(availability.clone())
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .min_w_0()
+                    .overflow_hidden()
                     .text_size(text::small())
-                    .child(availability),
+                    .tooltip(move |w, cx| Tooltip::new(avail_tip.clone()).build(w, cx))
+                    .child(div().min_w_0().truncate().child(availability))
+                    .when(show_refreshing, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_color(t.muted)
+                                .child("· Refreshing…"),
+                        )
+                    }),
             )
-            .when(resource.loading(), |d| {
-                d.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child("Refreshing repository details…"),
-                )
-            })
             .child(actions)
             .children(diff)
     }
@@ -802,40 +843,59 @@ impl Review {
                     .flex()
                     .items_center()
                     .gap(space::LG)
-                    .child(
+                    .child({
+                        let repo_name = Workspace::get(cx).name_of(&row.repo).to_owned();
+                        let tip = repo_name.clone();
                         div()
+                            .id(("review.repoName", i))
                             .flex_1()
+                            .flex_grow(COL_WEIGHTS[0])
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(Workspace::get(cx).name_of(&row.repo).to_owned()),
-                    )
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .child(repo_name)
+                    })
                     .child(match base {
-                        (reference, _, Some(sha)) => div()
-                            .id(("review.base", i))
-                            .test_support()
-                            .aria_label(format!("{reference} @ {sha}"))
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .gap(space::XS)
-                            .font_family(mono(cx))
-                            .text_size(text::small())
-                            .child(div().min_w_0().truncate().child(reference))
-                            .child(div().flex_none().child(format!("@ {sha}")))
-                            .into_any_element(),
+                        (reference, _, Some(sha)) => {
+                            let tip = format!("{reference} @ {sha}");
+                            div()
+                                .id(("review.base", i))
+                                .test_support()
+                                .aria_label(tip.clone())
+                                .flex()
+                                .flex_1()
+                                .flex_grow(COL_WEIGHTS[1])
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .gap(space::XS)
+                                .font_family(mono(cx))
+                                .text_size(text::small())
+                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                .child(div().min_w_0().truncate().child(reference))
+                                .child(div().flex_none().child(format!("@ {sha}")))
+                                .into_any_element()
+                        }
                         (error, signal, None) => {
-                            cell(("review.base", i), error, signal, false, cx).into_any_element()
+                            cell(("review.base", i), error, signal, false, COL_WEIGHTS[1], cx)
+                                .into_any_element()
                         }
                     })
-                    .child(cell(("review.commit", i), commit, None, true, cx))
+                    .child(cell(
+                        ("review.commit", i),
+                        commit,
+                        None,
+                        true,
+                        COL_WEIGHTS[2],
+                        cx,
+                    ))
                     .child(cell(
                         ("review.gate", i),
                         gate.into(),
                         Some(gate_signal),
                         false,
+                        COL_WEIGHTS[3],
                         cx,
                     ))
                     .child(cell(
@@ -843,6 +903,7 @@ impl Review {
                         council.0,
                         Some(council.1),
                         false,
+                        COL_WEIGHTS[4],
                         cx,
                     ))
                     .child(cell(
@@ -850,6 +911,7 @@ impl Review {
                         result.0,
                         Some(result.1),
                         false,
+                        COL_WEIGHTS[5],
                         cx,
                     )),
             )
@@ -1034,6 +1096,19 @@ fn confirmation(
     let chord = keymap::chord_for("review.confirm", cx);
     let summary = format!("{verb} {names}?");
     let available = online && enabled;
+    let note = if !online {
+        Some("Connection lost. Reconnect to confirm these repositories.")
+    } else if !enabled && *action == Action::Merge {
+        Some("Cancel to review the current merge availability.")
+    } else if *action == Action::Rebase {
+        Some("A configured check must pass again on the rebased commit.")
+    } else {
+        None
+    };
+    let tip = match note {
+        Some(n) => format!("{summary} {n}"),
+        None => summary.clone(),
+    };
     div()
         .id("review.confirmation")
         .test_support()
@@ -1041,47 +1116,82 @@ fn confirmation(
         .aria_label(summary.clone())
         .flex()
         .items_center()
-        .flex_wrap()
         .gap(space::SM)
-        .child(summary)
-        .when(!online, |d| {
-            let message = "Connection lost. Reconnect to confirm these repositories.";
-            d.child(
-                div()
-                    .id("review.confirm.offline")
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label(message)
-                    .child(message),
-            )
-        })
-        .when(online && !enabled && *action == Action::Merge, |d| {
-            d.child("Cancel to review the current merge availability.")
-        })
-        .when(*action == Action::Rebase, |d| {
-            d.child("A configured check must pass again on the rebased commit.")
-        })
-        .child(div().flex_1())
+        .h(ui::theme::control::height())
+        .min_w_0()
+        .overflow_hidden()
         .child(
-            ui::quiet_button("review.cancel", "Cancel", cx)
-                .test_support()
-                .on_hint_click(cx.listener(|this, _, _, cx| {
-                    this.confirm = None;
-                    cx.notify();
-                })),
-        )
-        .when(!online || enabled, |d| {
-            let button = ui::primary_button("review.confirm", "Confirm", cx)
-                .role(Role::Button)
-                .aria_label("Confirm")
+            div()
+                .id("review.confirmation.text")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
                 .gap(space::SM)
-                .when(!available, |b| b.opacity(0.5).cursor_default())
-                .when(available, |b| {
-                    b.when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
-                });
-            d.child(ui::disabled(button, !available).test_support())
-        })
+                .overflow_hidden()
+                .text_size(text::small())
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .child(div().min_w_0().truncate().child(summary))
+                .when(!online, |d| {
+                    let message = "Connection lost. Reconnect to confirm these repositories.";
+                    d.child(
+                        div()
+                            .id("review.confirm.offline")
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label(message)
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme(cx).warning)
+                            .child(message),
+                    )
+                })
+                .when(online && !enabled && *action == Action::Merge, |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme(cx).muted)
+                            .child("Cancel to review the current merge availability."),
+                    )
+                })
+                .when(online && *action == Action::Rebase, |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme(cx).muted)
+                            .child("A configured check must pass again on the rebased commit."),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    ui::quiet_button("review.cancel", "Cancel", cx)
+                        .test_support()
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
+                            this.confirm = None;
+                            cx.notify();
+                        })),
+                )
+                .when(!online || enabled, |d| {
+                    let button = ui::primary_button("review.confirm", "Confirm", cx)
+                        .role(Role::Button)
+                        .aria_label("Confirm")
+                        .gap(space::SM)
+                        .when(!available, |b| b.opacity(0.5).cursor_default())
+                        .when(available, |b| {
+                            b.when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
+                                .on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
+                        });
+                    d.child(ui::disabled(button, !available).test_support())
+                }),
+        )
 }
 
 fn hinted(
@@ -1234,21 +1344,26 @@ fn cell(
     value: String,
     signal: Option<Signal>,
     code: bool,
+    weight: f32,
     cx: &App,
 ) -> impl IntoElement {
+    let tip = value.clone();
     div()
         .id(id)
         .test_support()
         .aria_label(value.clone())
         .flex_1()
+        .flex_grow(weight)
         .min_w_0()
+        .overflow_hidden()
         .flex()
         .items_center()
         .gap(space::SM)
         .text_size(text::small())
         .when(code, |d| d.font_family(mono(cx)))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .when_some(signal, |d, signal| d.child(ui::signal_dot(signal, cx)))
-        .child(div().min_w_0().child(value))
+        .child(div().min_w_0().truncate().child(value))
 }
 
 fn field(
@@ -1282,11 +1397,8 @@ fn field(
 }
 
 impl Render for Review {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let center_width = window.viewport_size().width
-            - super::window_columns(window, cx, crate::dock::minimum_width(cx))[0]
-                .unwrap_or(crate::ui::theme::rail::WIDTH);
-        let narrow = center_width < gpui_kit::px(960.);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = self.narrow;
         let scope = Workspace::get(cx).scope().clone();
         let sets = self.queue(cx);
         let selected = sets
@@ -1378,19 +1490,25 @@ impl Render for Review {
                     .aria_selected(selected)
                     .flex_col()
                     .items_start()
+                    .overflow_hidden()
                     .gap(space::XS)
                     .p(space::MD)
                     .when(narrow, |r| r.flex_none().w(review::QUEUE))
+                    .when(!narrow, |r| r.w_full())
                     .when(selected, |r| r.bg(t.selected))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(space::SM)
+                            .w_full()
                             .min_w_0()
+                            .overflow_hidden()
                             .child(ui::signal_dot(meta.signal, cx))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
@@ -1399,6 +1517,9 @@ impl Render for Review {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.muted)
@@ -1408,6 +1529,8 @@ impl Render for Review {
                         div()
                             .flex()
                             .flex_wrap()
+                            .w_full()
+                            .min_w_0()
                             .gap(space::XS)
                             .child(
                                 ui::signal_pill(
@@ -1429,17 +1552,29 @@ impl Render for Review {
                                 )
                             }),
                     )
-                    .when_some(merge_summary, |d, summary| {
-                        d.child(
-                            div()
-                                .id(("review.availability", i))
-                                .test_support()
-                                .aria_label(summary.clone())
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(summary),
-                        )
-                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .h(review::summary_line())
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .when_some(merge_summary, |d, summary| {
+                                d.child(
+                                    div()
+                                        .id(("review.availability", i))
+                                        .test_support()
+                                        .aria_label(summary.clone())
+                                        .w_full()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text::label())
+                                        .text_color(t.muted)
+                                        .child(summary),
+                                )
+                            }),
+                    )
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)),
                     )
@@ -1517,6 +1652,7 @@ impl Render for Review {
             Some(set) => self.details(set, sets.len(), narrow, cx),
             None => div().child(ui::placeholder("No sessions to review.", cx)),
         };
+        let this = cx.weak_entity();
         div()
             .id("review.page")
             .test_support()
@@ -1530,28 +1666,55 @@ impl Render for Review {
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .flex_wrap()
                     .gap(space::LG)
                     .child(
                         div()
+                            .flex_none()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(text::body())
                             .child("Review"),
                     )
-                    .child(div().flex_1())
-                    .children(hints.map(|h| h.text_size(text::small()).text_color(t.muted))),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(space::LG)
+                            .children(
+                                hints.map(|h| h.text_size(text::small()).text_color(t.muted)),
+                            ),
+                    ),
             )
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .when(narrow, |d| d.flex_col())
                     .gap(space::LG)
+                    .on_prepaint(move |bounds, window, cx| {
+                        if bounds.size.width <= px(0.) {
+                            return;
+                        }
+                        let next =
+                            bounds.size.width - review::QUEUE - space::LG < review::detail_min();
+                        if next != narrow {
+                            window.defer(cx, move |_, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.narrow = next;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    })
                     .child(queue)
                     .child(
                         div()
                             .id("review.detail")
+                            .test_support()
                             .flex()
                             .flex_col()
                             .flex_1()

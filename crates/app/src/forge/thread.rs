@@ -2,14 +2,15 @@ use detached_core::types::{self, MrAction};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Enter, InputEvent, Textarea, TextareaState};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    div, prelude::FluentBuilder,
+    AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, prelude::FluentBuilder,
 };
 
 use super::mr_page::MrPage;
 use super::now;
 use crate::files::{Links, Markdown};
+use crate::ui::key_hints::HintClick;
 use crate::ui::page::button;
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::ago;
@@ -314,13 +315,19 @@ impl Thread {
                     .justify_end()
                     .gap(space::SM)
                     .when(closes, |d| {
-                        d.child(button(
-                            "thread.cancel",
-                            if blank { "Cancel" } else { "Discard draft" },
-                            !self.busy,
-                            cx,
-                            |this, window, cx| this.cancel(window, cx),
-                        ))
+                        let label = if blank { "Cancel" } else { "Discard draft" };
+                        let cancel = ui::button("thread.cancel", label, cx)
+                            .min_w(theme::forge::cancel_min())
+                            .justify_center()
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .map(|b| match !self.busy {
+                                true => b.on_hint_click(cx.listener(
+                                    |this, _: &ClickEvent, window, cx| this.cancel(window, cx),
+                                )),
+                                false => b.opacity(0.5),
+                            });
+                        d.child(ui::disabled(cancel, self.busy).test_support())
                     })
                     .when(self.queueable, |d| {
                         d.child(button(
@@ -408,7 +415,13 @@ impl Render for Thread {
                 .gap(space::SM)
                 .min_w_0()
                 .text_color(t.muted)
-                .child(div().font_family(theme::mono(cx)).truncate().child(at))
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_family(theme::mono(cx))
+                        .truncate()
+                        .child(at),
+                )
                 .when(p.outdated, |d| {
                     d.child(
                         div()

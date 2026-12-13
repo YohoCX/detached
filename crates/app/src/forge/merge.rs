@@ -107,82 +107,84 @@ impl MergeWidget {
             "Keep source branch"
         };
         let details = format!("{plan} · {source} → {target} · {fate}");
-        let controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(space::LG)
-            .when(options.len() > 1, |d| {
-                d.child(ui::segmented("merge.method", &options, at, pick, cx))
-            })
-            .when(self.can_delete(mr), |d| {
-                d.child(check(
-                    "merge.delete",
-                    "Delete source branch",
-                    self.delete,
-                    |m, on| m.delete = on,
-                ))
-            })
-            .when(running(mr), |d| {
-                d.child(check(
-                    "merge.auto",
-                    "When the pipeline succeeds",
-                    self.auto,
-                    |m, on| m.auto = on,
-                ))
-            })
-            .child(div().flex_1())
-            .child({
-                let label = match (auto, delete) {
-                    (true, true) => "Schedule merge and delete…",
-                    (true, false) => "Schedule merge",
-                    (false, true) => "Merge and delete…",
-                    (false, false) => "Merge",
-                };
-                let summary = details.clone();
-                ui::page::primary(
-                    "merge.submit",
-                    label,
-                    !busy && (mr.blocking.is_none() || auto),
-                    cx,
-                    move |p, window, cx| {
-                        if !delete {
-                            p.act(action.clone(), cx).detach();
-                            return;
-                        }
-                        let action = action.clone();
-                        let title = if auto {
-                            format!("Schedule merge and delete {source} after CI succeeds?")
-                        } else {
-                            format!("Merge and delete {source}?")
-                        };
-                        let prompt = window.prompt(
-                            PromptLevel::Warning,
-                            &title,
-                            Some(&summary),
-                            &[
-                                if auto {
-                                    "Schedule merge and delete"
-                                } else {
-                                    "Merge and delete"
-                                },
-                                "Cancel",
-                            ],
-                            cx,
-                        );
-                        let page = cx.weak_entity();
-                        window
-                            .spawn(cx, async move |cx| {
-                                if matches!(prompt.await, Ok(0)) {
-                                    let _ = cx.update(|_, cx| {
-                                        let _ = page.update(cx, |p, cx| p.act(action, cx).detach());
-                                    });
-                                }
-                            })
-                            .detach();
-                    },
-                )
-            });
+        let has_options = options.len() > 1 || self.can_delete(mr) || running(mr);
+        let options_row = has_options.then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::LG)
+                .when(options.len() > 1, |d| {
+                    d.child(ui::segmented("merge.method", &options, at, pick, cx))
+                })
+                .when(self.can_delete(mr), |d| {
+                    d.child(check(
+                        "merge.delete",
+                        "Delete source branch",
+                        self.delete,
+                        |m, on| m.delete = on,
+                    ))
+                })
+                .when(running(mr), |d| {
+                    d.child(check(
+                        "merge.auto",
+                        "When the pipeline succeeds",
+                        self.auto,
+                        |m, on| m.auto = on,
+                    ))
+                })
+        });
+        let submit = {
+            let label = match (auto, delete) {
+                (true, true) => "Schedule merge and delete…",
+                (true, false) => "Schedule merge",
+                (false, true) => "Merge and delete…",
+                (false, false) => "Merge",
+            };
+            let summary = details.clone();
+            ui::page::primary(
+                "merge.submit",
+                label,
+                !busy && (mr.blocking.is_none() || auto),
+                cx,
+                move |p, window, cx| {
+                    if !delete {
+                        p.act(action.clone(), cx).detach();
+                        return;
+                    }
+                    let action = action.clone();
+                    let title = if auto {
+                        format!("Schedule merge and delete {source} after CI succeeds?")
+                    } else {
+                        format!("Merge and delete {source}?")
+                    };
+                    let prompt = window.prompt(
+                        PromptLevel::Warning,
+                        &title,
+                        Some(&summary),
+                        &[
+                            if auto {
+                                "Schedule merge and delete"
+                            } else {
+                                "Merge and delete"
+                            },
+                            "Cancel",
+                        ],
+                        cx,
+                    );
+                    let page = cx.weak_entity();
+                    window
+                        .spawn(cx, async move |cx| {
+                            if matches!(prompt.await, Ok(0)) {
+                                let _ = cx.update(|_, cx| {
+                                    let _ = page.update(cx, |p, cx| p.act(action, cx).detach());
+                                });
+                            }
+                        })
+                        .detach();
+                },
+            )
+        };
         div()
             .flex()
             .flex_col()
@@ -200,10 +202,11 @@ impl MergeWidget {
                     .aria_label(status.clone())
                     .flex()
                     .items_center()
+                    .min_w_0()
                     .gap(space::MD)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(ui::dot(dot))
-                    .child(status),
+                    .child(div().flex_1().min_w_0().child(status)),
             )
             .when(!mr.auto_merge, |d| {
                 d.child(
@@ -211,9 +214,18 @@ impl MergeWidget {
                         .id("merge.target")
                         .test_support()
                         .aria_label(details.clone())
+                        .min_w_0()
                         .child(details),
                 )
-                .child(controls)
+                .children(options_row)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_end()
+                        .child(submit),
+                )
             })
     }
 }

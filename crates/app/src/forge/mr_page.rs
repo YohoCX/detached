@@ -11,7 +11,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    Subscription, Task, Window, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::merge::MergeWidget;
@@ -653,14 +653,16 @@ impl MrPage {
         let pick = move |tab, window: &mut Window, cx: &mut App| {
             page.update(cx, |p, cx| p.set_tab(tab, window, cx)).ok();
         };
-        let top = div()
+        let left = div()
             .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(ui::space::MD)
-            .min_w_0()
-            .text_size(text::title())
             .child(
                 labeled("mr.number", format!("{sign}{}", self.number))
+                    .flex_none()
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .when_some(m, |d, m| {
@@ -702,29 +704,49 @@ impl MrPage {
                             .child(name(&s)),
                     )
                 })
-            })
-            .child(div().flex_1())
-            .child(ui::segmented("mr.tabs", &TABS, self.tab, pick, cx))
+            });
+        let top = div()
+            .flex()
+            .items_center()
+            .gap(ui::space::MD)
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(text::title())
+            .child(left)
             .child(
-                ui::icon_button("mr.refresh", Icon::Refresh, cx)
-                    .test_support()
-                    .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
-                    .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(ui::space::MD)
+                    .child(ui::segmented("mr.tabs", &TABS, self.tab, pick, cx))
+                    .child(
+                        ui::icon_button("mr.refresh", Icon::Refresh, cx)
+                            .test_support()
+                            .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
             );
         ui::band(div(), cx)
+            .id("mr.header")
+            .test_support()
             .flex()
             .flex_col()
             .flex_none()
             .justify_center()
             .gap(ui::space::XXS)
-            .min_h(px(44.))
+            .min_h(theme::forge::bar())
             .pl(ui::space::XL)
             .pr(ui::space::MD)
             .py(ui::space::SM)
             .min_w_0()
+            .overflow_hidden()
             .whitespace_nowrap()
             .child(top)
-            .children(m.map(|m| self.meta(m, cx)))
+            .child(match m {
+                Some(m) => self.meta(m, cx).into_any_element(),
+                None => div().h(theme::forge::meta_row()).into_any_element(),
+            })
     }
 
     fn meta(&self, m: &MergeRequest, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -739,44 +761,62 @@ impl MrPage {
             "{} wants to merge {source} into {} {updated}",
             m.author, m.target_branch
         );
-        let branch = |b: String| {
+        let branch = |id: &'static str, b: String| {
+            let tip = b.clone();
             div()
+                .id(id)
                 .min_w_0()
                 .truncate()
                 .px(ui::space::SM)
                 .rounded(radius::KBD)
                 .bg(t.selected_inactive)
                 .font_family(theme::mono(cx))
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .child(b)
         };
+        let author = m.author.clone();
+        let author_tip = author.clone();
         let url = m.web_url.clone();
         labelled("mr.meta", said)
             .flex()
             .items_center()
-            .gap(ui::space::SM)
+            .gap(ui::space::MD)
+            .h(theme::forge::meta_row())
             .min_w_0()
+            .overflow_hidden()
             .text_size(text::small())
             .child(
                 div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(m.author.clone()),
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .gap(ui::space::SM)
+                    .child(
+                        div()
+                            .id("mr.author")
+                            .min_w_0()
+                            .max_w(theme::forge::author_max())
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tooltip(move |w, cx| Tooltip::new(author_tip.clone()).build(w, cx))
+                            .child(author),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.muted)
+                            .child("wants to merge"),
+                    )
+                    .child(branch("mr.source", source))
+                    .child(div().flex_none().text_color(t.muted).child("into"))
+                    .child(branch("mr.target", m.target_branch.clone()))
+                    .child(div().flex_none().text_color(t.muted).child(updated)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(t.muted)
-                    .child("wants to merge"),
-            )
-            .child(branch(source))
-            .child(div().flex_none().text_color(t.muted).child("into"))
-            .child(branch(m.target_branch.clone()))
-            .child(div().flex_none().text_color(t.muted).child(updated))
             .child(
                 ui::pressable("mr.open")
                     .test_support()
-                    .ml_auto()
-                    .pl(ui::space::MD)
                     .text_color(t.accent)
                     .font_weight(FontWeight::SEMIBOLD)
                     .on_hint_click(move |_, _, cx| cx.open_url(&url))
@@ -787,13 +827,19 @@ impl MrPage {
     /// Labels, Reviewers and Approved by, each when there are some.
     fn facts(&self, m: &MergeRequest, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = theme(cx);
-        let pill = |l: &String| {
+        let pill = |(i, l): (usize, &String)| {
+            let tip = l.clone();
             div()
+                .id(("mr.label", i))
+                .max_w(theme::control::tag_max())
+                .min_w_0()
+                .truncate()
                 .px(ui::space::SM)
                 .rounded(radius::PILL)
                 .bg(t.hover)
                 .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .child(l.clone())
         };
         let facts = [
@@ -806,16 +852,25 @@ impl MrPage {
             let dd = match pills {
                 true => div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .flex_wrap()
                     .gap(ui::space::XS)
-                    .children(all.iter().map(pill)),
-                false => div().child(all.join(", ")),
+                    .children(all.iter().enumerate().map(pill)),
+                false => div().flex_1().min_w_0().child(all.join(", ")),
             };
             labelled(id, format!("{dt} {}", all.join(", ")))
                 .flex()
+                .min_w_0()
                 .gap(ui::space::LG)
                 .text_size(text::small())
-                .child(div().flex_none().w(px(80.)).text_color(t.muted).child(dt))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(theme::forge::fact_label())
+                        .text_color(t.muted)
+                        .child(dt),
+                )
                 .child(dd)
                 .into_any_element()
         };
@@ -1113,11 +1168,18 @@ impl MrPage {
                     .child(ui::status(status_of(f), cx))
                     .child(
                         div()
-                            .flex_none()
+                            .min_w_0()
+                            .max_w(relative(0.7))
+                            .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(base_name(&f.path).to_string()),
                     )
-                    .child(muted(dir_name(&f.path).to_string(), cx).flex_1().truncate())
+                    .child(
+                        muted(dir_name(&f.path).to_string(), cx)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
                     .when(n > 0, |d| {
                         let tip = format!("{n} comment threads");
                         d.child(

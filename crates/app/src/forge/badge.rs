@@ -3,7 +3,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, div,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 
 use super::{color, glyph, name, pipelines::Session};
@@ -124,8 +124,29 @@ impl Render for PipelineBadge {
             .hover(|s| s.bg(t.hover))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(|_, window, cx| dock::open("pipelines", window, cx))
-            .child(div().text_color(color(&p.status, cx)).child(glyph))
-            .child(div().text_color(text_color).child(label))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .size(ui::theme::control::ICON)
+                    .items_center()
+                    .justify_center()
+                    .text_color(color(&p.status, cx))
+                    .child(glyph)
+                    .when(stale.is_some(), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .size(space::XS)
+                                .rounded_full()
+                                .bg(t.warning),
+                        )
+                    }),
+            )
+            .child(div().text_color(text_color).child(status))
             .into_any_element()
     }
 }

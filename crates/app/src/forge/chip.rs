@@ -248,6 +248,7 @@ impl MrChip {
         let n = &f.new;
         let from = format!("{}:{}", n.source_project.path, n.source_branch);
         let into = n.target_project.path.clone();
+        let (from_tip, into_tip) = (from.clone(), into.clone());
         let field = |label: &'static str, input: AnyElement| {
             div()
                 .flex()
@@ -268,7 +269,8 @@ impl MrChip {
             .flex()
             .flex_col()
             .gap(ui::space::MD)
-            .w(px(440.))
+            .w(theme::forge::MR_FORM)
+            .overflow_hidden()
             .px(ui::space::XL)
             .py(ui::space::LG)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
@@ -287,12 +289,31 @@ impl MrChip {
                     .test_support()
                     .aria_label(format!("{from} into {into}"))
                     .flex()
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
                     .gap(ui::space::XS)
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child(div().font_family(theme::mono(cx)).child(from))
-                    .child("into")
-                    .child(div().font_family(theme::mono(cx)).child(into)),
+                    .child(
+                        div()
+                            .id("mr.from.source")
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme::mono(cx))
+                            .tooltip(move |w, cx| Tooltip::new(from_tip.clone()).build(w, cx))
+                            .child(from),
+                    )
+                    .child(div().flex_none().child("into"))
+                    .child(
+                        div()
+                            .id("mr.from.target")
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme::mono(cx))
+                            .tooltip(move |w, cx| Tooltip::new(into_tip.clone()).build(w, cx))
+                            .child(into),
+                    ),
             )
             .map(|form| {
                 if let Some(sent) = pending {
@@ -497,9 +518,22 @@ impl Render for MrChip {
             .on_hint_click(move |_, w, cx| show_mr(cx, w, repo.clone(), number))
             .child(
                 div()
+                    .relative()
                     .flex()
+                    .flex_none()
                     .text_color(if mr.draft { t.muted } else { t.accent })
-                    .child(Icon::Mr.size(theme::control::ICON)),
+                    .child(Icon::Mr.size(theme::control::ICON))
+                    .when(mr.draft, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .size(ui::space::XS)
+                                .rounded_full()
+                                .bg(t.muted),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -508,14 +542,6 @@ impl Render for MrChip {
                     .text_color(if mr.draft { t.muted } else { t.fg })
                     .child(num),
             )
-            .when(mr.draft, |d| {
-                d.child(
-                    div()
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child("Draft"),
-                )
-            })
             .into_any_element()
     }
 }
