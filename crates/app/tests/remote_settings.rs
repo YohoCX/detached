@@ -15,7 +15,7 @@ use detached_core::settings::Settings as CoreSettings;
 use detached_core::state::Cancel;
 use detached_core::update::Install;
 use detached_core::update::testutil::{Server, keys};
-use detached_remote::{PathKind, Relays, SecretKey, enrollment_code};
+use detached_remote::{OwnedRelay, PathKind, Relays, SecretKey, enrollment_code};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui_kit::test::TestWindowExt;
@@ -1063,4 +1063,192 @@ fn reopen_remote_setup_and_skip_without_reapplying_access(cx: &mut TestAppContex
     assert!(
         app.update(|_, cx| devices::snapshot(cx).is_some_and(|s| s.enabled && s.paired.is_empty()))
     );
+}
+
+#[gpui_kit::test]
+fn remote_sheets_and_host_cards_hold_layout_at_768px_and_130_percent(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let owned = [
+            "https://very-long-self-hosted-relay-hostname-for-layout-stability-check.example.dev/",
+            "https://relay-two.internal.example.dev/",
+            "https://relay-three.internal.example.dev/",
+            "https://relay-four.internal.example.dev/",
+            "https://relay-five.internal.example.dev/",
+            "https://relay-six.internal.example.dev/",
+            "https://relay-seven.internal.example.dev/",
+            "https://relay-eight.internal.example.dev/",
+        ]
+        .into_iter()
+        .map(|url| OwnedRelay {
+            url: url.parse().unwrap(),
+            id: SecretKey::generate().public(),
+        })
+        .collect();
+        sb.state
+            .set_block(
+                RELAY_BLOCK,
+                Relays {
+                    public: true,
+                    owned,
+                },
+            )
+            .unwrap();
+    });
+    app.simulate_resize(gpui_kit::size(px(960.), px(768.)));
+    app.update(|_, cx| {
+        #[cfg(target_os = "linux")]
+        remote::set_start_at_login_runner(|_| Ok(()), cx);
+        settings::open(cx, "remote");
+    });
+    wait_until(&mut app, |cx| cx.find("settings.remote.setup").is_some());
+
+    app.click("settings.remote.setup");
+    wait_until(&mut app, |cx| cx.find("remote.setup.next").is_some());
+    let assert_footer_in_panel = |cx: &mut TestApp, id: &'static str| {
+        let panel = cx.find("overlay.panel").unwrap().bounds();
+        let btn = cx.find(id).unwrap().bounds();
+        assert!(
+            btn.bottom() <= panel.bottom() + px(1.),
+            "{id} clipped outside panel: {btn:?} vs {panel:?}"
+        );
+    };
+    assert_footer_in_panel(&mut app, "remote.setup.next");
+
+    app.click("remote.setup.next");
+    wait_until(&mut app, |cx| {
+        cx.find("remote.setup.relay.public").is_some()
+    });
+    assert_footer_in_panel(&mut app, "remote.setup.next");
+
+    app.click("remote.setup.addOwn");
+    wait_until(&mut app, |cx| {
+        cx.find("remote.setup.install.domain").is_some()
+    });
+    assert_footer_in_panel(&mut app, "remote.setup.pairServer");
+    app.click("remote.setup.install.domain");
+    app.input("relay.example.dev");
+    wait_until(&mut app, |cx| cx.find("remote.setup.install.cmd").is_some());
+    assert_footer_in_panel(&mut app, "remote.setup.pairServer");
+    let deb_before = app.find("remote.setup.install.deb").unwrap().bounds();
+    let copy_before = app.find("remote.setup.install.copy").unwrap().bounds();
+    app.click("remote.setup.install.copy");
+    wait_until(&mut app, |cx| {
+        label(cx, "remote.setup.install.copy").as_deref() == Some("Copied")
+    });
+    assert_eq!(
+        app.find("remote.setup.install.copy")
+            .unwrap()
+            .bounds()
+            .size
+            .width,
+        copy_before.size.width
+    );
+    assert_eq!(
+        app.find("remote.setup.install.deb")
+            .unwrap()
+            .bounds()
+            .left(),
+        deb_before.left()
+    );
+
+    app.click("remote.setup.back");
+    wait_until(&mut app, |cx| {
+        cx.find("remote.setup.relay.public").is_some()
+    });
+    app.click("remote.setup.next");
+    wait_until(&mut app, |cx| cx.find("remote.setup.copyCode").is_some());
+    assert_footer_in_panel(&mut app, "remote.setup.skip");
+    let regen_before = app.find("remote.setup.regenerate").unwrap().bounds();
+    let invite_copy_before = app.find("remote.setup.copyCode").unwrap().bounds();
+    app.click("remote.setup.copyCode");
+    wait_until(&mut app, |cx| {
+        label(cx, "remote.setup.copyCode").as_deref() == Some("Copied")
+    });
+    assert_eq!(
+        app.find("remote.setup.copyCode")
+            .unwrap()
+            .bounds()
+            .size
+            .width,
+        invite_copy_before.size.width
+    );
+    assert_eq!(
+        app.find("remote.setup.regenerate").unwrap().bounds().left(),
+        regen_before.left()
+    );
+
+    app.click("remote.setup.skip");
+    wait_until(&mut app, |cx| cx.find("remote.setup.done").is_some());
+    assert_footer_in_panel(&mut app, "remote.setup.done");
+    app.click("remote.setup.done");
+
+    app.update(|_, cx| settings::open(cx, "remote"));
+    wait_until(&mut app, |cx| cx.find("settings.remote.copyKey").is_some());
+    let page = app.find("settings.remote").unwrap().bounds();
+    let id_box = app.find("settings.remote.identity").unwrap().bounds();
+    let conn_box = app.find("settings.remote.connection").unwrap().bounds();
+    assert!(id_box.right() <= page.right() + px(1.));
+    assert!(conn_box.right() <= page.right() + px(1.));
+    let owned_remove = app
+        .find(("settings.remote.relay.remove", 0usize))
+        .unwrap()
+        .bounds();
+    assert!(
+        owned_remove.right() <= page.right() + px(1.),
+        "long owned relay row keeps Remove inside page: {owned_remove:?} vs {page:?}"
+    );
+
+    let copy_key_w = app
+        .find("settings.remote.copyKey")
+        .unwrap()
+        .bounds()
+        .size
+        .width;
+    app.click("settings.remote.copyKey");
+    wait_until(&mut app, |cx| {
+        label(cx, "settings.remote.copyKey").as_deref() == Some("Copied")
+    });
+    assert_eq!(
+        app.find("settings.remote.copyKey")
+            .unwrap()
+            .bounds()
+            .size
+            .width,
+        copy_key_w
+    );
+
+    let why_w = app
+        .find("settings.remote.whyToggle")
+        .unwrap()
+        .bounds()
+        .size
+        .width;
+    app.click("settings.remote.whyToggle");
+    wait_until(&mut app, |cx| {
+        label(cx, "settings.remote.whyToggle").as_deref() == Some("Hide")
+    });
+    assert_eq!(
+        app.find("settings.remote.whyToggle")
+            .unwrap()
+            .bounds()
+            .size
+            .width,
+        why_w
+    );
+
+    app.click("settings.remote.testNetwork");
+    wait_until(&mut app, |cx| {
+        cx.find("remote.netCheck.verdict").is_some() && cx.find("remote.netCheck.relays").is_some()
+    });
+    let panel = app.find("overlay.panel").unwrap().bounds();
+    let relays = app.find("remote.netCheck.relays").unwrap().bounds();
+    let close = app.find("remote.netCheck.close").unwrap().bounds();
+    assert!(
+        relays.bottom() > close.top(),
+        "netCheck body must overflow into scroll so footer pinning is exercised: {relays:?} vs {close:?} in {panel:?}"
+    );
+    assert_footer_in_panel(&mut app, "remote.netCheck.close");
+    assert_footer_in_panel(&mut app, "remote.netCheck.rerun");
+    app.click("remote.netCheck.close");
 }

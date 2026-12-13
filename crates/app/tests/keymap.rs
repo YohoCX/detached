@@ -251,3 +251,39 @@ fn keymap_search_typing_over_review_does_not_trigger_review_bindings(cx: &mut Te
     assert!(app.find("settings.keymap").is_none());
     assert!(app.find("review.confirmation").is_none());
 }
+
+#[gpui_kit::test]
+fn keymap_recorder_keeps_buttons_on_one_row_as_chords_grow(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    app.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
+    app.update(|_, cx| detached_app::settings::open(cx, "keymap"));
+    wait_until(app, |app| app.find("keymap.record.file.goto").is_some());
+
+    app.click("keymap.record.file.goto");
+    wait_until(app, |app| app.find("keymap.capture").is_some());
+    let page = app.find("settings.keymap").unwrap().bounds();
+    let save_before = app.find("keymap.save").unwrap().bounds();
+    let unbind_before = app.find("keymap.unbind").unwrap().bounds();
+    let cancel_before = app.find("keymap.cancel").unwrap().bounds();
+    assert_eq!(save_before.top(), cancel_before.top());
+    assert_eq!(unbind_before.top(), cancel_before.top());
+
+    for chord in [
+        "ctrl-alt-shift-k",
+        "ctrl-alt-shift-m",
+        "ctrl-alt-shift-p",
+        "ctrl-alt-shift-q",
+    ] {
+        app.press(chord);
+    }
+    settle(app);
+    let save_after = app.find("keymap.save").unwrap().bounds();
+    let unbind_after = app.find("keymap.unbind").unwrap().bounds();
+    let cancel_after = app.find("keymap.cancel").unwrap().bounds();
+    assert_eq!(save_after.top(), save_before.top());
+    assert_eq!(unbind_after.top(), unbind_before.top());
+    assert_eq!(cancel_after.top(), cancel_before.top());
+    assert!(cancel_after.right() <= page.right() + gpui_kit::px(1.));
+}

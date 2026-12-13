@@ -495,3 +495,28 @@ fn install_to_path_says_when_no_cli_is_beside_the_app(cx: &mut TestAppContext) {
     let said = cx.find("settings.cli.said").unwrap();
     assert!(said.label().unwrap().ends_with("beside Detached."));
 }
+
+#[gpui_kit::test]
+fn cli_install_button_uses_short_label_with_stable_min_width_at_130_percent(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
+    cx.update(|_, cx| detached_app::settings::open(cx, "cli"));
+    settle(cx);
+
+    let page = cx.find("settings.cli").unwrap().bounds();
+    let install = cx.find("settings.cli.install").unwrap();
+    assert_eq!(install.label(), Some("Install to PATH"));
+    let bounds = install.bounds();
+    assert!(
+        bounds.right() <= page.right() + gpui_kit::px(1.),
+        "Install button stays inside page: {bounds:?} vs {page:?}"
+    );
+    assert!(
+        bounds.size.width >= gpui_kit::px(136.) * 1.3 - gpui_kit::px(1.),
+        "Install button reserves scaled min width: {bounds:?}"
+    );
+}

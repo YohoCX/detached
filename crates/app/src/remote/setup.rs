@@ -7,10 +7,11 @@ use detached_core::error::{Error, Result};
 use detached_remote::{OwnedRelay, RelayUrl, Relays, parse_enrollment_code};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, div, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::activity::Activity;
 use kernel::calls::{Scope, SettingsEdit};
@@ -1069,11 +1070,14 @@ impl Render for SetupSheet {
                             .px(space::MD)
                             .py(space::SM)
                             .flex()
+                            .min_w_0()
                             .items_center()
                             .gap(space::SM)
                             .child(ui::signal_dot(Signal::Neutral, cx))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .font_family(mono(cx))
                                     .text_size(text::label())
                                     .text_color(t.fg)
@@ -1153,11 +1157,14 @@ impl Render for SetupSheet {
                                     .child(
                                         div()
                                             .flex()
+                                            .flex_1()
+                                            .min_w_0()
                                             .items_center()
                                             .gap(space::SM)
                                             .child(ui::signal_dot(Signal::Neutral, cx))
                                             .child(
                                                 div()
+                                                    .flex_none()
                                                     .text_size(text::small())
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(t.fg)
@@ -1165,6 +1172,8 @@ impl Render for SetupSheet {
                                             )
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .font_family(mono(cx))
                                                     .text_size(text::label())
                                                     .text_color(t.muted)
@@ -1401,6 +1410,8 @@ impl Render for SetupSheet {
                                             .child(
                                                 ui::disabled(
                                                     ui::quiet_button("remote.setup.install.copy", copy_label, cx)
+                                                        .justify_center()
+                                                        .min_w(ui::theme::remote::copy_min())
                                                         .role(Role::Button)
                                                         .aria_label(copy_label)
                                                         .when(cmd.is_none(), |b| b.opacity(0.45))
@@ -1570,6 +1581,8 @@ impl Render for SetupSheet {
                                                             copy_label,
                                                             cx,
                                                         )
+                                                        .justify_center()
+                                                        .min_w(ui::theme::remote::copy_code_min())
                                                         .test_support()
                                                         .role(Role::Button)
                                                         .aria_label(copy_label)
@@ -1977,36 +1990,43 @@ impl Render for SetupSheet {
             }
         };
 
-        div()
-            .id("remote.setup.sheet")
-            .test_support()
-            .flex()
-            .flex_col()
-            .child(div().p(space::XL).child(body))
-            .child(
-                div()
-                    .px(space::XL)
-                    .py(space::LG)
-                    .border_t_1()
-                    .border_color(t.line)
-                    .child(footer),
-            )
+        ui::overlay::sheet_body(
+            div().p(space::XL).child(body),
+            div()
+                .px(space::XL)
+                .py(space::LG)
+                .child(footer)
+                .into_any_element(),
+            cx,
+        )
+        .id("remote.setup.sheet")
+        .test_support()
     }
 }
 
 fn summary_row(id: &'static str, label: &'static str, value: String, cx: &App) -> impl IntoElement {
     let t = theme(cx);
+    let tip = SharedString::from(value.clone());
     div()
         .id(id)
         .test_support()
         .aria_label(value.clone())
         .flex()
+        .min_w_0()
         .items_center()
         .justify_between()
         .gap(space::MD)
         .text_size(text::label())
-        .child(div().text_color(t.muted).child(label))
-        .child(div().font_family(mono(cx)).text_color(t.fg).child(value))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(div().flex_none().text_color(t.muted).child(label))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(mono(cx))
+                .text_color(t.fg)
+                .child(value),
+        )
 }
 
 #[cfg(test)]

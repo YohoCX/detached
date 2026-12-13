@@ -165,3 +165,39 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
         assert!(app.find(stale).is_none());
     }
 }
+
+#[gpui_kit::test]
+fn skills_untrusted_review_subrow_and_long_name_hold_layout_at_130_percent(
+    cx: &mut TestAppContext,
+) {
+    let long = "very-long-untrusted-skill-name-for-layout-stability-regression";
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "main");
+        sb.state.change_text_size(|_| 130).unwrap();
+        skill(&r.join(".detached/skills").join(long), "long skill");
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
+    let main = cx.sb.path("repos/main").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(main), cx));
+    cx.update(|_, cx| settings::open(cx, "skills"));
+
+    let row_id = format!("skills.Shared.{long}");
+    let review_id = format!("skills.review.Shared.{long}");
+    wait_until(cx, |cx| cx.find(review_id.clone()).is_some());
+
+    let page = cx.find("settings.skills").unwrap().bounds();
+    let row_b = cx.find(row_id).unwrap().bounds();
+    let review_b = cx.find(review_id).unwrap().bounds();
+    assert!(
+        review_b.top() >= row_b.bottom() - gpui_kit::px(1.),
+        "Review in Sharing sits on a sub-row below skill row: {review_b:?} vs {row_b:?}"
+    );
+    assert!(
+        row_b.right() <= page.right() + gpui_kit::px(1.),
+        "skill row stays inside page: {row_b:?} vs {page:?}"
+    );
+    assert!(
+        review_b.right() <= page.right() + gpui_kit::px(1.),
+        "Review in Sharing stays inside page: {review_b:?} vs {page:?}"
+    );
+}

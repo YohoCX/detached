@@ -1567,6 +1567,8 @@ impl Render for InviteSheet {
                                                     copy_label,
                                                     cx,
                                                 )
+                                                .justify_center()
+                                                .min_w(ui::theme::remote::copy_code_min())
                                                 .test_support()
                                                 .role(Role::Button)
                                                 .aria_label(copy_label)

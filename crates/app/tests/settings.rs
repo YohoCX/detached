@@ -580,3 +580,156 @@ fn chat_settings_keeps_mode_row_height_and_puts_save_error_below_header(cx: &mut
         "error stays within page width: {err:?} vs {page:?}"
     );
 }
+
+#[gpui_kit::test]
+fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::secrets;
+    use detached_core::types::{AccountInput, Provider};
+    use gpui_kit::size;
+
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "main");
+        sb.state.change_text_size(|_| 130).unwrap();
+        detached_core::api::save_account(
+            &sb.state,
+            AccountInput {
+                id: None,
+                provider: Provider::Gitlab,
+                label: "Very Long Corporate GitLab Enterprise Account Label For Layout".into(),
+                base_url: "https://gitlab.internal.example.com".into(),
+                username: "developer".into(),
+                token: Some("test-token-123".into()),
+            },
+        )
+        .unwrap();
+        let vars: Vec<_> = (0..8)
+            .map(|i| (format!("LONG_ENV_VAR_NAME_{i}"), "val".into()))
+            .collect();
+        secrets::save(&sb.state, "very-long-profile-name-for-layout", &vars).unwrap();
+        let themes = sb.state.config_dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(
+            themes.join("long.json"),
+            r#"{"name":"Very Long Custom Theme Name That Must Truncate","extends":"Stillness"}"#,
+        )
+        .unwrap();
+    });
+    cx.simulate_resize(size(px(900.), px(768.)));
+
+    cx.update(|_, cx| settings::open(cx, "git"));
+    wait_until(cx, |cx| cx.find("settings.gitPath").is_some());
+    let git_page = cx.find("settings.git").unwrap().bounds();
+    let git_input_b = cx.find("settings.gitPath").unwrap().bounds();
+    let git_apply_b = cx.find("settings.apply").unwrap().bounds();
+    assert!(
+        git_input_b.size.width > px(300.),
+        "gitPath input scales with text size: {git_input_b:?}"
+    );
+    assert!(
+        git_apply_b.right() <= git_page.right() + px(1.),
+        "git Apply stays inside page: {git_apply_b:?} vs {git_page:?}"
+    );
+    assert!(
+        (git_apply_b.center().y - git_input_b.center().y).abs() <= px(2.),
+        "Apply stays aligned with gitPath: {git_apply_b:?} vs {git_input_b:?}"
+    );
+
+    cx.click("settings.autoFetchSeconds");
+    cx.press("secondary-a");
+    cx.input("abc");
+    cx.click("settings.applyAutoFetch");
+    wait_until(cx, |cx| cx.find("settings.autoFetch.error").is_some());
+    let input_b = cx.find("settings.autoFetchSeconds").unwrap().bounds();
+    let err_b = cx.find("settings.autoFetch.error").unwrap().bounds();
+    assert!(
+        err_b.size.width > px(300.),
+        "autoFetch error gets full card width: {err_b:?}"
+    );
+    assert!(
+        err_b.top() >= input_b.bottom() - px(1.),
+        "autoFetch error sits below input: {err_b:?} vs {input_b:?}"
+    );
+    assert!(err_b.right() <= git_page.right() + px(1.));
+
+    cx.update(|_, cx| settings::open(cx, "accounts"));
+    wait_until(cx, |cx| cx.find(("accounts.row", 0usize)).is_some());
+    cx.update(|w, cx| w.within(("accounts.row", 0usize)).click("remove", cx));
+    settle(cx);
+    let acc_page = cx.find("settings.accounts").unwrap().bounds();
+    let (edit_b, cancel_b, confirm_b) = cx.update(|w, _| {
+        let row = w.within(("accounts.row", 0usize));
+        (
+            row.find("edit").bounds(),
+            row.find("cancel").bounds(),
+            row.find("confirm").bounds(),
+        )
+    });
+    assert!(
+        cancel_b.top() >= edit_b.bottom() - px(1.),
+        "remove confirm sits on a sub-row below Edit: {cancel_b:?} vs {edit_b:?}"
+    );
+    assert!(confirm_b.right() <= acc_page.right() + px(1.));
+
+    let main = cx.sb.path("repos/main").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(main), cx));
+    cx.update(|_, cx| settings::open(cx, "env"));
+    wait_until(cx, |cx| {
+        cx.find("env.profile.very-long-profile-name-for-layout")
+            .is_some()
+    });
+    let env_page = cx.find("settings.env").unwrap().bounds();
+    let edit_env = cx
+        .find("env.edit.very-long-profile-name-for-layout")
+        .unwrap()
+        .bounds();
+    let remove_env = cx
+        .find("env.remove.very-long-profile-name-for-layout")
+        .unwrap()
+        .bounds();
+    assert!(edit_env.right() <= env_page.right() + px(1.));
+    assert!(remove_env.right() <= env_page.right() + px(1.));
+
+    cx.click("env.new");
+    cx.click("env.name");
+    cx.input("draft");
+    cx.click("env.scope.repository");
+    wait_until(cx, |cx| cx.find("env.saveBeforeSwitch").is_some());
+    let save_switch = cx.find("env.saveBeforeSwitch").unwrap().bounds();
+    let stay = cx.find("env.stay").unwrap().bounds();
+    assert!(stay.right() <= env_page.right() + px(1.));
+    assert!(save_switch.right() <= env_page.right() + px(1.));
+
+    cx.update(|_, cx| settings::open(cx, "appearance"));
+    wait_until(cx, |cx| cx.find("settings.textSize").is_some());
+    let swatch_id = "settings.theme.Very Long Custom Theme Name That Must Truncate";
+    wait_until(cx, |cx| cx.find(swatch_id).is_some());
+    cx.click(swatch_id);
+    settle(cx);
+    let app_page = cx.find("settings.appearance").unwrap().bounds();
+    let swatch = cx.find(swatch_id).unwrap().bounds();
+    let check = cx.find("settings.theme.selected").unwrap().bounds();
+    assert!(
+        swatch.right() <= app_page.right() + px(1.),
+        "long theme swatch stays inside page: {swatch:?} vs {app_page:?}"
+    );
+    assert!(
+        check.right() <= swatch.right() + px(1.),
+        "selected check icon stays inside swatch: {check:?} vs {swatch:?}"
+    );
+
+    reveal_setting(cx, "text.reset");
+    cx.click("text.reset");
+    wait_until(cx, |cx| {
+        cx.find("settings.textSize")
+            .and_then(|e| e.label().map(str::to_owned))
+            .as_deref()
+            == Some("100%")
+    });
+    let metric_100 = cx.find("settings.textSize").unwrap().bounds();
+    assert!(
+        metric_100.size.width >= px(43.),
+        "textSize reserves mono metric slot: {metric_100:?}"
+    );
+}

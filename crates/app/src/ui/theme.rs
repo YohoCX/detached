@@ -527,6 +527,54 @@ pub mod processes {
     }
 }
 
+pub mod remote {
+    use gpui_kit::{Pixels, px};
+
+    pub fn copy_min() -> Pixels {
+        super::scale(px(68.))
+    }
+
+    pub fn copy_code_min() -> Pixels {
+        super::scale(px(104.))
+    }
+
+    pub fn copy_key_min() -> Pixels {
+        super::scale(px(84.))
+    }
+
+    pub fn why_min() -> Pixels {
+        super::scale(px(58.))
+    }
+}
+
+pub mod keymap {
+    use gpui_kit::{Pixels, px};
+
+    pub fn id_max() -> Pixels {
+        super::scale(px(180.))
+    }
+}
+
+pub mod settings {
+    use gpui_kit::{Pixels, px};
+
+    pub fn git_binary_input() -> Pixels {
+        super::scale(px(280.))
+    }
+
+    pub fn auto_fetch_input() -> Pixels {
+        super::scale(px(88.))
+    }
+
+    pub fn cli_install_min() -> Pixels {
+        super::scale(px(136.))
+    }
+
+    pub fn text_size_min() -> Pixels {
+        super::scale(px(44.))
+    }
+}
+
 pub mod chat {
     use gpui_kit::{Pixels, px};
 

@@ -13,7 +13,7 @@ use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
 use crate::ui::page::{
-    Tone, button, card, item, labeled, layout, muted, refresh, state, tag, toggle,
+    Tone, button, card, item, item_actions, labeled, layout, muted, refresh, state, tag, toggle,
 };
 use crate::ui::{self, theme};
 
@@ -150,17 +150,20 @@ impl Render for Page {
             };
             let name = div()
                 .flex()
+                .min_w_0()
                 .items_center()
                 .gap(ui::space::SM)
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::MEDIUM)
                         .child(s.name.clone()),
                 )
                 .child(tag(source(s.source), cx));
             let first = description.lines().next().unwrap_or_default().to_string();
-            item(
+            let row = item(
                 name,
                 Some(first.into()).filter(|d: &SharedString| !d.is_empty()),
                 cx,
@@ -174,25 +177,28 @@ impl Render for Page {
             .when(!tip.is_empty(), |r| {
                 r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)))
-            .when(
-                !s.trusted && s.error.is_none() && s.overridden.is_none(),
-                |row| {
+            .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)));
+            let review = (!s.trusted && s.error.is_none() && s.overridden.is_none())
+                .then(|| {
                     let scope = match s.source {
                         Source::Local => detached_core::store::Scope::Local,
                         Source::Shared => detached_core::store::Scope::Shared,
-                        _ => return row,
+                        _ => return None,
                     };
                     let name = s.name.clone();
-                    row.child(button(
+                    Some(button(
                         format!("skills.review.{:?}.{name}", s.source),
                         "Review in Sharing",
                         true,
                         cx,
                         move |_, _, cx| super::open_shared_skill(name.clone(), scope, cx),
                     ))
-                },
-            )
+                })
+                .flatten();
+            match review {
+                Some(action) => item_actions(row, [action]).into_any_element(),
+                None => row.into_any_element(),
+            }
         });
         let none = value.all.is_empty().then(|| {
             item(
@@ -203,7 +209,7 @@ impl Render for Page {
                 cx,
             )
         });
-        let skills: Vec<_> = skills.map(IntoElement::into_any_element).collect();
+        let skills: Vec<_> = skills.collect();
         page = page.child(card(
             Some("Skills"),
             None,

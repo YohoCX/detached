@@ -17,7 +17,10 @@ use kernel::workspace::Workspace;
 
 use crate::ui::{
     self,
-    page::{Tone, button, card, danger, error, item, layout, muted, path, primary, state, tag},
+    page::{
+        Tone, button, card, danger, error, item, item_actions, layout, muted, path, primary, state,
+        tag,
+    },
 };
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
@@ -254,24 +257,38 @@ impl Render for Page {
                         label.aria_description(detail)
                     })
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(ui::space::SM)
-                    .child(div().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(tag(branch, cx));
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name),
+                    )
+                    .when(!branch.is_empty(), |d| d.child(tag(branch, cx)));
                 let mut line = item(label, detail, cx).child(path(id("path"), path_.clone(), cx));
                 if self.confirm.as_ref() == Some(&path_) {
                     let p = path_.clone();
-                    line = line
-                        .child(button(id("cancel"), "Cancel", true, cx, |this, _, cx| {
-                            this.confirm = None;
-                            cx.notify();
-                        }))
-                        .child(danger(
-                            id("confirm"),
-                            "Discard changes and remove",
-                            cx,
-                            move |this, _, cx| this.remove(p.clone(), true, cx),
-                        ));
+                    item_actions(
+                        line,
+                        [
+                            button(id("cancel"), "Cancel", true, cx, |this, _, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            })
+                            .into_any_element(),
+                            danger(
+                                id("confirm"),
+                                "Discard changes and remove",
+                                cx,
+                                move |this, _, cx| this.remove(p.clone(), true, cx),
+                            )
+                            .into_any_element(),
+                        ],
+                    )
+                    .into_any_element()
                 } else {
                     if self.refused.as_ref() == Some(&path_) {
                         let p = path_.clone();
@@ -300,8 +317,8 @@ impl Render for Page {
                             move |this, _, cx| this.remove(p.clone(), false, cx),
                         ));
                     }
+                    line.into_any_element()
                 }
-                line.into_any_element()
             })
             .collect();
         if !rows.is_empty() {

@@ -17,7 +17,7 @@ use kernel::workspace::Workspace;
 
 use crate::ui::{
     self,
-    page::{button, card, error, item, labeled, layout, muted, primary},
+    page::{button, card, error, item, item_actions, labeled, layout, muted, primary},
     text,
 };
 
@@ -390,19 +390,15 @@ impl Render for Page {
                 "Save changes to {name} in {} before switching?",
                 self.scope_label()
             );
-            page = page.child(
-                item(warning, None, cx)
-                    .child(button(
-                        "env.stay",
-                        "Keep editing",
-                        !self.busy,
-                        cx,
-                        |p, _, cx| {
-                            p.pending = None;
-                            cx.notify();
-                        },
-                    ))
-                    .child(button(
+            page = page.child(item_actions(
+                item(warning, None, cx),
+                [
+                    button("env.stay", "Keep editing", !self.busy, cx, |p, _, cx| {
+                        p.pending = None;
+                        cx.notify();
+                    })
+                    .into_any_element(),
+                    button(
                         "env.discard",
                         "Discard changes",
                         !self.busy,
@@ -413,15 +409,18 @@ impl Render for Page {
                                 cx.notify();
                             }
                         },
-                    ))
-                    .child(primary(
+                    )
+                    .into_any_element(),
+                    primary(
                         "env.saveBeforeSwitch",
                         "Save and switch",
                         !self.busy,
                         cx,
                         |p, _, cx| p.save(cx),
-                    )),
-            );
+                    )
+                    .into_any_element(),
+                ],
+            ));
         }
         if let Some(path) = &self.target.1 {
             let scopes = div().flex().gap(ui::space::SM);
@@ -466,16 +465,15 @@ impl Render for Page {
                     .aria_label(format!("{name} · {}", vars.join(", ")))
                     .flex()
                     .flex_col();
+                let detail = (!vars.is_empty()).then(|| SharedString::from(vars.join(", ")));
                 let row = item(
-                    div().font_weight(FontWeight::MEDIUM).child(name.clone()),
-                    None,
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.clone()),
+                    detail,
                     cx,
-                )
-                .child(
-                    muted(vars.join(", "), cx)
-                        .font_family(ui::theme::mono(cx))
-                        .text_size(text::small())
-                        .truncate(),
                 )
                 .child(button(
                     id("edit"),

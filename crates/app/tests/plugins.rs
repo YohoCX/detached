@@ -368,3 +368,47 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
         cx.find("plugin.manage").is_some() && cx.find("terminal").is_none()
     });
 }
+
+#[gpui_kit::test]
+fn plugin_actions_wrap_in_subrow_within_page_at_130_percent(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        fixture(sb);
+        sb.state.change_text_size(|_| 130).unwrap();
+        let plugin = sb.path("local-postgres");
+        let manifest = fs::read_to_string(plugin.join("plugin.toml")).unwrap();
+        fs::write(
+            plugin.join("plugin.toml"),
+            manifest.replace(
+                "name = \"Local Postgres\"",
+                "name = \"Local Postgres With A Very Long Plugin Name For Layout Testing\"",
+            ),
+        )
+        .unwrap();
+    });
+    app.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
+    let plugin = app.sb.path("local-postgres");
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
+    app.click("plugins.add.global");
+    wait_until(&mut app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.folder.local-postgres").is_some()
+    });
+
+    let page = app.find("settings.plugins").unwrap().bounds();
+    for id in [
+        "plugins.disable.local-postgres",
+        "plugins.update.local-postgres",
+        "plugins.remove.local-postgres",
+        "plugins.folder.local-postgres",
+    ] {
+        let b = app.find(id).unwrap().bounds();
+        assert!(
+            b.right() <= page.right() + gpui_kit::px(1.),
+            "{id} overflows plugins page: {b:?} vs {page:?}"
+        );
+    }
+}

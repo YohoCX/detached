@@ -1020,3 +1020,37 @@ fn a_large_invitation_keeps_the_complete_copyable_code(cx: &mut TestAppContext) 
     app.click("remote.invite.copy");
     assert_eq!(app.read_from_clipboard().and_then(|c| c.text()), Some(code));
 }
+
+#[gpui_kit::test]
+fn invite_copy_button_keeps_stable_width_at_130_percent(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    enable_local(&mut app);
+    let host_key = SecretKey::generate().public().to_string();
+    app.update(|w, cx| {
+        let workspace = Workspace::get(cx).local_id().workspace.clone();
+        pair::open_invite_for(
+            InviteTarget::Local {
+                name: "Home · linux".into(),
+                host_id: Some(host_key),
+                workspace,
+            },
+            w,
+            cx,
+        );
+    });
+    wait_until(&mut app, |cx| cx.find("remote.invite.copy").is_some());
+    let copy_before = app.find("remote.invite.copy").unwrap().bounds();
+    let regen_before = app.find("remote.invite.regenerate").unwrap().bounds();
+
+    app.click("remote.invite.copy");
+    wait_until(&mut app, |cx| {
+        label(cx, "remote.invite.copy").as_deref() == Some("Copied")
+    });
+    let copy_after = app.find("remote.invite.copy").unwrap().bounds();
+    let regen_after = app.find("remote.invite.regenerate").unwrap().bounds();
+    assert_eq!(copy_after.size.width, copy_before.size.width);
+    assert_eq!(regen_after.left(), regen_before.left());
+    assert_eq!(regen_after.top(), regen_before.top());
+}

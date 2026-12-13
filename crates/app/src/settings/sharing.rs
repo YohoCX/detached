@@ -15,8 +15,8 @@ use kernel::sharing::{RepoEdit, Sharing, SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
 
 use crate::ui::page::{
-    Tone, button, card, danger, error, item, labeled, layout, muted, path, primary, refresh, state,
-    tag, toggle,
+    Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path, primary,
+    refresh, state, tag, toggle,
 };
 use crate::ui::{self, DrawnMenu, text, theme};
 
@@ -341,95 +341,112 @@ impl Page {
             "repo".into()
         };
         let id = |suffix: &str| SharedString::from(format!("sharing.marks.{id}{suffix}"));
-        let mut row = item(label, None, cx).child(if mark.is_some() {
-            state("trusted", Tone::Good, cx)
-        } else {
-            state("not trusted", Tone::Muted, cx)
-        });
-        if let Some(mark) = mark {
-            let forks = mark.forks;
-            let forks_target = target.clone();
-            let selected = mark.remote.as_deref().unwrap_or("origin");
-            let label = format!("Own remote · {selected}");
-            let options = std::iter::once(("Default (origin)".to_string(), None))
-                .chain(remotes.iter().map(|r| (r.clone(), Some(r.clone()))));
-            let me = cx.weak_entity();
-            let menu = options.fold(DrawnMenu::default(), |menu, (label, remote)| {
-                let on = remote == mark.remote;
-                let (me, target) = (me.clone(), target.clone());
-                let shown = self.target.clone();
-                menu.item(label, move |_, cx| {
-                    _ = me.update(cx, |this, cx| {
-                        if this.target == shown {
-                            this.write(
-                                "marks",
-                                cx,
-                                SharingEdit::Trust {
-                                    target: target.clone(),
-                                    edit: TrustEdit::Remote(remote.clone()),
-                                },
-                            );
-                        }
-                    });
-                })
-                .checked(on)
-            });
-            let trigger = ui::button(id(".remote"), label, cx).test_support();
-            let forks = toggle(
-                if workspace {
-                    id(".forks")
-                } else {
-                    "sharing.marks.forks".into()
-                },
-                forks,
-                "Include forks",
-                window,
-                cx,
-            )
-            .when(!self.busy, |toggle| {
-                toggle.on_click(cx.listener(move |this, _, _, cx| {
-                    this.write(
-                        "marks",
-                        cx,
-                        SharingEdit::Trust {
-                            target: forks_target.clone(),
-                            edit: TrustEdit::Forks(!forks),
-                        },
-                    );
-                }))
-            });
-            row = row
-                .when(!self.busy && !remotes.is_empty(), |row| {
-                    row.child(menu.button(id(".remote.menu"), trigger, window, cx))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(ui::space::MD)
-                        .text_size(text::small())
-                        .text_color(theme(cx).muted)
-                        .child("Include forks")
-                        .child(forks),
-                );
-        }
         let trusted = mark.is_some();
-        row.child(button(
-            id(""),
-            if trusted { "Stop trusting" } else { "Trust" },
-            !self.busy,
+        let row = item(div().min_w_0().truncate().child(label), None, cx)
+            .child(if trusted {
+                state("trusted", Tone::Good, cx)
+            } else {
+                state("not trusted", Tone::Muted, cx)
+            })
+            .child(button(
+                id(""),
+                if trusted { "Stop trusting" } else { "Trust" },
+                !self.busy,
+                cx,
+                {
+                    let target = target.clone();
+                    move |this, _, cx| {
+                        this.write(
+                            "marks",
+                            cx,
+                            SharingEdit::Trust {
+                                target: target.clone(),
+                                edit: TrustEdit::Trusted(!trusted),
+                            },
+                        );
+                    }
+                },
+            ));
+        let Some(mark) = mark else {
+            return row;
+        };
+        let forks = mark.forks;
+        let forks_target = target.clone();
+        let selected = mark.remote.as_deref().unwrap_or("origin");
+        let label = format!("Own remote · {selected}");
+        let options = std::iter::once(("Default (origin)".to_string(), None))
+            .chain(remotes.iter().map(|r| (r.clone(), Some(r.clone()))));
+        let me = cx.weak_entity();
+        let menu = options.fold(DrawnMenu::default(), |menu, (label, remote)| {
+            let on = remote == mark.remote;
+            let (me, target) = (me.clone(), target.clone());
+            let shown = self.target.clone();
+            menu.item(label, move |_, cx| {
+                _ = me.update(cx, |this, cx| {
+                    if this.target == shown {
+                        this.write(
+                            "marks",
+                            cx,
+                            SharingEdit::Trust {
+                                target: target.clone(),
+                                edit: TrustEdit::Remote(remote.clone()),
+                            },
+                        );
+                    }
+                });
+            })
+            .checked(on)
+        });
+        let trigger = ui::button_capped(
+            id(".remote"),
+            label,
+            ui::theme::control::action_button_max(),
             cx,
-            move |this, _, cx| {
+        )
+        .test_support();
+        let forks = toggle(
+            if workspace {
+                id(".forks")
+            } else {
+                "sharing.marks.forks".into()
+            },
+            forks,
+            "Include forks",
+            window,
+            cx,
+        )
+        .when(!self.busy, |toggle| {
+            toggle.on_click(cx.listener(move |this, _, _, cx| {
                 this.write(
                     "marks",
                     cx,
                     SharingEdit::Trust {
-                        target: target.clone(),
-                        edit: TrustEdit::Trusted(!trusted),
+                        target: forks_target.clone(),
+                        edit: TrustEdit::Forks(!forks),
                     },
                 );
-            },
-        ))
+            }))
+        });
+        let mut sub: Vec<AnyElement> = Vec::new();
+        if !self.busy && !remotes.is_empty() {
+            sub.push(
+                menu.button(id(".remote.menu"), trigger, window, cx)
+                    .into_any_element(),
+            );
+        }
+        sub.push(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(ui::space::MD)
+                .text_size(text::small())
+                .text_color(theme(cx).muted)
+                .child("Include forks")
+                .child(forks)
+                .into_any_element(),
+        );
+        item_actions(row, sub)
     }
 
     fn marks(
@@ -771,10 +788,13 @@ impl Render for Page {
             let scope = format!("{:?}", entry.scope).to_lowercase();
             let name = div()
                 .flex()
+                .min_w_0()
                 .items_center()
                 .gap(ui::space::SM)
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::MEDIUM)
                         .child(entry.name.clone()),
@@ -785,30 +805,9 @@ impl Render for Page {
             let mut line = item(name, Some(entry.kind.title().into()), cx)
                 .id(SharedString::from(id.clone()))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
-            if !entry.trusted {
-                let accept = entry.clone();
-                let hash = SharedString::from(format!("Its hash: {}", entry.hash));
-                line = line
-                    .child(
-                        state("needs acceptance", Tone::Warn, cx)
-                            .id(SharedString::from(format!("{id}.hash")))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(hash.clone()).build(window, cx)
-                            }),
-                    )
-                    .child(primary(
-                        SharedString::from(format!("{id}.accept")),
-                        "Review version",
-                        !self.busy,
-                        cx,
-                        move |this, _, cx| {
-                            this.review_item(accept.clone(), cx);
-                        },
-                    ));
-            }
-            if matches!(entry.scope, Scope::Local | Scope::Shared) {
+            let move_btn = matches!(entry.scope, Scope::Local | Scope::Shared).then(|| {
                 let it = entry.clone();
-                line = line.child(button(
+                button(
                     SharedString::from(format!("{id}.move")),
                     if it.scope == Scope::Local {
                         "Share"
@@ -820,15 +819,42 @@ impl Render for Page {
                     move |this, _, cx| {
                         this.edit_repo("items", cx, RepoEdit::Move(it.clone()));
                     },
-                ));
-            }
+                )
+            });
+            let row = if !entry.trusted {
+                let accept = entry.clone();
+                let hash = SharedString::from(format!("Its hash: {}", entry.hash));
+                line = line.child(
+                    state("needs acceptance", Tone::Warn, cx)
+                        .id(SharedString::from(format!("{id}.hash")))
+                        .tooltip(move |window, cx| Tooltip::new(hash.clone()).build(window, cx)),
+                );
+                let mut actions = vec![
+                    primary(
+                        SharedString::from(format!("{id}.accept")),
+                        "Review version",
+                        !self.busy,
+                        cx,
+                        move |this, _, cx| {
+                            this.review_item(accept.clone(), cx);
+                        },
+                    )
+                    .into_any_element(),
+                ];
+                if let Some(btn) = move_btn {
+                    actions.push(btn.into_any_element());
+                }
+                item_actions(line, actions).into_any_element()
+            } else {
+                line.children(move_btn).into_any_element()
+            };
             let focused = self.focus.as_ref().is_some_and(|focus| {
                 entry.kind == Kind::Skills && entry.name == focus.name && entry.scope == focus.scope
             });
             div()
                 .flex()
                 .flex_col()
-                .child(line)
+                .child(row)
                 .when(!focused && !entry.trusted, |d| {
                     d.children(self.item_review(&id, entry, cx))
                 })

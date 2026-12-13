@@ -5,7 +5,7 @@ use detached_core::plugins::{Plugin, Scope, State};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, AsyncWindowContext, Context, Entity, IntoElement,
-    ParentElement, PathPromptOptions, PromptLevel, SharedString, WeakEntity, Window,
+    ParentElement, PathPromptOptions, PromptLevel, SharedString, Styled, WeakEntity, Window, div,
 };
 use kernel::blocking;
 use kernel::calls::{Machine, Scope as Route};
@@ -14,7 +14,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
-use crate::ui::page::{button, card, error, item, layout, muted, tag};
+use crate::ui::page::{button, card, error, item, item_actions, layout, muted, tag};
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     let scope = Workspace::get(cx).scope().clone();
@@ -280,12 +280,13 @@ impl Page {
             if p.shadowed {
                 about.push("Overridden in this workspace".into());
             }
-            let mut row = item(
-                if p.manifest.name.is_empty() {
-                    p.manifest.id.clone()
-                } else {
-                    p.manifest.name.clone()
-                },
+            let title = if p.manifest.name.is_empty() {
+                p.manifest.id.clone()
+            } else {
+                p.manifest.name.clone()
+            };
+            let row = item(
+                div().min_w_0().truncate().child(title),
                 Some(
                     about
                         .into_iter()
@@ -296,6 +297,7 @@ impl Page {
                 ),
                 cx,
             );
+            let mut actions: Vec<AnyElement> = Vec::new();
             let toggle: (_, _, fn(Plugin) -> Change) = match p.state {
                 State::Off => ("enable", "Turn on", Change::Enable),
                 State::Consent => ("review", "Review", Change::Review),
@@ -310,50 +312,53 @@ impl Page {
                     continue;
                 }
                 let p = p.clone();
-                row = row.child(button(
-                    id(key),
-                    label,
-                    !self.busy,
-                    cx,
-                    move |page, window, cx| {
+                actions.push(
+                    button(id(key), label, !self.busy, cx, move |page, window, cx| {
                         page.change(make(p.clone()), window, cx);
-                    },
-                ));
+                    })
+                    .into_any_element(),
+                );
             }
             if p.state == State::Consent {
                 let p = p.clone();
-                row = row.child(button(
-                    id("disable"),
-                    "Turn off",
-                    !self.busy,
-                    cx,
-                    move |page, w, cx| {
-                        page.change(Change::Disable(p.clone()), w, cx);
-                    },
-                ));
+                actions.push(
+                    button(
+                        id("disable"),
+                        "Turn off",
+                        !self.busy,
+                        cx,
+                        move |page, w, cx| {
+                            page.change(Change::Disable(p.clone()), w, cx);
+                        },
+                    )
+                    .into_any_element(),
+                );
             }
             if self.scope.id().is_local() {
                 let dir = p.dir.clone();
-                row = row.child(button(
-                    id("folder"),
-                    "Open folder",
-                    !self.busy,
-                    cx,
-                    move |_, _, cx| {
-                        let dir = dir.clone();
-                        let task = blocking::run(cx, move || {
-                            detached_core::api::open_folder(&dir.to_string_lossy())
-                        });
-                        cx.spawn(async move |_, cx| {
-                            if let Err(e) = task.await {
-                                cx.update(|cx| super::say(e.to_string(), true, cx));
-                            }
-                        })
-                        .detach();
-                    },
-                ));
+                actions.push(
+                    button(
+                        id("folder"),
+                        "Open folder",
+                        !self.busy,
+                        cx,
+                        move |_, _, cx| {
+                            let dir = dir.clone();
+                            let task = blocking::run(cx, move || {
+                                detached_core::api::open_folder(&dir.to_string_lossy())
+                            });
+                            cx.spawn(async move |_, cx| {
+                                if let Err(e) = task.await {
+                                    cx.update(|cx| super::say(e.to_string(), true, cx));
+                                }
+                            })
+                            .detach();
+                        },
+                    )
+                    .into_any_element(),
+                );
             }
-            rows.push(row.into_any_element());
+            rows.push(item_actions(row, actions).into_any_element());
         }
         if rows.is_empty() {
             rows.push(

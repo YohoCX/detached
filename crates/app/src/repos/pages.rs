@@ -18,8 +18,8 @@ use gpui_kit::{
 use super::{say, workspace_then};
 use crate::settings::{Group, register_page};
 use crate::ui::page::{
-    Opt, Pick, Tone, button, card, danger, error, item, labeled, layout, muted, path, primary,
-    select, tag,
+    Opt, Pick, Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path,
+    primary, select, tag,
 };
 use crate::ui::{self, radius, text, theme, theme::mono};
 use kernel::calls::{Machine, Scope, ScopeId, SettingsEdit, SettingsPage, WorkspaceEdit};
@@ -620,30 +620,12 @@ impl Model {
                 a.username
             );
             let (id, edit, rm) = (a.id.clone(), a.clone(), a.id.clone());
-            let remove = match self.removing.as_ref() == Some(&a.id) {
-                true => vec![
-                    button("cancel", "Cancel", true, cx, |this, _, cx| {
-                        this.removing = None;
-                        cx.notify();
-                    }),
-                    danger("confirm", "Remove", cx, move |this, window, cx| {
-                        this.remove(rm.clone(), window, cx)
-                    }),
-                ],
-                false => vec![button("remove", "Remove", true, cx, move |this, _, cx| {
-                    this.removing = Some(rm.clone());
-                    cx.notify();
-                })],
-            };
             let label = div()
+                .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .child(title.clone());
-            item(label, Some(about.clone().into()), cx)
-                .id(("accounts.row", i))
-                .test_support()
-                .aria_label(title)
-                .aria_description(about)
+            let row = item(label, Some(about.clone().into()), cx)
                 .children(state.map(|(full, word, tone)| {
                     let tip = SharedString::from(full.clone());
                     ui::page::state(word, tone, cx)
@@ -665,8 +647,32 @@ impl Model {
                     !editing && !self.writing,
                     cx,
                     move |this, window, cx| this.edit(Some(&edit), window, cx),
-                ))
-                .children(remove)
+                ));
+            let row = if self.removing.as_ref() == Some(&a.id) {
+                item_actions(
+                    row,
+                    [
+                        button("cancel", "Cancel", true, cx, |this, _, cx| {
+                            this.removing = None;
+                            cx.notify();
+                        })
+                        .into_any_element(),
+                        danger("confirm", "Remove", cx, move |this, window, cx| {
+                            this.remove(rm.clone(), window, cx)
+                        })
+                        .into_any_element(),
+                    ],
+                )
+            } else {
+                row.child(button("remove", "Remove", true, cx, move |this, _, cx| {
+                    this.removing = Some(rm.clone());
+                    cx.notify();
+                }))
+            };
+            row.id(("accounts.row", i))
+                .test_support()
+                .aria_label(title)
+                .aria_description(about)
         });
         let rows: Vec<_> = rows.collect();
         let empty = "No accounts. Add one to fetch and pull over https with a token.";
@@ -796,18 +802,11 @@ impl Model {
             cx,
         )
         .child(
-            div()
-                .w(px(280.))
-                .child(
-                    ui::input(&self.git, cx)
-                        .id("settings.gitPath")
-                        .aria_label(field_label("Git binary", self.git_errors[0].as_deref())),
-                )
-                .children(
-                    self.git_errors[0]
-                        .clone()
-                        .map(|error_| error("settings.git.error", error_, cx)),
-                ),
+            div().w(ui::theme::settings::git_binary_input()).child(
+                ui::input(&self.git, cx)
+                    .id("settings.gitPath")
+                    .aria_label(field_label("Git binary", self.git_errors[0].as_deref())),
+            ),
         )
         .child(primary(
             "settings.apply",
@@ -832,21 +831,14 @@ impl Model {
             cx,
         )
         .child(
-            div()
-                .w(px(88.))
-                .child(
-                    ui::input(&self.auto_fetch, cx)
-                        .id("settings.autoFetchSeconds")
-                        .aria_label(field_label(
-                            "Auto-fetch interval. Seconds between fetches. Set to 0 to turn off.",
-                            self.git_errors[1].as_deref(),
-                        )),
-                )
-                .children(
-                    self.git_errors[1]
-                        .clone()
-                        .map(|error_| error("settings.autoFetch.error", error_, cx)),
-                ),
+            div().w(ui::theme::settings::auto_fetch_input()).child(
+                ui::input(&self.auto_fetch, cx)
+                    .id("settings.autoFetchSeconds")
+                    .aria_label(field_label(
+                        "Auto-fetch interval. Seconds between fetches. Set to 0 to turn off.",
+                        self.git_errors[1].as_deref(),
+                    )),
+            ),
         )
         .child(button(
             "settings.applyAutoFetch",
@@ -870,7 +862,19 @@ impl Model {
                 );
             },
         ));
-        let rows = env.into_iter().chain([custom, fetch]);
+        let git_error = self.git_errors[0]
+            .clone()
+            .map(|error_| error("settings.git.error", error_, cx));
+        let fetch_error = self.git_errors[1]
+            .clone()
+            .map(|error_| error("settings.autoFetch.error", error_, cx));
+        let rows = env
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .chain([custom.into_any_element()])
+            .chain(git_error)
+            .chain([fetch.into_any_element()])
+            .chain(fetch_error);
         layout(
             "settings.git",
             "Git",

@@ -2,14 +2,17 @@
 
 use detached_core::error::{Error, Result};
 use detached_core::{os, owner};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window,
+    AnyView, App, AppContext, ClickEvent, Context, IntoElement, ParentElement, Render, Role,
+    StatefulInteractiveElement, Styled, Window, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use std::path::PathBuf;
 
-use crate::ui::page::{card, item, labeled, layout, primary};
-use crate::ui::{text, theme};
+use crate::ui::key_hints::HintClick;
+use crate::ui::page::{card, item, labeled, layout};
+use crate::ui::{self, text, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     let target = app_folder().and_then(|dir| owner::install_path(&dir, &kernel::core(cx).env()));
@@ -75,17 +78,25 @@ impl Render for Page {
             Ok(path) => format!("Target on {}: {}", self.device, path.display()),
             Err(error) => format!("Target on {}: {error}", self.device),
         };
-        let install = item("detached-cli", Some(detail.into()), cx).child(primary(
-            "settings.cli.install",
-            if self.busy {
-                "Installing…"
-            } else {
-                "Install to PATH on this computer"
-            },
-            !self.busy && self.target.is_ok(),
-            cx,
-            |this, _, cx| this.install(cx),
-        ));
+        let label = if self.busy {
+            "Installing…"
+        } else {
+            "Install to PATH"
+        };
+        let enabled = !self.busy && self.target.is_ok();
+        let install_btn = ui::primary_button("settings.cli.install", label, cx)
+            .justify_center()
+            .min_w(ui::theme::settings::cli_install_min())
+            .role(Role::Button)
+            .aria_label(label)
+            .map(|b| match enabled {
+                true => {
+                    b.on_hint_click(cx.listener(|this, _: &ClickEvent, _, cx| this.install(cx)))
+                }
+                false => b.opacity(0.5),
+            });
+        let install = item("detached-cli", Some(detail.into()), cx)
+            .child(ui::disabled(install_btn, !enabled).test_support());
         let said = said.map(|(text, error)| {
             let t = theme(cx);
             item(

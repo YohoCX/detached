@@ -849,11 +849,14 @@ impl Render for Page {
                         let id = a.id;
                         let editing = self.editing == Some(id);
                         let overridden = overrides.as_ref().is_some_and(|o| o.contains_key(id));
-                        let head = item(a.title, None, cx)
+                        let head = item(div().min_w_0().truncate().child(a.title), None, cx)
                             .min_h(ui::theme::scale(px(34.)))
                             .py(space::XS)
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .max_w(ui::theme::keymap::id_max())
+                                    .truncate()
                                     .text_color(t.muted)
                                     .font_family(mono(cx))
                                     .text_size(text::small())
@@ -909,9 +912,8 @@ impl Render for Page {
                                     row.child(
                                         div()
                                             .flex()
-                                            .flex_wrap()
+                                            .min_w_0()
                                             .items_center()
-                                            .justify_end()
                                             .gap(space::SM)
                                             .px(space::LG)
                                             .pb(space::SM)
@@ -921,6 +923,9 @@ impl Render for Page {
                                                     .test_support()
                                                     .track_focus(&self.capture)
                                                     .aria_label("Record shortcut")
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_size(text::small())
                                                     .text_color(t.muted)
                                                     .child(if self.recorded.is_empty() {

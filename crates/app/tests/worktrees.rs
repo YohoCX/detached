@@ -278,3 +278,45 @@ fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(cx: &m
             .is_empty()
     );
 }
+
+#[gpui_kit::test]
+fn worktree_confirm_row_and_long_branch_stay_within_page_at_130_percent(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "main");
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
+    let main = cx.sb.path("repos/main").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(main), cx));
+    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    wait_until(cx, |cx| cx.find("worktrees.branch").is_some());
+
+    cx.click("worktrees.branch");
+    cx.input("feature/very-long-worktree-branch-name-for-layout-stability");
+    cx.click("worktrees.create");
+    wait_until(cx, |cx| listed_worktree(cx).is_some());
+    let tree = listed_worktree(cx).unwrap();
+    fs::write(tree.join("dirty"), "change").unwrap();
+
+    cx.click("worktrees.remove.0");
+    wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
+    cx.click("worktrees.force.0");
+    wait_until(cx, |cx| cx.find("worktrees.confirm.0").is_some());
+
+    let page = cx.find("settings.worktrees").unwrap().bounds();
+    let path_b = cx.find("worktrees.path.0").unwrap().bounds();
+    let cancel_b = cx.find("worktrees.cancel.0").unwrap().bounds();
+    let confirm_b = cx.find("worktrees.confirm.0").unwrap().bounds();
+    assert!(
+        cancel_b.top() >= path_b.bottom() - gpui_kit::px(1.),
+        "confirm sub-row sits below worktree row: {cancel_b:?} vs {path_b:?}"
+    );
+    assert!(
+        confirm_b.right() <= page.right() + gpui_kit::px(1.),
+        "confirm stays inside page: {confirm_b:?} vs {page:?}"
+    );
+    assert!(
+        path_b.right() <= page.right() + gpui_kit::px(1.),
+        "path stays inside page: {path_b:?} vs {page:?}"
+    );
+}

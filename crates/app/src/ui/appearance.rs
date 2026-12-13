@@ -3,6 +3,7 @@
 use detached_core::api;
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -89,12 +90,14 @@ impl Appearance {
         });
         let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
         let chosen = name.clone();
+        let tip = name.clone();
         div()
             .id(SharedString::from(format!("settings.theme.{name}")))
             .test_support()
             .role(Role::RadioButton)
             .aria_label(name.clone())
             .aria_toggled(on.into())
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .flex()
             .flex_col()
             .gap(space::MD)
@@ -114,14 +117,21 @@ impl Appearance {
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(space::SM)
                     .px(space::XS)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(name)
+                    .child(div().flex_1().min_w_0().truncate().child(name))
                     .when(on, |d| {
-                        d.text_color(t.fg)
-                            .child(div().text_color(t.accent).child(Icon::Check))
+                        d.text_color(t.fg).child(
+                            div()
+                                .id("settings.theme.selected")
+                                .test_support()
+                                .flex_none()
+                                .text_color(t.accent)
+                                .child(Icon::Check),
+                        )
                     }),
             )
     }
@@ -179,13 +189,20 @@ impl Render for Appearance {
                 actions::dispatch(w, cx, id)
             })
         };
+        let percent_label = format!("{percent}%");
         let text_size = item("Text size", None, cx).child(
             div()
                 .flex()
                 .items_center()
                 .gap(space::MD)
                 .child(change("text.decrease", "−", percent > MIN_TEXT_SIZE))
-                .child(labeled("settings.textSize", format!("{percent}%")))
+                .child(
+                    super::metric(percent_label.clone(), theme::settings::text_size_min(), cx)
+                        .id("settings.textSize")
+                        .test_support()
+                        .aria_label(percent_label)
+                        .text_center(),
+                )
                 .child(change("text.increase", "+", percent < MAX_TEXT_SIZE))
                 .child(change("text.reset", "Reset", percent != DEFAULT_TEXT_SIZE)),
         );

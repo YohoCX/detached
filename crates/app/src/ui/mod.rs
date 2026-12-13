@@ -313,12 +313,24 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl IntoElement, cx: &App) -
         .child(icon)
 }
 
+fn button_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    b.border_color(transparent_black()).hover(|s| s.bg(t.hover))
+}
+
 /// A ghost pill: a secondary action, filled only when hovered.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
-    let t = theme(cx);
-    pill(id, label)
-        .border_color(transparent_black())
-        .hover(|s| s.bg(t.hover))
+    button_style(pill(id, label), cx)
+}
+
+/// A `button` capped at `max_w`, truncating with a tooltip.
+pub fn button_capped(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    max_w: Pixels,
+    cx: &App,
+) -> Stateful<Div> {
+    button_style(pill_capped(id, label, max_w), cx)
 }
 
 fn primary_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {

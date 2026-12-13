@@ -2,6 +2,7 @@ mod common;
 
 use common::*;
 use detached_app::settings;
+use detached_core::council::marks::{self, Council};
 use detached_core::store::{Files, Kind, RepoStore, Scope};
 use gpui_kit::TestAppContext;
 use std::path::PathBuf;
@@ -226,5 +227,94 @@ fn sharing_an_item_moves_it_in_the_host_checkout(cx: &mut TestAppContext) {
     assert_eq!(
         store.list(&core, Kind::Roles).unwrap()[0].scope,
         Scope::Shared
+    );
+}
+
+#[gpui_kit::test]
+fn sharing_trust_and_untrusted_item_subrows_hold_layout_at_130_percent(cx: &mut TestAppContext) {
+    let long = "very-long-untrusted-shared-role-name-for-layout-stability-check.md";
+    let long_remote =
+        "very-long-upstream-git-remote-name-that-must-be-capped-in-sharing-settings-layout";
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "main");
+        sb.git(
+            &r,
+            &[
+                "remote",
+                "add",
+                long_remote,
+                "https://example.com/org/repo.git",
+            ],
+        );
+        sb.state.change_text_size(|_| 130).unwrap();
+        let path = r.join(".detached/roles").join(long);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "role body").unwrap();
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(768.)));
+    let main = cx.sb.path("repos/main").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(main), cx));
+    cx.update(|_, cx| settings::open(cx, "sharing"));
+
+    let accept_id = format!("sharing.roles.{long}.Shared.accept");
+    wait_until(cx, |cx| {
+        cx.find("sharing.marks.repo").is_some() && cx.find(accept_id.clone()).is_some()
+    });
+
+    reveal_setting(cx, "sharing.marks.repo");
+    cx.click("sharing.marks.repo");
+    wait_until(cx, |cx| {
+        cx.find("sharing.marks.forks").is_some() && cx.find("sharing.marks.repo.remote").is_some()
+    });
+    cx.click("sharing.marks.repo.remote");
+    let chosen = (0usize..4)
+        .find(|&n| {
+            cx.find(("menu.item", n))
+                .is_some_and(|e| e.label() == Some(long_remote))
+        })
+        .unwrap();
+    cx.click(("menu.item", chosen));
+    wait_until(cx, |cx| {
+        cx.settings(|s| {
+            s.block::<Council>(marks::BLOCK).is_some_and(|c| {
+                c.repos.first().and_then(|m| m.remote.as_deref()) == Some(long_remote)
+            })
+        })
+    });
+    settle(cx);
+
+    let page = cx.find("settings.sharing").unwrap().bounds();
+    let trust_b = cx.find("sharing.marks.repo").unwrap().bounds();
+    let remote_b = cx.find("sharing.marks.repo.remote").unwrap().bounds();
+    let forks_b = cx.find("sharing.marks.forks").unwrap().bounds();
+    assert!(
+        remote_b.right() <= page.right() + gpui_kit::px(1.),
+        "Own remote trigger stays capped inside page: {remote_b:?} vs {page:?}"
+    );
+    assert!(
+        remote_b.size.width <= gpui_kit::px(360.),
+        "Own remote trigger caps width: {remote_b:?}"
+    );
+    assert!(
+        forks_b.top() >= trust_b.bottom() - gpui_kit::px(1.),
+        "Include forks sits on a sub-row below Trust: {forks_b:?} vs {trust_b:?}"
+    );
+    assert!(
+        forks_b.right() <= page.right() + gpui_kit::px(1.),
+        "Include forks stays inside page: {forks_b:?} vs {page:?}"
+    );
+
+    let accept_b = cx.find(accept_id).unwrap().bounds();
+    let move_b = cx
+        .find(format!("sharing.roles.{long}.Shared.move"))
+        .unwrap()
+        .bounds();
+    assert!(
+        accept_b.right() <= page.right() + gpui_kit::px(1.),
+        "Review version stays inside page: {accept_b:?} vs {page:?}"
+    );
+    assert!(
+        move_b.right() <= page.right() + gpui_kit::px(1.),
+        "Make local stays inside page: {move_b:?} vs {page:?}"
     );
 }

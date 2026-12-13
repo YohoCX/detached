@@ -7,6 +7,7 @@ use detached_core::error::Error;
 use detached_remote::{OwnedRelay, PathKind, RelayUrl, Relays};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Role, StatefulInteractiveElement,
@@ -706,10 +707,13 @@ impl Render for RemotePage {
             item(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(space::SM)
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("Remote access on {}", self.host_name)),
                     )
@@ -776,6 +780,7 @@ impl Render for RemotePage {
             "Copy key"
         };
         let copy_key_id = host_id.clone();
+        let fp_tip = fp_text.clone();
         let identity_box = ui::card(div(), cx)
             .id("settings.remote.identity")
             .test_support()
@@ -789,11 +794,15 @@ impl Render for RemotePage {
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap(space::SM)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(text::body())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
@@ -801,6 +810,7 @@ impl Render for RemotePage {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.muted)
@@ -812,6 +822,7 @@ impl Render for RemotePage {
                     .px(space::MD)
                     .py(space::XS)
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap(space::SM)
@@ -820,6 +831,11 @@ impl Render for RemotePage {
                             .id("settings.remote.hostFingerprint")
                             .test_support()
                             .aria_label(fp_text.clone())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(fp_tip.clone()).build(window, cx)
+                            })
+                            .flex_1()
+                            .min_w_0()
                             .truncate()
                             .font_family(mono(cx))
                             .text_size(text::label())
@@ -829,6 +845,8 @@ impl Render for RemotePage {
                     )
                     .child(
                         ui::quiet_button("settings.remote.copyKey", copy_label, cx)
+                            .justify_center()
+                            .min_w(ui::theme::remote::copy_key_min())
                             .test_support()
                             .role(Role::Button)
                             .aria_label(copy_label)
@@ -842,6 +860,8 @@ impl Render for RemotePage {
             )
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .font_family(mono(cx))
                     .text_size(text::label())
                     .text_color(t.muted)
@@ -865,6 +885,7 @@ impl Render for RemotePage {
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap(space::SM)
@@ -882,6 +903,7 @@ impl Render for RemotePage {
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap(space::SM)
@@ -891,16 +913,20 @@ impl Render for RemotePage {
                             .test_support()
                             .aria_label(path_text.clone())
                             .flex()
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
                             .gap(space::SM)
                             .text_size(text::body())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(ui::signal_dot(path_signal, cx))
-                            .child(path_text),
+                            .child(div().flex_1().min_w_0().truncate().child(path_text)),
                     )
                     .child(
                         ui::quiet_button("settings.remote.whyToggle", why_label, cx)
+                            .justify_center()
+                            .min_w(ui::theme::remote::why_min())
                             .test_support()
                             .role(Role::Button)
                             .aria_label(why_label)
@@ -934,6 +960,7 @@ impl Render for RemotePage {
 
         let host_grid = div()
             .flex()
+            .min_w_0()
             .gap(space::MD)
             .items_stretch()
             .child(identity_box)
@@ -968,6 +995,7 @@ impl Render for RemotePage {
             );
             let remove_url = owned.url.clone();
             let remove_name = host.clone();
+            let host_tip = host.clone();
             let next_relays = Relays {
                 public: relays.public,
                 owned: relays
@@ -983,7 +1011,9 @@ impl Render for RemotePage {
                         .id(("settings.remote.relay.owned", i))
                         .test_support()
                         .aria_label(format!("{host} · {detail}"))
+                        .tooltip(move |window, cx| Tooltip::new(host_tip.clone()).build(window, cx))
                         .flex()
+                        .min_w_0()
                         .items_center()
                         .gap(space::SM)
                         .child(ui::signal_dot(
@@ -992,6 +1022,8 @@ impl Render for RemotePage {
                         ))
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .font_family(mono(cx))
                                 .text_size(text::small())
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1174,11 +1206,14 @@ impl Render for RemotePage {
                     item(
                         div()
                             .flex()
+                            .min_w_0()
                             .items_center()
                             .gap(space::SM)
                             .child(ui::signal_dot(Signal::Wait, cx))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(knock.name.clone()),
                             )
@@ -1234,6 +1269,7 @@ impl Render for RemotePage {
                     .test_support()
                     .aria_label(format!("{name} · {meta}"))
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(space::SM)
                     .child(ui::signal_dot(
@@ -1244,7 +1280,13 @@ impl Render for RemotePage {
                         },
                         cx,
                     ))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name.clone()),
+                    )
                     .when(is_self, |d| {
                         d.child(
                             ui::signal_pill(Signal::Neutral, "This device", cx)
@@ -2422,65 +2464,59 @@ impl Render for NetCheckSheet {
         let scope = self.scope.clone();
         let host_name = self.host_name.clone();
         let page = self.page.clone();
-        div()
-            .id("remote.netCheck.sheet")
-            .test_support()
+        let footer = div()
+            .px(space::XL)
+            .py(space::LG)
             .flex()
-            .flex_col()
-            .child(div().p(space::XL).child(body))
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
             .child(
                 div()
-                    .px(space::XL)
-                    .py(space::LG)
-                    .border_t_1()
-                    .border_color(t.line)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(space::MD)
+                    .gap(space::SM)
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                ui::quiet_button("remote.netCheck.rerun", "Run again", cx)
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Run again")
-                                    .when(self.progress.is_some(), |b| b.opacity(0.5))
-                                    .on_hint_click(cx.listener(|this, _, _, cx| this.run(cx))),
-                            )
-                            .when(suggest_relay && self.progress.is_none(), |d| {
-                                d.child(
-                                    ui::button("remote.netCheck.addServer", "Add server…", cx)
-                                        .test_support()
-                                        .role(Role::Button)
-                                        .aria_label("Add server")
-                                        .on_hint_click(move |_, w, cx| {
-                                            let relays = Settings::in_scope(cx, scope.id())
-                                                .and_then(|s| s.block::<Relays>(RELAY_BLOCK))
-                                                .unwrap_or_default();
-                                            open_add_server_sheet(
-                                                scope.clone(),
-                                                host_name.clone(),
-                                                relays,
-                                                page.clone(),
-                                                w,
-                                                cx,
-                                            );
-                                        }),
-                                )
-                            }),
-                    )
-                    .child(
-                        ui::primary_button("remote.netCheck.close", "Done", cx)
+                        ui::quiet_button("remote.netCheck.rerun", "Run again", cx)
                             .test_support()
                             .role(Role::Button)
-                            .aria_label("Done")
-                            .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
-                    ),
+                            .aria_label("Run again")
+                            .when(self.progress.is_some(), |b| b.opacity(0.5))
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                    )
+                    .when(suggest_relay && self.progress.is_none(), |d| {
+                        d.child(
+                            ui::button("remote.netCheck.addServer", "Add server…", cx)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Add server")
+                                .on_hint_click(move |_, w, cx| {
+                                    let relays = Settings::in_scope(cx, scope.id())
+                                        .and_then(|s| s.block::<Relays>(RELAY_BLOCK))
+                                        .unwrap_or_default();
+                                    open_add_server_sheet(
+                                        scope.clone(),
+                                        host_name.clone(),
+                                        relays,
+                                        page.clone(),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                        )
+                    }),
             )
+            .child(
+                ui::primary_button("remote.netCheck.close", "Done", cx)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Done")
+                    .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
+            )
+            .into_any_element();
+        ui::overlay::sheet_body(div().p(space::XL).child(body), footer, cx)
+            .id("remote.netCheck.sheet")
+            .test_support()
     }
 }
 
