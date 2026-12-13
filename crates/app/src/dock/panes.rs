@@ -1118,7 +1118,7 @@ pub(super) fn confirm_unsaved(
                 _ => "",
             };
             let repo = tab.doc.repo().unwrap_or_default();
-            (tab.name(cx), path, repo)
+            (tab.title(cx), path, repo)
         })
         .collect();
     let names: Vec<_> = destinations

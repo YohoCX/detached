@@ -214,20 +214,12 @@ impl Render for StatusBar {
                 })
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_hint_click(|_, window, cx| dock::open("events", window, cx))
-                .child(Icon::Question.size(px(12.)))
+                .child(Icon::Bell.size(theme::control::SMALL_ICON))
                 .when(unread > 0, |d| d.child(unread.to_string()))
         });
         let councils = crate::council::live::status(cx);
         let update = update(cx);
-        if focused.is_none()
-            && message.is_none()
-            && active.is_empty()
-            && councils.is_empty()
-            && update.is_none()
-            && events.is_none()
-        {
-            return gpui_kit::Empty.into_any_element();
-        }
+        let has_message = message.is_some();
         div()
             .id("status.bar")
             .test_support()
@@ -240,18 +232,17 @@ impl Render for StatusBar {
             .px(space::MD)
             .text_size(text::small())
             .text_color(t.muted)
-            .when(message.is_none(), |d| {
-                d.children(focused.map(|label| {
-                    div()
-                        .id("status.path")
-                        .test_support()
-                        .truncate()
-                        .min_w_0()
-                        .font_family(theme::mono(cx))
-                        .text_size(text::label())
-                        .child(label)
-                }))
-            })
+            .children(focused.map(|label| {
+                div()
+                    .id("status.path")
+                    .test_support()
+                    .truncate()
+                    .min_w_0()
+                    .when(has_message, |d| d.max_w(relative(0.45)))
+                    .font_family(theme::mono(cx))
+                    .text_size(text::label())
+                    .child(label)
+            }))
             .children(message)
             .child(div().flex_1())
             .children(councils)

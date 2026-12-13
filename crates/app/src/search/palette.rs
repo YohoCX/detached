@@ -933,7 +933,7 @@ impl Palette {
         let row = match &row.item {
             Item::File(_) => {
                 let [(file, file_hits), (dir, dir_hits)] = split(&label, &row.indices);
-                base.child(icon(Icon::Tree))
+                base.child(icon(Icon::File))
                     .child(name(file, &file_hits).flex_none())
                     .child(
                         div()
@@ -959,6 +959,7 @@ impl Palette {
                     Item::Archived(..) => Icon::Archive,
                     Item::Chat(..) => Icon::Chat,
                     Item::Recent(tab) if matches!(tab.doc, Doc::Chat { .. }) => Icon::Chat,
+                    Item::Recent(tab) if matches!(tab.doc, Doc::Terminal { .. }) => Icon::Terminal,
                     Item::Recent(_) => Icon::PanelBottom,
                     Item::Tab(..) => Icon::File,
                     Item::NewSession { .. } => Icon::Plus,

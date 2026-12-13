@@ -25,7 +25,7 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 
 pub const DEFAULT: &str = "Stillness";
-pub(crate) const BASE_FONT_SIZE: Pixels = px(13.);
+const BASE_FONT_SIZE: Pixels = px(13.);
 const BUNDLED: [&str; 6] = [
     include_str!("../../themes/stillness.json"),
     include_str!("../../themes/indigo.json"),

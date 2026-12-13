@@ -169,6 +169,34 @@ fn unified_is_remembered_and_a_forced_side_by_side_ignores_it(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn diff_view_scales_with_text_size(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, layout);
+    let doc = readme(app);
+    show(app, doc, false);
+    wait_until(app, |cx| text(cx, "new", 10).is_some());
+    let line_height = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.within(("new", 9usize))
+                .find("source")
+                .bounds()
+                .size
+                .height
+        })
+    };
+    let at_100 = line_height(app);
+    app.press("secondary-=");
+    app.press("secondary-=");
+    app.press("secondary-=");
+    wait_until(app, |cx| cx.settings(|s| s.text_size()) == 130);
+    settle(app);
+    assert!(
+        line_height(app) > at_100,
+        "diff line height scales with text zoom"
+    );
+}
+
+#[gpui_kit::test]
 fn an_unchanged_file_side_by_side_copies_its_own_line_endings(cx: &mut TestAppContext) {
     let crlf = "one\r\ntwo";
     let app = &mut open_app_with(cx, |sb| {
@@ -289,6 +317,27 @@ fn the_status_path_goes_when_the_new_session_page_opens(cx: &mut TestAppContext)
     new_session_form(cx);
     assert!(cx.find("sessions.provisional").is_some());
     assert!(cx.find("status.path").is_none());
+}
+
+#[gpui_kit::test]
+fn the_status_path_stays_visible_beside_a_status_message(cx: &mut TestAppContext) {
+    let long = "a/deeply/nested/directory/structure/with/a_very_long_status_path_filename_for_layout_testing.txt";
+    let cx = &mut open_app_with(cx, |sb| {
+        let root = repo(sb, "app");
+        sb.commit_files(&root, "long", [(long, "base\n")]);
+    });
+    let root = cx.sb.root().join("repos/app");
+    open(cx, &root, None, long, Some(1));
+    wait_until(cx, |cx| cx.find("status.path").is_some());
+    cx.activity(|s, cx| s.say("Fetched", false, cx));
+    let bar = cx.find("status.bar").unwrap().bounds();
+    let path = cx.find("status.path").unwrap();
+    let msg = cx.find("status.message").unwrap();
+    assert!(path.visible());
+    assert!(msg.visible());
+    assert!(path.bounds().size.width <= bar.size.width * 0.5);
+    assert!(path.bounds().right() < msg.bounds().left());
+    assert!(msg.bounds().size.width > px(0.));
 }
 
 struct Note;
@@ -669,6 +718,42 @@ fn a_working_tree_file_is_edited_and_saved_and_a_ref_file_is_read_only(cx: &mut 
     let saved = std::fs::read_to_string(app.join("README.md")).unwrap();
     assert!(saved.starts_with("Xline 1\n"));
     assert_eq!(editor_text(cx), Some(saved));
+}
+
+#[gpui_kit::test]
+fn a_long_dirty_filename_keeps_its_dirty_dot_outside_the_truncated_title(cx: &mut TestAppContext) {
+    let long = "a_very_long_filename_that_exceeds_the_tab_title_width_limit.txt";
+    let cx = &mut open_app_with(cx, |sb| {
+        let root = repo(sb, "app");
+        sb.commit_files(&root, "long", [(long, "base\n")]);
+    });
+    let root = cx.sb.root().join("repos/app");
+    let tab: gpui_kit::SharedString = format!("doc.file.{long}").into();
+    open(cx, &root, None, long, Some(1));
+    shown(cx, "base");
+    cx.input("X");
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.within(tab.clone()).try_find("tab.dirty").is_some()
+        })
+    });
+    let (tab_bounds, dirty_bounds, close_bounds) = cx.update(|w, cx| {
+        w.render_frame(cx);
+        (
+            w.find(tab.clone()).bounds(),
+            w.within(tab.clone()).find("tab.dirty").bounds(),
+            w.within(tab.clone()).find("tab.close").bounds(),
+        )
+    });
+    assert!(
+        cx.find(tab)
+            .and_then(|e| e.label().map(str::to_owned))
+            .is_some_and(|l| l.ends_with('•'))
+    );
+    assert!(dirty_bounds.size.width > px(0.));
+    assert!(dirty_bounds.right() <= close_bounds.left());
+    assert!(dirty_bounds.right() <= tab_bounds.right());
 }
 
 #[gpui_kit::test]

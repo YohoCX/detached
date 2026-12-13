@@ -17,10 +17,10 @@ use gpui_kit::base::dock::{
 use gpui_kit::base::{ElementExt, ResizeHandleContext, ResizeHandleState, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AnyView, App, AppContext, BoxShadow, Context, Div, Empty,
-    Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity,
-    Window, div, prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, AppContext, BoxShadow, Context, Div, Empty, Entity, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 pub struct Skin {
@@ -90,7 +90,7 @@ fn fit(widths: &[f32], active: Option<usize>, room: f32) -> Vec<usize> {
 }
 
 /// A tab's width before it was first painted.
-fn estimate(title: &str, closable: bool, window: &Window, cx: &App) -> f32 {
+fn estimate(title: &str, closable: bool, unsaved: bool, window: &Window, cx: &App) -> f32 {
     let title = SharedString::from(title.replace('\n', " "));
     let mut run = window.text_style().to_run(title.len());
     run.font = gpui_kit::font(ui::theme::sans(cx));
@@ -98,7 +98,9 @@ fn estimate(title: &str, closable: bool, window: &Window, cx: &App) -> f32 {
     let text = window
         .text_system()
         .shape_line(title, text::body(), &[run], None);
-    text.width.min(TAB_TITLE).as_f32() + if closable { 34. } else { 20. }
+    text.width.min(TAB_TITLE).as_f32()
+        + if closable { 34. } else { 20. }
+        + if unsaved { 10. } else { 0. }
 }
 
 impl DockAreaRenderer for Skin {
@@ -212,6 +214,16 @@ struct Label {
     /// The tooltip, with the chord that toggles the app.
     tip: Option<SharedString>,
     doc: Option<Entity<DocTab>>,
+    unsaved: bool,
+}
+
+impl Label {
+    fn marked(&self) -> SharedString {
+        match self.unsaved {
+            true => format!("{} •", self.title).into(),
+            false => self.title.clone(),
+        }
+    }
 }
 
 fn labels(group: &TabGroupContext, cx: &App) -> Vec<Label> {
@@ -223,20 +235,26 @@ fn labels(group: &TabGroupContext, cx: &App) -> Vec<Label> {
                 title: m.read(cx).title(),
                 tip: None,
                 doc: None,
+                unsaved: false,
             };
         }
         match view.downcast::<DocTab>() {
-            Ok(d) => Label {
-                id: d.read(cx).id(),
-                title: d.read(cx).title(cx),
-                tip: d.read(cx).tip(cx),
-                doc: Some(d),
-            },
+            Ok(d) => {
+                let tab = d.read(cx);
+                Label {
+                    id: tab.id(),
+                    title: tab.title(cx),
+                    tip: tab.tip(cx),
+                    unsaved: tab.unsaved(cx),
+                    doc: Some(d),
+                }
+            }
             Err(_) => Label {
                 id: format!("tab.{ix}").into(),
                 title: "Missing".into(),
                 tip: None,
                 doc: None,
+                unsaved: false,
             },
         }
     };
@@ -285,7 +303,13 @@ impl TabGroupRenderer for Group {
             .clone()
             .map(|ix| match self.1.tabs.borrow().get(&ids[ix]) {
                 Some(w) => w.as_f32(),
-                None => estimate(&labels[ix].title, closable[ix], window, cx),
+                None => estimate(
+                    &labels[ix].title,
+                    closable[ix],
+                    labels[ix].unsaved,
+                    window,
+                    cx,
+                ),
             })
             .collect();
         let at = (active < count).then_some(active);
@@ -340,7 +364,7 @@ impl TabGroupRenderer for Group {
                     .test_support()
                     .role(Role::Tab)
                     .aria_toggled(on.into())
-                    .aria_label(l.title.clone())
+                    .aria_label(l.marked())
                     .group("tab")
                     .flex()
                     .flex_none()
@@ -400,18 +424,21 @@ impl TabGroupRenderer for Group {
                     .when_some(l.doc.as_ref(), |d, tab| {
                         let icon = match &tab.read(cx).doc {
                             kernel::doc::Doc::Chat { .. } => Icon::Chat,
-                            kernel::doc::Doc::File(_) => Icon::File,
+                            kernel::doc::Doc::File(_) | kernel::doc::Doc::Loose(_) => Icon::File,
                             kernel::doc::Doc::Diff(_) => Icon::Changes,
                             kernel::doc::Doc::Mr { .. } => Icon::Mr,
                             kernel::doc::Doc::Log { .. } => Icon::Branch,
                             kernel::doc::Doc::Terminal { .. }
-                            | kernel::doc::Doc::Process { .. } => Icon::Next,
+                            | kernel::doc::Doc::Process { .. } => Icon::Terminal,
                             kernel::doc::Doc::NewTab => return d,
                             _ => Icon::Repo,
                         };
                         d.child(icon.size(px(14.)))
                     })
                     .child(div().max_w(TAB_TITLE).truncate().child(l.title.clone()))
+                    .when(l.unsaved, |d| {
+                        d.child(div().id("tab.dirty").test_support().flex_none().child("•"))
+                    })
                     .children(close)
                     .on_prepaint(move |b, window, _| measured(&fit.tabs, id, b.size.width, window))
             })
@@ -419,7 +446,7 @@ impl TabGroupRenderer for Group {
         let more = (!hidden.is_empty()).then(|| {
             let menu = hidden.iter().fold(DrawnMenu::default(), |menu, &ix| {
                 let id = ids[ix];
-                let menu = menu.item(labels[ix].title.clone(), move |window, cx| {
+                let menu = menu.item(labels[ix].marked(), move |window, cx| {
                     if let Some(a) = super::current_area(cx) {
                         a.update(cx, |a, cx| super::reveal(a, id, window, cx));
                     }
@@ -528,8 +555,6 @@ impl TabGroupRenderer for Group {
             .filter(|(n, _)| *n == node && cx.has_active_drag());
         let fit = self.1.clone();
         let drop_fit = self.1.clone();
-        // Keyed by the view, so reordering or closing other tabs keeps its state.
-        let id = ("panel.in", panel.entity_id().as_u64() as usize);
         div()
             .id(("pane.body", node.as_u64() as usize))
             .flex()
@@ -577,9 +602,6 @@ impl TabGroupRenderer for Group {
                     })
             })
             .test_support()
-            .with_animation(id, Animation::new(ui::motion::FAST), |d, t| {
-                d.opacity(0.3 + 0.7 * t)
-            })
             .into_any_element()
     }
 

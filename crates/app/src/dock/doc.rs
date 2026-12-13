@@ -233,16 +233,8 @@ impl DocTab {
         self.kind.id(&self.doc)
     }
 
-    pub fn name(&self, cx: &App) -> SharedString {
-        self.kind.title(&self.doc, self.view.as_ref(), cx)
-    }
-
-    /// The name, with a dot while the tab holds unsaved changes.
     pub fn title(&self, cx: &App) -> SharedString {
-        match self.unsaved(cx) {
-            true => format!("{} •", self.name(cx)).into(),
-            false => self.name(cx),
-        }
+        self.kind.title(&self.doc, self.view.as_ref(), cx)
     }
 
     pub fn unsaved(&self, cx: &App) -> bool {

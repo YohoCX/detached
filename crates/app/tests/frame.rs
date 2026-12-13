@@ -302,11 +302,16 @@ fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppCont
     let label = |cx: &mut VisualTestContext, id: &'static str| {
         cx.find(id).and_then(|e| e.label().map(String::from))
     };
-    assert!(cx.find("status.bar").is_none());
+    let initial = cx
+        .find("status.bar")
+        .expect("status bar stays reserved when empty")
+        .bounds();
+    assert_eq!(initial.size.height, px(24.));
     cx.activity(|s, cx| s.say("Boom", true, cx));
     assert_eq!(label(cx, "status.events").as_deref(), Some("Events: 1 new"));
     let archive = cx.find("sessions.archive").unwrap().bounds();
     let status = cx.find("status.bar").unwrap().bounds();
+    assert_eq!(status, initial, "message does not shift layout");
     assert!(
         archive.right() <= status.left(),
         "status stays in the workspace"
@@ -327,7 +332,13 @@ fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppCont
         "read"
     );
     cx.click("events.clear");
-    assert!(cx.find("status.bar").is_none());
+    assert!(cx.find("status.events").is_none());
+    let after = cx
+        .find("status.bar")
+        .expect("clearing events keeps the reserved status bar")
+        .bounds();
+    assert_eq!(after.origin.y, initial.origin.y);
+    assert_eq!(after.size.height, px(24.));
 }
 
 #[gpui_kit::test]

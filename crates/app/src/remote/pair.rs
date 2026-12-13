@@ -1669,7 +1669,6 @@ impl Render for InviteSheet {
                             .gap(space::SM)
                             .text_size(text::label())
                             .text_color(t.muted)
-                            .child("One layer at a time ·")
                             .child(ui::kbd("Esc", cx))
                             .child("close"),
                     )

@@ -1099,6 +1099,26 @@ fn the_changes_tab_lists_files_by_path_with_thread_badges(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn the_mr_diff_allows_switching_to_unified(cx: &mut TestAppContext) {
+    let (mut app, _forge, _seed) = open_forge(cx);
+    let cx = &mut app;
+    open_mr(cx, "gitlab");
+    click_in(cx, "mr.tabs", 2usize);
+    wait_until(cx, |cx| label(cx, "mr.files_head").is_some());
+    cx.click(("file", 1usize));
+    wait_until(cx, |cx| find_in(cx, "diff.mode", 1usize).is_some());
+    click_in(cx, "diff.mode", 1usize);
+    assert_eq!(
+        find_in(cx, "diff.mode", 1usize).and_then(|e| e.checked()),
+        Some(true)
+    );
+    assert_eq!(
+        cx.update(|_, cx| kernel::ui_state::get::<bool>("viewer.sideBySide", cx)),
+        Some(false)
+    );
+}
+
+#[gpui_kit::test]
 fn the_commits_tab_lists_the_range_and_shows_details(cx: &mut TestAppContext) {
     let (mut app, _forge, seed) = open_forge(cx);
     let cx = &mut app;

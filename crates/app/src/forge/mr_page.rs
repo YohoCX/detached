@@ -395,10 +395,9 @@ impl MrPage {
         let commentable = (!is_gitlab(m))
             .then(|| Rc::new(move |side, line| in_hunks(&hunks.borrow(), side, line)) as _);
         let options = DiffOptions {
-            side_by_side: Some(true),
-            annotations: vec![],
             on_add,
             commentable,
+            ..DiffOptions::default()
         };
         let scope = self.scope.clone();
         self.diff = Some(cx.new(|cx| DiffView::in_scope(scope, doc, options, cx)));

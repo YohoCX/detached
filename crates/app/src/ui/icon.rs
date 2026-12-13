@@ -47,6 +47,8 @@ pub enum Icon {
     Error,
     Overview,
     Plugin,
+    Bell,
+    Terminal,
 }
 
 macro_rules! svg16 {
@@ -120,6 +122,10 @@ impl Icon {
             Icon::Plugin => {
                 svg16!("M8 3a5 5 0 1 0 0 10 5 5 0 0 0 0-10M8 5.5v5M5.5 8h5")
             }
+            Icon::Bell => svg16!(
+                "M4 6.5a4 4 0 0 1 8 0c0 2.5 1.5 4 1.5 4.5H2.5c0-.5 1.5-2 1.5-4.5M6.5 12.8a1.5 1.5 0 0 0 3 0"
+            ),
+            Icon::Terminal => svg16!("M3 4.5 7 8 3 11.5M8.5 11.5h4.5"),
         }
     }
 

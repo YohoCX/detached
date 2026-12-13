@@ -378,7 +378,6 @@ pub(super) fn render(
     });
 
     let switch_chord = keymap::chord_for("session.switch", cx);
-    let everywhere_chord = keymap::chord_for("search.everywhere", cx);
     let dispatch = div()
         .absolute()
         .left_0()
@@ -416,9 +415,6 @@ pub(super) fn render(
                 )
                 .when(!switch_chord.is_empty(), |b| {
                     b.child(ui::kbd(switch_chord, cx))
-                })
-                .when(!everywhere_chord.is_empty(), |b| {
-                    b.child(ui::kbd(everywhere_chord, cx))
                 }),
         );
 

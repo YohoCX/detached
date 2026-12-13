@@ -675,7 +675,7 @@ impl Render for DiffView {
                 .aria_label(msg.clone())
                 .into_any_element(),
             // The kit multiplies its monospace size by rem / 16.
-            Body::Diff => window.with_rem_size(Some(theme::BASE_FONT_SIZE), |window| {
+            Body::Diff => window.with_rem_size(Some(text::body()), |window| {
                 self.diff(cx).render(window, cx).into_any_element()
             }),
         };
