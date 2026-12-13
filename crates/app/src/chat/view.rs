@@ -200,7 +200,7 @@ pub struct ChatView {
     provider_focus: FocusHandle,
     /// The agent's row the keys are on while its menu is open.
     menu: Option<usize>,
-    /// How many of `size::INLINE`, `size::WEEK` and `size::FIVE_HOUR` the composer is as wide as.
+    /// How many of `size::inline()`, `size::week()` and `size::five_hour()` the composer is as wide as.
     room: usize,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
@@ -1450,7 +1450,7 @@ impl ChatView {
                     .flex()
                     .flex_col()
                     .px(size::GAP)
-                    .min_w(size::MENU)
+                    .min_w(size::menu())
                     .children(
                         rows.into_iter()
                             .enumerate()
@@ -4403,7 +4403,7 @@ impl Render for ChatView {
         let measure = canvas(
             move |bounds, _, cx| {
                 let w = bounds.size.width;
-                let room = [size::INLINE, size::WEEK, size::FIVE_HOUR]
+                let room = [size::inline(), size::week(), size::five_hour()]
                     .iter()
                     .filter(|&&t| w >= t)
                     .count();

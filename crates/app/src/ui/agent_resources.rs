@@ -46,6 +46,7 @@ pub(crate) fn agent_resources(
         .test_support()
         .aria_label(label.clone())
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .min_w_0()
         .truncate()
         .font_family(theme::mono(cx))
         .text_size(text::label())

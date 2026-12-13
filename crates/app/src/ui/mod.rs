@@ -44,7 +44,7 @@ pub use icon::{Icon, spinner};
 pub use menu::Menu;
 pub use overlay::{Layer, Overlay};
 pub use popup::{DrawnMenu, popup};
-pub use segmented::{segmented, segmented_tips};
+pub use segmented::{segmented, segmented_fill, segmented_tips};
 pub use step::step;
 pub use suggest::Suggest;
 pub use theme::{GAP, TAB_TITLE, radius, space, text, theme};
@@ -151,6 +151,8 @@ pub fn signal_dot(signal: Signal, cx: &App) -> Div {
 /// A compact pill with a leading signal dot and label.
 pub fn signal_pill(signal: Signal, label: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
+    let label = label.into();
+    let tip = label.clone();
     let (bg, fg) = match signal {
         Signal::Wait => (t.wait_bg, t.wait),
         Signal::Ready => (t.ready_bg, t.ready),
@@ -160,6 +162,9 @@ pub fn signal_pill(signal: Signal, label: impl Into<SharedString>, cx: &App) -> 
     div()
         .flex()
         .flex_none()
+        .min_w_0()
+        .max_w(control::signal_pill_max())
+        .overflow_hidden()
         .items_center()
         .gap(space::XS)
         .h(theme::scale(px(20.)))
@@ -171,7 +176,14 @@ pub fn signal_pill(signal: Signal, label: impl Into<SharedString>, cx: &App) -> 
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
         .child(signal_dot(signal, cx))
-        .child(label.into())
+        .child(
+            div()
+                .id(SharedString::from(format!("signal.label.{label}")))
+                .min_w_0()
+                .truncate()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(label),
+        )
 }
 
 /// A selected row's thin ring all round, painted inside so it takes no width.
@@ -205,6 +217,7 @@ pub fn modal(
     });
     let content = glass(div(), cx)
         .w(width)
+        .max_w(relative(0.95))
         .rounded(radius)
         .flex()
         .flex_col()
@@ -254,6 +267,32 @@ pub fn pressable(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// A `pressable` that can shrink and clip inside a narrow flex row.
+pub fn pressable_shrink(id: impl Into<ElementId>) -> Stateful<Div> {
+    pressable(id).flex_initial().min_w_0().overflow_hidden()
+}
+
+/// Fixed-size slot so swapping a 10px spinner with a 12px icon never shifts neighbors.
+pub fn icon_slot(child: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .size(control::SMALL_ICON)
+        .items_center()
+        .justify_center()
+        .child(child)
+}
+
+/// A mono numeric readout with a reserved width so ticking digits never jitter neighbors.
+pub fn metric(text: impl Into<SharedString>, min_w: Pixels, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .min_w(min_w)
+        .font_family(theme::mono(cx))
+        .whitespace_nowrap()
+        .child(text.into())
 }
 
 /// A borderless icon, muted until hovered and ringed on keyboard focus.
@@ -320,7 +359,7 @@ pub(crate) fn option_chip(
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
-    pressable(id)
+    pressable_shrink(id)
         .role(if multi {
             Role::CheckBox
         } else {
@@ -331,17 +370,17 @@ pub(crate) fn option_chip(
         .aria_toggled(selected.into())
         .max_w_full()
         .px(space::MD)
+        .rounded(radius::ITEM)
         .text_size(text::small())
         // A described option is a row of a list, its description under the label.
         .map(|d| match option.description.is_empty() {
-            true => d.gap(space::XS).py(space::XS).rounded(radius::PILL),
+            true => d.gap(space::XS).py(space::XS),
             false => d
                 .w_full()
                 .flex_col()
                 .items_start()
                 .gap(space::XXS)
-                .py(space::SM)
-                .rounded(radius::ITEM),
+                .py(space::SM),
         })
         .bg(if selected { t.active_bg } else { t.card_inset })
         .when(selected, |d| d.shadow(vec![marker(cx)]))
@@ -351,14 +390,17 @@ pub(crate) fn option_chip(
                 .flex()
                 .items_center()
                 .gap(space::XS)
+                .min_w_0()
+                .w_full()
                 .font_weight(FontWeight::MEDIUM)
                 .children(key.map(|k| kbd(k, cx)))
-                .child(option.label.clone()),
+                .child(div().min_w_0().child(option.label.clone())),
         )
         .when(!option.description.is_empty(), |d| {
             d.aria_description(option.description.clone()).child(
                 div()
                     .min_w_0()
+                    .w_full()
                     .text_color(t.muted)
                     .child(option.description.clone()),
             )
@@ -378,18 +420,43 @@ pub fn danger_button(
         .hover(|s| s.bg(t.error.opacity(0.14)))
 }
 
-// GPUI takes one hover style per element, so each button sets its own.
-pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
-    pressable(id)
-        .h(control::height())
+fn pill_box(p: Stateful<Div>) -> Stateful<Div> {
+    p.h(control::height())
         .px(control::TEXT_PAD)
         .border_1()
         .rounded(radius::PILL)
         .text_size(text::small())
         .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
         .active(|s| s.opacity(0.75))
-        .child(label.clone().test_text(label))
+}
+
+// GPUI takes one hover style per element, so each button sets its own.
+pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    pill_box(pressable(id)).child(label.clone().test_text(label))
+}
+
+/// A `pill` whose label truncates past `max_w` with a tooltip showing the full text.
+pub fn pill_capped(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    max_w: Pixels,
+) -> Stateful<Div> {
+    let label = label.into();
+    let tip = label.clone();
+    pill_box(pressable_shrink(id))
+        .max_w(max_w)
+        .tooltip(move |window, cx| {
+            let tip = tip.clone();
+            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+        })
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(label.clone().test_text(label)),
+        )
 }
 
 /// The group a row names with `.group(HOVER)` to show its `hover_button`s.
@@ -528,6 +595,8 @@ pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> 
     div()
         .id(id)
         .flex()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .gap(space::MD)
         .px(space::MD)
@@ -721,5 +790,356 @@ mod tests {
         let [row, marks, act] = look(cx);
         assert!(act.visible() && !marks.visible());
         assert_eq!(act.bounds().right(), row.bounds().right());
+    }
+
+    #[gpui_kit::test]
+    fn shared_widgets_bound_long_labels_and_hold_stable_metrics(cx: &mut TestAppContext) {
+        use detached_core::adapters::CLAUDE;
+        use detached_core::backend::Limit;
+        use gpui_kit::{WindowBounds, WindowOptions, size as win_size};
+
+        struct Probe {
+            spinning: bool,
+        }
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let long = "a-very-long-dynamic-label-that-must-truncate-cleanly-without-breaking-the-row-layout-1234567890";
+                let narrow = px(180.);
+                let slot_child = if self.spinning {
+                    spinner(theme(cx).muted).into_any_element()
+                } else {
+                    Icon::Check.size(control::SMALL_ICON).into_any_element()
+                };
+                let metric_text = if self.spinning {
+                    "9% left"
+                } else {
+                    "100% left"
+                };
+                let choice = Choice {
+                    label: format!("Long sentence option: {long}"),
+                    description: String::new(),
+                };
+                let limit = Limit {
+                    name: "Week".into(),
+                    used: 85.,
+                    resets: Some((crate::util::now() + 7200) as u64 * 1000),
+                    read_at: (crate::util::now() - 3600) as u64 * 1000,
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .p(space::MD)
+                    .child(
+                        div()
+                            .id("chip.box")
+                            .test_support()
+                            .flex()
+                            .w(narrow)
+                            .child(chip(
+                                "chip.long",
+                                long,
+                                Some(Icon::File),
+                                Some(long.into()),
+                                |_, _| {},
+                                |_, _| {},
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("chip.short.box")
+                            .test_support()
+                            .flex()
+                            .w(narrow)
+                            .child(chip(
+                                "chip.short",
+                                "ok.rs",
+                                None,
+                                None,
+                                |_, _| {},
+                                |_, _| {},
+                                cx,
+                            )),
+                    )
+                    .child(
+                        signal_pill(Signal::Wait, long, cx)
+                            .id("pill.signal")
+                            .test_support(),
+                    )
+                    .child(pill_capped("pill.capped", long, px(140.)).test_support())
+                    .child(
+                        div()
+                            .id("option.box")
+                            .test_support()
+                            .flex()
+                            .flex_wrap()
+                            .w(narrow)
+                            .child(
+                                option_chip("option.long", &choice, false, false, None, cx)
+                                    .test_support(),
+                            ),
+                    )
+                    .child(
+                        div().id("seg.box").test_support().w(narrow).child(
+                            segmented_fill(
+                                "seg.fill",
+                                &[
+                                    (0, "Very Long First Segment"),
+                                    (1, "Very Long Second Segment"),
+                                    (2, "Very Long Third Segment"),
+                                ],
+                                0,
+                                |_, _, _| {},
+                                cx,
+                            )
+                            .test_support(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::XS)
+                            .child(icon_slot(slot_child).id("slot.box").test_support())
+                            .child(div().id("slot.next").test_support().child("next")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::XS)
+                            .child(
+                                metric(metric_text, theme::quota::inline_metric(), cx)
+                                    .id("metric.val")
+                                    .test_support()
+                                    .text_size(text::small()),
+                            )
+                            .child(div().id("metric.next").test_support().child("after")),
+                    )
+                    .child(page::tag(long, cx).id("page.tag").test_support())
+                    .child(
+                        div()
+                            .id("page.box")
+                            .test_support()
+                            .w(px(300.))
+                            .child(page::layout(
+                                "page.hdr",
+                                "Settings",
+                                "About",
+                                Some(
+                                    div()
+                                        .id("page.act")
+                                        .test_support()
+                                        .w(px(500.))
+                                        .h(px(24.))
+                                        .into_any_element(),
+                                ),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("quota.box")
+                            .test_support()
+                            .w(px(220.))
+                            .flex()
+                            .flex_col()
+                            .child(quota_meter(
+                                &limit,
+                                QuotaLayout::Menu {
+                                    shown_inline: false,
+                                },
+                                cx,
+                            ))
+                            .child(quota_meter(&limit, QuotaLayout::Rail(&CLAUDE), cx)),
+                    )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let options = cx.update(|cx| WindowOptions {
+            window_bounds: Some(WindowBounds::centered(win_size(px(400.), px(600.)), cx)),
+            ..WindowOptions::default()
+        });
+        let (window, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Probe { spinning: true }))
+            })
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let snap = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                (
+                    w.find("chip.box").bounds(),
+                    w.find("chip.long").bounds(),
+                    w.find("chip.long.remove").bounds(),
+                    w.find("chip.short").bounds(),
+                    w.find("pill.signal").bounds(),
+                    w.find("pill.capped").bounds(),
+                    w.find("option.box").bounds(),
+                    w.find("option.long").bounds(),
+                    w.find("seg.box").bounds(),
+                    w.find("seg.fill").bounds(),
+                    w.within("seg.fill").find(0usize).bounds(),
+                    w.within("seg.fill").find(2usize).bounds(),
+                    w.find("slot.box").bounds(),
+                    w.find("slot.next").bounds(),
+                    w.find("metric.val").bounds(),
+                    w.find("metric.next").bounds(),
+                    w.find("page.tag").bounds(),
+                    w.find("page.box").bounds(),
+                    w.find("page.act").bounds(),
+                    w.find("quota.box").bounds(),
+                    w.find("chat.limit.Week").bounds(),
+                    w.find("rail.limit.claude.Week").bounds(),
+                )
+            })
+        };
+        let (
+            chip_box,
+            chip_long,
+            chip_remove,
+            chip_short,
+            sig_pill,
+            capped,
+            opt_box,
+            opt_long,
+            seg_box,
+            seg_fill,
+            seg0,
+            seg2,
+            slot_a,
+            slot_next_a,
+            metric_a,
+            metric_next_a,
+            tag_b,
+            page_box,
+            page_act,
+            quota_box,
+            quota_menu,
+            quota_rail,
+        ) = snap(cx);
+
+        assert!(
+            chip_remove.right() <= chip_box.right() + px(1.),
+            "remove button pushed past narrow chip box: {chip_remove:?} vs {chip_box:?}"
+        );
+        assert_eq!(
+            chip_long.top(),
+            chip_remove.top(),
+            "chip label and × stay on one row"
+        );
+        assert!(
+            chip_short.size.width > px(20.),
+            "short chip must keep natural label width: {chip_short:?}"
+        );
+        assert!(
+            sig_pill.size.width <= control::signal_pill_max() + px(1.),
+            "signal_pill must cap at signal_pill_max: {sig_pill:?}"
+        );
+        assert!(
+            capped.size.width <= px(141.),
+            "pill_capped must cap at max_w: {capped:?}"
+        );
+        assert!(
+            opt_long.right() <= opt_box.right() + px(1.),
+            "option_chip must fit container: {opt_long:?} vs {opt_box:?}"
+        );
+        assert!(
+            seg_fill.size.width <= seg_box.size.width + px(1.),
+            "segmented_fill must fit container: {seg_fill:?} vs {seg_box:?}"
+        );
+        assert_eq!(seg0.top(), seg2.top(), "segments stay on one row");
+        assert!(
+            seg2.right() <= seg_box.right() + px(1.),
+            "last segment inside container: {seg2:?} vs {seg_box:?}"
+        );
+        assert!(
+            tag_b.size.width <= control::tag_max() + px(1.),
+            "page::tag must cap at tag_max: {tag_b:?}"
+        );
+        assert!(
+            page_act.left() >= page_box.left() + px(130.),
+            "page::layout action must not crush title: {page_act:?} vs {page_box:?}"
+        );
+        assert!(
+            quota_menu.right() <= quota_box.right() + px(1.),
+            "quota Menu fits narrow box: {quota_menu:?} vs {quota_box:?}"
+        );
+        assert!(
+            quota_rail.right() <= quota_box.right() + px(1.),
+            "quota Rail fits narrow box: {quota_rail:?} vs {quota_box:?}"
+        );
+
+        // Swap spinner -> icon and "9% left" -> "100% left": neighbors must not move.
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.spinning = false;
+                cx.notify();
+            });
+        });
+        let (.., slot_b, slot_next_b, metric_b, metric_next_b, _, _, _, _, _, _) = snap(cx);
+        assert_eq!(slot_a.size, slot_b.size, "icon_slot keeps stable size");
+        assert_eq!(
+            slot_next_a.left(),
+            slot_next_b.left(),
+            "icon_slot prevents neighbor shift"
+        );
+        assert_eq!(
+            metric_a.size.width, metric_b.size.width,
+            "metric holds width across digit counts"
+        );
+        assert_eq!(
+            metric_next_a.left(),
+            metric_next_b.left(),
+            "metric prevents neighbor shift"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn modal_clamps_width_to_narrow_viewport(cx: &mut TestAppContext) {
+        use gpui_kit::{WindowBounds, WindowOptions, size as win_size};
+
+        struct ModalProbe;
+        impl Render for ModalProbe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().relative().size_full().child(modal(
+                    px(600.),
+                    0.1,
+                    radius::DIALOG,
+                    |_, _| {},
+                    div()
+                        .id("modal.inner")
+                        .test_support()
+                        .h(px(80.))
+                        .child("Hi"),
+                    cx,
+                ))
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let options = cx.update(|cx| WindowOptions {
+            window_bounds: Some(WindowBounds::centered(win_size(px(360.), px(400.)), cx)),
+            ..WindowOptions::default()
+        });
+        let (window, _) = cx
+            .update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| ModalProbe)))
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let inner = cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find("modal.inner").bounds()
+        });
+        assert!(
+            inner.size.width <= px(360. * 0.95) + px(1.),
+            "modal should clamp to 95% of 360px viewport: {inner:?}"
+        );
     }
 }

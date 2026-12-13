@@ -753,8 +753,9 @@ pub(super) fn right_rail(
                 })
                 .child(
                     div()
-                        .w(rail::TIME)
+                        .w(rail::time())
                         .flex_none()
+                        .whitespace_nowrap()
                         .font_family(mono(cx))
                         .text_size(text::label())
                         .text_color(t.muted)

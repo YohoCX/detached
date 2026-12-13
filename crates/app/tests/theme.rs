@@ -208,3 +208,60 @@ fn opening_the_themes_folder_seeds_a_copy_to_edit(_cx: &mut TestAppContext) {
         "{}"
     );
 }
+
+#[gpui_kit::test]
+fn scaled_layout_tokens_and_settings_controls_hold_at_130_percent(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.update(|_, _| {
+        assert_eq!(theme::rail::time(), px(34.) * 1.3);
+        assert_eq!(theme::chat::inline(), px(640.) * 1.3);
+        assert_eq!(theme::chat::week(), px(720.) * 1.3);
+        assert_eq!(theme::chat::five_hour(), px(816.) * 1.3);
+        assert_eq!(theme::chat::menu(), px(280.) * 1.3);
+        assert_eq!(theme::control::signal_pill_max(), px(220.) * 1.3);
+        assert_eq!(theme::control::machine_pill_max(), px(160.) * 1.3);
+        assert_eq!(theme::control::menu_hint_max(), px(160.) * 1.3);
+        assert_eq!(theme::control::tag_max(), px(160.) * 1.3);
+        assert_eq!(theme::quota::inline_metric(), px(72.) * 1.3);
+    });
+    cx.simulate_resize(gpui_kit::size(px(900.), px(640.)));
+    cx.update(|_, cx| settings::open(cx, "appearance"));
+    settle(cx);
+    let page = cx.find("settings.appearance").unwrap().bounds();
+    let opts = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| [0usize, 1, 2].map(|i| w.within("settings.mode").find(i).bounds()))
+    };
+    let [opt0, opt1, opt2] = opts(cx);
+    assert_eq!(
+        opt0.top(),
+        opt1.top(),
+        "segmented options stay on one row at 130%"
+    );
+    assert_eq!(
+        opt0.top(),
+        opt2.top(),
+        "segmented options stay on one row at 130%"
+    );
+    assert_eq!(
+        opt0.size.height, opt2.size.height,
+        "uniform segment height at 130%"
+    );
+    assert!(
+        opt2.right() <= page.right() + px(1.),
+        "segmented options fit inside settings page at 130%: {opt2:?} vs {page:?}"
+    );
+    cx.update(|w, cx| w.within("settings.mode").click(2usize, cx));
+    settle(cx);
+    let [after0, _, after2] = opts(cx);
+    assert_eq!(
+        after0.top(),
+        opt0.top(),
+        "switching mode does not shift row"
+    );
+    assert_eq!(
+        after2.size.height, opt2.size.height,
+        "switching segmented option does not change height"
+    );
+}

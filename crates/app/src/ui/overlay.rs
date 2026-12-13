@@ -400,7 +400,15 @@ impl Render for Overlay {
                 }
             })
             .child(header)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            );
         let panel = appear(("overlay.in", self.generation), panel, 6., duration);
 
         let positioned = match popover_pos {
@@ -448,6 +456,34 @@ impl Render for Overlay {
             .with_priority(POPUP_PRIORITY + 1)
             .into_any_element()
     }
+}
+
+/// Scrollable sheet body over an optional pinned footer bar.
+pub fn sheet_body(body: impl IntoElement, footer: impl Into<Option<AnyElement>>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_1()
+        .flex_col()
+        .min_h_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .id("overlay.sheet.body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        )
+        .when_some(footer.into(), |d, footer| {
+            d.child(
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(t.line)
+                    .child(footer),
+            )
+        })
 }
 
 /// Passive bottom-right toast stack; draws above Settings and overlays.
@@ -837,5 +873,50 @@ mod tests {
             None
         );
         assert!(cx.update(|w, cx| host.read(cx).trigger.is_focused(w)));
+    }
+
+    #[gpui_kit::test]
+    fn sheet_body_scrolls_tall_content_and_pins_footer_inside_panel(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let options = cx.update(|cx| WindowOptions {
+            window_bounds: Some(WindowBounds::centered(win_size(px(600.), px(360.)), cx)),
+            ..WindowOptions::default()
+        });
+        let (window, host) = cx
+            .update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(Host::new)))
+            .unwrap();
+        let overlay = cx.update(|cx| host.read(cx).overlay.clone());
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|w, cx| {
+            let layer = Layer::new("tall", "Tall sheet", Kind::sheet(px(500.)), |_, cx| {
+                let body = div().h(px(2000.)).child("Tall content");
+                let footer = div()
+                    .id("sheet.footer")
+                    .test_support()
+                    .h(px(40.))
+                    .child("Footer")
+                    .into_any_element();
+                sheet_body(body, footer, cx).into_any_element()
+            });
+            overlay.update(cx, |o, cx| o.open(layer, w, cx));
+            w.render_frame(cx);
+            let panel = w.find("overlay.panel").bounds();
+            let footer = w.find("sheet.footer").bounds();
+            assert!(
+                panel.size.height <= px(360.),
+                "sheet clamped to viewport height: {panel:?}"
+            );
+            assert!(
+                footer.bottom() <= panel.bottom() + px(1.),
+                "footer pinned inside panel: {footer:?} vs {panel:?}"
+            );
+            assert!(
+                footer.size.height >= px(39.),
+                "footer keeps full height: {footer:?}"
+            );
+        });
     }
 }

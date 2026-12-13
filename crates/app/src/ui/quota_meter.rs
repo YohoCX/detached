@@ -58,6 +58,8 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
     let data_age = |cx: &App| {
         stale.clone().map(|label| {
             super::page::labeled(age_id.clone(), label)
+                .min_w_0()
+                .truncate()
                 .text_size(text::label())
                 .text_color(theme(cx).muted)
         })
@@ -101,11 +103,14 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
     match layout {
         QuotaLayout::Rail(_) => row
             .flex_col()
+            .min_w_0()
+            .overflow_hidden()
             .gap(space::XXS)
             .px(space::SM)
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap(space::XS)
@@ -119,24 +124,62 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
             )
             .child(track.w_full())
             .children(data_age(cx)),
-        QuotaLayout::Inline => row
-            .items_center()
-            .gap(space::XS)
-            .text_size(text::small())
-            .whitespace_nowrap()
-            .child(limit.name.clone())
-            .child(number)
-            .children(data_age(cx)),
-        QuotaLayout::Menu { shown_inline } => row
-            .items_center()
-            .flex_wrap()
-            .gap(space::MD)
-            .child(label)
-            .when(!shown_inline, |row| {
-                row.child(number).child(track.w(quota::WIDTH))
-            })
-            .children(data_age(cx))
-            .children(resets.map(|text| div().ml_auto().child(text))),
+        QuotaLayout::Inline => {
+            row.items_center()
+                .gap(space::XS)
+                .text_size(text::small())
+                .whitespace_nowrap()
+                .child(limit.name.clone())
+                .child(
+                    super::metric(format!("{left:.0}% left"), quota::inline_metric(), cx)
+                        .text_color(if stale.is_some() {
+                            t.muted
+                        } else if low {
+                            t.wait
+                        } else {
+                            t.fg
+                        }),
+                )
+        }
+        QuotaLayout::Menu { shown_inline } => {
+            let meta = (resets.is_some() || stale.is_some()).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::MD)
+                    .min_w_0()
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .children(resets.map(|text| div().min_w_0().truncate().child(text)))
+                    .children(data_age(cx))
+            });
+            row.flex_col()
+                .min_w_0()
+                .w_full()
+                .gap(space::XXS)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::MD)
+                        .min_w_0()
+                        .child(div().min_w_0().truncate().child(label))
+                        .when(!shown_inline, |row| {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .child(number.font_family(mono(cx)))
+                                    .child(track.w(quota::WIDTH)),
+                            )
+                        }),
+                )
+                .children(meta)
+        }
     }
 }
 

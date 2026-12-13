@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use gpui_kit::base::{POPUP_PRIORITY, Popup, TestSupportExt};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
@@ -129,6 +130,22 @@ impl DrawnMenu {
     /// What sits at the last item's right: a key chord, a count, a close button.
     pub fn hint(self, hint: impl IntoElement) -> Self {
         self.last(|i| i.hint = Some(hint.into_any_element()))
+    }
+
+    /// A text hint at the last item's right, truncated to fit with a tooltip.
+    pub fn hint_text(self, hint: impl Into<SharedString>) -> Self {
+        let hint = hint.into();
+        let tip = hint.clone();
+        let index = self.rows.len();
+        self.hint(
+            div()
+                .id(("menu.hint", index))
+                .test_support()
+                .min_w_0()
+                .truncate()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(hint),
+        )
     }
 
     pub fn section(mut self, label: impl Into<SharedString>) -> Self {
@@ -301,7 +318,7 @@ impl DrawnMenu {
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().truncate().child(item.label))
+                                .child(div().min_w_0().truncate().child(item.label))
                                 .children(item.detail.map(|d| {
                                     div().text_size(text::small()).text_color(t.muted).child(d)
                                 })),
@@ -311,6 +328,9 @@ impl DrawnMenu {
                                 .flex()
                                 .flex_none()
                                 .items_center()
+                                .max_w(control::menu_hint_max())
+                                .min_w_0()
+                                .overflow_hidden()
                                 .text_size(text::small())
                                 .text_color(t.muted)
                                 .child(h)
@@ -448,5 +468,65 @@ mod tests {
         act(cx, &|w, cx| w.click(("menu.item", 1usize), cx));
         assert_eq!(*ran.borrow(), [2, 0, 0]);
         assert!(item(cx, 1).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn long_menu_hints_stay_capped_inside_menu_bounds(cx: &mut TestAppContext) {
+        struct LongHint;
+        impl Render for LongHint {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let trigger = pressable("trigger")
+                    .test_support()
+                    .size(px(40.))
+                    .child("Open");
+                let long_hint = "feature/very-long-branch-name-that-would-otherwise-crush-the-menu-item-label-1234567890";
+                div().p(px(20.)).child(
+                    DrawnMenu::default()
+                        .item("Repository with a reasonably long name", |_, _| {})
+                        .hint_text(long_hint)
+                        .item("Second repository with raw hint", |_, _| {})
+                        .hint(div().id("raw.hint").test_support().child(long_hint))
+                        .button("long.probe", trigger, window, cx),
+                )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (window, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| LongHint))
+            })
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        cx.update(|w, cx| w.click("trigger", cx));
+        cx.run_until_parked();
+        let (menu, item0, item1, text_hint, raw_hint) = cx.update(|w, cx| {
+            w.render_frame(cx);
+            (
+                w.find("menu").bounds(),
+                w.find(("menu.item", 0usize)).bounds(),
+                w.find(("menu.item", 1usize)).bounds(),
+                w.find(("menu.hint", 1usize)).bounds(),
+                w.find("raw.hint").bounds(),
+            )
+        });
+        assert!(
+            menu.size.width <= px(401.),
+            "menu stays within max_w(400): {menu:?}"
+        );
+        assert!(item0.right() <= menu.right() + px(1.), "item0 fits menu");
+        assert!(item1.right() <= menu.right() + px(1.), "item1 fits menu");
+        assert!(
+            text_hint.size.width <= control::menu_hint_max() + px(1.),
+            "hint_text capped at menu_hint_max: {text_hint:?}"
+        );
+        assert!(
+            text_hint.right() <= menu.right() + px(1.),
+            "hint_text stays inside menu: {text_hint:?} vs {menu:?}"
+        );
+        assert!(
+            raw_hint.left() >= menu.right() - control::menu_hint_max() - space::MD - px(1.),
+            "raw hint wrapper capped so label keeps space: {raw_hint:?} vs {menu:?}"
+        );
     }
 }

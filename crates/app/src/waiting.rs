@@ -1,7 +1,9 @@
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    px,
 };
 use kernel::calls::{CommitComparison, Machine, Scope, ScopeId};
 use kernel::council::{fixes, live};
@@ -77,14 +79,19 @@ pub(crate) fn machine_signal(scope: Option<&ScopeId>, cx: &App) -> Option<Signal
 
 pub(crate) fn machine_pill(id: impl Into<ElementId>, entry: &Entry, cx: &App) -> AnyElement {
     let t = theme(cx);
-    let name = machine_name(entry.scope.as_ref(), cx);
+    let name: SharedString = machine_name(entry.scope.as_ref(), cx).into();
+    let tip = name.clone();
     let signal = machine_signal(entry.scope.as_ref(), cx);
     div()
         .id(id)
         .test_support()
         .aria_label(name.clone())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .flex()
         .flex_none()
+        .min_w_0()
+        .max_w(theme::control::machine_pill_max())
+        .overflow_hidden()
         .items_center()
         .gap(space::XS)
         .h(theme::scale(px(20.)))
@@ -97,7 +104,7 @@ pub(crate) fn machine_pill(id: impl Into<ElementId>, entry: &Entry, cx: &App) ->
         .text_color(if signal.is_some() { t.fg } else { t.muted })
         .whitespace_nowrap()
         .when_some(signal, |d, sig| d.child(ui::signal_dot(sig, cx)))
-        .child(name)
+        .child(div().min_w_0().truncate().child(name))
         .into_any_element()
 }
 

@@ -161,6 +161,22 @@ pub mod control {
     pub fn branch_max() -> Pixels {
         super::scale(px(220.))
     }
+
+    pub fn signal_pill_max() -> Pixels {
+        super::scale(px(220.))
+    }
+
+    pub fn machine_pill_max() -> Pixels {
+        super::scale(px(160.))
+    }
+
+    pub fn menu_hint_max() -> Pixels {
+        super::scale(px(160.))
+    }
+
+    pub fn tag_max() -> Pixels {
+        super::scale(px(160.))
+    }
 }
 
 pub mod segment {
@@ -182,6 +198,10 @@ pub mod quota {
 
     pub const HEIGHT: Pixels = px(4.);
     pub const WIDTH: Pixels = px(48.);
+
+    pub fn inline_metric() -> Pixels {
+        super::scale(px(72.))
+    }
 }
 
 pub mod rail {
@@ -209,7 +229,9 @@ pub mod rail {
 
     pub const SLIM_ICON: Pixels = px(30.);
     pub const DISPATCH: Pixels = px(600.);
-    pub const TIME: Pixels = px(24.);
+    pub fn time() -> Pixels {
+        super::scale(px(34.))
+    }
     pub const NARROW: Pixels = px(1100.);
     pub const TWO_COL: Pixels = px(640.);
     pub const PAD: Pixels = px(8.);
@@ -258,10 +280,21 @@ pub mod chat {
     pub const INSET: Pixels = px(20.);
     pub const CONVERSATION: Pixels = px(820.);
     pub const PROSE: Pixels = px(760.);
-    pub const INLINE: Pixels = px(640.);
-    pub const WEEK: Pixels = px(720.);
-    pub const FIVE_HOUR: Pixels = px(816.);
-    pub const MENU: Pixels = px(280.);
+    pub fn inline() -> Pixels {
+        super::scale(px(640.))
+    }
+
+    pub fn week() -> Pixels {
+        super::scale(px(720.))
+    }
+
+    pub fn five_hour() -> Pixels {
+        super::scale(px(816.))
+    }
+
+    pub fn menu() -> Pixels {
+        super::scale(px(280.))
+    }
     pub fn option() -> Pixels {
         super::scale(px(32.))
     }

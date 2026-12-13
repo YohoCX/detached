@@ -10,7 +10,7 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, ClickEvent, ClipboardItem, Context, Div,
     ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
-    TextRun, Window, div, ease_out_quint, font, prelude::FluentBuilder, px,
+    TextRun, Window, div, ease_out_quint, font, prelude::FluentBuilder, px, relative,
 };
 
 use super::theme::{control, space};
@@ -171,6 +171,7 @@ pub fn layout(
     let about: SharedString = about.into();
     let head = div()
         .flex()
+        .min_w_0()
         .items_start()
         .gap(space::LG)
         .child(
@@ -189,7 +190,19 @@ pub fn layout(
                         .child(prose(&about, theme(cx).muted, cx)),
                 ),
         )
-        .children(action);
+        .when_some(action, |d, action| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_initial()
+                    .min_w_0()
+                    .max_w(relative(0.5))
+                    .items_center()
+                    .gap(space::SM)
+                    .overflow_hidden()
+                    .child(action),
+            )
+        });
     div()
         .id(id)
         .test_support()
@@ -265,6 +278,7 @@ pub fn card<E: IntoElement>(
 pub fn item(label: impl IntoElement, detail: Option<SharedString>, cx: &App) -> Div {
     div()
         .flex()
+        .min_w_0()
         .items_center()
         .gap(space::LG)
         .min_h(px(44.))
@@ -287,6 +301,24 @@ pub fn item(label: impl IntoElement, detail: Option<SharedString>, cx: &App) -> 
                         .child(d)
                 })),
         )
+}
+
+/// A card row with a wrapped action or confirmation sub-row underneath.
+pub fn item_actions<E: IntoElement>(
+    row: impl IntoElement,
+    actions: impl IntoIterator<Item = E>,
+) -> Div {
+    div().flex().flex_col().min_w_0().child(row).child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(space::SM)
+            .px(space::LG)
+            .pb(space::MD)
+            .children(actions),
+    )
 }
 
 /// What a `state` says by its color.
@@ -324,6 +356,9 @@ pub fn tag(label: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .flex_none()
+        .min_w_0()
+        .max_w(control::tag_max())
+        .truncate()
         .px(space::SM)
         .border_1()
         .border_color(t.line)
