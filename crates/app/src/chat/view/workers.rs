@@ -188,6 +188,8 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) ->
     let t = theme(cx);
     Button::new(id)
         .accessibility_label(label.clone())
+        .flex_none()
+        .whitespace_nowrap()
         .h(ui::theme::control::height())
         .px(space::MD)
         .rounded(radius::ITEM)
@@ -257,14 +259,18 @@ impl ChatView {
         let header = div()
             .flex()
             .flex_none()
+            .min_w_0()
             .items_center()
             .justify_between()
+            .gap(space::SM)
             .px(space::MD)
             .py(space::SM)
             .border_b_1()
             .border_color(t.line)
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(text::heading())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Workers"),
@@ -300,14 +306,24 @@ impl ChatView {
                 ))
                 .child(
                     div()
+                        .flex_none()
+                        .min_w_0()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(row.title.clone()),
                 )
-                .child(div().text_color(t.muted).child(row.status.clone()))
-                .child(report.clone())
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w_0()
+                        .text_color(t.muted)
+                        .child(row.status.clone()),
+                )
+                .child(div().flex_none().min_w_0().child(report.clone()))
         } else if rows.is_empty() {
             contents.child(
                 div()
+                    .flex_none()
+                    .min_w_0()
                     .text_color(t.muted)
                     .child("No workers in this session"),
             )
@@ -317,7 +333,7 @@ impl ChatView {
                     let members = rows.iter().filter(|(_, row)| row.group == group);
                     let heading = format!("{} · {}", group.label(), members.clone().count());
                     let expanded = group != Group::Completed || self.workers.completed;
-                    let section = div().flex().flex_col().gap(space::XS);
+                    let section = div().flex().flex_col().flex_none().min_w_0().gap(space::XS);
                     let section = if group == Group::Completed {
                         section.child(ui::key_hints::hint_button(
                             button("chat.workers.completed", heading.clone(), cx)
@@ -374,8 +390,7 @@ impl ChatView {
         )
     }
 
-    fn worker_row(&self, id: &str, worker: &WorkerRow, cx: &Context<Self>) -> Div {
-        let t = theme(cx);
+    fn worker_row(&self, id: &str, worker: &WorkerRow, cx: &Context<Self>) -> AnyElement {
         let conversation = worker.conversation.clone().map(|chat| {
             let label = format!("Open conversation for {}", worker.title);
             button(
@@ -404,27 +419,143 @@ impl ChatView {
                 cx.notify();
             }))
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::XS)
-            .p(space::SM)
-            .rounded(radius::ITEM)
-            .bg(t.card)
-            .child(div().text_size(text::body()).child(worker.title.clone()))
-            .child(
+        worker_card(id, &worker.title, &worker.status, conversation, report, cx)
+    }
+}
+
+fn worker_card(
+    id: &str,
+    title: &str,
+    status: &str,
+    conversation: Option<Button>,
+    report: Option<Button>,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
+    let has_actions = conversation.is_some() || report.is_some();
+    let title_tip = title.to_owned();
+    let status_tip = status.to_owned();
+    div()
+        .id(SharedString::from(format!("chat.workers.row.{id}")))
+        .test_support()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .min_w_0()
+        .gap(space::XS)
+        .p(space::SM)
+        .rounded(radius::ITEM)
+        .bg(t.card)
+        .child(
+            div()
+                .id(SharedString::from(format!("chat.workers.title.{id}")))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .text_size(text::body())
+                .line_clamp(2)
+                .text_ellipsis()
+                .tooltip(move |window, cx| Tooltip::new(title_tip.clone()).build(window, cx))
+                .child(title.to_owned()),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("chat.workers.status.{id}")))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .line_clamp(2)
+                .text_ellipsis()
+                .tooltip(move |window, cx| Tooltip::new(status_tip.clone()).build(window, cx))
+                .child(status.to_owned()),
+        )
+        .when(has_actions, |d| {
+            d.child(
                 div()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(worker.status.clone()),
-            )
-            .child(
-                div()
+                    .id(SharedString::from(format!("chat.workers.actions.{id}")))
+                    .test_support()
                     .flex()
                     .flex_wrap()
                     .gap(space::XS)
                     .children(conversation)
                     .children(report),
             )
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, VisualTestContext, WindowBounds, WindowOptions, size};
+
+    struct CardHarness {
+        with_action: bool,
+    }
+
+    impl Render for CardHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let long_title = "Long worker title that would wrap onto many lines inside a narrow drawer if not clamped cleanly to two lines";
+            let long_status = "Waiting for approval on a multi-line tool request or failure reason that should clamp to two lines inside a narrow workers drawer";
+            let action = self
+                .with_action
+                .then(|| button("chat.workers.report.w1", "Read report", cx));
+            div().w(px(260.)).flex().flex_col().child(worker_card(
+                "w1",
+                long_title,
+                long_status,
+                None,
+                action,
+                cx,
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn worker_card_clamps_status_and_omits_empty_actions_row(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let options = cx.update(|cx| WindowOptions {
+            window_bounds: Some(WindowBounds::centered(size(px(360.), px(400.)), cx)),
+            ..WindowOptions::default()
+        });
+        let (window, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(options, cx, |_, cx| {
+                    cx.new(|_| CardHarness { with_action: false })
+                })
+            })
+            .unwrap();
+        let vcx = &mut VisualTestContext::from_window(window, cx);
+        vcx.update(|w, cx| w.render_frame(cx));
+
+        assert!(
+            vcx.update(|w, _| w.try_find("chat.workers.actions.w1").is_none()),
+            "empty actions row is omitted when conversation and report are both None"
+        );
+        let title = vcx.update(|w, _| w.find("chat.workers.title.w1").bounds());
+        let status = vcx.update(|w, _| w.find("chat.workers.status.w1").bounds());
+        assert!(
+            title.size.height <= ui::theme::scale(px(52.)),
+            "worker title clamps to 2 lines: {title:?}"
+        );
+        assert!(
+            status.size.height <= ui::theme::scale(px(44.)),
+            "worker status clamps to 2 lines: {status:?}"
+        );
+
+        vcx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.with_action = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        });
+        assert!(
+            vcx.update(|w, _| w.try_find("chat.workers.actions.w1").is_some()),
+            "actions row renders when an action is present"
+        );
     }
 }

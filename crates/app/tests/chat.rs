@@ -6800,3 +6800,126 @@ fn changes_back_planned_files_docs_and_trust_stay_stable_in_narrow_pane(cx: &mut
     cx.click("chat.stop");
     idle(cx);
 }
+
+#[gpui_kit::test]
+fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::ui::theme;
+
+    let cx = &mut open_seeded(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.simulate_resize(size(px(420.), px(820.)));
+
+    // Seed a conversation id first so worker reports can target this chat.
+    say(cx, "hi");
+    wait_for_item(cx, "said hi");
+    idle(cx);
+    let conv_id = cx.update(|_, cx| {
+        let Some(Doc::Chat { repo, n }) = kernel::workspace::Workspace::get(cx).shown() else {
+            panic!("chat shown");
+        };
+        chat::find(repo, *n, cx)
+            .unwrap()
+            .read(cx)
+            .conversation(cx)
+            .unwrap()
+            .to_string()
+    });
+
+    say(cx, HANG);
+    working(cx);
+    say(cx, "steer");
+    wait_until(cx, |cx| cx.find("chat.queue.steering").is_some());
+    let files: Vec<_> = (0..6)
+        .map(|n| {
+            let p = cx.sb.path(&format!(
+                "very_long_attached_file_name_for_queue_editor_clamping_{n}.txt"
+            ));
+            std::fs::write(&p, "x").unwrap();
+            p
+        })
+        .collect();
+    let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    cx.input("queued with files");
+    paste_files(cx, &refs);
+    wait_until(cx, |cx| cx.find("chat.attached.5").is_some());
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("chat.queue.0").is_some());
+    cx.click("chat.queue.0");
+    wait_until(cx, |cx| cx.find("chat.queue.editor.files").is_some());
+    let editor = cx.find("chat.queue.editor").unwrap().bounds();
+    let files_box = cx.find("chat.queue.editor.files").unwrap().bounds();
+    assert!(
+        files_box.right() <= editor.right() + px(1.),
+        "queue editor files fit inside editor: {files_box:?} vs {editor:?}"
+    );
+    assert!(
+        files_box.size.height <= theme::text::small() * 4.,
+        "queue editor files clamp to 2 lines: {files_box:?}"
+    );
+    cx.click("chat.queue.cancel");
+    wait_until(cx, |cx| cx.find("chat.queue.0").is_some());
+
+    cx.click("chat.queue.0.remove");
+    wait_until(cx, |cx| cx.find("chat.queue.removed").is_some());
+    let items_with_toast = cx.find("chat.items").unwrap().bounds();
+    let toast = cx.find("chat.queue.removed").unwrap().bounds();
+    assert!(
+        toast.left() >= items_with_toast.left() - px(1.)
+            && toast.right() <= items_with_toast.right() + px(1.)
+            && toast.bottom() <= items_with_toast.bottom() + px(1.),
+        "removed-undo toast floats inside transcript: {toast:?} vs {items_with_toast:?}"
+    );
+    cx.executor().advance_clock(Duration::from_secs(11));
+    wait_until(cx, |cx| cx.find("chat.queue.removed").is_none());
+    let items_after_expiry = cx.find("chat.items").unwrap().bounds();
+    assert_eq!(
+        items_after_expiry.size.height, items_with_toast.size.height,
+        "transcript height stays steady when removed-undo toast expires"
+    );
+    cx.click("chat.stop");
+    idle(cx);
+
+    let long_worker = "worker-with-an-extremely-long-identifier-that-would-otherwise-grow-many-lines-inside-a-narrow-workers-drawer-0123456789-abcdefghij";
+    let report_task = cx.update(|_, cx| {
+        kernel::inbox::report(
+            cx,
+            long_worker,
+            &conv_id,
+            "Full report body for worker".into(),
+        )
+    });
+    cx.foreground_executor().block_test(report_task).unwrap();
+    cx.click("chat.workers.open");
+    wait_until(cx, |cx| cx.find("chat.workers").is_some());
+    cx.click("chat.workers.completed");
+    let row_id = SharedString::from(format!("chat.workers.row.{long_worker}"));
+    let title_id = SharedString::from(format!("chat.workers.title.{long_worker}"));
+    let report_btn = SharedString::from(format!("chat.workers.report.{long_worker}"));
+    wait_until(cx, |cx| cx.find(row_id.clone()).is_some());
+    let drawer = cx.find("chat.workers").unwrap().bounds();
+    let close = cx.find("chat.workers.close").unwrap().bounds();
+    let row = cx.find(row_id).unwrap().bounds();
+    let title = cx.find(title_id).unwrap().bounds();
+    let btn = cx.find(report_btn).unwrap().bounds();
+    assert!(
+        (close.size.height - theme::control::height()).abs() <= px(1.)
+            && close.right() <= drawer.right() + px(1.),
+        "workers close button stays single-line inside drawer: {close:?} vs {drawer:?}"
+    );
+    assert!(
+        row.right() <= drawer.right() + px(1.),
+        "worker card stays inside narrow drawer: {row:?} vs {drawer:?}"
+    );
+    assert!(
+        title.size.height <= theme::text::body() * 4.,
+        "worker title clamps to 2 lines: {title:?}"
+    );
+    assert!(
+        (btn.size.height - theme::control::height()).abs() <= px(1.)
+            && btn.right() <= row.right() + px(1.),
+        "worker action button stays single-line inside card: {btn:?} vs {row:?}"
+    );
+}

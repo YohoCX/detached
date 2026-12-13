@@ -6,13 +6,13 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
     AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::{blocking, settings::Settings};
 
-use crate::ui::page::{Opt, Pick, card, item, labeled, layout, muted, primary, select};
-use crate::ui::{TAB_TITLE, space, text, theme};
+use crate::ui::TAB_TITLE;
+use crate::ui::page::{Opt, Pick, card, error, item, layout, muted, primary, select};
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page::new(window, cx)).into()
@@ -284,14 +284,17 @@ impl Page {
     fn choices(&self, f: &Fields, preset: &Preset, cx: &App) -> impl IntoElement + use<> {
         let id = |key: &str| SharedString::from(format!("chat.defaults.{}.{key}", f.p.id));
         let mode = value(&f.picks[2], cx);
-        let mode = f.p.mode(&mode).map(|m| m.about.into());
+        let mode: SharedString =
+            f.p.mode(&mode)
+                .map_or("Uses the provider's default permission mode", |m| m.about)
+                .into();
         let details = [
             preset
                 .models(f.p.id)
                 .is_empty()
                 .then(|| "No models reported yet.".into()),
             None,
-            mode,
+            Some(mode),
         ];
         let rows = [
             ("model", "Model"),
@@ -318,17 +321,6 @@ impl Render for Page {
         let save = primary("chat.defaults.save", "Save", enabled, cx, |p, _, cx| {
             p.save(cx)
         });
-        let action = div()
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .children(self.error.clone().map(|e| {
-                labeled("chat.defaults.error", e)
-                    .role(Role::Alert)
-                    .text_size(text::small())
-                    .text_color(theme(cx).error)
-            }))
-            .child(save);
         let preset = Preset::read(Settings::get(cx));
         let fields: Vec<_> = self
             .fields
@@ -339,8 +331,13 @@ impl Render for Page {
             "settings.chat",
             "Chat",
             "Defaults for new chats",
-            Some(action.into_any_element()),
+            Some(save.into_any_element()),
             cx,
+        )
+        .children(
+            self.error
+                .clone()
+                .map(|e| error("chat.defaults.error", e, cx)),
         )
         .when(self.fields.is_empty(), |page| {
             page.child(muted(

@@ -265,6 +265,33 @@ fn a_host_refusal_leaves_the_next_draft_in_the_focused_editor(cx: &mut TestAppCo
     assert_eq!(input.focused(), Some(true));
     assert!(f.app.find(("chat.restoreDraft", i)).is_some());
     assert_eq!(f.count("first prompt"), 0);
+
+    for _ in 0..3 {
+        f.app.press("secondary-=");
+    }
+    wait_until(&mut f.app, |app| app.settings(|s| s.text_size()) == 130);
+    assert!(detached_app::ui::theme::control::height() > px(30.));
+    f.app.simulate_resize(size(px(420.), px(760.)));
+    let bubble = f.app.find(("chat.item", i)).unwrap().bounds();
+    let reason = f.app.find(("chat.delivery.reason", i)).unwrap().bounds();
+    let status = f.app.find(("chat.delivery", i)).unwrap().bounds();
+    let restore = f.app.find(("chat.restoreDraft", i)).unwrap().bounds();
+    assert!(
+        reason.bottom() <= status.top() + px(1.),
+        "refusal reason sits on its own line above status/actions: {reason:?} vs {status:?}"
+    );
+    assert!(
+        reason.right() <= bubble.right() + px(1.),
+        "refusal reason stays inside bubble: {reason:?} vs {bubble:?}"
+    );
+    assert!(
+        (restore.size.height - detached_app::ui::theme::control::height()).abs() <= px(1.),
+        "delivery button stays single-line: {restore:?}"
+    );
+    assert!(
+        restore.right() <= bubble.right() + px(1.),
+        "delivery button stays inside bubble: {restore:?} vs {bubble:?}"
+    );
 }
 
 #[gpui_kit::test]

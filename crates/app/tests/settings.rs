@@ -520,3 +520,63 @@ fn env_profiles_follow_the_selected_machine(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("env.profile.remote-dev").is_none());
     assert!(cx.find("env.profile.host-dev").is_none());
 }
+
+#[gpui_kit::test]
+fn chat_settings_keeps_mode_row_height_and_puts_save_error_below_header(cx: &mut TestAppContext) {
+    use gpui_kit::size;
+
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.simulate_resize(size(px(900.), px(860.)));
+    cx.update(|_, cx| settings::open(cx, "chat"));
+    wait_until(cx, |cx| cx.find("chat.defaults.claude.mode.row").is_some());
+
+    let default_row = cx.find("chat.defaults.claude.mode.row").unwrap();
+    assert!(
+        default_row.description().is_some_and(|d| !d.is_empty()),
+        "Provider default supplies a 1-line fallback description"
+    );
+    let default_h = default_row.bounds().size.height;
+    let save_before = cx.find("chat.defaults.save").unwrap().bounds();
+
+    cx.click("chat.defaults.claude.mode");
+    cx.click("option:Plan");
+    let plan_h = cx
+        .find("chat.defaults.claude.mode.row")
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    assert_eq!(
+        plan_h, default_h,
+        "switching from Provider default to Plan does not jump row height"
+    );
+
+    let settings_file = cx.sb.state.config_dir.join("settings.json");
+    let _ = std::fs::remove_file(&settings_file);
+    std::fs::create_dir(&settings_file).unwrap();
+    cx.click("chat.defaults.save");
+    wait_until(cx, |cx| cx.find("chat.defaults.error").is_some());
+    let page = cx.find("settings.chat").unwrap().bounds();
+    let save_after = cx.find("chat.defaults.save").unwrap().bounds();
+    let err = cx.find("chat.defaults.error").unwrap().bounds();
+    assert_eq!(
+        save_after.left(),
+        save_before.left(),
+        "Save button stays in place when error renders"
+    );
+    assert!(
+        save_after.right() <= page.right() + px(1.),
+        "Save button stays inside page: {save_after:?} vs {page:?}"
+    );
+    assert!(
+        err.top() >= save_after.bottom() - px(1.),
+        "error renders below the header: {err:?} vs {save_after:?}"
+    );
+    assert!(
+        err.right() <= page.right() + px(1.),
+        "error stays within page width: {err:?} vs {page:?}"
+    );
+}

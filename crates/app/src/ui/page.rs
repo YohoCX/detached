@@ -153,6 +153,8 @@ pub fn prose(text: &str, color: Hsla, cx: &App) -> StyledText {
 pub fn error(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> AnyElement {
     labeled(id, text)
         .role(Role::Alert)
+        .w_full()
+        .min_w_0()
         .px(space::LG)
         .py(space::MD)
         .text_size(text::small())

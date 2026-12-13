@@ -136,6 +136,7 @@ fn build<T: Copy + PartialEq + 'static>(
                 let b = item(i, on, cx)
                     .flex_1()
                     .min_w_0()
+                    .px(super::space::SM)
                     .overflow_hidden()
                     .justify_center()
                     .child(div().min_w_0().truncate().child(title));

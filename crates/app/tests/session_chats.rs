@@ -1083,3 +1083,188 @@ fn switcher_reopens_host_history_in_the_host_workset(cx: &mut TestAppContext) {
     })
     });
 }
+
+#[gpui_kit::test]
+fn chat_list_keeps_controls_confirm_state_and_menu_stable_in_188px_rail_at_130_percent(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::ui::theme;
+    use gpui_kit::{px, size};
+
+    let long_branch = "feature/very-long-branch-name-for-new-chat-menu-hint-truncation-0123456789";
+    let app = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state.change_text_size(|_| 130).unwrap();
+        let solo = sb.solo();
+        sb.git(&solo, &["checkout", "-b", long_branch]);
+        let checkout = solo.display().to_string();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let project: String = checkout
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let line = json!({
+            "type": "user", "uuid": "u1", "sessionId": "past-narrow", "parentUuid": null,
+            "message": {"role": "user", "content": "Past chat with a very long title for narrow rail"}
+        });
+        write(
+            &sb.path("claude/projects").join(project),
+            [("past-narrow.jsonl", format!("{line}\n"))],
+        );
+        let index = json!({"past-narrow": {
+            "owner": "claude", "cwd": checkout,
+            "home": {"workspace": ws, "session": "main", "provider": "claude",
+                     "title": "Past chat with a very long title for narrow rail"}
+        }});
+        write(&sb.state.data_dir, [("sessions.json", index.to_string())]);
+        let doc = Doc::Tool {
+            name: "chats".into(),
+            tab: "tab.chats".into(),
+        };
+        let panel = PanelState {
+            info: PanelInfo::panel(
+                json!({"doc": doc, "keep": true, "workspace": ws, "session": "main"}),
+            ),
+            ..PanelState::new("doc")
+        };
+        let dock = DockAreaState {
+            version: Some(2),
+            center: PanelState {
+                info: PanelInfo::tabs(0),
+                children: vec![panel],
+                ..PanelState::new("TabPanel")
+            },
+            ..Default::default()
+        };
+        let mut ui = json!({});
+        ui[format!("session.{ws}.main.layout")] = json!({"dock": dock, "focus": 0});
+        write(&sb.state.config_dir, [("ui.json", ui.to_string())]);
+    });
+    app.click("sessions.row.main");
+    app.click("tab.chats");
+    wait_until(app, |app| app.find(("chats.past", 0usize)).is_some());
+
+    // Size the window so the chats panel is 188px wide (LEFT_MIN).
+    for _ in 0..2 {
+        let win_w = app.update(|w, _| w.viewport_size().width);
+        let cur_w = app.find("chats").unwrap().bounds().size.width;
+        let target_w = (win_w - cur_w + px(theme::rail::LEFT_MIN)).max(px(240.));
+        app.simulate_resize(size(target_w, px(760.)));
+    }
+    let chats = app.find("chats").unwrap().bounds();
+    assert!(
+        chats.size.width <= px(theme::rail::LEFT_MIN + 2.),
+        "chats panel sized to 188px rail: {chats:?}"
+    );
+
+    let expected_h = theme::control::height();
+    for id in [
+        gpui_kit::ElementId::from("chats.search"),
+        gpui_kit::ElementId::from("chats.new"),
+        gpui_kit::ElementId::from("chats.refresh"),
+        gpui_kit::ElementId::from(("chats.group", 0usize)),
+    ] {
+        let b = app.find(id.clone()).unwrap().bounds();
+        assert!(
+            (b.size.height - expected_h).abs() <= px(1.),
+            "{id:?} height scales to control::height() ({expected_h:?}): {b:?}"
+        );
+        assert!(
+            b.right() <= chats.right() + px(1.),
+            "{id:?} fits inside 188px rail: {b:?} vs {chats:?}"
+        );
+    }
+    let filter = app.find("chats.filter").unwrap().bounds();
+    assert!(
+        filter.right() <= chats.right() + px(1.),
+        "chats.filter fits inside 188px rail: {filter:?} vs {chats:?}"
+    );
+    let segs: Vec<_> = app.update(|w, cx| {
+        w.render_frame(cx);
+        (0usize..3)
+            .map(|i| w.within("chats.filter").find(i).bounds())
+            .collect()
+    });
+    for seg in &segs {
+        assert_eq!(seg.top(), segs[0].top(), "filter segments stay on one row");
+        assert!(
+            seg.right() <= filter.right() + px(1.),
+            "segment stays inside filter: {seg:?} vs {filter:?}"
+        );
+    }
+
+    app.click("chats.new");
+    wait_until(app, |app| app.find("menu").is_some());
+    let menu = app.find("menu").unwrap().bounds();
+    let hint = app.find(("menu.hint", 2usize)).unwrap().bounds();
+    assert!(
+        hint.size.width <= theme::control::menu_hint_max() + px(1.),
+        "branch hint capped at menu_hint_max: {hint:?}"
+    );
+    assert!(
+        hint.right() <= menu.right() + px(1.),
+        "branch hint stays inside menu: {hint:?} vs {menu:?}"
+    );
+    app.press("escape");
+
+    let repo = app.sb.solo().display().to_string();
+    app.update(|_, cx| chat::new_chat(repo.clone(), cx));
+    app.update(|w, cx| dock::open("chats", w, cx));
+    wait_until(app, |app| app.find(("chats.open.place", 0usize)).is_some());
+    let place_idle = app.find(("chats.open.place", 0usize)).unwrap().bounds();
+    let open_idle = app.find(("chats.open", 0usize)).unwrap().bounds();
+    let handle = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
+    app.update(|_, cx| {
+        handle.update(cx, |c, cx| assert!(c.send("gate hang", cx)));
+    });
+    wait_until(app, |app| {
+        app.find(("chats.open", 0usize))
+            .and_then(|e| e.description().map(str::to_owned))
+            .is_some_and(|d| d.starts_with("Working"))
+    });
+    let place_working = app.find(("chats.open.place", 0usize)).unwrap().bounds();
+    let open_working = app.find(("chats.open", 0usize)).unwrap().bounds();
+    assert_eq!(
+        place_working.left(),
+        place_idle.left(),
+        "place x stays steady from Idle to Working: {place_idle:?} vs {place_working:?}"
+    );
+    assert_eq!(
+        open_working.size.height, open_idle.size.height,
+        "open row height stays steady"
+    );
+    app.update(|_, cx| handle.update(cx, |c, cx| c.stop(cx)));
+
+    app.click("chats.list");
+    for _ in 0..3 {
+        app.press("down");
+    }
+    app.press("backspace");
+    wait_until(app, |app| app.find(("chats.confirm", 0usize)).is_some());
+    let confirm = app.find(("chats.confirm", 0usize)).unwrap().bounds();
+    let title = app.find(("chats.confirm.title", 0usize)).unwrap().bounds();
+    let ask = app.find(("chats.confirm.ask", 0usize)).unwrap().bounds();
+    let cancel = app.find(("chats.delete.cancel", 0usize)).unwrap().bounds();
+    let delete = app.find(("chats.delete.confirm", 0usize)).unwrap().bounds();
+    assert!(
+        ask.top() >= title.bottom() - px(1.),
+        "warning sits below title: {title:?} vs {ask:?}"
+    );
+    assert!(
+        cancel.top() >= ask.bottom() - px(1.),
+        "buttons sit below wrapped warning: {ask:?} vs {cancel:?}"
+    );
+    assert!(
+        delete.bottom() <= confirm.bottom() + px(1.),
+        "delete button not clipped vertically: {delete:?} vs {confirm:?}"
+    );
+    assert!(
+        delete.right() <= chats.right() + px(1.) && cancel.left() >= confirm.left() - px(1.),
+        "confirm buttons fit 188px rail: {cancel:?}, {delete:?} vs {chats:?}"
+    );
+    assert!(
+        ask.size.width >= confirm.size.width - px(24.),
+        "warning uses full row width instead of being crushed: {ask:?} vs {confirm:?}"
+    );
+}

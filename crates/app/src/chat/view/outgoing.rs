@@ -54,6 +54,8 @@ impl Status {
             .id(("chat.delivery", i))
             .test_support()
             .aria_label(label)
+            .flex_none()
+            .whitespace_nowrap()
             .text_size(text::small())
             .text_color(theme(cx).muted)
             .child(label)
@@ -352,18 +354,14 @@ impl ChatView {
         let p = entry.read(cx);
         let status = p.status(chat, cx);
         let mut actions = Vec::new();
-        if status == Status::Refused
+        let reason = if status == Status::Refused
             && let Some(WriteOutcome::Refused(reason)) =
                 p.delivery.as_ref().and_then(|d| d.outcome.as_ref())
         {
-            actions.push(
-                div()
-                    .text_size(text::small())
-                    .text_color(theme(cx).error)
-                    .child(reason.to_string())
-                    .into_any_element(),
-            );
-        }
+            Some(reason.to_string())
+        } else {
+            None
+        };
         if p.can_retry(chat, cx) {
             let entry = entry.clone();
             let enabled = !chat.terminal && !self.send_paused(cx);
@@ -400,7 +398,7 @@ impl ChatView {
             .iter()
             .map(|a| a.part.chip().name)
             .collect();
-        self.delivery_row(i, text, files, status, actions, cx)
+        self.delivery_row(i, text, files, (status, reason), actions, cx)
     }
 
     pub(super) fn delivery_row(
@@ -408,7 +406,7 @@ impl ChatView {
         i: usize,
         text: String,
         files: Vec<String>,
-        status: Status,
+        (status, reason): (Status, Option<String>),
         actions: Vec<AnyElement>,
         cx: &App,
     ) -> AnyElement {
@@ -423,15 +421,36 @@ impl ChatView {
             .flex()
             .flex_col()
             .gap(space::XS)
-            .when(!text.is_empty(), |d| d.child(text))
+            .when(!text.is_empty(), |d| {
+                d.child(div().w_full().min_w_0().child(text))
+            })
             .when(!files.is_empty(), |d| {
-                d.child(div().text_size(text::small()).child(files))
+                d.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(text::small())
+                        .child(files),
+                )
+            })
+            .when_some(reason, |d, reason| {
+                d.child(
+                    div()
+                        .id(("chat.delivery.reason", i))
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(text::small())
+                        .text_color(theme(cx).error)
+                        .child(reason),
+                )
             })
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
+                    .min_h(ui::theme::control::height())
                     .gap(space::SM)
                     .child(status.label(i, cx))
                     .children(actions),
@@ -450,6 +469,8 @@ fn delivery_button(id: (&'static str, usize), label: &'static str, cx: &App) -> 
     Button::new(id)
         .role(Role::Button)
         .accessibility_label(label)
+        .flex_none()
+        .whitespace_nowrap()
         .h(ui::theme::control::height())
         .px(space::SM)
         .text_size(text::small())

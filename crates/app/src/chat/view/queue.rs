@@ -113,11 +113,7 @@ impl ChatView {
         let run = chat.current().map(|run| run.read(cx));
         let steering = run.is_some_and(|run| run.is_steering());
         let queue = run.map(|run| &run.queue);
-        if !steering
-            && queue.is_none_or(|queue| queue.is_empty())
-            && self.queue_edit.is_none()
-            && self.queue_removed.is_empty()
-        {
+        if !steering && queue.is_none_or(|queue| queue.is_empty()) && self.queue_edit.is_none() {
             return None;
         }
         let chips: Vec<_> = queue
@@ -175,6 +171,7 @@ impl ChatView {
                         .test_support()
                         .flex()
                         .flex_col()
+                        .min_w_0()
                         .gap(space::SM)
                         .p(space::SM)
                         .rounded(radius::ITEM)
@@ -182,7 +179,23 @@ impl ChatView {
                         .child("Edit queued message")
                         .child(Textarea::new(&edit.input))
                         .when(!files.is_empty(), |d| {
-                            d.child(div().text_color(t.muted).child(files.join(", ")))
+                            let joined = files.join(", ");
+                            let tip = joined.clone();
+                            d.child(
+                                div()
+                                    .id("chat.queue.editor.files")
+                                    .test_support()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_size(text::small())
+                                    .text_color(t.muted)
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tip.clone()).build(window, cx)
+                                    })
+                                    .child(joined),
+                            )
                         })
                         .capture_action(cx.listener(|this, e: &Enter, window, cx| {
                             if e.secondary || !(e.shift || window.modifiers().shift) {
@@ -222,18 +235,42 @@ impl ChatView {
                                     ),
                                 ),
                         )
-                }))
+                })),
+        )
+    }
+
+    pub(super) fn queue_removed_toasts(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.queue_removed.is_empty() || self.session.read(cx).is_mirror() {
+            return None;
+        }
+        let t = theme(cx);
+        Some(
+            div()
+                .id("chat.queue.removed")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .w_full()
+                .max_w(size::CONVERSATION)
+                .min_w_0()
                 .children(self.queue_removed.iter().map(|row| {
                     let key = row.queue_key;
-                    div()
+                    ui::glass(div(), cx)
                         .flex()
                         .items_center()
                         .gap(space::SM)
+                        .px(space::MD)
+                        .py(space::XS)
+                        .border_1()
+                        .border_color(t.panel_edge)
+                        .occlude()
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
+                                .text_size(text::small())
                                 .child(format!("Removed: {}", title(&row.prompt))),
                         )
                         .child(
@@ -246,7 +283,8 @@ impl ChatView {
                                     cx.listener(move |this, _, _, cx| this.undo_queued(key, cx)),
                                 ),
                         )
-                })),
+                }))
+                .into_any_element(),
         )
     }
 }

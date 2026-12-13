@@ -353,6 +353,14 @@ pub mod chat {
         super::scale(px(68.))
     }
 
+    pub fn state_min() -> Pixels {
+        super::scale(px(48.))
+    }
+
+    pub fn age_min() -> Pixels {
+        super::scale(px(28.))
+    }
+
     pub const PAD: Pixels = px(8.);
     pub const CONTROL_PAD: Pixels = px(8.);
     pub const GAP: Pixels = px(6.);

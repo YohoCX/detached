@@ -1736,7 +1736,7 @@ impl ChatView {
             Row::Outgoing(i, entry) => return self.outgoing_row(i, &entry, cx),
             Row::Queued(i, text, chips) => {
                 let names = chips.into_iter().map(|c| c.name).collect();
-                return self.delivery_row(i, text, names, Status::Queued, Vec::new(), cx);
+                return self.delivery_row(i, text, names, (Status::Queued, None), Vec::new(), cx);
             }
             Row::Divider(cut) => return self.divider(cut, cx),
             Row::Item(i) => {
@@ -4584,31 +4584,37 @@ impl Render for ChatView {
             } else {
                 "↓ Latest"
             };
+            ui::pill("chat.latest", label)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label)
+                .min_w(size::latest_min())
+                .justify_center()
+                .bg(t.popover_bg)
+                .border_color(t.panel_edge)
+                .text_color(t.fg)
+                .shadow(t.shadow.clone())
+                .hover(|s| s.bg(t.popover_bg.blend(t.hover)))
+                .on_hint_click(cx.listener(|this, _, _, cx| {
+                    this.stick = true;
+                    this.list.scroll_to_end();
+                    cx.notify();
+                }))
+        });
+        let removed = self.queue_removed_toasts(cx);
+        let overlays = (latest.is_some() || removed.is_some()).then(|| {
             div()
                 .absolute()
                 .bottom(space::MD)
                 .left_0()
                 .right_0()
+                .px(size::INSET)
                 .flex()
-                .justify_center()
-                .child(
-                    ui::pill("chat.latest", label)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .min_w(size::latest_min())
-                        .justify_center()
-                        .bg(t.popover_bg)
-                        .border_color(t.panel_edge)
-                        .text_color(t.fg)
-                        .shadow(t.shadow.clone())
-                        .hover(|s| s.bg(t.popover_bg.blend(t.hover)))
-                        .on_hint_click(cx.listener(|this, _, _, cx| {
-                            this.stick = true;
-                            this.list.scroll_to_end();
-                            cx.notify();
-                        })),
-                )
+                .flex_col()
+                .items_center()
+                .gap(space::XS)
+                .children(latest)
+                .children(removed)
         });
         let transcript = div()
             .id("chat.items")
@@ -4636,7 +4642,7 @@ impl Render for ChatView {
                     ),
                 None => d.child(rows.size_full()),
             })
-            .children(latest);
+            .children(overlays);
         let panel = div()
             .id("chat")
             .test_support()

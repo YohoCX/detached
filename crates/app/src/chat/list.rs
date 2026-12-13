@@ -38,7 +38,6 @@ const PER_PLACE: usize = 5;
 /// The groups with the newest past conversations, open until toggled.
 const RECENT: usize = 3;
 const ROW: f32 = 48.;
-const HEADER: f32 = 28.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Filter {
@@ -254,8 +253,12 @@ fn new_chat_menu(cx: &App) -> DrawnMenu {
                 },
             };
             let name = label(&path, cx);
-            menu.item(name, move |_, cx| super::new_chat(path.clone(), cx))
-                .hint(hint)
+            let menu = menu.item(name, move |_, cx| super::new_chat(path.clone(), cx));
+            if hint.is_empty() {
+                menu
+            } else {
+                menu.hint_text(hint)
+            }
         });
     if let Some(path) = Workspace::get(cx).session_current()
         && super::worktree_repo(path, cx).is_some()
@@ -906,7 +909,7 @@ impl ChatList {
                 .test_support()
                 .aria_label(SharedString::from(label))
                 .group(ui::HOVER)
-                .h(px(HEADER))
+                .h(theme::control::height())
                 .flex_none()
                 .on_hint_click(cx.listener(move |l, _, window, cx| {
                     l.selected = Some(key.clone());
@@ -974,22 +977,33 @@ impl ChatList {
                     .aria_description(SharedString::from(format!("{state:?} · {place}")));
                 let meta = div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(space::SM)
                     .child(ui::dot(ink))
                     .child(
                         div()
                             .flex_none()
+                            .min_w(theme::chat::state_min())
+                            .whitespace_nowrap()
                             .text_color(ink)
                             .child(format!("{state:?}")),
                     )
-                    .child(div().min_w_0().truncate().child(format!("· {place}")));
+                    .child(
+                        div()
+                            .id(("chats.open.place", i))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("· {place}")),
+                    );
                 two_lines(
                     row,
                     ("chats.open.title", i),
                     title,
                     meta,
-                    side(*at, end.into_iter().collect(), ground),
+                    side(*at, end.into_iter().collect(), ground, cx),
                     cx,
                 )
             }
@@ -1011,14 +1025,14 @@ impl ChatList {
                     self.button(("chats.delete", k), Icon::Trash, "Delete  ⌫", &key, cx),
                 ];
                 let row = row(("chats.past", k).into(), title.clone(), cx);
-                let meta = div().truncate().child(place.clone());
+                let meta = div().min_w_0().truncate().child(place.clone());
                 let at = (p.modified > 0).then_some(p.modified);
                 two_lines(
                     row,
                     ("chats.past.title", k),
                     &title,
                     meta,
-                    side(at, buttons, ground),
+                    side(at, buttons, ground, cx),
                     cx,
                 )
             }
@@ -1151,11 +1165,13 @@ impl ChatList {
                 "chats.delete.cancel",
             ),
         };
+        let t = theme(cx);
         let small =
             |b: gpui_kit::Stateful<Div>| b.test_support().h(theme::scale(px(20.))).px(space::MD);
         let buttons = div()
             .flex()
-            .flex_none()
+            .flex_wrap()
+            .justify_end()
             .gap(space::XS)
             .child(
                 small(ui::button((no, ix), "Cancel", cx)).on_hint_click(cx.listener(
@@ -1169,30 +1185,59 @@ impl ChatList {
                 small(ui::danger_button((yes, ix), "Delete", cx))
                     .on_hint_click(cx.listener(move |l, _, window, cx| l.delete(&key, window, cx))),
             );
-        let row = div()
+        div()
             .id((row, ix))
             .test_support()
             .flex()
-            .items_center()
+            .flex_col()
+            .flex_none()
+            .min_w_0()
+            .gap(space::XS)
             .px(space::MD)
+            .py(space::SM)
             .rounded(ui::radius::ITEM)
-            .bg(ground);
-        two_lines(
-            row,
-            ("chats.confirm.title", ix),
-            title,
-            div().truncate().child(ask),
-            buttons,
-            cx,
-        )
+            .bg(ground)
+            .child(row_title(("chats.confirm.title", ix), title, cx))
+            .child(
+                div()
+                    .id(("chats.confirm.ask", ix))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(ask),
+            )
+            .child(buttons)
+            .into_any_element()
     }
 }
 
 /// A chat row's age, covered by its actions on hover.
-fn side(at: Option<u64>, buttons: Vec<AnyElement>, ground: Hsla) -> Div {
-    let ago = at.map(|ms| age((now() - ms as i64 / 1000).max(0)));
+fn side(at: Option<u64>, buttons: Vec<AnyElement>, ground: Hsla, cx: &App) -> Div {
+    let ago = at
+        .map(|ms| age((now() - ms as i64 / 1000).max(0)))
+        .unwrap_or_default();
+    let ago = ui::metric(ago, theme::chat::age_min(), cx).text_right();
     let buttons = div().flex().gap(space::XXS).children(buttons);
-    ui::hover_slot(div().children(ago), buttons, ground)
+    ui::hover_slot(ago, buttons, ground)
+}
+
+fn row_title(id: (&'static str, usize), title: &str, cx: &App) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    let (tip, title) = (SharedString::from(title.to_string()), title.to_string());
+    div()
+        .id(id)
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .truncate()
+        .text_size(text::body())
+        .line_height(theme::scale(px(18.)))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.fg)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(title)
 }
 
 /// A chat row's title over `meta` and `side`, so the title keeps its bounds on hover.
@@ -1205,24 +1250,12 @@ fn two_lines(
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
-    let (tip, title) = (SharedString::from(title.to_string()), title.to_string());
-    let title = div()
-        .id(id)
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .truncate()
-        .text_size(text::body())
-        .line_height(theme::scale(px(18.)))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.fg)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(title);
     let meta = div()
         .flex()
         .items_center()
         .gap(space::SM)
-        .h(theme::scale(px(16.)))
+        .h(theme::rail::meta_row())
+        .overflow_hidden()
         .text_size(text::label())
         .text_color(t.muted)
         .child(div().flex_1().min_w_0().child(meta))
@@ -1235,7 +1268,7 @@ fn two_lines(
                 .flex_1()
                 .min_w_0()
                 .gap(space::XXS)
-                .child(title)
+                .child(row_title(id, title, cx))
                 .child(meta),
         )
         .into_any_element()
@@ -1260,7 +1293,7 @@ impl Render for ChatList {
             _ => "No chats yet. Open one on a repo or a folder.",
         };
         let this = cx.weak_entity();
-        let filter = ui::segmented(
+        let filter = ui::segmented_fill(
             "chats.filter",
             &[
                 (Filter::All, "All"),
@@ -1276,9 +1309,14 @@ impl Render for ChatList {
                 .ok();
             },
             cx,
-        );
-        let field = gpui_kit::Styled::h(ui::input(&self.query, cx), px(28.))
-            .prefix(div().text_color(t.muted).child(Icon::Search.size(px(12.))));
+        )
+        .test_support();
+        let field = gpui_kit::Styled::h(ui::input(&self.query, cx), theme::control::height())
+            .prefix(
+                div()
+                    .text_color(t.muted)
+                    .child(Icon::Search.size(theme::control::SMALL_ICON)),
+            );
         let plus =
             ui::titled(ui::icon_button("chats.new", Icon::Plus, cx), "New chat in…").test_support();
         let search = div()
@@ -1317,7 +1355,7 @@ impl Render for ChatList {
                     .px(space::MD)
                     .py(space::SM)
                     .child(search)
-                    .child(div().flex().child(filter)),
+                    .child(filter),
             )
             .child(
                 div()
