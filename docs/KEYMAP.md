@@ -69,7 +69,7 @@ press, scrolling or a focus change dismisses the labels.
 | `panel.terminal` | Open a new host terminal in a host workspace. Open or focus the bottom terminal in a local workspace | Cmd+T / Cmd+Shift+Space T | M2 | V7, RM35 |
 | `panel.terminalLocal` | Open a new local terminal in the current tab strip | Cmd+Shift+T | 0.8.0 | RM35 |
 | `agent.chat` | Open a session chat in a named session, or a chat about the current repo in Main checkouts | | M2 | H11 |
-| `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.8.0 | H11 |
+| `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.9.0 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
 | `panel.changes` | Session Changes | Cmd+3 | Sessions | F |
