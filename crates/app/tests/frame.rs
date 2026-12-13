@@ -704,25 +704,35 @@ fn events_clear_only_the_filtered_level_and_keep_unread_neighbors(cx: &mut TestA
         a.record(Level::Warn, "warning 3", cx);
     });
     assert_eq!(event_rows(app), ["warning 3", "warning 2", "warning 1"]);
-    assert!(painted(app, "Clear warnings (3)").is_some());
-    assert!(painted(app, "Clear all (5)…").is_some());
     assert_eq!(
         label(app, "status.events").as_deref(),
         Some("Events: 2 new")
     );
     app.click("events.clear");
+    assert_eq!(
+        label(app, ("menu.item", 0usize)).as_deref(),
+        Some("Clear warnings (3)")
+    );
+    assert_eq!(
+        label(app, ("menu.item", 1usize)).as_deref(),
+        Some("Clear all (5)…")
+    );
+    app.click(("menu.item", 0usize));
     assert!(event_rows(app).is_empty());
     assert!(painted(app, "No warnings. Other events are in All.").is_some());
-    assert_eq!(app.find("events.clear").unwrap().disabled(), Some(true));
     app.click("events.clear");
     assert_eq!(
-        label(app, "events.clear_all").as_deref(),
+        app.find(("menu.item", 0usize)).unwrap().disabled(),
+        Some(true)
+    );
+    assert_eq!(
+        label(app, ("menu.item", 1usize)).as_deref(),
         Some("Clear all (2)…")
     );
-    app.click("events.clear_all");
+    app.click(("menu.item", 1usize));
     cx.simulate_prompt_answer("Cancel");
     settle(app);
-    assert_eq!(app.find("events.clear_all").unwrap().focused(), Some(true));
+    assert_eq!(app.find("events.clear").unwrap().focused(), Some(true));
     assert_eq!(
         label(app, "status.events").as_deref(),
         Some("Events: 2 new")
@@ -731,17 +741,21 @@ fn events_clear_only_the_filtered_level_and_keep_unread_neighbors(cx: &mut TestA
     filter_events(app, 0);
     assert_eq!(event_rows(app), ["error 2", "error 1"]);
     assert_eq!(label(app, "status.events").as_deref(), Some("Events"));
-    assert!(app.find("events.clear_all").is_none());
     filter_events(app, 1);
-    assert!(painted(app, "Clear errors (2)").is_some());
     app.click("events.clear");
+    assert_eq!(
+        label(app, ("menu.item", 0usize)).as_deref(),
+        Some("Clear errors (2)")
+    );
+    app.click(("menu.item", 0usize));
     assert!(app.find("events.filter").is_none());
     assert!(app.find("status.events").is_none());
     assert!(painted(app, empty).is_some());
 
     app.activity(|a, cx| a.record(Level::Warn, "another warning", cx));
     assert!(painted(app, "No errors. Other events are in All.").is_some());
-    app.click("events.clear_all");
+    app.click("events.clear");
+    app.click(("menu.item", 1usize));
     assert_eq!(cx.pending_prompt().unwrap().0, "Clear all events (1)?");
     cx.simulate_prompt_answer("Clear all");
     settle(app);
@@ -761,22 +775,26 @@ fn events_confirm_clear_all_from_the_keyboard_and_keep_later_arrivals(cx: &mut T
     open_tab(app, "bottom.Events");
     filter_events(app, 2);
     let mut visited = Vec::new();
-    while app.find("events.clear_all").unwrap().focused() != Some(true) {
+    while app.find("events.clear").unwrap().focused() != Some(true) {
         let focus = app.update(|w, cx| w.focused(cx));
-        assert!(!visited.contains(&focus), "Tab must reach Clear all");
+        assert!(!visited.contains(&focus), "Tab must reach Clear");
         visited.push(focus);
         app.press("tab");
     }
+    app.press("enter");
+    app.press("down");
     app.press("enter");
     let (title, detail) = cx.pending_prompt().expect("Clear all asks before removal");
     assert_eq!(title, "Clear all events (2)?");
     assert!(detail.contains("hidden by the filter"));
     cx.simulate_prompt_answer("Cancel");
     settle(app);
-    assert_eq!(app.find("events.clear_all").unwrap().focused(), Some(true));
+    assert_eq!(app.find("events.clear").unwrap().focused(), Some(true));
     assert_eq!(app.activity(|a, _| a.log.len()), 2);
     assert_eq!(event_rows(app), ["same warning"]);
 
+    app.press("enter");
+    app.press("down");
     app.press("enter");
     app.activity(|a, cx| {
         a.record(Level::Warn, "same warning", cx);

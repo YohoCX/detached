@@ -105,8 +105,16 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
         app.find("plugin.row.1")
             .is_some_and(|row| row.label() == Some(second_label.as_str()))
     });
+    assert_eq!(app.find("plugin.row.copy").unwrap().disabled(), Some(true));
+    let rows_before = app.find("plugin.rows").unwrap().bounds();
     app.click("plugin.row.1");
     assert_eq!(app.find("plugin.row.1").unwrap().selected(), Some(true));
+    assert_eq!(app.find("plugin.row.copy").unwrap().disabled(), None);
+    let rows_after = app.find("plugin.rows").unwrap().bounds();
+    assert!(
+        (rows_before.origin.y - rows_after.origin.y).abs() <= gpui_kit::px(0.5),
+        "selecting a row must not jump the table: {rows_before:?} vs {rows_after:?}"
+    );
     app.click("plugin.row.copy");
     assert_eq!(
         app.read_from_clipboard()

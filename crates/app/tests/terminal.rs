@@ -474,12 +474,20 @@ fn the_tab_shows_the_memory_of_the_shell(cx: &mut TestAppContext) {
             .entity_id()
             .as_u64()
     });
+    let tab_id = gpui_kit::SharedString::from(format!("doc.terminal.{id}"));
     wait_until(cx, |cx| {
-        let label = cx
-            .find(gpui_kit::SharedString::from(format!("doc.terminal.{id}")))
-            .and_then(|e| e.label().map(String::from));
-        label.is_some_and(|l| l.ends_with(" MB"))
+        cx.find(tab_id.clone())
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|tip| tip.ends_with(" MB"))
     });
+    let label = cx
+        .find(tab_id)
+        .and_then(|e| e.label().map(String::from))
+        .unwrap_or_default();
+    assert!(
+        !label.ends_with(" MB"),
+        "live RSS must stay in tab tooltip, not title: {label}"
+    );
 }
 
 #[gpui_kit::test]
@@ -828,8 +836,20 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     );
     assert!(cx.find("terminal.host-status").is_none());
 
+    let link_b = cx.find("terminal.link").unwrap().bounds();
+    let take_b = cx.find("terminal.take-control").unwrap().bounds();
+    let row0_before = cx.find(("terminal.row", 0usize)).unwrap().bounds();
+    assert!(
+        (link_b.center().y - take_b.center().y).abs() <= px(2.),
+        "take-control must share terminal.link row: {link_b:?} vs {take_b:?}"
+    );
     cx.click("terminal.take-control");
     wait_until(cx, |cx| cx.find("terminal.take-control").is_none());
+    let row0_after = cx.find(("terminal.row", 0usize)).unwrap().bounds();
+    assert!(
+        (row0_before.origin.y - row0_after.origin.y).abs() <= px(0.5),
+        "taking control must not shift PTY height: {row0_before:?} vs {row0_after:?}"
+    );
     cx.update(|_, cx| {
         reattached.update(cx, |s, cx| {
             // Block before the shell can emit the next prompt's modes.

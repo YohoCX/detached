@@ -440,6 +440,27 @@ pub(crate) fn close_overlay(window: &mut Window, cx: &mut App) {
     }
 }
 
+pub(crate) fn popover_anchor(
+    id: &str,
+    window: &Window,
+    cx: &App,
+) -> Option<(gpui_kit::Point<Pixels>, Pixels)> {
+    shell(window, cx).and_then(|s| s.read(cx).overlay_layer.read(cx).popover_anchor(id))
+}
+
+pub(crate) fn reposition_overlay(
+    id: &str,
+    at: gpui_kit::Point<Pixels>,
+    backdrop_right: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(shell) = shell(window, cx) {
+        let overlay = shell.read(cx).overlay_layer.clone();
+        overlay.update(cx, |o, cx| o.reposition(id, at, backdrop_right, cx));
+    }
+}
+
 pub(crate) fn mission_peek_snapshot(
     session_id: &str,
     window: &Window,
@@ -1642,6 +1663,8 @@ impl Render for Shell {
             },
         };
 
+        let event_popover_open =
+            self.overlay_layer.read(cx).active() == Some(popups::event_popover::ID);
         let right_zone = (!chat_only && !blocked).then(|| {
             let events = if right_col.is_some() {
                 data::right_rail_events(cx)
@@ -1649,6 +1672,14 @@ impl Render for Shell {
                 vec![]
             };
             let anchored = self.overview_state.read(cx).anchored_event.clone();
+            if event_popover_open
+                && (right_col.is_none()
+                    || anchored
+                        .as_deref()
+                        .is_some_and(|id| !events.iter().any(|e| e.id == id)))
+            {
+                window.defer(cx, close_overlay);
+            }
             Side::Right
                 .pane(right_size, right_col)
                 .when_some(right_col, |pane, w| {

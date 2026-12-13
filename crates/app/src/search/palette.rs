@@ -8,6 +8,7 @@ use std::time::Duration;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, BoxShadow, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, Modifiers, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
@@ -845,13 +846,13 @@ impl Palette {
                 .child(i.size(px(14.)))
         };
         let small = div()
-            .flex_none()
-            .when(chat_row, |s| {
-                s.max_w(gpui_kit::relative(0.4))
-                    .truncate()
-                    .text_ellipsis_middle()
-                    .when(detail.is_empty(), |s| s.hidden())
-            })
+            .id(("palette.row.detail", i))
+            .test_support()
+            .min_w_0()
+            .max_w(gpui_kit::relative(0.4))
+            .truncate()
+            .when(chat_row, |s| s.text_ellipsis_middle())
+            .when(detail.is_empty(), |s| s.hidden())
             .text_size(text::small())
             .text_color(t.muted);
         let jump = (i < 6
@@ -883,6 +884,8 @@ impl Palette {
             })
             .aria_selected(on)
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(space::MD)
@@ -934,7 +937,12 @@ impl Palette {
             Item::File(_) => {
                 let [(file, file_hits), (dir, dir_hits)] = split(&label, &row.indices);
                 base.child(icon(Icon::File))
-                    .child(name(file, &file_hits).flex_none())
+                    .child(
+                        name(file, &file_hits)
+                            .max_w(gpui_kit::relative(0.55))
+                            .min_w_0()
+                            .truncate(),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1004,7 +1012,12 @@ impl Palette {
                 .children(jump),
             Item::Checkout { .. } => base
                 .child(icon(Icon::Tree))
-                .child(name(&label, &row.indices).flex_none())
+                .child(
+                    name(&label, &row.indices)
+                        .max_w(gpui_kit::relative(0.55))
+                        .min_w_0()
+                        .truncate(),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -1015,19 +1028,26 @@ impl Palette {
                         .child(detail),
                 ),
             Item::Action(..) => base
+                .when(off, |d| {
+                    d.tooltip(|w, cx| Tooltip::new("Unavailable in this view").build(w, cx))
+                })
                 .child(div().flex_none().w(px(14.)))
                 .child(
                     name(&label, &row.indices)
+                        .id(("palette.row.title", i))
+                        .test_support()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .when(off, |d| d.text_color(t.muted)),
                 )
-                .when(off && on, |r| {
-                    r.child(small.child("Unavailable in this view"))
-                })
-                .when(!(off && on) && !detail.is_empty(), |r| {
-                    r.child(ui::kbd(detail, cx).text_color(t.muted))
+                .when(!detail.is_empty(), |r| {
+                    r.child(
+                        ui::kbd(detail, cx)
+                            .id(("palette.row.kbd", i))
+                            .test_support()
+                            .text_color(t.muted),
+                    )
                 }),
         };
         ui::disabled(row, off).test_support()
@@ -1232,6 +1252,11 @@ impl Render for Palette {
             let first = roles.next();
             roles.any(|role| Some(role) != first)
         });
+        let has_actions = matches!(mode, Mode::Action | Mode::Vcs | Mode::Everywhere);
+        let selected_off = has_actions
+            && rows
+                .get(self.sel)
+                .is_some_and(|r| matches!(r.item, Item::Action(_, false)));
         let list = uniform_list(
             "palette.list",
             n,
@@ -1363,6 +1388,35 @@ impl Render for Palette {
                 } else {
                     d.child(list)
                 }
+            })
+            .when(has_actions, |d| {
+                let hint = if selected_off {
+                    "Unavailable in this view"
+                } else {
+                    ""
+                };
+                d.child(
+                    div()
+                        .id("palette.hint")
+                        .test_support()
+                        .aria_label(hint)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(theme::control::height())
+                        .px(space::XL)
+                        .border_t_1()
+                        .border_color(t.line)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .child(hint),
+                        ),
+                )
             });
         ui::modal(
             px(680.).min(window.viewport_size().width * 0.9),

@@ -561,15 +561,20 @@ impl DocKind for TerminalDocs {
 
     fn title(&self, _: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
         match view.and_then(|v| v.clone().downcast::<Session>().ok()) {
-            Some(s) => {
-                let s = s.read(cx);
-                match s.memory.and_then(mb) {
-                    Some(mb) => format!("{} · {mb}", s.title()).into(),
-                    None => s.title().to_string().into(),
-                }
-            }
+            Some(s) => s.read(cx).title().to_string().into(),
             None => "Terminal".into(),
         }
+    }
+
+    fn tip(&self, doc: &Doc, cx: &App) -> Option<SharedString> {
+        let Doc::Terminal { id, .. } = doc else {
+            return None;
+        };
+        let session = docked_session(*id, cx)?.read(cx);
+        session
+            .memory
+            .and_then(mb)
+            .map(|mb| format!("{} · {mb}", session.title()).into())
     }
 
     fn badge(&self, doc: &Doc, cx: &App) -> Option<AnyElement> {
@@ -577,7 +582,7 @@ impl DocKind for TerminalDocs {
             return None;
         };
         let session = docked_session(*id, cx)?.read(cx);
-        let (name, number, slow) = match session
+        let (name, number, signal) = match session
             .host_target()
             .filter(|(scope, _)| !scope.id().is_local())
         {
@@ -590,10 +595,21 @@ impl DocKind for TerminalDocs {
                     && crate::remote::live_path(host, cx)
                         .and_then(|path| path.latency_ms)
                         .is_some_and(|ms| ms > 250);
-                (name, Some(format!("PTY #{}", pty.id.as_u64())), slow)
+                let signal = if session.host_status().is_some() {
+                    ui::Signal::Neutral
+                } else if slow {
+                    ui::Signal::Wait
+                } else {
+                    ui::Signal::Ready
+                };
+                (
+                    name,
+                    Some(format!("PTY #{}", pty.id.as_u64())),
+                    Some(signal),
+                )
             }
-            None if cfg!(target_os = "macos") => ("Mac · local", None, false),
-            None => ("Local", None, false),
+            None if cfg!(target_os = "macos") => ("Mac · local", None, None),
+            None => ("Local", None, None),
         };
         let label = number
             .as_ref()
@@ -605,6 +621,7 @@ impl DocKind for TerminalDocs {
                 .test_support()
                 .aria_label(label)
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(space::XS)
                 .rounded(radius::PILL)
@@ -612,9 +629,10 @@ impl DocKind for TerminalDocs {
                 .px(space::XS)
                 .text_color(t.muted)
                 .text_size(text::label())
-                .when(slow, |d| d.child(ui::signal_dot(ui::Signal::Wait, cx)))
+                .when_some(signal, |d, signal| d.child(ui::signal_dot(signal, cx)))
                 .child(
                     div()
+                        .min_w_0()
                         .max_w(space::XL * 6.)
                         .truncate()
                         .child(name.to_owned()),

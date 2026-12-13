@@ -544,3 +544,64 @@ fn a_run_keeps_its_stop_when_its_definition_changes_or_goes(cx: &mut TestAppCont
         assert!(!label(cx, &row).contains("Running"), "{name}");
     }
 }
+
+#[gpui_kit::test]
+fn long_process_names_and_errors_stay_bounded_at_narrow_130_percent(cx: &mut TestAppContext) {
+    let long_name = "very-long-process-definition-name-that-must-truncate-cleanly";
+    let cx = &mut open(cx, |sb, main| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let def = Definition {
+            name: long_name.into(),
+            command: "echo very-long-command-argument-that-must-truncate-cleanly-in-narrow-pane"
+                .into(),
+            folder: "nonexistent-working-directory-that-triggers-a-long-process-error-banner"
+                .into(),
+            ..Default::default()
+        };
+        processes::save(&sb.state, main, &def).unwrap();
+    });
+    cx.simulate_resize(size(px(720.), px(600.)));
+    let row_id = format!("processes.row.{long_name}");
+    wait_until(cx, |cx| cx.find(row_id.clone()).is_some());
+    cx.click(row_id);
+    wait_until(cx, |cx| cx.find("processes.detail.name").is_some());
+
+    let panel = cx.find("processes").unwrap().bounds();
+    let bar_before = cx.find("processes.bar").unwrap().bounds();
+    let new_btn = cx.find("processes.new").unwrap().bounds();
+    let name_b = cx.find("processes.detail.name").unwrap().bounds();
+    let state_b = cx.find("processes.state").unwrap().bounds();
+    let del_b = cx.find("processes.delete").unwrap().bounds();
+    assert_eq!(cx.find("processes.restart").unwrap().disabled(), Some(true));
+
+    assert!(
+        new_btn.right() <= bar_before.right() + px(0.5),
+        "New button clipped in bar: {new_btn:?} in {bar_before:?}"
+    );
+    assert!(
+        (name_b.center().y - state_b.center().y).abs() <= px(2.),
+        "detail name and state wrapped: {name_b:?} vs {state_b:?}"
+    );
+    assert!(
+        state_b.right() <= panel.right() + px(0.5),
+        "state overflows panel: {state_b:?} in {panel:?}"
+    );
+    assert!(
+        del_b.right() <= panel.right() + px(0.5),
+        "delete button overflows panel: {del_b:?} in {panel:?}"
+    );
+
+    // Triggering processes.error keeps processes.bar single-line with New unclipped.
+    cx.click("processes.start");
+    wait_until(cx, |cx| cx.find("processes.error").is_some());
+    let bar_after = cx.find("processes.bar").unwrap().bounds();
+    let new_after = cx.find("processes.new").unwrap().bounds();
+    assert!(
+        (bar_before.size.height - bar_after.size.height).abs() <= px(0.5),
+        "processes.bar grew on error: {bar_before:?} vs {bar_after:?}"
+    );
+    assert!(
+        new_after.right() <= bar_after.right() + px(0.5),
+        "New button clipped on error: {new_after:?} in {bar_after:?}"
+    );
+}

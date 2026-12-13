@@ -14,7 +14,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, BoxShadow, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollStrategy,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, px, uniform_list,
+    prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use super::Search;
@@ -318,26 +318,36 @@ impl Find {
             Row::File(f) => {
                 let file = &self.files[f];
                 let (name, path) = (base_name(&file.path).to_string(), file.path.clone());
-                let count = match self.all {
-                    true => {
-                        let repo = Workspace::get(cx).name_of(&file.repo);
-                        format!("{repo} {}", file.hits.len())
-                    }
-                    false => file.hits.len().to_string(),
+                let hits = file.hits.len().to_string();
+                let repo = self
+                    .all
+                    .then(|| Workspace::get(cx).name_of(&file.repo).to_string());
+                let count = match &repo {
+                    Some(repo) => format!("{repo} {hits}"),
+                    None => hits.clone(),
                 };
                 return div()
                     .id(("find.file", i))
                     .test_support()
                     .aria_label(name.clone())
-                    .aria_description(count.clone())
+                    .aria_description(count)
                     .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(space::SM)
                     .h(theme::scale(px(24.)))
                     .px(space::MD)
                     .whitespace_nowrap()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(relative(0.5))
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -346,7 +356,22 @@ impl Find {
                             .text_color(t.muted)
                             .child(dir_name(&file.path).to_string()),
                     )
-                    .child(div().text_color(t.muted).child(count))
+                    .child(
+                        div()
+                            .id(("find.file.count", i))
+                            .test_support()
+                            .flex()
+                            .flex_none()
+                            .min_w_0()
+                            .max_w(theme::search::find_count_max())
+                            .items_center()
+                            .gap(space::XS)
+                            .text_color(t.muted)
+                            .when_some(repo, |d, repo| {
+                                d.child(div().min_w_0().truncate().child(repo))
+                            })
+                            .child(div().flex_none().child(hits)),
+                    )
                     .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
                     .into_any_element();
             }

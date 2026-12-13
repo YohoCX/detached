@@ -20,7 +20,7 @@ use crate::shell::rails::section_label;
 use crate::shell::{self, data};
 use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer, size};
-use crate::ui::theme::{mono, segment};
+use crate::ui::theme::{mono, scale, segment};
 use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, waiting};
 
@@ -533,15 +533,18 @@ impl AskSheet {
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .gap(space::MD)
-                    .min_w_0()
                     .child(ui::signal_dot(dot, cx))
                     .child(
                         div()
                             .id("ask.sheet.kicker")
                             .test_support()
                             .aria_label(kicker.clone())
+                            .min_w_0()
+                            .truncate()
                             .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
@@ -550,6 +553,7 @@ impl AskSheet {
                     .when(!self.native, |d| {
                         d.child(
                             div()
+                                .flex_none()
                                 .font_family(mono(cx))
                                 .text_size(text::label())
                                 .text_color(t.muted)
@@ -590,7 +594,7 @@ impl AskSheet {
         entry: &Entry,
         padding: Pixels,
         cx: &Context<Self>,
-    ) -> (AnyElement, AnyElement, Option<String>) {
+    ) -> (AnyElement, AnyElement, Option<String>, bool) {
         let t = theme(cx);
         let (title, _, _) = waiting::label(entry, cx);
         let meta = waiting::detail(entry, cx);
@@ -687,9 +691,10 @@ impl AskSheet {
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(space::SM)
-                    .child(title)
+                    .child(div().flex_1().min_w_0().truncate().child(title))
                     .when(waiting::has_remote(cx), |d| {
                         d.child(waiting::machine_pill("ask.sheet.machine", entry, cx))
                     }),
@@ -706,7 +711,11 @@ impl AskSheet {
             (entry.clone(), entry.clone(), entry.clone(), entry.clone());
         let foot_right = div()
             .flex()
+            .flex_wrap()
+            .flex_1()
+            .min_w_0()
             .items_center()
+            .justify_end()
             .gap(space::SM)
             .when(!self.native, |d| {
                 let label = if matches!(&entry.kind, WaitingKind::Fix { .. }) {
@@ -774,12 +783,13 @@ impl AskSheet {
             main_block.into_any_element(),
             foot_right.into_any_element(),
             scope,
+            always,
         )
     }
 }
 
 impl Render for AskSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let items = self.items(cx);
         let padding = if self.native { space::MD } else { space::XL };
@@ -852,7 +862,7 @@ impl Render for AskSheet {
         self.key = next_key;
         self.auto_close = None;
 
-        let (body, foot_right) = match &items[index] {
+        let (body, foot_right, always) = match &items[index] {
             SheetItem::Attention(attn) => {
                 let content = ui::appear(
                     ("ask.slide", self.slide_gen),
@@ -873,10 +883,10 @@ impl Render for AskSheet {
                     4.,
                     ui::motion::FAST,
                 );
-                (content, div().into_any_element())
+                (content, div().into_any_element(), false)
             }
             SheetItem::Waiting(entry) => {
-                let (card, foot_right, scope) = self.render_card(entry, padding, cx);
+                let (card, foot_right, scope, always) = self.render_card(entry, padding, cx);
 
                 let owner = waiting::owner(entry, cx);
                 let workspace = data::workspace_label_in(
@@ -968,26 +978,31 @@ impl Render for AskSheet {
                     4.,
                     ui::motion::FAST,
                 );
-                (content, foot_right)
+                (content, foot_right, always)
             }
         };
+
+        let sheet_w =
+            size::SHEET.min((window.viewport_size().width - space::XL * 2.).max(space::PAGE * 8.));
+        let show_esc = !self.native && !always && sheet_w >= scale(size::SHEET);
 
         let footer = div()
             .flex()
             .flex_none()
             .items_center()
-            .when(self.native, |d| d.justify_end())
-            .when(!self.native, |d| d.justify_between())
+            .when(!show_esc, |d| d.justify_end())
+            .when(show_esc, |d| d.justify_between())
             .gap(space::MD)
             .px(padding)
             .py(space::MD)
             .border_t_1()
             .border_color(t.line)
             .bg(t.card)
-            .when(!self.native, |d| {
+            .when(show_esc, |d| {
                 d.child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_center()
                         .gap(space::XS)
                         .text_size(text::label())
@@ -1019,17 +1034,23 @@ impl Render for AskSheet {
                     }))
                     .child(
                         div()
+                            .id("waiting.hud.header")
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(space::SM)
                             .p(space::MD)
+                            .overflow_hidden()
                             .child(self.render_header(cx.entity(), cx))
                             .child(
-                                ui::quiet_button("waiting.hud.open", "Open Detached", cx)
-                                    .test_support()
-                                    .on_hint_click(move |_, _, cx| {
-                                        waiting_hud::open_sheet(key.clone(), cx);
-                                    }),
+                                ui::titled(
+                                    ui::quiet_button("waiting.hud.open", "Open", cx),
+                                    "Open Detached",
+                                )
+                                .test_support()
+                                .on_hint_click(move |_, _, cx| {
+                                    waiting_hud::open_sheet(key.clone(), cx);
+                                }),
                             )
                             .child(
                                 ui::icon_button("waiting.hud.close", Icon::Close, cx)

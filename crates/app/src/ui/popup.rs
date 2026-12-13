@@ -280,9 +280,8 @@ impl DrawnMenu {
                 Row::Item(item) => {
                     let (pick, set) = (pick.clone(), set.clone());
                     let enabled = item.run.is_some();
-                    div()
+                    let row = div()
                         .id(("menu.item", i))
-                        .test_support()
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
                         .when(item.checked, |d| d.aria_toggled(true.into()))
@@ -334,7 +333,9 @@ impl DrawnMenu {
                                 .text_size(text::small())
                                 .text_color(t.muted)
                                 .child(h)
-                        }))
+                        }));
+                    super::disabled(row, !enabled)
+                        .test_support()
                         .into_any_element()
                 }
                 Row::Section(label) => div()

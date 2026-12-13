@@ -531,6 +531,23 @@ impl gpui_kit::Render for View {
             });
             toolbar = toolbar.child(ui::disabled(button, !enabled).test_support());
         }
+        let selected_label = self.selected(cx).map(|row| row_label(row, &tab.columns));
+        let copy_enabled = selected_label.is_some();
+        let copy_tip = selected_label.as_ref().map_or_else(
+            || "Select a row to copy".into(),
+            |copy| format!("Copy selected row: {copy}"),
+        );
+        let copy_button = ui::titled(
+            ui::quiet_button("plugin.row.copy", "Copy selected row", cx),
+            copy_tip,
+        )
+        .when(!copy_enabled, |b| b.opacity(0.5))
+        .when_some(selected_label, |b, copy| {
+            b.tab_index(0).on_hint_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
+            })
+        });
+        toolbar = toolbar.child(ui::disabled(copy_button, !copy_enabled).test_support());
         let content = content.child(toolbar);
         if let Some(e) = &rows.error {
             return content.child(e.clone());
@@ -539,26 +556,6 @@ impl gpui_kit::Render for View {
             return content.child("Loading rows…");
         };
         let columns = &tab.columns;
-        let selected = self.selected(cx).map(|row| {
-            let label = row_label(row, columns);
-            let copy = label.clone();
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(space::SM)
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(
-                    ui::titled(
-                        ui::quiet_button("plugin.row.copy", "Copy selected row", cx).tab_index(0),
-                        format!("Copy selected row: {copy}"),
-                    )
-                    .test_support()
-                    .on_hint_click(move |_, _, cx| {
-                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
-                    }),
-                )
-        });
         let cell = |text: String| {
             div()
                 .flex_1()
@@ -573,7 +570,7 @@ impl gpui_kit::Render for View {
             .children(columns.iter().map(|(_, title)| cell(title.clone())));
         let color = theme(cx).selected;
         let hover = theme(cx).hover;
-        content.children(selected).child(heading).child(
+        content.child(heading).child(
             div()
                 .id("plugin.rows")
                 .test_support()

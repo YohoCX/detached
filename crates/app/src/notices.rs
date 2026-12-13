@@ -235,10 +235,7 @@ fn toast(
     let status_text = match remaining {
         None => "Stays until dismissed".to_string(),
         Some((rem, _)) if paused => format!("{}s · Paused", rem.div_ceil(1000)),
-        Some((rem, _)) => format!(
-            "{}s · Pauses on hover or keyboard focus",
-            rem.div_ceil(1000)
-        ),
+        Some((rem, _)) => format!("{}s · Hover to pause", rem.div_ceil(1000)),
     };
     let progress = remaining.map(|(rem, total)| {
         let frac = if total == 0 {
@@ -257,6 +254,7 @@ fn toast(
 
     let footer = div()
         .flex()
+        .min_w_0()
         .items_center()
         .justify_between()
         .gap(space::MD)
@@ -267,6 +265,9 @@ fn toast(
                 .id("toast.status")
                 .test_support()
                 .aria_label(status_text.clone())
+                .flex_1()
+                .min_w_0()
+                .truncate()
                 .font_family(mono(cx))
                 .text_size(text::label())
                 .text_color(t.muted)

@@ -201,6 +201,32 @@ impl Overlay {
         self.active.as_ref().map(|l| l.id.as_ref())
     }
 
+    pub fn popover_anchor(&self, id: &str) -> Option<(Point<Pixels>, Pixels)> {
+        let layer = self.active.as_ref().filter(|l| l.id.as_ref() == id)?;
+        match layer.kind {
+            Kind::Popover { at, .. } => Some((at, layer.backdrop_right)),
+            _ => None,
+        }
+    }
+
+    pub fn reposition(
+        &mut self,
+        id: &str,
+        at: Point<Pixels>,
+        backdrop_right: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(layer) = &mut self.active
+            && layer.id.as_ref() == id
+            && let Kind::Popover { at: cur, .. } = &mut layer.kind
+            && (*cur != at || layer.backdrop_right != backdrop_right)
+        {
+            *cur = at;
+            layer.backdrop_right = backdrop_right;
+            cx.notify();
+        }
+    }
+
     pub fn can_back(&self) -> bool {
         !self.history.is_empty()
     }

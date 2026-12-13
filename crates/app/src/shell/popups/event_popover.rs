@@ -19,7 +19,7 @@ use crate::shell::data::{self, CiFailureEvent, CouncilFindingEvent, RailEvent, R
 use crate::shell::rails::section_label;
 use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer};
-use crate::ui::theme::{mono, segment};
+use crate::ui::theme::{mono, popup, segment};
 use crate::ui::{self, space, text, theme};
 use crate::{chat, council, dock, util};
 
@@ -275,12 +275,17 @@ impl EventPopover {
         };
         let foot = div()
             .flex()
+            .flex_wrap()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .justify_end()
             .gap(space::SM)
             .child(
                 ui::quiet_button("event.popover.fullLog", toggle_label, cx)
                     .test_support()
+                    .min_w(popup::log_toggle_min())
+                    .justify_center()
                     .h(segment::height())
                     .on_hint_click(cx.listener(|this, _, _, cx| {
                         this.show_full_log = !this.show_full_log;
@@ -403,6 +408,9 @@ impl EventPopover {
         );
         let foot = div()
             .flex()
+            .flex_wrap()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .justify_end()
             .gap(space::SM)
@@ -484,6 +492,9 @@ impl EventPopover {
         let text = logged.text.clone();
         let foot = div()
             .flex()
+            .flex_wrap()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .justify_end()
             .gap(space::SM)

@@ -1,13 +1,15 @@
 //! The Stillness left rail (full and slim) and right rail (Working now, Events, Processes).
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use detached_core::adapters::PROVIDERS;
 use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
 use detached_core::types::{InProgress, RepoStatus};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight,
@@ -769,6 +771,8 @@ pub(super) fn right_rail(
         .children(events_list.iter().enumerate().map(|(i, e)| {
             let active = anchored_event == Some(e.id.as_str());
             let event = e.clone();
+            let row_y = Rc::new(Cell::new(None));
+            let row_y_click = row_y.clone();
             ui::pressable(("right.event", i))
                 .test_support()
                 .role(Role::Button)
@@ -781,12 +785,38 @@ pub(super) fn right_rail(
                 .rounded(radius::ITEM)
                 .bg(if active { t.active_bg } else { t.card })
                 .when(active, |r| r.shadow(vec![ui::marker(cx)]))
+                .on_prepaint(move |bounds, w, cx| {
+                    row_y.set(Some(bounds.origin.y));
+                    if !active {
+                        return;
+                    }
+                    let vp = w.viewport_size();
+                    let rail_strip = rail_width + space::MD * 2.;
+                    let at = point(
+                        (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD),
+                        (bounds.origin.y - space::MD).max(rail::titlebar() + space::MD),
+                    );
+                    if super::popover_anchor(super::popups::event_popover::ID, w, cx)
+                        .is_some_and(|cur| cur != (at, rail_strip))
+                    {
+                        w.defer(cx, move |w, cx| {
+                            super::reposition_overlay(
+                                super::popups::event_popover::ID,
+                                at,
+                                rail_strip,
+                                w,
+                                cx,
+                            );
+                        });
+                    }
+                })
                 .when(!active, |r| r.hover(|s| s.bg(t.card_hover)))
                 .on_hint_click(move |click: &ClickEvent, w, cx| {
                     let vp = w.viewport_size();
                     let rail_strip = rail_width + space::MD * 2.;
                     let x = (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD);
-                    let y = (click.position().y - space::XL).max(rail::titlebar() + space::MD);
+                    let top = row_y_click.get().unwrap_or(click.position().y);
+                    let y = (top - space::MD).max(rail::titlebar() + space::MD);
                     super::popups::open_event_popover(
                         event.clone(),
                         point(x, y),
@@ -931,6 +961,11 @@ pub(super) fn right_rail(
         .id("shell.right")
         .test_support()
         .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            if super::overlay_active(w, cx).as_deref() == Some(super::popups::event_popover::ID) {
+                super::close_overlay(w, cx);
+            }
+        })
+        .on_scroll(|_, w, cx| {
             if super::overlay_active(w, cx).as_deref() == Some(super::popups::event_popover::ID) {
                 super::close_overlay(w, cx);
             }

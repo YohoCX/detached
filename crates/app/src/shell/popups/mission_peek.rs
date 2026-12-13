@@ -1,10 +1,11 @@
 //! Mission peek: centered sheet over Overview (↑/↓ switches cards, ↵ opens room, Accept/Rework).
 
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    Subscription, Window, div, prelude::FluentBuilder, relative,
 };
 
 use crate::sessions;
@@ -283,21 +284,38 @@ impl Render for MissionPeek {
                         .child(
                             div()
                                 .flex()
+                                .min_w_0()
                                 .items_center()
                                 .justify_between()
                                 .gap(space::MD)
                                 .child(
                                     div()
+                                        .id(("mission.peek.turn.who", i))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(text::small())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.fg)
+                                        .tooltip({
+                                            let tip = turn.who.clone();
+                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                                        })
                                         .child(turn.who.clone()),
                                 )
                                 .child(
                                     div()
+                                        .id(("mission.peek.turn.stat", i))
+                                        .min_w_0()
+                                        .max_w(relative(0.5))
+                                        .truncate()
                                         .font_family(mono(cx))
                                         .text_size(text::label())
                                         .text_color(t.muted)
+                                        .tooltip({
+                                            let tip = turn.stat.clone();
+                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                                        })
                                         .child(turn.stat.clone()),
                                 ),
                         )
@@ -337,22 +355,39 @@ impl Render for MissionPeek {
                         .child(
                             div()
                                 .flex()
+                                .min_w_0()
                                 .items_center()
                                 .justify_between()
                                 .gap(space::MD)
                                 .child(
                                     div()
+                                        .id(("mission.peek.repo.name", i))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .font_family(mono(cx))
                                         .text_size(text::small())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.fg)
+                                        .tooltip({
+                                            let tip = r.name.clone();
+                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                                        })
                                         .child(r.name.clone()),
                                 )
                                 .child(
                                     div()
+                                        .id(("mission.peek.repo.branch", i))
+                                        .min_w_0()
+                                        .max_w(relative(0.5))
+                                        .truncate()
                                         .font_family(mono(cx))
                                         .text_size(text::label())
                                         .text_color(t.muted)
+                                        .tooltip({
+                                            let tip = r.branch.clone();
+                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                                        })
                                         .child(r.branch.clone()),
                                 ),
                         )
@@ -401,11 +436,16 @@ impl Render for MissionPeek {
             .border_t_1()
             .border_color(t.line)
             .bg(t.card)
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .items_center()
                     .gap(space::MD)
+                    .whitespace_nowrap()
                     .text_size(text::label())
                     .text_color(t.muted)
                     .child(hint("↑↓", "switch", cx))
@@ -491,6 +531,7 @@ pub(crate) fn open(session_id: String, window: &mut Window, cx: &mut App) {
 fn hint(key: &'static str, label: &'static str, cx: &App) -> AnyElement {
     div()
         .flex()
+        .flex_none()
         .items_center()
         .gap(space::XS)
         .child(ui::kbd(key, cx))

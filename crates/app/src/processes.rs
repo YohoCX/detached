@@ -12,9 +12,10 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::SelectState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, Role, SharedString,
+    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::activity::Activity;
@@ -693,47 +694,39 @@ impl Processes {
         };
         let delete = name.clone();
         let delete_label = if running {
+            "Stop & delete…"
+        } else {
+            "Delete…"
+        };
+        let delete_tip = if running {
             format!("Stop and delete {name}…")
         } else {
             format!("Delete {name}…")
         };
-        let delete_button = ui::button("processes.delete", delete_label.clone(), cx)
-            .role(Role::Button)
-            .aria_label(delete_label)
-            .when(self.busy, |b| b.opacity(0.5))
-            .when(!self.busy, |b| {
-                b.tab_index(0)
-                    .on_hint_click(cx.listener(move |this, _, window, cx| {
-                        this.confirm_delete(delete.clone(), window, cx);
-                    }))
-            });
+        let delete_button =
+            ui::titled(ui::button("processes.delete", delete_label, cx), delete_tip)
+                .when(self.busy, |b| b.opacity(0.5))
+                .when(!self.busy, |b| {
+                    b.tab_index(0)
+                        .on_hint_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_delete(delete.clone(), window, cx);
+                        }))
+                });
         let edit = def.clone();
         let buttons = row()
-            .when(!running, |r| {
-                r.child(button(
-                    "processes.start",
-                    "Start",
-                    !self.busy,
-                    cx,
-                    opn(Op::Start),
-                ))
+            .flex_wrap()
+            .child(if running {
+                button("processes.stop", "Stop", !self.busy, cx, opn(Op::Stop))
+            } else {
+                button("processes.start", "Start", !self.busy, cx, opn(Op::Start))
             })
-            .when(running, |r| {
-                r.child(button(
-                    "processes.stop",
-                    "Stop",
-                    !self.busy,
-                    cx,
-                    opn(Op::Stop),
-                ))
-                .child(button(
-                    "processes.restart",
-                    "Restart",
-                    !self.busy,
-                    cx,
-                    opn(Op::Restart),
-                ))
-            })
+            .child(button(
+                "processes.restart",
+                "Restart",
+                running && !self.busy,
+                cx,
+                opn(Op::Restart),
+            ))
             .child(button(
                 "processes.edit",
                 "Edit",
@@ -770,9 +763,21 @@ impl Processes {
             .gap(space::SM)
             .child(
                 row()
+                    .min_w_0()
+                    .overflow_hidden()
                     .child(
                         div()
+                            .id("processes.detail.name")
+                            .min_w_0()
+                            .max_w(theme::processes::name_max())
+                            .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .tooltip({
+                                let tip = e.name.clone();
+                                move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                            })
+                            .test_support()
+                            .aria_label(e.name.clone())
                             .child(e.name.clone()),
                     )
                     .child(
@@ -785,7 +790,20 @@ impl Processes {
                             .text_color(theme(cx).muted)
                             .child(command),
                     )
-                    .child(labeled("processes.state", said)),
+                    .child(
+                        div()
+                            .id("processes.state")
+                            .min_w_0()
+                            .max_w(theme::processes::name_max())
+                            .truncate()
+                            .tooltip({
+                                let tip = said.clone();
+                                move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                            })
+                            .test_support()
+                            .aria_label(said.clone())
+                            .child(said),
+                    ),
             )
             .child(buttons)
             .child(agents)
@@ -899,11 +917,21 @@ impl Processes {
                     &candidate.folder
                 };
                 let label = format!("{} · {folder}", candidate.command);
+                let tip = label.clone();
                 let candidate = candidate.clone();
                 row()
+                    .min_w_0()
                     .child(
-                        labeled(("processes.check.candidate", i), label)
-                            .font_family(theme::mono(cx)),
+                        div()
+                            .id(("processes.check.candidate", i))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme::mono(cx))
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .test_support()
+                            .aria_label(label.clone())
+                            .child(label),
                     )
                     .child(button(
                         ("processes.check.preview", i),
@@ -1152,6 +1180,8 @@ impl Render for Processes {
             (None, None) => None,
         };
         let bar = div()
+            .id("processes.bar")
+            .test_support()
             .flex()
             .flex_none()
             .items_center()
@@ -1160,19 +1190,15 @@ impl Render for Processes {
             .py(space::XS)
             .border_b_1()
             .border_color(theme(cx).line)
+            .overflow_hidden()
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Processes"),
             )
-            .when_some(self.error.clone(), |b, e| {
-                b.child(
-                    labeled("processes.error", e)
-                        .text_size(text::small())
-                        .text_color(theme(cx).error),
-                )
-            })
             .when(missing && shown.is_some() && self.form.is_none(), |b| {
                 b.child(button(
                     "processes.check.show",
@@ -1197,16 +1223,44 @@ impl Render for Processes {
             .flex_col()
             .size_full()
             .child(bar)
+            .when_some(self.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .min_w_0()
+                        .px(space::MD)
+                        .py(space::XS)
+                        .border_b_1()
+                        .border_color(theme(cx).line)
+                        .child(
+                            labeled("processes.error", e)
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(text::small())
+                                .text_color(theme(cx).error),
+                        ),
+                )
+            })
             .when_some(load_error, |d, why| {
+                let msg = format!("Could not load processes: {why}");
+                let tip = msg.clone();
                 d.child(
                     row()
+                        .min_w_0()
                         .px(space::MD)
+                        .py(space::XS)
                         .child(
-                            labeled(
-                                "processes.load.error",
-                                format!("Could not load processes: {why}"),
-                            )
-                            .text_color(theme(cx).error),
+                            div()
+                                .id("processes.load.error")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme(cx).error)
+                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                .test_support()
+                                .aria_label(msg.clone())
+                                .child(msg),
                         )
                         .child(button(
                             "processes.retry",

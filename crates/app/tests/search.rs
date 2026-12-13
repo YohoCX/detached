@@ -1139,3 +1139,105 @@ fn notices_stay_usable_over_find_in_files(cx: &mut TestAppContext) {
     assert!(cx.activity(|s, _| s.notices.is_empty()));
     assert!(find_open(cx));
 }
+
+#[gpui_kit::test]
+fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppContext) {
+    let long_repo = "very-long-repository-name-for-layout-stability-testing";
+    let long_file =
+        "nested/very_long_filename_that_must_truncate_without_clipping_hit_count_in_narrow_view.rs";
+    let mut app = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let r = repo(sb, long_repo);
+        write(&r, [(long_file, "needle_stability_token\n")]);
+        sb.git(&r, &["add", "."]);
+        sb.git(&r, &["commit", "-qm", "seed long file"]);
+    });
+    let repo_path = app.sb.repo(long_repo).display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(repo_path), cx));
+    app.simulate_resize(gpui_kit::size(px(640.), px(600.)));
+
+    // Palette File row and trailing detail stay inside row bounds at narrow width + 130%.
+    app.press("secondary-shift-o");
+    search(&mut app, "very_long_filename", long_file);
+    let file_row = app.find(row(0)).unwrap().bounds();
+    let detail_b = app.find(("palette.row.detail", 0usize)).unwrap().bounds();
+    assert!(
+        detail_b.size.width > px(0.) && detail_b.right() <= file_row.right() + px(0.5),
+        "palette file detail clipped: {detail_b:?} in {file_row:?}"
+    );
+    app.press("escape");
+
+    // Disabled action selection keeps palette/row height and title/kbd bounds stable, showing hint.
+    app.press("secondary-shift-a");
+    app.input("fo");
+    let entries = rows(&mut app);
+    let forward = entries
+        .iter()
+        .position(|(name, _)| name == "Forward")
+        .unwrap();
+    let pal_before = app.find("palette").unwrap().bounds();
+    let row_before = app.find(row(forward)).unwrap().bounds();
+    let title_before = app.find(("palette.row.title", forward)).unwrap().bounds();
+    let kbd_before = app.find(("palette.row.kbd", forward)).unwrap().bounds();
+    for _ in 0..forward {
+        app.press("down");
+    }
+    let pal_after = app.find("palette").unwrap().bounds();
+    let row_after = app.find(row(forward)).unwrap().bounds();
+    let title_after = app.find(("palette.row.title", forward)).unwrap().bounds();
+    let kbd_after = app.find(("palette.row.kbd", forward)).unwrap().bounds();
+    assert!(
+        (pal_before.size.height - pal_after.size.height).abs() <= px(0.5),
+        "palette height shifted on disabled action: {pal_before:?} vs {pal_after:?}"
+    );
+    assert!(
+        (row_before.size.height - row_after.size.height).abs() <= px(0.5),
+        "row height shifted on disabled action: {row_before:?} vs {row_after:?}"
+    );
+    assert!(
+        (title_before.size.width - title_after.size.width).abs() <= px(0.5)
+            && (kbd_before.origin.x - kbd_after.origin.x).abs() <= px(0.5)
+            && (kbd_before.size.width - kbd_after.size.width).abs() <= px(0.5),
+        "disabled action shifted on select: title {title_before:?}->{title_after:?}, kbd {kbd_before:?}->{kbd_after:?}"
+    );
+    assert_eq!(
+        app.find("palette.hint")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("Unavailable in this view")
+    );
+    app.press("escape");
+
+    // Mode::Everywhere also shows the unavailable hint when selecting a disabled action.
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "search.everywhere"));
+    app.input("Forward");
+    let entries = rows(&mut app);
+    let forward = entries
+        .iter()
+        .position(|(name, _)| name == "Forward")
+        .unwrap();
+    for _ in 0..forward {
+        app.press("down");
+    }
+    assert_eq!(
+        app.find("palette.hint")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("Unavailable in this view")
+    );
+    app.press("escape");
+
+    // Find in Files header row and hit-count stay inside row with long filename + long repo name.
+    app.press("secondary-shift-f");
+    if app.find("find.all").and_then(|e| e.checked()) != Some(true) {
+        app.click("find.all");
+    }
+    retype(&mut app, "needle_stability_token");
+    wait_status(&mut app, "1 match in 1 file");
+    let find_row = app.find(("find.file", 0usize)).unwrap().bounds();
+    let count_b = app.find(("find.file.count", 0usize)).unwrap().bounds();
+    assert!(
+        count_b.size.width > px(0.) && count_b.right() <= find_row.right() + px(0.5),
+        "find.file count clipped: {count_b:?} in {find_row:?}"
+    );
+}

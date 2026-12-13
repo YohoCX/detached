@@ -961,3 +961,115 @@ fn ask_sheet_counts_and_steps_through_waiting_and_mission_attention(cx: &mut Tes
     );
     assert!(app.find("ask.sheet.command").is_some());
 }
+
+#[gpui_kit::test]
+fn hud_header_footer_and_toast_hold_bounds_at_130_percent(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let repos = app.workspace(|w, _| w.repos().iter().map(|r| r.path.clone()).collect::<Vec<_>>());
+    let main = app.update(|w, cx| {
+        shell::start_waiting_alerts(cx);
+        for (i, repo) in repos.into_iter().enumerate() {
+            chat::ask(
+                repo,
+                format!("ask Bash {{\"command\":\"echo waiting-{i}\"}}"),
+                cx,
+            );
+        }
+        w.window_handle()
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().count() == 2)
+    });
+    let hud = |app: &mut VisualTestContext| {
+        app.update(|_, cx| cx.windows().into_iter().find(|w| *w != main))
+    };
+    wait_until(app, |app| hud(app).is_some());
+    let mut popup = VisualTestContext::from_window(hud(app).unwrap(), cx);
+    wait_until(&mut popup, |p| p.find("ask.sheet.next").is_some());
+
+    let hud_vp = popup.update(|w, _| w.viewport_size());
+    let close = popup.find("waiting.hud.close").unwrap().bounds();
+    let open_btn = popup.find("waiting.hud.open").unwrap().bounds();
+    let next = popup.find("ask.sheet.next").unwrap().bounds();
+    let allow = popup.find("ask.sheet.allow").unwrap().bounds();
+    assert!(
+        close.right() <= hud_vp.width + px(0.5),
+        "HUD close clipped: {close:?} in {hud_vp:?}"
+    );
+    assert!(
+        open_btn.right() <= close.left() + px(0.5),
+        "HUD open overlaps close: {open_btn:?} vs {close:?}"
+    );
+    assert!(
+        (open_btn.center().y - next.center().y).abs() <= px(4.),
+        "HUD header items wrapped: {open_btn:?} vs {next:?}"
+    );
+    assert!(
+        allow.right() <= hud_vp.width + px(0.5) && allow.bottom() <= hud_vp.height + px(0.5),
+        "HUD Allow once clipped: {allow:?} in {hud_vp:?}"
+    );
+    popup.click("ask.sheet.allow");
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().count() == 1)
+    });
+    popup.click("ask.sheet.allow");
+    wait_until(app, |app| hud(app).is_none());
+
+    // Toast with Show in folder keeps identical height on hover at 130%.
+    let reveal_path = app.sb.path("repos/api");
+    let toast_id = app.activity(|a, cx| {
+        a.notify(
+            Notice {
+                level: Level::Info,
+                signal: Some(ToastSignal::Ready),
+                title: "Export finished".into(),
+                reveal: Some(reveal_path),
+                duration_ms: Some(8_000),
+                ..Notice::default()
+            },
+            cx,
+        )
+    });
+    let toast_el = ElementId::from(("notice", toast_id as usize));
+    let before = app.find(toast_el.clone()).unwrap().bounds();
+    app.update(|w, cx| w.hover(toast_el.clone(), cx));
+    settle(app);
+    let after = app.find(toast_el.clone()).unwrap().bounds();
+    assert!(
+        (before.size.height - after.size.height).abs() <= px(0.5),
+        "toast height changed on hover: {before:?} vs {after:?}"
+    );
+    app.update(|w, cx| w.within(toast_el).click("close", cx));
+    settle(app);
+
+    // Events toolbar stays single-line and unclipped at narrow width & 130%.
+    app.activity(|a, cx| {
+        a.record(Level::Error, "err 1", cx);
+        a.record(Level::Warn, "warn 1", cx);
+    });
+    app.simulate_resize(size(px(460.), px(600.)));
+    open_tab(app, "bottom.Events");
+    wait_until(app, |cx| cx.find("events.toolbar").is_some());
+    let bar_all = app.find("events.toolbar").unwrap().bounds();
+    app.update(|w, cx| w.within("events.filter").click(2usize, cx));
+    settle(app);
+    let bar_warn = app.find("events.toolbar").unwrap().bounds();
+    let warn_seg = app.update(|w, _| w.within("events.filter").find(2usize).bounds());
+    let clear_b = app.find("events.clear").unwrap().bounds();
+    assert!(
+        (bar_all.size.height - bar_warn.size.height).abs() <= px(0.5),
+        "events toolbar wrapped: {bar_all:?} vs {bar_warn:?}"
+    );
+    assert!(
+        warn_seg.right() <= clear_b.left() + px(0.5)
+            && clear_b.right() <= bar_warn.right() + px(0.5),
+        "events toolbar clipped: warnings={warn_seg:?} clear={clear_b:?} bar={bar_warn:?}"
+    );
+}

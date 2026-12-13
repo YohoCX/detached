@@ -503,6 +503,30 @@ pub mod status {
     }
 }
 
+pub mod popup {
+    use gpui_kit::{Pixels, px};
+
+    pub fn log_toggle_min() -> Pixels {
+        super::scale(px(76.))
+    }
+}
+
+pub mod search {
+    use gpui_kit::{Pixels, px};
+
+    pub fn find_count_max() -> Pixels {
+        super::scale(px(160.))
+    }
+}
+
+pub mod processes {
+    use gpui_kit::{Pixels, px};
+
+    pub fn name_max() -> Pixels {
+        super::scale(px(180.))
+    }
+}
+
 pub mod chat {
     use gpui_kit::{Pixels, px};
 
