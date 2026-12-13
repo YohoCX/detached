@@ -13,7 +13,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::Rounds;
@@ -285,11 +285,13 @@ impl Form {
             .child(
                 div()
                     .flex()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .gap(GAP)
                     .when(self.kind != 1, |d| d.child(field(&self.branch)))
                     .when(self.kind == 0, |d| {
-                        d.child(div().text_color(theme(cx).muted).child("→"))
+                        d.child(div().flex_none().text_color(theme(cx).muted).child("→"))
                             .child(field(&self.base))
                     })
                     .when(self.kind != 0, |d| {
@@ -317,6 +319,8 @@ impl Form {
                 ui::pressable(i)
                     .aria_toggled(on.into())
                     .test_support()
+                    .w_full()
+                    .min_w_0()
                     .items_start()
                     .gap(GAP)
                     .on_hint_click(cx.listener(move |f, _, _, cx| {
@@ -325,6 +329,7 @@ impl Form {
                     }))
                     .child(
                         div()
+                            .flex_none()
                             .text_color(if on { t.accent } else { t.muted })
                             .child(if on { "●" } else { "○" }),
                     )
@@ -332,13 +337,17 @@ impl Form {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title.test_text(title)),
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(text::small())
                                     .text_color(t.muted)
                                     .child(about),
@@ -350,6 +359,8 @@ impl Form {
                 .id("council.form.mode")
                 .flex()
                 .flex_col()
+                .w_full()
+                .min_w_0()
                 .gap(GAP)
                 .children(rows),
         )
@@ -371,6 +382,8 @@ impl Form {
             .child(
                 div()
                     .flex()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .gap(GAP)
                     .child(
@@ -378,6 +391,10 @@ impl Form {
                             .id("council.form.who")
                             .test_support()
                             .aria_label(who)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(move |window, cx| Tooltip::new(who).build(window, cx))
                             .child(who),
                     )
                     .child(
@@ -473,6 +490,7 @@ impl Form {
                         .take(5)
                         .map(|(sha, who, _)| {
                             div()
+                                .min_w_0()
                                 .text_size(text::small())
                                 .truncate()
                                 .child(format!("{sha} {who}"))
@@ -555,15 +573,31 @@ impl Form {
         let ready = !self.busy
             && self.budget_of(cx).is_ok()
             && matches!(&self.preview, Some(Ok(p)) if !p.trust.trusted || p.accepted || p.items.is_empty());
+        let estimate_tip = SharedString::from(estimate.clone());
         div()
+            .id("council.form.bar")
+            .test_support()
             .flex()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
-            .justify_between()
             .gap(GAP)
             .pt(GAP)
             .border_t_1()
             .border_color(t.line)
-            .child(div().text_color(t.muted).child(estimate))
+            .child(
+                div()
+                    .id("council.form.estimate")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.muted)
+                    .tooltip(move |window, cx| Tooltip::new(estimate_tip.clone()).build(window, cx))
+                    .child(estimate),
+            )
             .child(
                 ui::primary_button("council.form.start", "Start", cx)
                     .test_support()
@@ -643,7 +677,10 @@ impl Render for Form {
             .flex()
             .flex_col()
             .flex_shrink_1()
+            .w_full()
+            .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .gap(GAP)
             .p(GAP)
             .child(
@@ -651,6 +688,8 @@ impl Render for Form {
                     .id("council.form.steps")
                     .flex()
                     .flex_col()
+                    .w_full()
+                    .min_w_0()
                     .gap(GAP)
                     .flex_1()
                     .min_h_0()
@@ -709,13 +748,17 @@ fn rail(p: &Council) -> String {
         .join(" · ")
 }
 
-/// "Review `feature/x`: verify 3/7, 2.1 M".
-pub fn line(p: &Council, cx: &App) -> String {
+fn status_summary(p: &Council) -> String {
     let stage = p.state.stage.map_or("preparing".into(), |s| {
         let (done, all) = p.state.reported(s);
         format!("{} {done}/{all}", format!("{s:?}").to_lowercase())
     });
-    format!("{}: {stage}, {}", p.title(), tokens(p.tokens(cx)))
+    format!("{}: {stage}", p.title())
+}
+
+/// "Review `feature/x`: verify 3/7, 2.1 M".
+pub fn line(p: &Council, cx: &App) -> String {
+    format!("{}, {}", status_summary(p), tokens(p.tokens(cx)))
 }
 
 /// A live run's stage rail with Cancel, its limits, and Resume or how it ended.
@@ -860,13 +903,15 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
                 div()
                     .flex()
                     .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .gap(space::SM)
                     .items_center()
                     .child(ui::dot(color))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(64.))
+                            .min_w(theme::council::participant_name_min())
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(l.name.clone()),
@@ -882,36 +927,54 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
             )
             .child(
                 div()
+                    .flex_none()
+                    .h(theme::council::participant_line())
+                    .min_w_0()
+                    .truncate()
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child(match raised {
-                        0 => format!("{} tokens", self::tokens(tokens)),
-                        n => format!("{n} found · {} tokens", self::tokens(tokens)),
+                    .child({
+                        let base = match raised {
+                            0 => format!("{} tokens", self::tokens(tokens)),
+                            n => format!("{n} found · {} tokens", self::tokens(tokens)),
+                        };
+                        match actual {
+                            Some(model) => format!("{base} · {model}"),
+                            None => base,
+                        }
                     }),
             )
-            .children(actual.map(|model| {
+            .child(
                 div()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .truncate()
-                    .child(model)
-            }))
-            .children(activity.map(|a| {
-                div()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .truncate()
-                    .child(a)
-            }))
-            .when(l.status == Status::Degraded, |d| {
-                d.child(
-                    ui::button(("council.retry", i), "Retry", cx)
-                        .test_support()
-                        .on_hint_click(move |_, _, cx| {
-                            act(&council, CouncilAction::Retry(name.clone()), cx)
-                        }),
-                )
-            })
+                    .flex()
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .h(theme::council::participant_line())
+                    .items_center()
+                    .gap(space::SM)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .children(activity),
+                    )
+                    .when(l.status == Status::Degraded, |d| {
+                        d.child(
+                            ui::button(("council.retry", i), "Retry", cx)
+                                .test_support()
+                                .h(theme::council::participant_line())
+                                .px(space::SM)
+                                .on_hint_click(move |_, _, cx| {
+                                    act(&council, CouncilAction::Retry(name.clone()), cx)
+                                }),
+                        )
+                    }),
+            )
     });
     let list = div()
         .id("council.participants")
@@ -1069,22 +1132,40 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                 task: p.task.clone(),
                 round: p.run.clone(),
             };
-            let text: SharedString = line(p, cx).into();
+            let summary = status_summary(p);
+            let count = tokens(p.tokens(cx));
+            let label = SharedString::from(format!("{summary}, {count}"));
+            let tip = label.clone();
             let cancel = council.clone();
             div()
                 .id(("status.council", i))
                 .test_support()
-                .aria_label(text.clone())
+                .aria_label(label)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .flex()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .gap(space::XS)
-                .max_w(px(360.))
-                .child(div().min_w_0().truncate().text_color(t.fg).child(text))
+                .max_w(theme::council::status_max())
+                .child(div().min_w_0().truncate().text_color(t.fg).child(summary))
                 .child(
-                    ui::icon_button(
-                        ("status.council.cancel", i),
-                        ui::Icon::Close.size(px(10.)),
-                        cx,
+                    ui::metric(count, theme::council::tokens_min(), cx)
+                        .id(("status.council.tokens", i))
+                        .test_support()
+                        .text_right()
+                        .text_color(t.muted),
+                )
+                .child(
+                    ui::titled(
+                        ui::icon_button(
+                            ("status.council.cancel", i),
+                            ui::Icon::Close.size(theme::control::SMALL_ICON),
+                            cx,
+                        )
+                        .h(theme::council::status_button())
+                        .min_w(theme::council::status_button()),
+                        "Cancel run",
                     )
                     .test_support()
                     .on_hint_click(move |_, _, cx| act(&cancel, CouncilAction::Stop, cx)),

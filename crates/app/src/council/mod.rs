@@ -240,35 +240,45 @@ impl Render for List {
             .size_full()
             .child(
                 ui::band(div(), cx)
+                    .id("council.list.header")
+                    .test_support()
                     .flex()
                     .flex_none()
+                    .min_w_0()
+                    .overflow_hidden()
                     .items_center()
-                    .gap(space::SM)
-                    .h(theme::scale(px(44.)))
-                    .px(space::LG)
+                    .gap(space::XS)
+                    .h(theme::council::header_min())
+                    .px(space::MD)
                     .mb(space::XS)
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Council"),
                     )
                     .child(
-                        ui::primary_button("council.new", "New run", cx)
-                            .test_support()
-                            .on_hint_click(
-                                cx.listener(|v, _, window, cx| v.toggle_form(window, cx)),
-                            ),
+                        ui::titled(
+                            ui::icon_button("council.new", ui::Icon::Plus, cx),
+                            "New run",
+                        )
+                        .test_support()
+                        .on_hint_click(cx.listener(|v, _, window, cx| v.toggle_form(window, cx))),
                     )
                     .child(
-                        ui::button("council.list.stats", "Stats", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|v, _, _, cx| {
-                                if let Some(repo) = &v.repo {
-                                    stats::open(repo, cx);
-                                }
-                            })),
+                        ui::titled(
+                            ui::icon_button("council.list.stats", ui::Icon::Chart, cx),
+                            "Stats",
+                        )
+                        .test_support()
+                        .on_hint_click(cx.listener(|v, _, _, cx| {
+                            if let Some(repo) = &v.repo {
+                                stats::open(repo, cx);
+                            }
+                        })),
                     )
                     .child(
                         ui::titled(

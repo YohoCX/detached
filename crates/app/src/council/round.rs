@@ -788,6 +788,8 @@ impl RunView {
             .gap(GAP)
             .when_some(selected, |d, f| {
                 let verdict = f.verdict.as_deref().unwrap_or("unverified");
+                let where_text = SharedString::from(format!("{}:{}", f.file, f.line));
+                let where_tip = where_text.clone();
                 d.child(
                     div()
                         .flex_none()
@@ -798,8 +800,11 @@ impl RunView {
                 )
                 .child(
                     div()
+                        .id("council.detail.meta")
+                        .test_support()
                         .flex()
                         .flex_none()
+                        .w_full()
                         .items_center()
                         .gap(space::XS)
                         .min_w_0()
@@ -807,15 +812,38 @@ impl RunView {
                         .whitespace_nowrap()
                         .text_size(text::small())
                         .text_color(t.muted)
-                        .child(format!("{} · {verdict} ·", f.severity))
                         .child(
                             div()
+                                .flex_none()
+                                .child(format!("{} · {verdict} ·", f.severity)),
+                        )
+                        .child(
+                            div()
+                                .id("council.detail.location")
+                                .test_support()
+                                .min_w_0()
+                                .truncate()
                                 .font_family(theme::mono(cx))
-                                .child(format!("{}:{}", f.file, f.line)),
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(where_tip.clone()).build(window, cx)
+                                })
+                                .child(where_text),
                         )
                         .when(!f.sources.is_empty(), |d| {
-                            let from = format!("· {}", f.sources.join(", "));
-                            d.child(div().min_w_0().truncate().child(from))
+                            let from = SharedString::from(format!("· {}", f.sources.join(", ")));
+                            let tip = from.clone();
+                            d.child(
+                                div()
+                                    .id("council.detail.sources")
+                                    .test_support()
+                                    .max_w(theme::council::sources_max())
+                                    .min_w_0()
+                                    .truncate()
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tip.clone()).build(window, cx)
+                                    })
+                                    .child(from),
+                            )
                         }),
                 )
                 .children(self.actions(f, cx))
@@ -978,8 +1006,11 @@ impl RunView {
         .into_iter()
         .flatten()
         .collect();
-        let chip = |b: &str| {
+        let chip = |id: &'static str, b: &str| {
+            let text = SharedString::from(b.to_string());
+            let tip = text.clone();
             div()
+                .id(id)
                 .min_w_0()
                 .truncate()
                 .px(space::SM)
@@ -987,8 +1018,10 @@ impl RunView {
                 .bg(t.selected_inactive)
                 .font_family(theme::mono(cx))
                 .text_size(text::small())
-                .child(b.to_string())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(text)
         };
+        let title_tip = SharedString::from(title.clone());
         let view = cx.entity().downgrade();
         let modes = ui::segmented(
             "council.modes",
@@ -1002,7 +1035,9 @@ impl RunView {
                 });
             },
             cx,
-        );
+        )
+        .flex_none()
+        .test_support();
         ui::band(div(), cx)
             .id("council.header")
             .test_support()
@@ -1011,50 +1046,69 @@ impl RunView {
             .flex_none()
             .justify_center()
             .gap(space::XXS)
-            .min_h(px(44.))
+            .min_h(theme::council::header_min())
             .px(space::LG)
             .py(space::MD)
             .min_w_0()
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(space::MD)
                     .min_w_0()
+                    .overflow_hidden()
                     .child(
                         div()
-                            .flex_none()
-                            .text_size(text::title())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .children(chips.map(|s| {
-                        div()
                             .flex()
-                            .items_center()
-                            .gap(space::XS)
+                            .flex_1()
                             .min_w_0()
-                            .child(chip(&s.branch))
-                            .child(div().text_color(t.muted).child("→"))
-                            .child(chip(&s.base))
-                    }))
-                    .child(
-                        div()
-                            .id("council.state")
-                            .test_support()
-                            .aria_label(state)
-                            .flex()
-                            .flex_none()
+                            .overflow_hidden()
                             .items_center()
-                            .gap(space::SM)
-                            .text_size(text::small())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ink)
-                            .child(ui::dot(ink))
-                            .child(state),
+                            .gap(space::MD)
+                            .child(
+                                div()
+                                    .id("council.title")
+                                    .test_support()
+                                    .min_w_0()
+                                    .max_w(theme::council::title_max())
+                                    .truncate()
+                                    .text_size(text::title())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(title_tip.clone()).build(window, cx)
+                                    })
+                                    .child(title),
+                            )
+                            .children(chips.map(|s| {
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .items_center()
+                                    .gap(space::XS)
+                                    .child(chip("council.branch", &s.branch))
+                                    .child(div().flex_none().text_color(t.muted).child("→"))
+                                    .child(chip("council.base", &s.base))
+                            }))
+                            .child(
+                                div()
+                                    .id("council.state")
+                                    .test_support()
+                                    .aria_label(state)
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .text_size(text::small())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ink)
+                                    .child(ui::dot(ink))
+                                    .child(state),
+                            )
+                            .child(div().flex_none().child(count_badges(run.counts(), cx))),
                     )
-                    .child(div().flex_none().child(count_badges(run.counts(), cx)))
-                    .child(div().flex_1())
                     .child(modes),
             )
             .child(

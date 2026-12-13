@@ -20,15 +20,18 @@ pub fn step(
         .test_support()
         .flex()
         .flex_col()
+        .w_full()
+        .min_w_0()
         .gap(GAP)
         .child(
             div()
                 .flex()
+                .min_w_0()
                 .gap(GAP)
                 .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.muted)
-                .child(n.to_string())
-                .child(title.to_string()),
+                .child(div().flex_none().child(n.to_string()))
+                .child(div().min_w_0().truncate().child(title.to_string())),
         )
 }

@@ -197,6 +197,7 @@ impl TaskView {
             .gap(GAP)
             .items_center()
             .min_w_0()
+            .overflow_hidden()
             .child(
                 div()
                     .id("council.task.loop")
@@ -214,10 +215,10 @@ impl TaskView {
                     ""
                 };
                 let what = if due { "Re-check" } else { "Next round" };
-                let label = format!("{what}: gate, {once}{estimate}");
+                let tip = SharedString::from(format!("{what}: gate, {once}{estimate}"));
                 let scope = self.scope.clone();
                 d.child(
-                    ui::button("council.task.next", label, cx)
+                    ui::titled(ui::button("council.task.next", what, cx), tip)
                         .test_support()
                         .on_hint_click(move |_, _, cx| {
                             let run = super::live::start(&scope, s.clone(), cx);
@@ -264,6 +265,7 @@ impl Render for TaskView {
                     .id("council.task.header")
                     .test_support()
                     .aria_label(header.clone())
+                    .min_w_0()
                     .truncate()
                     .child(header),
             );
@@ -359,7 +361,13 @@ impl Render for TaskView {
                         .min_w_0()
                         .overflow_hidden()
                         .child(bar(counts, max))
-                        .child(div().truncate().text_size(text::small()).child(counts_text)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::small())
+                                .child(counts_text),
+                        ),
                 )
                 .child(
                     div()

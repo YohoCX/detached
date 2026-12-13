@@ -340,6 +340,46 @@ pub mod review {
     }
 }
 
+pub mod council {
+    use gpui_kit::{Pixels, px};
+
+    pub fn header_min() -> Pixels {
+        super::scale(px(44.))
+    }
+
+    pub fn title_max() -> Pixels {
+        super::scale(px(200.))
+    }
+
+    pub fn sources_max() -> Pixels {
+        super::scale(px(160.))
+    }
+
+    pub fn participant_name_min() -> Pixels {
+        super::scale(px(64.))
+    }
+
+    pub fn participant_line() -> Pixels {
+        super::scale(px(18.))
+    }
+
+    pub fn status_max() -> Pixels {
+        super::scale(px(360.))
+    }
+
+    pub fn status_button() -> Pixels {
+        super::scale(px(20.))
+    }
+
+    pub fn tokens_min() -> Pixels {
+        super::scale(px(52.))
+    }
+
+    pub fn stats_toggle_min() -> Pixels {
+        super::scale(px(112.))
+    }
+}
+
 pub mod forge {
     use gpui_kit::{Pixels, px};
 

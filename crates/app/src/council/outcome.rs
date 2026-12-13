@@ -5,6 +5,7 @@
 use detached_core::council::Run;
 use detached_core::council::record::{Of, State};
 use gpui_kit::base::{SelectableText, TestSupportExt};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -46,6 +47,7 @@ fn block(id: &'static str, label: String, rows: Vec<AnyElement>, full: bool) -> 
         .aria_label(label)
         .flex()
         .flex_col()
+        .min_w_0()
         .map(|d| {
             if full {
                 d.flex_1().min_h_0()
@@ -205,18 +207,34 @@ fn edits(path: &str, run: &Run, full: bool, cx: &App) -> AnyElement {
             cx,
         )
     });
+    let path_tip = SharedString::from(path.to_owned());
     let head = div()
+        .id("council.edits.head")
+        .test_support()
         .flex()
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .gap(GAP)
         .items_center()
         .child(
             div()
+                .id("council.edits.title")
+                .test_support()
                 .flex_1()
+                .min_w_0()
+                .truncate()
+                .tooltip(move |window, cx| Tooltip::new(path_tip.clone()).build(window, cx))
                 .child(format!("Edits to {path} ({})", all.len())),
         )
         .when(count == 0, |d| {
             d.child(
                 div()
+                    .id("council.edits.empty")
+                    .test_support()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_color(theme(cx).muted)
                     .child("No verified findings propose an edit."),
             )

@@ -2329,3 +2329,519 @@ fn non_code_outcome_takes_full_height_without_empty_findings(cx: &mut TestAppCon
     app.press("secondary-w");
     wait_until(&mut app, |cx| cx.find(tab_id.clone()).is_none());
 }
+
+#[gpui_kit::test]
+fn council_sidebar_and_start_form_fit_narrow_pane_at_130_text(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        claude(sb, &detached_core::testutil::claude::fake());
+        repo(sb, "reviewed");
+    });
+    open_tab(&mut app, "tab.council");
+    // 300px window leaves ~220px for the council pane beside the rail.
+    app.simulate_resize(gpui_kit::size(px(300.), px(760.)));
+    wait_until(&mut app, |cx| cx.find("council.list.header").is_some());
+
+    let header = app.find("council.list.header").unwrap().bounds();
+    assert!(
+        header.size.width <= px(260.),
+        "expected narrow council pane, got {:?}",
+        header.size.width
+    );
+    let new_b = app.find("council.new").unwrap().bounds();
+    let stats_b = app.find("council.list.stats").unwrap().bounds();
+    let refresh_b = app.find("council.refresh").unwrap().bounds();
+    for b in [new_b, stats_b, refresh_b] {
+        assert!(b.right() <= header.right() + px(1.), "{b:?} vs {header:?}");
+        assert!(b.left() >= header.left() - px(1.), "{b:?} vs {header:?}");
+        assert!((b.center().y - header.center().y).abs() <= px(2.));
+    }
+
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.start").is_some());
+    let form = app.find("council.form").unwrap().bounds();
+    let step2 = app.find("council.form.step.2").unwrap().bounds();
+    let bar = app.find("council.form.bar").unwrap().bounds();
+    let estimate = app.find("council.form.estimate").unwrap().bounds();
+    let start = app.find("council.form.start").unwrap().bounds();
+    assert!(step2.right() <= form.right() + px(1.));
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        for i in 0usize..2 {
+            let row = w.within("council.form.mode").find(i).bounds();
+            assert!(row.right() <= form.right() + px(1.), "{row:?} vs {form:?}");
+        }
+    });
+    assert!(start.right() <= bar.right() + px(1.));
+    assert!(start.left() >= bar.left() - px(1.));
+    assert!(start.top() >= bar.top() - px(1.) && start.bottom() <= bar.bottom() + px(1.));
+    assert!((estimate.center().y - start.center().y).abs() <= px(2.));
+}
+
+#[gpui_kit::test]
+fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &mut TestAppContext) {
+    use detached_core::council::record::{End, Event, Gate, Of, Record, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
+    use std::collections::BTreeMap;
+
+    let long_task = "very-long-council-task-slug-that-must-truncate-in-header-".repeat(2);
+    let long_branch = "feature/very-long-branch-name-that-would-push-modes-off-edge-".repeat(2);
+    let long_base = "release/very-long-base-branch-name-for-layout-stability";
+    let long_file = "crates/very/deeply/nested/module/path/that/exceeds/detail/width/service.rs";
+    let long_doc = "docs/plans/very-long-architecture-plan-document-path-for-edits-header.md";
+
+    let mut app = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let r = repo(sb, "reviewed");
+        sb.commit(&r, "a.txt", "one\n", "init");
+        let base = sb.git(&r, &["rev-parse", "HEAD"]);
+        sb.commit(&r, "a.txt", "two\n", "edit");
+        let head = sb.git(&r, &["rev-parse", "HEAD"]);
+
+        // Imported round without a started record exercises the raw run.task header title.
+        let imported = r.join(".revmux/tasks").join(&long_task).join("01-raw");
+        fs::create_dir_all(&imported).unwrap();
+        fs::write(
+            imported.join("report.json"),
+            serde_json::json!({
+                "sources": {},
+                "findings": [{
+                    "id": "r1", "title": "Raw finding", "body": "Body",
+                    "file": long_file, "line": 42, "severity": "major", "verdict": "confirmed"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let now = detached_core::council::record::now();
+        let dir = run::dir(&sb.state, &r, "branch-task", "01-review").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        rec.append(
+            now,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: r.display().to_string(),
+                    branch: long_branch.clone(),
+                    remote: false,
+                    base: long_base.into(),
+                    base_sha: base.clone(),
+                    head_sha: head.clone(),
+                    of: Of::Branch,
+                },
+                mode: "review".into(),
+                trusted: true,
+                seats: vec![],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+            })),
+        )
+        .unwrap();
+        rec.append(
+            now + 1,
+            &Event::Finding {
+                participant: "bugs-reviewer".into(),
+                id: "f1".into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: "Finding with long path".into(),
+                    body: "Details".into(),
+                    fix: None,
+                    file: long_file.into(),
+                    line: 123,
+                    end_line: None,
+                    quote: "one".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 2,
+            &Event::Finding {
+                participant: "security-reviewer".into(),
+                id: "f2".into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: "Finding with long path".into(),
+                    body: "Details".into(),
+                    fix: None,
+                    file: long_file.into(),
+                    line: 123,
+                    end_line: None,
+                    quote: "one".into(),
+                    lenses: vec!["security".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 3,
+            &Event::Group {
+                participant: "merge".into(),
+                ids: vec!["f1".into(), "f2".into()],
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 4,
+            &Event::Verdict {
+                participant: "verify".into(),
+                model: "sonnet".into(),
+                verdict: Verdict {
+                    finding: "f1".into(),
+                    verdict: Judged::Confirmed,
+                    quote: "one".into(),
+                    body: None,
+                    same_as: None,
+                },
+                earlier: vec![],
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 5,
+            &Event::RunEnded(End::Done {
+                gate: Some(Gate::Block),
+            }),
+        )
+        .unwrap();
+
+        let doc_dir = run::dir(&sb.state, &r, "doc-task", "01-plan").unwrap();
+        let doc_rec = Record::create(&doc_dir).unwrap();
+        doc_rec
+            .append(
+                now + 4,
+                &Event::RunStarted(Box::new(Started {
+                    subject: Subject {
+                        repo: r.display().to_string(),
+                        branch: "main".into(),
+                        remote: false,
+                        base: "main".into(),
+                        base_sha: base,
+                        head_sha: head,
+                        of: Of::Document {
+                            path: long_doc.into(),
+                        },
+                    },
+                    mode: "plan-review".into(),
+                    trusted: true,
+                    seats: vec![],
+                    prompts: BTreeMap::new(),
+                    cli: None,
+                    schema: 1,
+                    limits: vec![],
+                    priors: vec![],
+                    untrusted: false,
+                    budget: None,
+                    codex: false,
+                    ask: None,
+                    depth: Default::default(),
+                    lenses: vec![],
+                })),
+            )
+            .unwrap();
+        doc_rec
+            .append(now + 5, &Event::RunEnded(End::Done { gate: None }))
+            .unwrap();
+    });
+
+    app.simulate_resize(gpui_kit::size(px(860.), px(720.)));
+    open_tab(&mut app, "tab.council");
+
+    open_round(&mut app, &long_task, "01-raw");
+    wait_until(&mut app, |cx| cx.find("council.modes").is_some());
+    let header = app.find("council.header").unwrap().bounds();
+    let title = app.find("council.title").unwrap().bounds();
+    let state = app.find("council.state").unwrap().bounds();
+    let modes = app.find("council.modes").unwrap().bounds();
+    assert!(title.size.width <= detached_app::ui::theme::council::title_max() + px(1.));
+    assert!(
+        modes.right() <= header.right() + px(1.),
+        "{modes:?} vs {header:?}"
+    );
+    assert!((state.center().y - modes.center().y).abs() <= px(4.));
+
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "branch-task", "01-review");
+    wait_until(&mut app, |cx| cx.find("council.detail.sources").is_some());
+    let header = app.find("council.header").unwrap().bounds();
+    let state = app.find("council.state").unwrap().bounds();
+    let modes = app.find("council.modes").unwrap().bounds();
+    assert!(
+        modes.right() <= header.right() + px(1.),
+        "{modes:?} vs {header:?}"
+    );
+    assert!((state.center().y - modes.center().y).abs() <= px(4.));
+
+    let meta = app.find("council.detail.meta").unwrap().bounds();
+    let loc = app.find("council.detail.location").unwrap().bounds();
+    let sources = app.find("council.detail.sources").unwrap().bounds();
+    assert!(loc.size.width > px(20.), "{loc:?} vs {meta:?}");
+    assert!(loc.right() <= sources.left() + px(1.));
+    assert!(
+        sources.right() <= meta.right() + px(1.),
+        "{sources:?} vs {meta:?}"
+    );
+    assert!(sources.size.width > px(20.), "{sources:?} vs {meta:?}");
+    assert!((loc.center().y - sources.center().y).abs() <= px(2.));
+
+    let repo_path = app.sb.path("repos/reviewed").display().to_string();
+    app.workspace(|w, cx| {
+        w.show(
+            Doc::CouncilTask {
+                repo: repo_path.clone(),
+                task: "branch-task".into(),
+            },
+            cx,
+        )
+    });
+    wait_until(&mut app, |cx| cx.find("council.task.next").is_some());
+    let task_b = app.find("council.task").unwrap().bounds();
+    let loop_b = app.find("council.task.loop").unwrap().bounds();
+    let next_b = app.find("council.task.next").unwrap().bounds();
+    assert!(next_b.right() <= task_b.right() + px(1.));
+    assert!(
+        next_b.size.width < px(200.),
+        "button too wide: {:?}",
+        next_b.size.width
+    );
+    assert!(
+        loop_b.size.width > px(100.),
+        "loop summary crushed: {:?}",
+        loop_b.size.width
+    );
+    assert!((loop_b.center().y - next_b.center().y).abs() <= px(2.));
+
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "doc-task", "01-plan");
+    wait_until(&mut app, |cx| cx.find("council.edits.empty").is_some());
+    let head = app.find("council.edits.head").unwrap().bounds();
+    let edits_title = app.find("council.edits.title").unwrap().bounds();
+    let edits_empty = app.find("council.edits.empty").unwrap().bounds();
+    assert!(edits_title.right() <= edits_empty.left() + px(1.));
+    assert!(
+        edits_empty.right() <= head.right() + px(1.),
+        "{edits_empty:?} vs {head:?}"
+    );
+    assert!(edits_empty.size.width > px(80.));
+    assert!((edits_title.center().y - edits_empty.center().y).abs() <= px(2.));
+}
+
+#[gpui_kit::test]
+fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::host::{Class, Finding as HostFinding, Severity};
+    use kernel::council::live::{self, Phase, Status};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    let long_role = "very-long-participant-role-name-that-must-truncate-in-stats-table";
+    let mut app = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "reviewed");
+        sb.git(&r, &["switch", "-qc", "feat"]);
+        sb.commit(&r, "a.txt", "let x = 1\n", "feat");
+        let head = sb.git(&r, &["rev-parse", "HEAD"]);
+        mark_trusted(sb, &r);
+        let finding = json!({"action": "report_finding", "args": {"severity": "major",
+            "class": "correctness", "title": "x is one", "body": "It is one.", "file": "a.txt",
+            "line": 1, "quote": "let x = 1", "lenses": ["bugs"]}});
+        let verdict = json!({"action": "report_verdict", "args": {"finding": "f1-1",
+            "verdict": "confirmed", "quote": "let x = 1"}});
+        live_mode(
+            sb,
+            &format!("act {finding};act {DONE}"),
+            &format!("act {verdict};act {DONE}"),
+        );
+
+        let dir = run::dir(&sb.state, &r, "stats-long", "01-review").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        let now = detached_core::council::record::now();
+        rec.append(
+            now,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: r.display().to_string(),
+                    branch: "feat".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: head.clone(),
+                    head_sha: head,
+                    of: Default::default(),
+                },
+                mode: "review".into(),
+                trusted: true,
+                seats: vec![],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+            })),
+        )
+        .unwrap();
+        rec.append(
+            now + 1,
+            &Event::Finding {
+                participant: long_role.into(),
+                id: "f1".into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: "Stats finding".into(),
+                    body: "Body".into(),
+                    fix: None,
+                    file: "a.txt".into(),
+                    line: 1,
+                    end_line: None,
+                    quote: "let x = 1".into(),
+                    lenses: vec![long_role.into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 2,
+            &Event::RunEnded(End::Done {
+                gate: Some(Gate::Block),
+            }),
+        )
+        .unwrap();
+    });
+
+    app.simulate_resize(gpui_kit::size(px(900.), px(760.)));
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    app.click("council.form.start");
+    wait_until(&mut app, |cx| cx.find("council.live").is_some());
+    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+
+    let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.phase = Phase::Running;
+            c.live[0].status = Status::Running;
+            c.state.participants[0].actual = None;
+            c.state.participants[0].activity.clear();
+            c.state.participants[0].tokens = 0;
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    wait_until(&mut app, |cx| {
+        cx.find(("council.participant.live", 0usize)).is_some()
+            && cx.find(("status.council.cancel", 0usize)).is_some()
+    });
+    let card_plain = app
+        .find(("council.participant.live", 0usize))
+        .unwrap()
+        .bounds();
+    let cancel_start = app
+        .find(("status.council.cancel", 0usize))
+        .unwrap()
+        .bounds();
+    let status_start = app.find(("status.council", 0usize)).unwrap().bounds();
+
+    for tick in [950u64, 12_400, 999_900, 2_100_000] {
+        app.update(|w, cx| {
+            council.update(cx, |c, cx| {
+                c.state.participants[0].tokens = tick;
+                cx.notify();
+            });
+            w.render_frame(cx);
+        });
+        let cancel_now = app
+            .find(("status.council.cancel", 0usize))
+            .unwrap()
+            .bounds();
+        let status_now = app.find(("status.council", 0usize)).unwrap().bounds();
+        assert_eq!(cancel_now.origin.x, cancel_start.origin.x, "tick {tick}");
+        assert_eq!(
+            status_now.size.width, status_start.size.width,
+            "tick {tick}"
+        );
+    }
+
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.state.participants[0].actual =
+                Some("claude-opus-9-very-long-model-identifier".into());
+            c.state.participants[0].activity =
+                "Inspecting crates/app/src/council/live.rs for layout stability regressions".into();
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    let card_active = app
+        .find(("council.participant.live", 0usize))
+        .unwrap()
+        .bounds();
+    assert_eq!(card_active.size.height, card_plain.size.height);
+
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.live[0].status = Status::Degraded;
+            c.state.participants[0].cause = "rate limit exceeded".into();
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    wait_until(&mut app, |cx| cx.find(("council.retry", 0usize)).is_some());
+    let card_degraded = app
+        .find(("council.participant.live", 0usize))
+        .unwrap()
+        .bounds();
+    let retry = app.find(("council.retry", 0usize)).unwrap().bounds();
+    assert_eq!(card_degraded.size.height, card_plain.size.height);
+    assert!(retry.right() <= card_degraded.right() + px(1.));
+    assert!(retry.bottom() <= card_degraded.bottom() + px(1.));
+
+    app.simulate_resize(gpui_kit::size(px(760.), px(760.)));
+    let repo_path = app.sb.path("repos/reviewed").display().to_string();
+    app.workspace(|w, cx| {
+        w.show(Doc::CouncilStats { repo: repo_path }, cx);
+    });
+    let summary_id = format!("council.stats.lens.{long_role}.summary");
+    let toggle_id = format!("council.stats.lens.{long_role}.details");
+    wait_until(&mut app, |cx| cx.find(toggle_id.clone()).is_some());
+    let stats_page = app.find("council.stats").unwrap().bounds();
+    let summary_before = app.find(summary_id.clone()).unwrap().bounds();
+    let toggle_before = app.find(toggle_id.clone()).unwrap().bounds();
+    assert!(toggle_before.right() <= stats_page.right() + px(1.));
+    assert!((summary_before.center().y - toggle_before.center().y).abs() <= px(2.));
+
+    app.click(toggle_id.clone());
+    let summary_after = app.find(summary_id).unwrap().bounds();
+    let toggle_after = app.find(toggle_id).unwrap().bounds();
+    assert_eq!(summary_after.origin.x, summary_before.origin.x);
+    assert_eq!(summary_after.origin.y, summary_before.origin.y);
+    assert_eq!(toggle_after.size.width, toggle_before.size.width);
+    assert_eq!(toggle_after.origin.x, toggle_before.origin.x);
+}

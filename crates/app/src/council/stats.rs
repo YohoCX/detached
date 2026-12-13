@@ -132,6 +132,9 @@ impl StatsView {
                     } else {
                         summary.clone()
                     };
+                    let key_id = SharedString::from(format!("{id}.key"));
+                    let summary_id = SharedString::from(format!("{id}.summary"));
+                    let key_tip = SharedString::from(key.clone());
                     div()
                         .id(id)
                         .test_support()
@@ -146,13 +149,27 @@ impl StatsView {
                         .child(
                             div()
                                 .flex()
-                                .flex_wrap()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .items_center()
-                                .justify_between()
                                 .gap(space::SM)
-                                .child(div().min_w_0().child(key.clone()))
                                 .child(
                                     div()
+                                        .id(key_id)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(key_tip.clone()).build(window, cx)
+                                        })
+                                        .child(key.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id(summary_id)
+                                        .test_support()
+                                        .flex_none()
+                                        .whitespace_nowrap()
                                         .text_size(text::small())
                                         .text_color(t.muted)
                                         .child(summary),
@@ -163,6 +180,8 @@ impl StatsView {
                                         if expanded { "Hide details" } else { "Details" },
                                         cx,
                                     )
+                                    .min_w(theme::council::stats_toggle_min())
+                                    .justify_center()
                                     .test_support()
                                     .role(Role::Button)
                                     .track_focus(&focus)
