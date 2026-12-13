@@ -2785,3 +2785,174 @@ fn disk_conflict_compare_shows_disk_vs_draft_diff_and_toggles_back(cx: &mut Test
     assert_eq!(editor_text(cx).as_deref(), Some("draft base line\n"));
     assert!(editor_focused(cx));
 }
+
+#[gpui_kit::test]
+fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
+    cx: &mut TestAppContext,
+) {
+    let long_file = "very_long_markdown_filename_that_should_truncate_cleanly.md";
+    let deep_path = format!("src/deeply/nested/workspace/folder/path/{long_file}");
+    let long_branch = "feature/very-long-base-branch-name-that-would-wrap-a-changes-group-header";
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        write(
+            &sb.state.config_dir,
+            [("ui.json", r#"{"size.session.explorer":200}"#)],
+        );
+        let r = repo(sb, "very-long-repository-name-for-header-test");
+        std::fs::create_dir_all(r.join("src/deeply/nested/workspace/folder/path")).unwrap();
+        sb.commit(&r, &deep_path, "# Title\nline 1\n", "add doc");
+        sb.git(&r, &["branch", long_branch]);
+        sb.commit(&r, &deep_path, "# Title\nline 1 branch\n", "branch edit");
+        write(&r, [(&deep_path, "# Title\nline 1 edited\n")]);
+        for i in 0..105 {
+            write(&r, [(format!("extra_{i:03}.txt"), "x\n")]);
+        }
+    });
+    let root = cx
+        .sb
+        .path("repos/very-long-repository-name-for-header-test");
+    cx.simulate_resize(gpui_kit::size(px(800.), px(700.)));
+
+    // Explorer header stays single-line with 99+ cap and stable height across Files <-> Changes.
+    if cx.find("sessions.row.main").is_some() {
+        cx.click("sessions.row.main");
+    } else {
+        cx.click("rail.session.main");
+    }
+    if cx.find("tree.header").is_none() {
+        cx.click("explorer.fold");
+    }
+    wait_until(cx, |cx| {
+        cx.find("tree.changes")
+            .is_some_and(|e| e.description() == Some("99+"))
+    });
+    let header_files = cx.find("tree.header").unwrap().bounds();
+    let files_y = cx.find("tree.files").unwrap().bounds().center().y;
+    for id in [
+        "tree.files",
+        "tree.changes",
+        "tree.find",
+        "tree.browse",
+        "explorer.fold",
+    ] {
+        let b = cx.find(id).unwrap().bounds();
+        assert!((b.center().y - files_y).abs() < px(2.), "{id}");
+        assert!(b.right() <= header_files.right() + px(1.), "{id}");
+    }
+    cx.click("tree.changes");
+    settle(cx);
+    let header_changes = cx.find("tree.header").unwrap().bounds();
+    assert_eq!(header_changes.size.height, header_files.size.height);
+    assert!(cx.find("tree.browse").is_some());
+
+    // Viewer header keeps Save and Source|Preview inside the band with long file/dir/repo.
+    md_source(cx);
+    open(cx, &root, None, &deep_path, None);
+    shown(cx, "line 1 edited");
+    let md_btn = |cx: &mut VisualTestContext, i: usize| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.within("viewer.md").find(i)
+        })
+    };
+    cx.input("x");
+    wait_until(cx, |cx| cx.find("file.save").is_some());
+    let vh = cx.find("viewer.header").unwrap().bounds();
+    let save = cx.find("file.save").unwrap().bounds();
+    let md = md_btn(cx, 1).bounds();
+    assert!((save.center().y - md.center().y).abs() < px(2.));
+    assert!(md.right() <= vh.right() + px(1.));
+
+    // Diff header stays single-line at fixed height with all controls inside the band.
+    let doc = DiffDoc {
+        repo: root.display().to_string(),
+        path: deep_path.clone(),
+        orig_path: None,
+        left: Side::Head,
+        right: Side::Worktree,
+    };
+    show(cx, doc, true);
+    let loading_h = cx.find("viewer.header").map(|e| e.bounds().size.height);
+    wait_until(cx, |cx| {
+        label(cx, "diff.count").is_some_and(|l| l != "Loading…")
+    });
+    let dh = cx.find("viewer.header").unwrap().bounds();
+    assert_eq!(dh.size.height, vh.size.height);
+    if let Some(h) = loading_h {
+        assert_eq!(dh.size.height, h);
+    }
+    for id in ["viewer.name", "diff.pill", "diff.count", "diff.next"] {
+        let b = cx.find(id).unwrap().bounds();
+        assert!((b.center().y - dh.center().y).abs() < px(2.), "{id}");
+        assert!(b.right() <= dh.right() + px(1.), "{id}");
+    }
+    let mode_last = cx
+        .update(|w, cx| {
+            w.render_frame(cx);
+            w.within("diff.mode").find(1usize)
+        })
+        .bounds();
+    assert!((mode_last.center().y - dh.center().y).abs() < px(2.));
+    assert!(mode_last.right() <= dh.right() + px(1.));
+
+    // Changes group row truncates a long base branch name and keeps count inside the row.
+    open_changes(cx);
+    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
+    settle(cx);
+    wait_until(cx, |cx| cx.find("changes.base").is_some());
+    cx.click("changes.base");
+    cx.input(long_branch);
+    cx.press("enter");
+    let want_group = format!("Changes since {long_branch}");
+    wait_until(cx, |cx| {
+        cx.find(("changes.group", 0usize))
+            .is_some_and(|e| e.label() == Some(want_group.as_str()))
+    });
+    let group = cx.find(("changes.group", 0usize)).unwrap().bounds();
+    let title = cx.find(("changes.group.title", 0usize)).unwrap().bounds();
+    let count = cx.find(("changes.group.count", 0usize)).unwrap().bounds();
+    assert!((group.size.height - detached_app::ui::theme::control::height()).abs() < px(1.));
+    assert!((title.center().y - group.center().y).abs() < px(2.));
+    assert!((count.center().y - group.center().y).abs() < px(2.));
+    assert!(title.size.height <= group.size.height + px(1.));
+    assert!(count.right() <= group.right() + px(1.));
+    assert!(title.right() <= count.left() + px(1.));
+}
+
+#[gpui_kit::test]
+fn nesting_settings_inputs_and_primary_button_stay_stable_across_states(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        repo(sb, "app");
+    });
+    cx.simulate_resize(gpui_kit::size(px(820.), px(700.)));
+    cx.update(|_, cx| detached_app::settings::open(cx, "files"));
+    wait_until(cx, |cx| cx.find("files.nesting.pattern").is_some());
+
+    let pat0 = cx.find("files.nesting.pattern").unwrap().bounds();
+    let chi0 = cx.find("files.nesting.children").unwrap().bounds();
+    let save0 = cx.find("files.nesting.save").unwrap().bounds();
+    assert!((pat0.center().y - chi0.center().y).abs() < px(2.));
+
+    cx.click("files.nesting.pattern");
+    cx.input(".js");
+    cx.click("files.nesting.children");
+    cx.input(".js.map");
+    cx.click("files.nesting.save");
+    wait_until(cx, |cx| cx.find(("files.nesting.edit", 0usize)).is_some());
+
+    cx.click(("files.nesting.edit", 0usize));
+    wait_until(cx, |cx| cx.find("files.nesting.new").is_some());
+    let pat1 = cx.find("files.nesting.pattern").unwrap().bounds();
+    let chi1 = cx.find("files.nesting.children").unwrap().bounds();
+    let save1 = cx.find("files.nesting.save").unwrap().bounds();
+    assert!((pat1.center().y - chi1.center().y).abs() < px(2.));
+    assert_eq!(save1.size.width, save0.size.width);
+
+    cx.click("files.nesting.pattern");
+    cx.input("x");
+    settle(cx);
+    let save2 = cx.find("files.nesting.save").unwrap().bounds();
+    assert_eq!(save2.size.width, save0.size.width);
+}

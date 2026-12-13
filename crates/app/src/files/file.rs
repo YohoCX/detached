@@ -400,8 +400,7 @@ impl Render for FileView {
             .flex_col()
             .size_full()
             .child(
-                viewer::header(&l.path, repo, cx)
-                    .child(div().flex_1())
+                viewer::header(&l.path, repo, None, cx)
                     .children(resource.and_then(|r| Code::save_button(&self.code, r, window, cx)))
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();

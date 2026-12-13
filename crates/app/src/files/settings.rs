@@ -1,13 +1,16 @@
+use crate::ui::key_hints::HintClick;
 use crate::ui::{
     self,
-    page::{button, card, error, item, layout},
+    page::{button, card, error, item, item_actions, layout},
     text, theme,
 };
 use detached_core::git::files::{self, TreeSettings};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, px,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, IntoElement, ParentElement,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::activity::{Activity, Notice, ToastAction};
 use kernel::calls::{FileSettingsEdit, Scope, ScopeId, WriteOutcome};
@@ -163,69 +166,84 @@ impl Page {
             Some(_) => "Save rule",
             None => "Create rule",
         };
-        let add = item(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(ui::GAP)
-                .child(
-                    div()
-                        .w(ui::TAB_TITLE)
-                        .child(ui::input(&self.pattern, cx).id("files.nesting.pattern")),
-                )
-                .child(
-                    div()
-                        .w(ui::TAB_TITLE)
-                        .child(ui::input(&self.children, cx).id("files.nesting.children")),
-                ),
-            None,
-            cx,
-        )
-        .child(button(
-            "files.nesting.save",
-            label,
-            !self.busy,
-            cx,
-            |this, window, cx| {
-                let pattern = this.pattern.read(cx).value().trim().to_string();
-                let value = this.children.read(cx).value();
-                let children: Vec<_> = value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .collect();
-                if pattern.is_empty()
-                    || std::iter::once(&pattern)
-                        .chain(&children)
-                        .any(|suffix| suffix.contains(['/', '\\']))
-                {
-                    let why = "Enter file suffixes with no folder separators.";
-                    this.error = Some((NESTING, why.into()));
-                    cx.notify();
-                    return;
-                }
-                this.write(
-                    NESTING,
-                    FileSettingsEdit::ChangeNesting {
-                        original: this.original.clone(),
-                        pattern,
-                        children,
-                    },
-                    window,
+        let save = ui::button("files.nesting.save", label, cx)
+            .min_w(theme::files::rule_button_min())
+            .justify_center()
+            .role(Role::Button)
+            .aria_label(label)
+            .map(|b| match !self.busy {
+                true => b.on_hint_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    let pattern = this.pattern.read(cx).value().trim().to_string();
+                    let value = this.children.read(cx).value();
+                    let children: Vec<_> = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect();
+                    if pattern.is_empty()
+                        || std::iter::once(&pattern)
+                            .chain(&children)
+                            .any(|suffix| suffix.contains(['/', '\\']))
+                    {
+                        let why = "Enter file suffixes with no folder separators.";
+                        this.error = Some((NESTING, why.into()));
+                        cx.notify();
+                        return;
+                    }
+                    this.write(
+                        NESTING,
+                        FileSettingsEdit::ChangeNesting {
+                            original: this.original.clone(),
+                            pattern,
+                            children,
+                        },
+                        window,
+                        cx,
+                    );
+                })),
+                false => b.opacity(0.5),
+            });
+        let actions = self
+            .original
+            .as_ref()
+            .map(|_| {
+                button(
+                    "files.nesting.new",
+                    "New rule",
+                    !self.busy,
                     cx,
-                );
-            },
-        ))
-        .children(self.original.as_ref().map(|_| {
-            button(
-                "files.nesting.new",
-                "New rule",
-                !self.busy,
+                    |this, window, cx| this.clear_rule(window, cx),
+                )
+                .into_any_element()
+            })
+            .into_iter()
+            .chain([ui::disabled(save, self.busy)
+                .test_support()
+                .into_any_element()]);
+        let add = item_actions(
+            item(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .gap(ui::GAP)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(theme::files::RULE_INPUT_MIN)
+                            .child(ui::input(&self.pattern, cx).id("files.nesting.pattern")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(theme::files::RULE_INPUT_MIN)
+                            .child(ui::input(&self.children, cx).id("files.nesting.children")),
+                    ),
+                None,
                 cx,
-                |this, window, cx| this.clear_rule(window, cx),
-            )
-        }));
+            ),
+            actions,
+        );
         let rows = rules.enumerate().map(|(i, (pattern, children))| {
             let (edit, remove, children) = (pattern.clone(), pattern.clone(), children.join(", "));
             let detail = if children.is_empty() {
@@ -288,7 +306,8 @@ impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let add = item(
             div()
-                .w(px(320.))
+                .w_full()
+                .max_w(theme::files::hidden_input_max())
                 .child(ui::input(&self.input, cx).id("files.hidden.input")),
             None,
             cx,

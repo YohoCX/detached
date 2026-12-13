@@ -74,11 +74,17 @@ pub fn icon(
     cx: &App,
 ) -> Stateful<Div> {
     let b = item(id, on, cx)
+        .px(super::space::XS)
+        .gap(super::space::XXS)
         .child(icon.size(segment::ICON))
         .when_some(count, |b, count| {
-            let count = count.to_string();
-            b.aria_description(count.clone())
-                .child(count.clone().test_text(count))
+            let shown = if count > 99 {
+                "99+".to_string()
+            } else {
+                count.to_string()
+            };
+            b.aria_description(shown.clone())
+                .child(shown.clone().test_text(shown))
         });
     tipped(b, label, move |cx| match action {
         Some(action) => crate::keymap::tip(label, action, cx).into(),

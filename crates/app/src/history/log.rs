@@ -731,8 +731,12 @@ impl Log {
         let short = b.sha[..10].to_string();
         let blank = self.name.read(cx).value().trim().is_empty();
         div()
+            .id("log.newBar")
+            .test_support()
             .flex()
             .flex_none()
+            .flex_wrap()
+            .min_w_0()
             .items_center()
             .gap(space::SM)
             .px(space::MD)
@@ -747,37 +751,51 @@ impl Log {
                     .test_support()
                     .aria_label(format!("New branch at {short}"))
                     .flex()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .gap(space::XS)
                     .text_color(t.muted)
                     .child("New branch at")
                     .child(div().font_family(theme::mono(cx)).child(short)),
             )
-            .child(field(Input::new(&self.name).id("log.branch"), cx).w(px(200.)))
             .child(
-                Checkbox::new("log.checkout")
-                    .checked(b.checkout)
-                    .label("Checkout")
-                    .text_size(text::small())
-                    .on_hint_change(
-                        true,
-                        cx.listener(|this, on: &bool, _, cx| {
-                            if let Some(b) = &mut this.branch {
-                                b.checkout = *on;
-                                cx.notify();
-                            }
-                        }),
+                field(Input::new(&self.name).id("log.branch"), cx)
+                    .flex_1()
+                    .min_w(theme::history::BRANCH_MIN)
+                    .max_w(theme::history::branch_max()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        Checkbox::new("log.checkout")
+                            .checked(b.checkout)
+                            .label("Checkout")
+                            .text_size(text::small())
+                            .on_hint_change(
+                                true,
+                                cx.listener(|this, on: &bool, _, cx| {
+                                    if let Some(b) = &mut this.branch {
+                                        b.checkout = *on;
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                    )
+                    .child(
+                        ui::primary_button("log.create", "Create", cx)
+                            .test_support()
+                            .when(blank, |b| b.opacity(0.5))
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                    )
+                    .child(
+                        ui::button("log.cancel", "Cancel", cx)
+                            .test_support()
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     ),
-            )
-            .child(
-                ui::primary_button("log.create", "Create", cx)
-                    .test_support()
-                    .when(blank, |b| b.opacity(0.5))
-                    .on_hint_click(cx.listener(|this, _, _, cx| this.create(cx))),
-            )
-            .child(
-                ui::button("log.cancel", "Cancel", cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
     }
 
@@ -991,18 +1009,29 @@ impl Render for Log {
         let ranged = range.is_some();
         let inputs = self.inputs.iter().zip(FIELDS).map(|(input, (id, _, w))| {
             field(Input::new(input).id(id).disabled(ranged), cx)
-                .flex_none()
-                .w(px(w))
+                .flex_1()
+                .min_w(theme::history::FILTER_MIN)
+                .max_w(theme::scale(px(w)))
         });
         let bar = ui::band(div(), cx)
+            .id("log.bar")
+            .test_support()
             .flex()
             .flex_none()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(space::SM)
             .h(theme::scale(px(44.)))
             .px(space::LG)
             .text_size(text::small())
-            .child(div().flex_none().w(px(180.)).child(refs))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(theme::history::FILTER_MIN)
+                    .max_w(theme::history::refs_max())
+                    .child(refs),
+            )
             .children(inputs)
             .when_some(range.clone(), |bar, range| {
                 bar.child(
@@ -1010,26 +1039,33 @@ impl Render for Log {
                         .id("log.lineRange")
                         .test_support()
                         .aria_label(range.clone())
+                        .flex_none()
+                        .whitespace_nowrap()
                         .text_color(t.muted)
                         .child(range),
                 )
             })
-            .child(div().flex_1())
             .child(
-                div()
+                ui::metric(status.clone(), theme::history::status_min(), cx)
                     .id("log.status")
                     .test_support()
-                    .aria_label(status.clone())
-                    .whitespace_nowrap()
-                    .text_color(t.muted)
-                    .child(status),
+                    .aria_label(status)
+                    .ml_auto()
+                    .text_right()
+                    .text_color(t.muted),
             )
             .when(self.truncated, |b| {
+                let notice: SharedString = "History truncated at 100,000 commits".into();
+                let tip = notice.clone();
                 b.child(
                     div()
-                        .whitespace_nowrap()
+                        .id("log.truncated")
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
                         .text_color(t.warning)
-                        .child("History truncated at 100,000 commits"),
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(notice),
                 )
             })
             .child(

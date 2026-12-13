@@ -1540,3 +1540,41 @@ fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(
     assert_eq!(status.head.as_deref(), Some(sha.as_str()));
     assert_eq!(cx.sb.git(&client, &["branch", "--list"]), "* main");
 }
+
+#[gpui_kit::test]
+fn log_toolbar_and_new_branch_bar_stay_bounded_when_narrow_at_130_percent(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let r = repo(sb, "app");
+        sb.commit(&r, "a.txt", "a\n", "second commit");
+    });
+    let sha = cx.sb.git(&cx.sb.path("repos/app"), &["rev-parse", "HEAD"]);
+    open_tall(cx);
+    wait_for_status(cx, "2 commits");
+
+    cx.simulate_resize(size(px(640.), px(700.)));
+    settle(cx);
+    let bar = cx.find("log.bar").unwrap().bounds();
+    let refresh = cx.find("log.refresh").unwrap().bounds();
+    let status = cx.find("log.status").unwrap().bounds();
+    assert!(refresh.right() <= bar.right() + px(1.));
+    assert!((status.center().y - refresh.center().y).abs() < px(2.));
+    for id in ["log.text", "log.author", "log.path"] {
+        let b = cx.find(id).unwrap().bounds();
+        assert!((b.center().y - refresh.center().y).abs() < px(2.), "{id}");
+        assert!(b.right() <= status.left() + px(1.), "{id}");
+    }
+    let path = cx.find("log.path").unwrap().bounds();
+    assert!(status.left() - path.right() <= px(16.));
+
+    right_click(cx, 0, &format!("New branch from {}…", &sha[..8]));
+    wait_until(cx, |cx| cx.find("log.newBar").is_some());
+    cx.simulate_resize(size(px(480.), px(700.)));
+    settle(cx);
+    let new_bar = cx.find("log.newBar").unwrap().bounds();
+    let create = cx.find("log.create").unwrap().bounds();
+    let cancel = cx.find("log.cancel").unwrap().bounds();
+    assert!((create.center().y - cancel.center().y).abs() < px(2.));
+    assert!(create.right() <= new_bar.right() + px(1.));
+    assert!(cancel.right() <= new_bar.right() + px(1.));
+}

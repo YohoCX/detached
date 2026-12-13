@@ -810,7 +810,6 @@ impl Tree {
             .flex_none()
             .items_center()
             .ml_auto()
-            .gap(ui::GAP / 3.)
             .child(
                 ui::titled(
                     ui::icon_button("tree.find", Icon::Search.size(ICON), cx).on_hint_click(
@@ -821,39 +820,41 @@ impl Tree {
                 .test_support(),
             )
             .when(self.live, |d| {
+                let can_browse = self.key.is_some() && current == Files;
+                let browse = ui::titled(
+                    ui::icon_button("tree.browse", Icon::Branch.size(ICON), cx),
+                    "Browse a branch, tag or commit",
+                )
+                .when(at && can_browse, |d| d.text_color(t.accent))
+                .when(!can_browse, |d| d.opacity(0.4))
+                .when(can_browse, |d| {
+                    d.on_hint_click(cx.listener(|this, _, _, cx| {
+                        this.browse = !this.browse;
+                        cx.notify();
+                    }))
+                });
                 let fold = ui::icon_button("explorer.fold", Icon::PanelLeft.size(ICON), cx);
                 let fold = if current == Files {
                     ui::titled_action(fold, "Hide files", "panel.project")
                 } else {
                     ui::titled(fold, "Hide explorer")
                 };
-                d.when(self.key.is_some() && current == Files, |d| {
-                    d.child(
-                        ui::titled(
-                            ui::icon_button("tree.browse", Icon::Branch.size(ICON), cx),
-                            "Browse a branch, tag or commit",
-                        )
-                        .test_support()
-                        .when(at, |d| d.text_color(t.accent))
-                        .on_hint_click(cx.listener(|this, _, _, cx| {
-                            this.browse = !this.browse;
-                            cx.notify();
-                        })),
+                d.child(ui::disabled(browse, !can_browse).test_support())
+                    .child(
+                        fold.test_support()
+                            .on_hint_click(|_, w, cx| shell::toggle_side(Column::Explorer, w, cx)),
                     )
-                })
-                .child(
-                    fold.test_support()
-                        .on_hint_click(|_, w, cx| shell::toggle_side(Column::Explorer, w, cx)),
-                )
             });
         let modes = div()
+            .id("tree.header")
+            .test_support()
             .flex()
             .flex_none()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
-            .gap(ui::GAP / 3.)
-            .when(self.live, |d| {
-                d.flex_wrap().px(ui::GAP / 2.).py(ui::GAP * 0.4)
-            })
+            .gap(space::XXS)
+            .when(self.live, |d| d.px(space::XS).py(space::XS))
             .when(!self.live, |d| {
                 ui::band(d, cx).h(ui::GAP * 4.).px(ui::GAP * 0.8)
             })

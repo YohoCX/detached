@@ -332,6 +332,55 @@ pub mod review {
     pub const QUEUE: Pixels = px(280.);
 }
 
+pub mod history {
+    use gpui_kit::{Pixels, px};
+
+    pub const FILTER_MIN: Pixels = px(72.);
+    pub const BRANCH_MIN: Pixels = px(120.);
+
+    pub fn refs_max() -> Pixels {
+        super::scale(px(180.))
+    }
+
+    pub fn branch_max() -> Pixels {
+        super::scale(px(240.))
+    }
+
+    pub fn status_min() -> Pixels {
+        super::scale(px(96.))
+    }
+}
+
+pub mod files {
+    use gpui_kit::{Pixels, px};
+
+    pub const RULE_INPUT_MIN: Pixels = px(120.);
+
+    pub fn diff_count_min() -> Pixels {
+        super::scale(px(80.))
+    }
+
+    pub fn rule_button_min() -> Pixels {
+        super::scale(px(112.))
+    }
+
+    pub fn hidden_input_max() -> Pixels {
+        super::scale(px(320.))
+    }
+}
+
+pub mod repos {
+    use gpui_kit::{Pixels, px};
+
+    pub fn author_max() -> Pixels {
+        super::scale(px(120.))
+    }
+
+    pub fn latency_min() -> Pixels {
+        super::scale(px(48.))
+    }
+}
+
 pub mod status {
     use gpui_kit::{Pixels, px};
 

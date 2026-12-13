@@ -16,7 +16,7 @@ use gpui_kit::{
     FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement,
     Pixels, Point, Render, Role, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, px, transparent_black, uniform_list,
+    prelude::FluentBuilder, px, relative, transparent_black, uniform_list,
 };
 
 use super::api::{branch_before, checkout_in, finish_checkout};
@@ -926,15 +926,26 @@ impl Popup {
             .role(Role::Button)
             .aria_label("Back")
             .on_hint_click(cx.listener(|this, _, window, cx| this.go(Sub::List, window, cx)));
-        let head = title(Some(back.into_any_element()), b.full().to_string()).child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .font_family(mono(cx))
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(format!("{sha} {}", last.subject)),
+        let summary = format!("{sha} {}", last.subject);
+        let summary_tip: SharedString = summary.clone().into();
+        let head = title(
+            Some(back.into_any_element()),
+            b.full().to_string(),
+            Some(
+                div()
+                    .id("branches.summary")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .font_family(mono(cx))
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .tooltip(move |window, cx| Tooltip::new(summary_tip.clone()).build(window, cx))
+                    .child(summary)
+                    .into_any_element(),
+            ),
         );
         let entries = menu(b).into_iter().enumerate().map(|(i, (label, e))| {
             let (b, tip) = (b.clone(), SharedString::from(label.clone()));
@@ -985,7 +996,7 @@ impl Popup {
         div()
             .flex()
             .flex_col()
-            .child(title(None, format!("New branch from {label}")))
+            .child(title(None, format!("New branch from {label}"), None))
             .child(
                 div()
                     .flex()
@@ -1027,7 +1038,7 @@ impl Popup {
         div()
             .flex()
             .flex_col()
-            .child(title(None, format!("Tracking branch for {branch}")))
+            .child(title(None, format!("Tracking branch for {branch}"), None))
             .child(search(&self.text, "branches.remote", cx))
             .when(rows.is_empty(), |d| {
                 let message = if query.trim().is_empty() {
@@ -1077,11 +1088,15 @@ impl Popup {
         let t = theme(cx);
         let rows = commits.iter().enumerate().map(|(i, c)| {
             let sha = c.sha.get(..8).unwrap_or(&c.sha);
+            let subject_tip: SharedString = c.subject.clone().into();
+            let author_tip: SharedString = c.author.clone().into();
             div()
                 .id(("branches.commit", i))
                 .test_support()
                 .aria_label(format!("{sha} {} {}", c.subject, c.author))
                 .flex()
+                .min_w_0()
+                .overflow_hidden()
                 .gap(ui::space::SM)
                 .text_size(text::small())
                 .child(
@@ -1091,11 +1106,30 @@ impl Popup {
                         .text_color(t.muted)
                         .child(sha.to_string()),
                 )
-                .child(div().min_w_0().truncate().child(c.subject.clone()))
                 .child(
                     div()
+                        .id(("branches.subject", i))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(subject_tip.clone()).build(window, cx)
+                        })
+                        .child(c.subject.clone()),
+                )
+                .child(
+                    div()
+                        .id(("branches.author", i))
+                        .test_support()
                         .flex_none()
+                        .min_w_0()
+                        .max_w(theme::repos::author_max())
+                        .truncate()
                         .text_color(t.muted)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(author_tip.clone()).build(window, cx)
+                        })
                         .child(c.author.clone()),
                 )
         });
@@ -1110,9 +1144,11 @@ impl Popup {
         div()
             .flex()
             .flex_col()
-            .child(title(None, format!("{name} is not fully merged")))
+            .min_w_0()
+            .child(title(None, format!("{name} is not fully merged"), None))
             .child(
                 div()
+                    .min_w_0()
                     .px(ui::space::XL)
                     .py(ui::space::SM)
                     .child(div().text_color(t.muted).child(format!(
@@ -1147,7 +1183,11 @@ impl Popup {
         div()
             .flex()
             .flex_col()
-            .child(title(None, format!("Delete {} on {}?", b.name, b.remote)))
+            .child(title(
+                None,
+                format!("Delete {} on {}?", b.name, b.remote),
+                None,
+            ))
             .child(
                 div()
                     .px(ui::space::XL)
@@ -1236,25 +1276,33 @@ fn search(input: &Entity<InputState>, id: &'static str, cx: &App) -> Div {
     )
 }
 
-fn title(back: Option<AnyElement>, text: String) -> Div {
+fn title(back: Option<AnyElement>, text: String, trailing: Option<AnyElement>) -> Div {
+    let tip: SharedString = text.clone().into();
+    let label = div()
+        .id("branches.title")
+        .test_support()
+        .aria_label(text.clone())
+        .min_w_0()
+        .map(|d| match trailing.is_some() {
+            true => d.max_w(relative(0.6)),
+            false => d.flex_1(),
+        })
+        .truncate()
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(text);
     div()
         .flex()
         .items_center()
         .gap(ui::space::SM)
         .min_w_0()
+        .overflow_hidden()
         .px(ui::space::XL)
         .pt(ui::space::XXS)
         .pb(ui::space::MD)
         .font_weight(FontWeight::BOLD)
         .children(back)
-        .child(
-            div()
-                .id("branches.title")
-                .test_support()
-                .aria_label(text.clone())
-                .flex_none()
-                .child(text),
-        )
+        .child(label)
+        .children(trailing)
 }
 
 fn pad(text: impl Into<SharedString>, cx: &App) -> Div {

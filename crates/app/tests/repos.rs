@@ -1873,3 +1873,86 @@ fn branch_trigger_stays_visible_without_shift_and_sync_tooltip_names_session_sco
     assert_eq!(fetch_tip, "Fetch 1 repository in Work");
     assert_eq!(pull_tip, "Pull 1 repository in Work");
 }
+
+#[gpui_kit::test]
+fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
+    cx: &mut TestAppContext,
+) {
+    let long_branch = "feature/very-long-branch-name-that-would-overflow-the-branches-popup-header";
+    let long_author = "Alexandria Bartholomew-Constantinople-Longauthorname";
+    let long_subject =
+        "Implement a very long commit subject line that should truncate cleanly next to author";
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let r = repo(sb, "app");
+        sb.git(&r, &["checkout", "-q", "-b", long_branch]);
+        std::fs::write(r.join("work.txt"), "1\n").unwrap();
+        sb.git(&r, &["add", "work.txt"]);
+        sb.git(
+            &r,
+            &[
+                "-c",
+                &format!("user.name={long_author}"),
+                "-c",
+                "user.email=long@example.com",
+                "commit",
+                "-q",
+                "-m",
+                long_subject,
+            ],
+        );
+        sb.git(&r, &["checkout", "-q", "main"]);
+        for i in 0..24 {
+            api::save_workspace(
+                &sb.state,
+                format!("Workspace {i:02} with a very long display name"),
+                None,
+            )
+            .unwrap();
+        }
+    });
+    let app_path = path(cx.sb.path("repos/app"));
+    cx.workspace(|w, cx| w.set_current(Some(app_path), cx));
+    cx.simulate_resize(size(px(900.), px(520.)));
+
+    // Branches popup menu_view & not_merged_view keep title, summary, and commit rows inside 440px.
+    cx.click("branches");
+    wait_until(cx, |cx| cx.find("branches.popup").is_some());
+    search(cx, "very-long", long_branch);
+    cx.press("right");
+    wait_until(cx, |cx| cx.find("branches.summary").is_some());
+    let popup = cx.find("branches.popup").unwrap().bounds();
+    let title = cx.find("branches.title").unwrap().bounds();
+    let summary = cx.find("branches.summary").unwrap().bounds();
+    assert!((title.center().y - summary.center().y).abs() < px(2.));
+    assert!(summary.size.width > px(40.));
+    assert!(summary.right() <= popup.right() + px(1.));
+
+    let items = labels(cx, "branches.menu");
+    let del = items.iter().position(|l| l == "Delete").unwrap();
+    cx.click(("branches.menu", del));
+    wait_until(cx, |cx| cx.find(("branches.commit", 0usize)).is_some());
+    let popup = cx.find("branches.popup").unwrap().bounds();
+    let title = cx.find("branches.title").unwrap().bounds();
+    let commit = cx.find(("branches.commit", 0usize)).unwrap().bounds();
+    let subject = cx.find(("branches.subject", 0usize)).unwrap().bounds();
+    let author = cx.find(("branches.author", 0usize)).unwrap().bounds();
+    assert!(title.right() <= popup.right() + px(1.));
+    assert!(commit.right() <= popup.right() + px(1.));
+    assert!(subject.size.width > px(40.));
+    assert!(author.size.width <= detached_app::ui::theme::repos::author_max() + px(1.));
+    assert!(author.right() <= commit.right() + px(1.));
+    cx.press("escape");
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("branches.popup").is_none());
+
+    // Workspaces popup scrolls and pins Connect inside the viewport with many workspaces.
+    cx.click("workspaces");
+    wait_until(cx, |cx| cx.find("workspaces.popup").is_some());
+    let ws_popup = cx.find("workspaces.popup").unwrap().bounds();
+    let connect = cx.find("workspaces.connect").unwrap().bounds();
+    assert!(ws_popup.bottom() <= px(520.));
+    assert!(connect.bottom() <= px(520.));
+    let row0 = cx.find(("workspaces.row", 0usize)).unwrap().bounds();
+    assert!(row0.right() <= ws_popup.right() + px(1.));
+}

@@ -449,6 +449,7 @@ impl Changes {
             }
             cx.notify();
         });
+        let tip: SharedString = title.to_string().into();
         div()
             .id(("changes.group", i))
             .test_support()
@@ -457,6 +458,8 @@ impl Changes {
             .aria_description(count.clone())
             .aria_expanded(open)
             .flex()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(space::XS)
             .w_full()
@@ -467,10 +470,27 @@ impl Changes {
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.text_color(t.fg))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(toggle)
             .child(if open { Icon::Down } else { Icon::Chevron }.size(px(12.)))
-            .child(title.to_uppercase())
-            .child(div().font_weight(FontWeight::NORMAL).child(count))
+            .child(
+                div()
+                    .id(("changes.group.title", i))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(title.to_uppercase()),
+            )
+            .child(
+                div()
+                    .id(("changes.group.count", i))
+                    .test_support()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::NORMAL)
+                    .child(count),
+            )
             .into_any_element()
     }
 

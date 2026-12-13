@@ -429,20 +429,22 @@ impl DiffView {
         };
         let positions = starts(&self.changes);
         let n = positions.len();
+        let loading = matches!(self.body, Body::Loading);
+        let can_step = !loading && n > 0;
         let button = |id: &'static str, icon, label, forward| {
             let button = ui::icon_button(id, icon, cx)
                 .role(gpui_kit::Role::Button)
                 .aria_label(label)
                 .tooltip(tip(label, id))
-                .when(n > 0, |button| {
+                .when(can_step, |button| {
                     button
                         .tab_index(0)
                         .on_hint_click(cx.listener(move |this, _, _, cx| {
                             this.step(forward, cx);
                         }))
                 })
-                .when(n == 0, |button| button.opacity(0.5));
-            ui::disabled(button, n == 0).test_support()
+                .when(!can_step, |button| button.opacity(0.5));
+            ui::disabled(button, !can_step).test_support()
         };
         let seg = self.side_by_side.is_none().then(|| {
             let this = cx.weak_entity();
@@ -465,15 +467,17 @@ impl DiffView {
                 },
                 cx,
             )
+            .flex_none()
         });
         let current = self
             .at
             .and_then(|at| positions.iter().position(|p| *p == at));
-        let count = match (n, current) {
-            (0, _) => "No changes".into(),
-            (_, Some(i)) => format!("{} of {n}", i + 1),
-            (1, _) => "1 change".into(),
-            _ => format!("{n} changes"),
+        let count = match (loading, n, current) {
+            (true, _, _) => "Loading…".into(),
+            (false, 0, _) => "No changes".into(),
+            (false, _, Some(i)) => format!("{} of {n}", i + 1),
+            (false, 1, _) => "1 change".into(),
+            (false, _, _) => format!("{n} changes"),
         };
         let name = Workspace::get(cx).name_of_in(self.scope.id(), &d.repo);
         // A checkout outside the scope's list would show its absolute path.
@@ -484,44 +488,51 @@ impl DiffView {
             false => name.into(),
         }
         .to_string();
-        viewer::header(&d.path, repo, cx)
+        let pill_tip = pill.clone();
+        let pill = div()
+            .id("diff.pill")
+            .test_support()
+            .aria_label(pill.clone())
             .min_w_0()
-            .flex_wrap()
-            .h_auto()
-            .min_h(px(44.))
-            .py(ui::space::SM)
-            .child(
-                div()
-                    .id("diff.pill")
-                    .test_support()
-                    .aria_label(pill.clone())
-                    .flex_none()
-                    .max_w(gpui_kit::relative(0.4))
-                    .truncate()
-                    .px(ui::space::MD)
-                    .py(ui::space::XXS)
-                    .rounded(radius::PILL)
-                    .bg(t.hover)
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(pill),
-            )
-            .child(div().flex_1())
-            .when(matches!(self.body, Body::Diff), |h| {
+            .max_w(gpui_kit::relative(0.4))
+            .map(|mut d| {
+                d.style().flex_shrink = Some(2.);
+                d
+            })
+            .truncate()
+            .px(ui::space::MD)
+            .py(ui::space::XXS)
+            .rounded(radius::PILL)
+            .bg(t.hover)
+            .text_size(text::small())
+            .text_color(t.muted)
+            .tooltip(move |window, cx| Tooltip::new(pill_tip.clone()).build(window, cx))
+            .child(pill)
+            .into_any_element();
+        viewer::header(&d.path, repo, Some(pill), cx).when(
+            matches!(self.body, Body::Diff | Body::Loading),
+            |h| {
                 h.child(
                     div()
-                        .id("diff.count")
-                        .test_support()
-                        .aria_label(SharedString::from(count.clone()))
+                        .flex()
                         .flex_none()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(count),
+                        .items_center()
+                        .gap(ui::space::MD)
+                        .child(
+                            ui::metric(count.clone(), ui::theme::files::diff_count_min(), cx)
+                                .id("diff.count")
+                                .test_support()
+                                .aria_label(SharedString::from(count))
+                                .text_right()
+                                .text_size(text::small())
+                                .text_color(t.muted),
+                        )
+                        .child(button("diff.prev", Icon::Up, "Previous change", false))
+                        .child(button("diff.next", Icon::Next, "Next change", true))
+                        .children(seg),
                 )
-                .child(button("diff.prev", Icon::Up, "Previous change", false))
-                .child(button("diff.next", Icon::Next, "Next change", true))
-                .children(seg)
-            })
+            },
+        )
     }
 
     fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {

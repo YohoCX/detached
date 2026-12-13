@@ -314,6 +314,8 @@ impl Workspaces {
             .test_support()
             .group(ui::HOVER)
             .flex()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(space::MD)
             .h(theme::scale(px(32.)))
@@ -347,6 +349,8 @@ impl Workspaces {
             )
             .child(
                 div()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_size(text::small())
                     .text_color(t.muted)
                     .child(format!("{n} folder{}", if n == 1 { "" } else { "s" })),
@@ -477,12 +481,10 @@ impl Workspaces {
                 .into_any_element(),
             ),
             LinkState::Online => host.path.as_ref().and_then(|p| p.latency_ms).map(|ms| {
-                div()
-                    .flex_none()
-                    .font_family(mono(cx))
+                ui::metric(format!("{ms} ms"), theme::repos::latency_min(), cx)
+                    .text_right()
                     .text_size(text::label())
                     .text_color(t.muted)
-                    .child(format!("{ms} ms"))
                     .into_any_element()
             }),
             LinkState::Connecting => None,
@@ -540,6 +542,7 @@ impl Workspaces {
                     .min_w_0()
                     .child(
                         div()
+                            .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.fg)
@@ -547,6 +550,7 @@ impl Workspaces {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .truncate()
                             .text_size(text::label())
                             .text_color(t.muted)
@@ -728,22 +732,10 @@ impl Workspaces {
                 d.child(ui::kbd(connect_chord, cx))
             });
 
-        div()
-            .id("workspaces.popup")
-            .test_support()
-            .track_focus(&open.focus)
-            .role(Role::Dialog)
-            .aria_label("Workspace and host switcher")
+        let body = div()
             .flex()
             .flex_col()
             .gap(space::XXS)
-            .w(px(340.))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    this.escape(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
             .child(section_header(
                 "workspaces.localHeader",
                 LOCAL_HEADER,
@@ -763,7 +755,32 @@ impl Workspaces {
                 Some("iroh"),
                 cx,
             ))
-            .children(remote_rows)
+            .children(remote_rows);
+
+        div()
+            .id("workspaces.popup")
+            .test_support()
+            .track_focus(&open.focus)
+            .role(Role::Dialog)
+            .aria_label("Workspace and host switcher")
+            .flex()
+            .flex_col()
+            .gap(space::XXS)
+            .w(px(340.))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    this.escape(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .id("workspaces.scroll")
+                    .min_h_0()
+                    .max_h(window.viewport_size().height * 0.65)
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .child(divider(cx))
             .child(connect)
             .into_any_element()

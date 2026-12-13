@@ -228,22 +228,25 @@ impl Render for Loose {
             let root = root.to_string_lossy().into_owned();
             let path = PathBuf::from(&self.path);
             let scope = self.scope.clone();
-            ui::button("loose.add", format!("Add {name} to the workspace"), cx)
-                .test_support()
-                .on_hint_click(move |_, _, cx| {
-                    let (path, target, repo) = (path.clone(), scope.clone(), root.clone());
-                    crate::repos::workspace_then(
-                        &scope,
-                        WorkspaceEdit::AddFolder(root.clone()),
-                        cx,
-                        move |id, cx| {
-                            let id = id.filter(|_| target.id().is_local());
-                            let scope = id.map_or(target, Scope::local);
-                            open_in(cx, vec![path], OpenFrom::AddedRepo(scope, repo));
-                        },
-                    )
-                    .detach();
-                })
+            ui::titled(
+                ui::button("loose.add", "Add repo", cx),
+                format!("Add {name} to the workspace"),
+            )
+            .test_support()
+            .on_hint_click(move |_, _, cx| {
+                let (path, target, repo) = (path.clone(), scope.clone(), root.clone());
+                crate::repos::workspace_then(
+                    &scope,
+                    WorkspaceEdit::AddFolder(root.clone()),
+                    cx,
+                    move |id, cx| {
+                        let id = id.filter(|_| target.id().is_local());
+                        let scope = id.map_or(target, Scope::local);
+                        open_in(cx, vec![path], OpenFrom::AddedRepo(scope, repo));
+                    },
+                )
+                .detach();
+            })
         });
         let shown = self.path.replace('\\', "/");
         let resource = self._load.0.resource();
@@ -252,8 +255,7 @@ impl Render for Loose {
             .flex_col()
             .size_full()
             .child(
-                viewer::header(&shown, "Outside the workspace", cx)
-                    .child(div().flex_1())
+                viewer::header(&shown, "Outside the workspace", None, cx)
                     .children(Code::save_button(&self.code, resource, window, cx))
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();
