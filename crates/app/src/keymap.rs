@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use detached_core::state::AppState;
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, FocusHandle, Global, InteractiveElement, IntoElement,
-    KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    IntoElement, KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder, px,
 };
 
@@ -25,7 +26,7 @@ const MAC: bool = cfg!(target_os = "macos");
 
 /// The shell's key context; it holds focus whenever nothing inside it does.
 pub const CONTEXT: &str = "Detached";
-pub const REVIEW: &str = "Detached Review";
+pub const REVIEW: &str = "Review";
 const NAVIGATION: &str = "Detached && !Input && !Terminal";
 
 pub(crate) fn navigating(window: &Window) -> bool {
@@ -431,17 +432,14 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     let viewer = format!("{VIEWER} > Input");
     let contexts =
         [CONTEXT, &viewer].map(|c| KeyBindingContextPredicate::parse(c).ok().map(Rc::new));
-    let review = [KeyBindingContextPredicate::parse("Review")
-        .ok()
-        .map(Rc::new)];
-    let navigation = [KeyBindingContextPredicate::parse(NAVIGATION)
-        .ok()
-        .map(Rc::new)];
-    let review_navigation = [
+    let review = [
         KeyBindingContextPredicate::parse("Review && !Input && !Terminal")
             .ok()
             .map(Rc::new),
     ];
+    let navigation = [KeyBindingContextPredicate::parse(NAVIGATION)
+        .ok()
+        .map(Rc::new)];
     // GPUI tries the latest binding of a chord first; the first one listed has to win.
     let mut keys = vec![];
     for (id, c) in bound.iter().rev() {
@@ -455,11 +453,12 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
                 .join(" "),
         };
         let navigation_only = matches!(c, Chord::Sequence(_)) || *id == "hints.open";
-        let scopes = match (id.starts_with("review."), navigation_only) {
-            (true, true) => &review_navigation[..],
-            (true, false) => &review[..],
-            (false, true) => &navigation[..],
-            (false, false) => &contexts[..],
+        let scopes = if id.starts_with("review.") {
+            &review[..]
+        } else if navigation_only {
+            &navigation[..]
+        } else {
+            &contexts[..]
         };
         for context in scopes {
             let run = Box::new(Run(id));
@@ -517,9 +516,48 @@ fn conflict(candidate: &Chord, existing: &Chord) -> bool {
     a.starts_with(&b) || b.starts_with(&a)
 }
 
+fn chord_text(c: &Chord, mac: bool) -> String {
+    let key = |k: &Keys| {
+        let mut parts: Vec<&str> = [
+            (k.ctrl, "ctrl"),
+            (k.meta, if mac { "cmd" } else { "meta" }),
+            (k.alt, "alt"),
+            (k.shift, "shift"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+        parts.push(&k.key);
+        parts.join("+")
+    };
+    match c {
+        Chord::DoubleShift => "double shift".into(),
+        Chord::Keys(k) => key(k),
+        Chord::Sequence(keys) => keys.iter().map(key).collect::<Vec<_>>().join(" "),
+    }
+}
+
+fn matches_chord(chord: &Chord, query: &str, parsed: Option<&[String]>, mac: bool) -> bool {
+    format(chord, mac).to_lowercase().contains(query)
+        || chord_text(chord, mac).contains(query)
+        || parsed.is_some_and(|q| strokes(chord).windows(q.len()).any(|w| w == q))
+}
+
 /// The Keymap page of Settings.
-pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
+pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Page>| {
+        let query = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter by action, id, or shortcut…")
+        });
+        let _query = cx.subscribe(&query, |page: &mut Page, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                if page.editing.is_some() {
+                    page.cancel_edit();
+                    page.return_focus = None;
+                }
+                cx.notify();
+            }
+        });
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |e, window, cx| {
             let took = this.update(cx, |page, cx| page.record(&e.keystroke, window, cx));
@@ -528,6 +566,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             }
         });
         Page {
+            query,
             capture: cx.focus_handle(),
             return_focus: None,
             editing: None,
@@ -536,12 +575,14 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             saving: false,
             error: None,
             _keys: keys,
+            _query,
         }
     })
     .into()
 }
 
 struct Page {
+    query: Entity<InputState>,
     capture: FocusHandle,
     return_focus: Option<FocusHandle>,
     editing: Option<&'static str>,
@@ -550,6 +591,7 @@ struct Page {
     saving: bool,
     error: Option<String>,
     _keys: Subscription,
+    _query: Subscription,
 }
 
 impl Page {
@@ -566,9 +608,13 @@ impl Page {
         cx.notify();
     }
 
-    fn record(&mut self, k: &Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn record(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editing.is_none() || self.saving || !self.capture.is_focused(window) {
             return false;
+        }
+        if k.key.eq_ignore_ascii_case("escape") && !k.modifiers.modified() {
+            self.finish(window, cx);
+            return true;
         }
         let now = cx.background_executor().now();
         if self.shift.key(k, now) {
@@ -593,13 +639,56 @@ impl Page {
         true
     }
 
-    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_edit(&mut self) {
         self.editing = None;
+        self.recorded.clear();
         self.error = None;
+    }
+
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_edit();
         if let Some(focus) = self.return_focus.take() {
             focus.focus(window, cx);
         }
         cx.notify();
+    }
+
+    fn write_override(
+        &mut self,
+        id: &'static str,
+        current: BTreeMap<String, String>,
+        chord: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let core = kernel::core(cx).clone();
+        let saved = blocking::run(cx, move || {
+            core.write_keymap_override(&current, id, chord.as_deref())
+        });
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        let window = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = saved.await;
+            cx.update(|cx| {
+                if let Ok(overrides) = &result {
+                    bind(overrides, cx);
+                }
+                let _ = cx.update_window(window, |_, window, cx| {
+                    let _ = this.update(cx, |page, cx| {
+                        page.saving = false;
+                        match result {
+                            Ok(_) if page.editing == Some(id) => page.finish(window, cx),
+                            Ok(_) => page.error = None,
+                            Err(error) => page.error = Some(error.to_string()),
+                        }
+                        cx.notify();
+                    });
+                });
+            });
+        })
+        .detach();
     }
 
     fn save(&mut self, unbind: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -641,33 +730,53 @@ impl Page {
                 return;
             }
         }
-        let core = kernel::core(cx).clone();
-        let saved = blocking::run(cx, move || core.write_keymap_override(&current, id, &chord));
-        self.saving = true;
-        cx.notify();
-        let window = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            let result = saved.await;
-            cx.update(|cx| {
-                if let Ok(overrides) = &result {
-                    bind(overrides, cx);
-                }
-                let _ = cx.update_window(window, |_, window, cx| {
-                    let _ = this.update(cx, |page, cx| {
-                        page.saving = false;
-                        match result {
-                            Ok(_) => page.finish(window, cx),
-                            Err(error) => page.error = Some(error.to_string()),
-                        }
-                        cx.notify();
-                    });
-                });
-            });
-        })
-        .detach();
+        self.write_override(id, current, Some(chord), window, cx);
+    }
+
+    fn reset(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if self.editing.is_some() {
+            self.cancel_edit();
+            self.return_focus = None;
+        }
+        let current = cx
+            .try_global::<Bound>()
+            .map_or_else(BTreeMap::new, |b| b.1.clone());
+        if !current.contains_key(id) {
+            return;
+        }
+        let active = bindings(&current, MAC);
+        let restored = bindings(&BTreeMap::new(), MAC);
+        if let Some((other, other_chord)) = restored
+            .iter()
+            .filter(|(action, _)| *action == id)
+            .find_map(|(_, candidate)| {
+                active
+                    .iter()
+                    .find(|(other, keys)| *other != id && conflict(candidate, keys))
+            })
+        {
+            let title = actions::find(other).map_or(*other, |a| a.title);
+            self.error = Some(format!(
+                "Conflicts with {title} ({})",
+                format(other_chord, MAC)
+            ));
+            cx.notify();
+            return;
+        }
+        self.write_override(id, current, None, window, cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if self.editing.is_some() {
+            self.cancel_edit();
+            self.return_focus = None;
+        }
         let core = kernel::core(cx).clone();
         let loaded = blocking::run(cx, move || core.read_keymap());
         self.saving = true;
@@ -708,100 +817,181 @@ impl Render for Page {
             cx,
             |page, _, cx| page.reload(cx),
         ));
+        let query = self.query.read(cx).value().trim().to_lowercase();
+        let parsed_query = (!query.is_empty())
+            .then(|| parse(&query, MAC).map(|c| strokes(&c)))
+            .flatten();
+        let overrides = cx.try_global::<Bound>().map(|b| b.1.clone());
         let all = actions::all(cx);
-        let groups = [Search, Navigate, Vcs, Diff, View, Plugins].map(|g| {
-            let rows = all
-                .iter()
-                .map(|(a, _)| a)
-                .filter(|a| a.group == g)
-                .map(|a| {
-                    let chord = chord_for(a.id, cx);
-                    item(a.title, None, cx)
-                        .min_h(px(34.))
-                        .py(space::XS)
-                        .id(SharedString::from(format!("keymap.{}", a.id)))
-                        .test_support()
-                        .aria_label(a.title)
-                        .aria_description(SharedString::from(chord.clone()))
-                        .child(
+        let groups: Vec<_> = [Search, Navigate, Vcs, Diff, View, Plugins]
+            .into_iter()
+            .filter_map(|g| {
+                let rows: Vec<_> = all
+                    .iter()
+                    .map(|(a, _)| a)
+                    .filter(|a| a.group == g)
+                    .filter_map(|a| {
+                        let chord = chord_for(a.id, cx);
+                        let matches_shortcut = cx.try_global::<Bound>().is_some_and(|b| {
+                            b.0.iter().filter(|(i, _)| *i == a.id).any(|(_, c)| {
+                                matches_chord(c, &query, parsed_query.as_deref(), MAC)
+                            })
+                        });
+                        if !query.is_empty()
+                            && !a.title.to_lowercase().contains(&query)
+                            && !a.id.to_lowercase().contains(&query)
+                            && !matches_shortcut
+                        {
+                            return None;
+                        }
+                        let id = a.id;
+                        let editing = self.editing == Some(id);
+                        let overridden = overrides.as_ref().is_some_and(|o| o.contains_key(id));
+                        let head = item(a.title, None, cx)
+                            .min_h(ui::theme::scale(px(34.)))
+                            .py(space::XS)
+                            .child(
+                                div()
+                                    .text_color(t.muted)
+                                    .font_family(mono(cx))
+                                    .text_size(text::small())
+                                    .child(id),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .justify_end()
+                                    .min_w(ui::theme::scale(px(90.)))
+                                    .when(!chord.is_empty(), |d| {
+                                        d.child(ui::kbd(chord.clone(), cx))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(space::XS)
+                                    .w(ui::theme::scale(px(132.)))
+                                    .when(!editing && overridden, |d| {
+                                        d.child(button(
+                                            SharedString::from(format!("keymap.reset.{id}")),
+                                            "Reset",
+                                            !self.saving,
+                                            cx,
+                                            move |page, window, cx| page.reset(id, window, cx),
+                                        ))
+                                    })
+                                    .when(!editing, |d| {
+                                        d.child(button(
+                                            SharedString::from(format!("keymap.record.{id}")),
+                                            "Record",
+                                            !self.saving,
+                                            cx,
+                                            move |page, window, cx| page.start(id, window, cx),
+                                        ))
+                                    }),
+                            );
+                        Some(
                             div()
-                                .text_color(t.muted)
-                                .font_family(mono(cx))
-                                .text_size(text::small())
-                                .child(a.id),
-                        )
-                        .child(
-                            div()
+                                .id(SharedString::from(format!("keymap.{id}")))
+                                .test_support()
+                                .aria_label(a.title)
+                                .aria_description(SharedString::from(chord))
                                 .flex()
-                                .justify_end()
-                                .w(px(90.))
-                                .when(!chord.is_empty(), |d| d.child(ui::kbd(chord, cx))),
+                                .flex_col()
+                                .child(head)
+                                .when(editing, |row| {
+                                    row.child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_end()
+                                            .gap(space::SM)
+                                            .px(space::LG)
+                                            .pb(space::SM)
+                                            .child(
+                                                div()
+                                                    .id("keymap.capture")
+                                                    .test_support()
+                                                    .track_focus(&self.capture)
+                                                    .aria_label("Record shortcut")
+                                                    .text_size(text::small())
+                                                    .text_color(t.muted)
+                                                    .child(if self.recorded.is_empty() {
+                                                        "Press a shortcut".into()
+                                                    } else {
+                                                        self.recorded.join(" ")
+                                                    }),
+                                            )
+                                            .child(button(
+                                                "keymap.save",
+                                                "Save",
+                                                !self.recorded.is_empty() && !self.saving,
+                                                cx,
+                                                |page, window, cx| page.save(false, window, cx),
+                                            ))
+                                            .child(button(
+                                                "keymap.unbind",
+                                                "Unbind",
+                                                !self.saving,
+                                                cx,
+                                                |page, window, cx| page.save(true, window, cx),
+                                            ))
+                                            .child(button(
+                                                "keymap.cancel",
+                                                "Cancel",
+                                                !self.saving,
+                                                cx,
+                                                |page, window, cx| page.finish(window, cx),
+                                            )),
+                                    )
+                                    .when_some(
+                                        self.error.as_ref(),
+                                        |row, error| {
+                                            row.child(
+                                                div()
+                                                    .id("keymap.error")
+                                                    .test_support()
+                                                    .aria_label(error.clone())
+                                                    .px(space::LG)
+                                                    .pb(space::SM)
+                                                    .text_size(text::small())
+                                                    .text_color(t.error)
+                                                    .child(error.clone()),
+                                            )
+                                        },
+                                    )
+                                }),
                         )
-                        .map(|row| {
-                            if self.editing == Some(a.id) {
-                                row.child(
-                                    div()
-                                        .id("keymap.capture")
-                                        .test_support()
-                                        .track_focus(&self.capture)
-                                        .aria_label("Record shortcut")
-                                        .child(if self.recorded.is_empty() {
-                                            "Press a shortcut".into()
-                                        } else {
-                                            self.recorded.join(" ")
-                                        }),
-                                )
-                                .child(button(
-                                    "keymap.save",
-                                    "Save",
-                                    !self.recorded.is_empty() && !self.saving,
-                                    cx,
-                                    |page, window, cx| page.save(false, window, cx),
-                                ))
-                                .child(button(
-                                    "keymap.unbind",
-                                    "Unbind",
-                                    !self.saving,
-                                    cx,
-                                    |page, window, cx| page.save(true, window, cx),
-                                ))
-                                .child(button(
-                                    "keymap.cancel",
-                                    "Cancel",
-                                    !self.saving,
-                                    cx,
-                                    |page, window, cx| page.finish(window, cx),
-                                ))
-                                .when_some(
-                                    self.error.as_ref(),
-                                    |row, error| {
-                                        row.child(
-                                            div()
-                                                .id("keymap.error")
-                                                .test_support()
-                                                .aria_label(error.clone())
-                                                .text_color(t.error)
-                                                .child(error.clone()),
-                                        )
-                                    },
-                                )
-                            } else {
-                                let id = a.id;
-                                row.child(button(
-                                    "keymap.record",
-                                    "Record",
-                                    !self.saving,
-                                    cx,
-                                    move |page, window, cx| page.start(id, window, cx),
-                                ))
-                            }
-                        })
-                });
-            let title = match g {
-                Vcs => "Version control".to_string(),
-                g => format!("{g:?}"),
-            };
-            card(Some(&title), None, rows, cx)
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    return None;
+                }
+                let title = match g {
+                    Vcs => "Version control".to_string(),
+                    g => format!("{g:?}"),
+                };
+                Some(card(Some(&title), None, rows, cx))
+            })
+            .collect();
+        let search = ui::input(&self.query, cx)
+            .id("keymap.search")
+            .aria_label("Filter shortcuts");
+        let empty = (groups.is_empty() && !query.is_empty()).then(|| {
+            card(
+                None,
+                None,
+                [item("No shortcuts match.", None, cx)
+                    .id("keymap.empty")
+                    .test_support()
+                    .aria_label("No shortcuts match.")],
+                cx,
+            )
         });
         layout(
             "settings.keymap",
@@ -811,10 +1001,21 @@ impl Render for Page {
             cx,
         )
         .child(card(None, None, [custom], cx))
+        .child(search)
         .when_some(
             self.error.as_ref().filter(|_| self.editing.is_none()),
-            |page, error| page.child(div().text_color(t.error).child(error.clone())),
+            |page, error| {
+                page.child(
+                    div()
+                        .id("keymap.error")
+                        .test_support()
+                        .aria_label(error.clone())
+                        .text_color(t.error)
+                        .child(error.clone()),
+                )
+            },
         )
+        .children(empty)
         .children(groups)
     }
 }
@@ -1274,5 +1475,33 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(*ran.borrow(), ["nav.back", "find.inFiles"]);
         cx.update(|_, cx| assert_eq!(editor.read(cx).value(), "    a"));
+    }
+
+    #[test]
+    fn matches_chord_handles_mac_names_leaders_and_aliases() {
+        let check = |bound: &[(&str, Chord)], id: &str, q: &str, mac: bool| {
+            let parsed = parse(q, mac).map(|c| strokes(&c));
+            bound
+                .iter()
+                .filter(|(i, _)| *i == id)
+                .any(|(_, c)| matches_chord(c, q, parsed.as_deref(), mac))
+        };
+        let mac = bindings(&BTreeMap::new(), true);
+        assert!(check(&mac, "session.switch", "cmd+k", true));
+        assert!(check(&mac, "session.switch", "⌘k", true));
+        assert!(check(&mac, "session.switch", "cmd+shift+space s", true));
+        assert!(check(&mac, "file.goto", "cmd+shift+o", true));
+        assert!(check(&mac, "file.goto", "shift+cmd+o", true));
+        assert!(check(&mac, "vcs.popup", "ctrl+v", true));
+        assert!(check(&mac, "pane.next", "opt+tab", true));
+        assert!(check(&mac, "search.everywhere", "double shift", true));
+        assert!(check(&mac, "text.increase", "cmd++", true));
+        assert!(!check(&mac, "file.goto", "cmd+k", true));
+
+        let linux = bindings(&BTreeMap::new(), false);
+        assert!(check(&linux, "session.switch", "ctrl+shift+k", false));
+        assert!(check(&linux, "session.switch", "ctrl+shift+space s", false));
+        assert!(check(&linux, "vcs.popup", "alt+`", false));
+        assert!(check(&linux, "search.everywhere", "double shift", false));
     }
 }

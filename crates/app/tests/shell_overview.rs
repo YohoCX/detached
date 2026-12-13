@@ -647,6 +647,58 @@ fn needs_you_shows_live_asks_with_inline_actions_and_cmd_j(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn overview_question_card_disables_send_until_an_option_is_picked(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+
+    app.update(|_, cx| chat::ask(repo_path.clone(), "question".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| kernel::waiting::Waiting::get(cx).entries().next().is_some())
+    });
+
+    app.click("rail.overview");
+    assert_eq!(
+        app.find(("needs.opt", 0usize)).unwrap().selected(),
+        Some(false)
+    );
+    assert_eq!(
+        app.find(("needs.opt", 1usize)).unwrap().selected(),
+        Some(false)
+    );
+    assert_eq!(
+        app.find(("needs.answer", 0usize)).unwrap().disabled(),
+        Some(true)
+    );
+
+    app.click(("needs.answer", 0usize));
+    assert!(app.find("overview.needs").is_some());
+    assert!(app.find("ask.sheet").is_none());
+
+    app.click(("needs.opt", 1usize));
+    assert_eq!(
+        app.find(("needs.opt", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    assert_eq!(app.find(("needs.answer", 0usize)).unwrap().disabled(), None);
+
+    app.click(("needs.answer", 0usize));
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            chat::find(&repo_path, 0, cx).is_some_and(|chat| {
+                chat.read(cx).feed(cx).any(|(_, item)| {
+                    matches!(item, kernel::session::Item::Text(t) if t.contains("Right"))
+                })
+            })
+        })
+    });
+    wait_until(app, |cx| cx.find("overview.needs").is_none());
+}
+
+#[gpui_kit::test]
 fn right_rail_lists_live_turns_with_stop_events_and_processes(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "api");

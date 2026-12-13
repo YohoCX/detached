@@ -1139,6 +1139,30 @@ fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestApp
         "{commits:?}"
     );
     assert!(has_branch(cx, "app", "spike"));
+    assert_eq!(cx.find("branches.cancel").unwrap().focused(), Some(true));
+    assert_ne!(cx.find("branches.force").unwrap().focused(), Some(true));
+    cx.press("enter");
+    assert!(cx.find("branches.query").is_some());
+    assert!(has_branch(cx, "app", "spike"));
+    cx.press("escape");
+    cx.click("rail.review");
+    assert!(cx.find("review.page").is_some());
+    assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.deleteBranch")));
+    settle(cx);
+    assert!(cx.find("branches.query").is_some());
+    search(cx, "spike", "spike");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        label(cx, "branches.title") == "spike is not fully merged"
+    });
+    assert_eq!(cx.find("branches.cancel").unwrap().focused(), Some(true));
+    cx.press("enter");
+    assert!(cx.find("branches.query").is_some());
+    assert!(has_branch(cx, "app", "spike"));
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        label(cx, "branches.title") == "spike is not fully merged"
+    });
     cx.click("branches.force");
     says(cx, "Deleted branch spike", false);
     assert!(!has_branch(cx, "app", "spike"));
@@ -1331,10 +1355,13 @@ fn deleting_a_remote_branch_asks_first_then_runs_as_an_op(cx: &mut TestAppContex
     assert_eq!(labels(cx, "branches.menu"), items);
     cx.click(("branches.menu", 2usize));
     assert_eq!(label(cx, "branches.title"), "Delete topic on origin?");
-    cx.click("branches.cancel");
+    assert_eq!(cx.find("branches.cancel").unwrap().focused(), Some(true));
+    assert_ne!(cx.find("branches.confirm").unwrap().focused(), Some(true));
+    cx.press("enter");
     assert_eq!(picked(cx).as_deref(), Some("origin/topic"));
     cx.press("right");
     cx.click(("branches.menu", 2usize));
+    cx.press("tab");
     assert_eq!(cx.find("branches.confirm").unwrap().focused(), Some(true));
     cx.press("enter");
     assert!(cx.find("branches.popup").is_none());

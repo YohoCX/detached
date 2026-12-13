@@ -169,7 +169,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 pub(crate) fn show_labels_after_palette(window: &mut Window, cx: &mut App) {
     if let Some(shell) = shell(window, cx) {
         shell.update(cx, |shell, cx| {
-            window.focus(&shell.focus, cx);
+            window.focus(shell.default_focus(), cx);
             shell.labels_after_palette = true;
             cx.notify();
         });
@@ -338,6 +338,9 @@ pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
     if let Some(shell) = shell(window, cx) {
         shell.update(cx, |s, cx| {
             s.view = ShellView::Overview;
+            if s.review_focus.contains_focused(window, cx) {
+                window.focus(&s.focus, cx);
+            }
             cx.notify();
         });
     }
@@ -350,6 +353,9 @@ pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
     {
         shell.update(cx, |s, cx| {
             s.view = ShellView::Session;
+            if s.review_focus.contains_focused(window, cx) {
+                window.focus(&s.focus, cx);
+            }
             cx.notify();
         });
     }
@@ -496,7 +502,7 @@ fn show_review(id: Option<String>, window: &mut Window, cx: &mut App) {
         shell.update(cx, |s, cx| {
             s.view = ShellView::Review;
             s.review.update(cx, |r, cx| r.select(id, cx));
-            window.focus(&s.focus, cx);
+            window.focus(s.default_focus(), cx);
             cx.notify();
         });
     }
@@ -510,6 +516,8 @@ fn review_action(
     if let Some(s) = shell(window, cx).map(|s| s.read(cx))
         && s.view == ShellView::Review
         && s.overlay_layer.read(cx).active().is_none()
+        && !crate::settings::is_open(window, cx)
+        && !window.has_active_prompt()
     {
         s.review.clone().update(cx, |r, cx| action(r, window, cx));
     }
@@ -573,16 +581,27 @@ pub struct Shell {
     status: Entity<StatusBar>,
     notices: Entity<Notices>,
     focus: FocusHandle,
+    review_focus: FocusHandle,
+    blocked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
+    fn default_focus(&self) -> &FocusHandle {
+        if self.view == ShellView::Review && !self.blocked {
+            &self.review_focus
+        } else {
+            &self.focus
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config_dir = kernel::core(cx).config_dir.clone();
         ui::theme::init(&config_dir, cx);
         ui::theme::sync(window, cx);
         let workspace = Workspace::global(cx);
         let focus = cx.focus_handle();
+        let review_focus = cx.focus_handle();
         window.focus(&focus, cx);
         dock::new_window(window, cx);
         let side_sizes = SIDES.map(|side| cx.new(|cx| side.load_size(cx)));
@@ -597,7 +616,9 @@ impl Shell {
         window.on_window_should_close(cx, dock::confirm_window_close);
         let mut subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
-            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
+            cx.on_focus_lost(window, |this, window, cx| {
+                window.focus(this.default_focus(), cx);
+            }),
             cx.observe_pending_input(window, |this, window, _| {
                 let pending = window.has_pending_keystrokes();
                 if std::mem::replace(&mut this.which_pending, pending) || pending {
@@ -755,6 +776,8 @@ impl Shell {
             status: cx.new(StatusBar::new),
             notices: cx.new(Notices::new),
             focus,
+            review_focus,
+            blocked: false,
             _subscriptions: subscriptions,
         }
     }
@@ -1409,6 +1432,11 @@ impl Render for Shell {
             .as_ref()
             .and_then(|h| remote_state::blocking_view(h, cx));
         let blocked = blocking.is_some();
+        self.blocked = blocked;
+        if review && !blocked && self.focus.is_focused(window) {
+            let focus = self.review_focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
 
         let explorer =
             (!blocked && !creating && !review && self.view != ShellView::Overview).then(|| {
@@ -1433,7 +1461,16 @@ impl Render for Shell {
         let center_body: gpui_kit::AnyElement = match blocking {
             Some(view) => view,
             None => match self.view {
-                ShellView::Review => self.review.clone().into_any_element(),
+                ShellView::Review => div()
+                    .key_context(keymap::REVIEW)
+                    .track_focus(&self.review_focus)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(self.review.clone())
+                    .into_any_element(),
                 ShellView::Overview => {
                     let center_w = window.viewport_size().width
                         - list.unwrap_or(rail::WIDTH)
@@ -1505,11 +1542,7 @@ impl Render for Shell {
         let labels = self.labels.render(window, cx, label_scroll);
 
         div()
-            .key_context(if review {
-                keymap::REVIEW
-            } else {
-                keymap::CONTEXT
-            })
+            .key_context(keymap::CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::overview_key))
             .capture_any_mouse_down(cx.listener(|this, _, w, cx| {

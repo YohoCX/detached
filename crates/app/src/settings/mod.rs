@@ -10,7 +10,7 @@ mod skills;
 mod updates;
 mod worktrees;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kernel::calls::{Scope, ScopeId};
 use kernel::workspace::Workspace;
@@ -75,6 +75,16 @@ impl EventEmitter<Open> for Opener {}
 
 impl EventEmitter<Close> for Opener {}
 
+#[derive(Default)]
+struct OpenWindows(HashSet<WindowId>);
+
+impl Global for OpenWindows {}
+
+pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
+    cx.try_global::<OpenWindows>()
+        .is_some_and(|w| w.0.contains(&window.window_handle().window_id()))
+}
+
 struct GlobalOpener(Entity<Opener>);
 
 impl Global for GlobalOpener {}
@@ -135,6 +145,7 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                     },
                 );
                 host.dialog = Some((dialog, closed));
+                cx.default_global::<OpenWindows>().0.insert(id);
                 cx.notify();
             },
         );
@@ -159,6 +170,7 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
             },
         );
         Host {
+            window: id,
             dialog: None,
             drafts: HashMap::new(),
             _open,
@@ -178,6 +190,7 @@ struct Drafts {
 }
 
 struct Host {
+    window: WindowId,
     drafts: HashMap<DraftContext, Drafts>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     _open: Subscription,
@@ -187,6 +200,7 @@ struct Host {
 impl Host {
     fn close(&mut self, cx: &mut Context<Self>) {
         if let Some((dialog, _)) = self.dialog.take() {
+            cx.default_global::<OpenWindows>().0.remove(&self.window);
             let dialog = dialog.read(cx);
             let drafts = dialog
                 .pages

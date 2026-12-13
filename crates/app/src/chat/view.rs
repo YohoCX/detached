@@ -2451,6 +2451,7 @@ impl ChatView {
                         c,
                         on,
                         multi,
+                        None,
                         cx,
                     )
                     .test_support()

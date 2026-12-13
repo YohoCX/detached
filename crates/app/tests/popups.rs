@@ -326,6 +326,161 @@ fn the_ask_sheet_sends_multiple_choices_and_custom_text_in_place(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn ask_sheet_question_requires_explicit_choice_ignores_a_and_uses_digits_and_enter(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo.clone(), "question".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
+    });
+
+    app.click("rail.overview");
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert_eq!(
+        app.find("ask.sheet.option.0.0").unwrap().selected(),
+        Some(false)
+    );
+    assert_eq!(
+        app.find("ask.sheet.option.0.1").unwrap().selected(),
+        Some(false)
+    );
+    assert_eq!(app.find("ask.sheet.allow").unwrap().disabled(), Some(true));
+
+    app.press("a");
+    app.press("enter");
+    assert!(app.update(|_, cx| Waiting::get(cx).entries().next().is_some()));
+
+    app.press("2");
+    assert_eq!(
+        app.find("ask.sheet.option.0.0").unwrap().selected(),
+        Some(false)
+    );
+    assert_eq!(
+        app.find("ask.sheet.option.0.1").unwrap().selected(),
+        Some(true)
+    );
+    assert_eq!(app.find("ask.sheet.allow").unwrap().disabled(), None);
+
+    app.press("a");
+    assert!(app.update(|_, cx| Waiting::get(cx).entries().next().is_some()));
+
+    app.press("enter");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            chat::find(&repo, 0, cx).is_some_and(|chat| {
+                chat.read(cx).feed(cx).any(|(_, item)| {
+                    matches!(item, kernel::session::Item::Text(t) if t.contains("Right"))
+                })
+            })
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn ask_sheet_enter_works_over_review_and_multi_question_digits_handle_multi_and_free(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+
+    // Enter submits AskSheet question even while Review is the active view.
+    app.update(|_, cx| chat::ask(repo.clone(), "question".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
+    });
+    app.click("rail.review");
+    assert!(app.find("review.page").is_some());
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    app.press("2");
+    app.press("enter");
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_none())
+    });
+    app.press("escape");
+
+    // Multi-select Q0 stays active across digits; Down moves to Q1; digits can revise Q1.
+    app.update(|_, cx| chat::ask(repo.clone(), "question multi-two".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
+    });
+    app.press("secondary-j");
+    app.press("1");
+    app.press("2");
+    assert_eq!(
+        app.find("ask.sheet.option.0.0").unwrap().selected(),
+        Some(true)
+    );
+    assert_eq!(
+        app.find("ask.sheet.option.0.1").unwrap().selected(),
+        Some(true)
+    );
+    assert_eq!(
+        app.find("ask.sheet.option.1.0").unwrap().selected(),
+        Some(false)
+    );
+    app.press("down");
+    app.press("2");
+    assert_eq!(
+        app.find("ask.sheet.option.1.1").unwrap().selected(),
+        Some(true)
+    );
+    app.press("1");
+    assert_eq!(
+        app.find("ask.sheet.option.1.0").unwrap().selected(),
+        Some(true)
+    );
+    app.press("enter");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            chat::find(&repo, 1, cx).is_some_and(|chat| {
+                chat.read(cx).feed(cx).any(|(_, item)| {
+                    matches!(item, kernel::session::Item::Text(t)
+                        if t.contains("Left, Right") && t.contains("Up"))
+                })
+            })
+        })
+    });
+    app.press("escape");
+
+    // Free-text Q0 (no options) is skipped by digits so Q1 responds, and secondary-enter submits from Other….
+    app.update(|_, cx| chat::ask(repo.clone(), "question free-two".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
+    });
+    app.press("secondary-j");
+    app.press("2");
+    assert_eq!(
+        app.find("ask.sheet.option.1.1").unwrap().selected(),
+        Some(true)
+    );
+    app.click(("ask.sheet.other", 0usize));
+    app.input("Custom");
+    app.press("secondary-enter");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            chat::find(&repo, 2, cx).is_some_and(|chat| {
+                chat.read(cx).feed(cx).any(|(_, item)| {
+                    matches!(item, kernel::session::Item::Text(t)
+                        if t.contains("Custom") && t.contains("Down"))
+                })
+            })
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn the_background_hud_answers_and_goes_away_when_the_queue_clears(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");

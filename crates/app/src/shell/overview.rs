@@ -588,12 +588,12 @@ fn waiting_card(
         }
         _ => None,
     };
-    let picked = choice.map(|(id, q)| state.read(cx).picked.get(id).unwrap_or(&q.options[0].label));
-    let options = choice.zip(picked).map(|((id, question), picked)| {
+    let picked = choice.and_then(|(id, _)| state.read(cx).picked.get(id));
+    let options = choice.map(|(id, question)| {
         let (id, state) = (id.clone(), state.clone());
         question_choices(
             question,
-            picked,
+            picked.map(String::as_str),
             "needs.opt",
             move |label, cx| {
                 state.update(cx, |st, cx| {
@@ -695,22 +695,24 @@ fn waiting_card(
                             open,
                             cx,
                         )];
-                        if let Some(picked) = picked {
-                            let (entry, id, picked, state) =
-                                (entry.clone(), id.clone(), picked.clone(), state.clone());
-                            buttons.push(
-                                ui::primary_button(("needs.answer", i), "Send answer", cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .when(online, |b| {
-                                        b.on_hint_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            if data::answer_question(&entry, Some(&picked), cx) {
-                                                state.update(cx, |st, _| st.picked.remove(&id));
-                                            }
-                                        })
+                        if choice.is_some() {
+                            let active = online.then_some(picked).flatten();
+                            let button = ui::primary_button(("needs.answer", i), "Send answer", cx)
+                                .h(segment::height())
+                                .when_some(active.cloned(), |b, picked| {
+                                    let (entry, id, state) =
+                                        (entry.clone(), id.clone(), state.clone());
+                                    b.on_hint_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        if data::answer_question(&entry, &picked, cx) {
+                                            state.update(cx, |st, _| st.picked.remove(&id));
+                                        }
                                     })
-                                    .when(!online, |b| b.opacity(0.5).cursor_default())
+                                })
+                                .when(active.is_none(), |b| b.opacity(0.5).cursor_default());
+                            buttons.push(
+                                ui::disabled(button, active.is_none())
+                                    .test_support()
                                     .into_any_element(),
                             );
                         }
@@ -754,7 +756,7 @@ fn waiting_card(
 
 pub(super) fn question_choices(
     question: &Question,
-    picked: &str,
+    picked: Option<&str>,
     id: &'static str,
     select: impl Fn(String, &mut App) + Clone + 'static,
     cx: &App,
@@ -766,9 +768,9 @@ pub(super) fn question_choices(
         .child(question.question.clone())
         .child(div().flex().flex_wrap().gap(space::SM).children(
             question.options.iter().enumerate().map(|(i, option)| {
-                let on = picked == option.label;
+                let on = picked == Some(option.label.as_str());
                 let (label, select) = (option.label.clone(), select.clone());
-                ui::option_chip((id, i), option, on, false, cx)
+                ui::option_chip((id, i), option, on, false, None, cx)
                     .test_support()
                     .on_hint_click(move |_, _, cx| {
                         cx.stop_propagation();

@@ -244,7 +244,7 @@ struct Popup {
     intent: Intent,
     head: String,
     focus: FocusHandle,
-    /// The danger button of the not-merged and delete-on-remote views.
+    cancel: FocusHandle,
     confirm: FocusHandle,
     branches: Option<(Vec<Branch>, Vec<Branch>)>,
     error: Option<String>,
@@ -301,7 +301,8 @@ impl Popup {
             intent,
             head: head.clone(),
             focus: cx.focus_handle(),
-            confirm: cx.focus_handle(),
+            cancel: cx.focus_handle().tab_index(0).tab_stop(true),
+            confirm: cx.focus_handle().tab_index(0).tab_stop(true),
             branches: None,
             error: None,
             query,
@@ -421,7 +422,7 @@ impl Popup {
                 s.set_value("", window, cx);
                 s.focus(window, cx);
             }),
-            Sub::NotMerged { .. } | Sub::DeleteRemote(..) => window.focus(&self.confirm, cx),
+            Sub::NotMerged { .. } | Sub::DeleteRemote(..) => window.focus(&self.cancel, cx),
             Sub::Menu(_) => window.focus(&self.focus, cx),
         }
         self.sub = sub;
@@ -1128,7 +1129,7 @@ impl Popup {
                             .py(ui::space::SM)
                             .children(rows),
                     )
-                    .child(buttons(cancel(cx), force)),
+                    .child(buttons(cancel(&self.cancel, cx), force)),
             )
             .into_any_element()
     }
@@ -1150,7 +1151,7 @@ impl Popup {
                 div()
                     .px(ui::space::XL)
                     .py(ui::space::SM)
-                    .child(buttons(cancel(cx), confirm)),
+                    .child(buttons(cancel(&self.cancel, cx), confirm)),
             )
             .into_any_element()
     }
@@ -1273,14 +1274,17 @@ fn buttons(cancel: impl IntoElement, confirm: impl IntoElement) -> Div {
         .child(confirm)
 }
 
-fn cancel(cx: &mut Context<Popup>) -> impl IntoElement + use<> {
+fn cancel(focus: &FocusHandle, cx: &mut Context<Popup>) -> impl IntoElement + use<> {
+    let t = theme(cx);
     ui::button("branches.cancel", "Cancel", cx)
         .test_support()
+        .track_focus(focus)
+        .focus(|s| s.border_color(t.selected_ring))
         .role(Role::Button)
+        .aria_label("Cancel")
         .on_hint_click(cx.listener(|this, _, window, cx| this.go(Sub::List, window, cx)))
 }
 
-/// A red-lettered button that takes the view's focus.
 fn danger(
     id: &'static str,
     label: &'static str,

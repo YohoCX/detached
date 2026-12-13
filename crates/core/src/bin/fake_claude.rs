@@ -886,12 +886,16 @@ impl Turn<'_> {
                 }
             }
             "question" => {
-                let options = json!([{"label": "Left", "description": "l"},
-                    {"label": "Right", "description": "r"}]);
+                let options = if rest == "free-two" {
+                    json!([])
+                } else {
+                    json!([{"label": "Left", "description": "l"},
+                        {"label": "Right", "description": "r"}])
+                };
                 let q = json!({"question": "Which one?", "header": "Pick",
-                    "multiSelect": rest == "multi", "options": options});
+                    "multiSelect": matches!(rest, "multi" | "multi-two"), "options": options});
                 let mut questions = vec![q];
-                if rest == "two" {
+                if matches!(rest, "two" | "multi-two" | "free-two") {
                     questions.push(json!({"question": "And then?", "header": "Then",
                         "multiSelect": false, "options": [{"label": "Up"}, {"label": "Down"}]}));
                 }

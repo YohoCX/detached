@@ -546,7 +546,7 @@ impl AppState {
         &self,
         expected: &BTreeMap<String, String>,
         id: &str,
-        chord: &str,
+        chord: Option<&str>,
     ) -> Result<BTreeMap<String, String>> {
         let _lock = crate::sessions::lock(self)?;
         let path = self.config_dir.join("keymap.json");
@@ -561,14 +561,34 @@ impl AppState {
                 "Keymap changed on disk. Reload it before making changes.".into(),
             ));
         }
-        replace_keymap_override(&mut raw, overrides.is_empty(), id, chord)?;
+        match chord {
+            Some(chord) => {
+                edit_keymap_override(&mut raw, overrides.is_empty(), id, Some(chord))?;
+                overrides.insert(id.into(), chord.into());
+            }
+            None => {
+                if overrides.remove(id).is_none() {
+                    return Ok(overrides);
+                }
+                edit_keymap_override(&mut raw, false, id, None)?;
+            }
+        }
         crate::store::atomic(&path, raw.as_bytes())?;
-        overrides.insert(id.into(), chord.into());
         Ok(overrides)
     }
 }
 
-fn replace_keymap_override(raw: &mut String, empty: bool, id: &str, chord: &str) -> Result<()> {
+type KeymapEntry = (
+    usize,
+    usize,
+    usize,
+    usize,
+    Option<usize>,
+    usize,
+    Option<usize>,
+);
+
+fn scan_keymap_override(raw: &str, id: &str) -> Result<(usize, usize, Option<KeymapEntry>)> {
     let begin = raw
         .find('{')
         .ok_or_else(|| Error::Other("Expected a keymap object".into()))?;
@@ -582,22 +602,59 @@ fn replace_keymap_override(raw: &mut String, empty: bool, id: &str, chord: &str)
         Ok((value, i + json.byte_offset()))
     };
     let mut at = skip(begin + 1);
-    let mut matching = None;
+    let mut prev_end = None;
+    let mut found = None;
     while raw.as_bytes()[at] != b'}' {
+        let key_start = at;
         let (key, next) = take_string(at)?;
-        let start = skip(skip(next) + 1);
-        let (_, end) = take_string(start)?;
+        let val_start = skip(skip(next) + 1);
+        let (_, val_end) = take_string(val_start)?;
+        let after_val = skip(val_end);
+        let comma = (raw.as_bytes()[after_val] == b',').then_some(after_val);
+        let next_at = comma.map_or(after_val, |c| skip(c + 1));
         if key == id {
-            matching = Some(start..end);
+            found = Some((
+                key_start, val_start, val_end, after_val, comma, next_at, prev_end,
+            ));
         }
-        at = skip(end);
-        if raw.as_bytes()[at] == b',' {
-            at = skip(at + 1);
-        }
+        prev_end = Some(val_end);
+        at = next_at;
     }
+    Ok((begin, at, found))
+}
+
+fn edit_keymap_override(
+    raw: &mut String,
+    empty: bool,
+    id: &str,
+    chord: Option<&str>,
+) -> Result<()> {
+    let Some(chord) = chord else {
+        loop {
+            let (begin, _, found) = scan_keymap_override(raw, id)?;
+            let Some((key_start, _, val_end, after_val, comma, next_at, prev_end)) = found else {
+                return Ok(());
+            };
+            if comma.is_some() {
+                raw.replace_range(key_start..next_at, "");
+            } else if let Some(prev_end) = prev_end {
+                raw.replace_range(prev_end..val_end, "");
+            } else {
+                let inner = if raw[begin + 1..after_val].contains("\r\n") {
+                    "\r\n"
+                } else if raw[begin + 1..after_val].contains('\n') {
+                    "\n"
+                } else {
+                    ""
+                };
+                raw.replace_range(begin + 1..after_val, inner);
+            }
+        }
+    };
+    let (begin, at, found) = scan_keymap_override(raw, id)?;
     let chord = serde_json::to_string(chord)?;
-    if let Some(range) = matching {
-        raw.replace_range(range, &chord);
+    if let Some((_, val_start, val_end, ..)) = found {
+        raw.replace_range(val_start..val_end, &chord);
         return Ok(());
     }
     let id = serde_json::to_string(id)?;
@@ -634,14 +691,34 @@ mod keymap_tests {
     fn keymap_edit_preserves_order_and_whitespace() {
         let mut raw =
             "{\r\n\t\"unknown\": \"Keep\",\r\n\t\"file.goto\"  :  \"Cmd+O\"\r\n}\r\n".to_string();
-        replace_keymap_override(&mut raw, false, "file.goto", "Ctrl+G R").unwrap();
+        edit_keymap_override(&mut raw, false, "file.goto", Some("Ctrl+G R")).unwrap();
         assert_eq!(
             raw,
             "{\r\n\t\"unknown\": \"Keep\",\r\n\t\"file.goto\"  :  \"Ctrl+G R\"\r\n}\r\n"
         );
-        replace_keymap_override(&mut raw, false, "file.save", "").unwrap();
+        edit_keymap_override(&mut raw, false, "file.save", Some("")).unwrap();
         assert!(raw.ends_with("\"Ctrl+G R\",\r\n\t\"file.save\": \"\"\r\n}\r\n"));
         let map: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(map.get("unknown").map(String::as_str), Some("Keep"));
+        edit_keymap_override(&mut raw, false, "file.goto", None).unwrap();
+        assert_eq!(
+            raw,
+            "{\r\n\t\"unknown\": \"Keep\",\r\n\t\"file.save\": \"\"\r\n}\r\n"
+        );
+        edit_keymap_override(&mut raw, false, "file.save", None).unwrap();
+        assert_eq!(raw, "{\r\n\t\"unknown\": \"Keep\"\r\n}\r\n");
+        edit_keymap_override(&mut raw, false, "unknown", None).unwrap();
+        assert_eq!(raw, "{\r\n}\r\n");
+        let empty: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap();
+        assert!(empty.is_empty());
+
+        let mut dup =
+            "{\n  \"file.goto\": \"Ctrl+1\",\n  \"unknown\": \"Keep\",\n  \"file.goto\": \"Ctrl+2\"\n}\n"
+                .to_string();
+        edit_keymap_override(&mut dup, false, "file.goto", None).unwrap();
+        assert_eq!(dup, "{\n  \"unknown\": \"Keep\"\n}\n");
+        let map: BTreeMap<String, String> = serde_json::from_str(&dup).unwrap();
+        assert!(!map.contains_key("file.goto"));
         assert_eq!(map.get("unknown").map(String::as_str), Some("Keep"));
     }
 }

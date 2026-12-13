@@ -316,6 +316,7 @@ pub(crate) fn option_chip(
     option: &Choice,
     selected: bool,
     multi: bool,
+    key: Option<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
@@ -347,7 +348,11 @@ pub(crate) fn option_chip(
         .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap(space::XS)
                 .font_weight(FontWeight::MEDIUM)
+                .children(key.map(|k| kbd(k, cx)))
                 .child(option.label.clone()),
         )
         .when(!option.description.is_empty(), |d| {

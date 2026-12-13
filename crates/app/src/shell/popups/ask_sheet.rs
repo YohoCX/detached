@@ -38,6 +38,7 @@ pub(super) struct AskSheet {
     native: bool,
     key: Option<String>,
     index: usize,
+    active_question: Option<usize>,
     slide_gen: usize,
     picked: HashMap<String, BTreeMap<usize, Response>>,
     auto_close: Option<Task<()>>,
@@ -56,6 +57,7 @@ impl AskSheet {
             native,
             key,
             index: 0,
+            active_question: None,
             slide_gen: 0,
             picked: HashMap::new(),
             auto_close: None,
@@ -78,6 +80,22 @@ impl AskSheet {
             .cloned()
     }
 
+    fn answer_for(&self, id: &str, i: usize, q: &Question, cx: &App) -> Option<String> {
+        let response = self.picked.get(id).and_then(|answers| answers.get(&i))?;
+        let options = response
+            .options
+            .iter()
+            .map(|&o| q.options[o].label.as_str());
+        let typed = response
+            .other
+            .as_ref()
+            .map(|(input, _)| input.read(cx).value());
+        let parts = options
+            .chain(typed.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .collect::<Vec<_>>();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
     fn answers(
         &self,
         id: &str,
@@ -87,29 +105,116 @@ impl AskSheet {
         questions
             .iter()
             .enumerate()
-            .map(|(i, q)| {
-                let response = self.picked.get(id).and_then(|answers| answers.get(&i));
-                let options = response
-                    .into_iter()
-                    .flat_map(|r| r.options.iter().map(|&i| q.options[i].label.as_str()));
-                let typed = response
-                    .and_then(|r| r.other.as_ref())
-                    .map(|(input, _)| input.read(cx).value());
-                let mut parts = options
-                    .chain(typed.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-                    .collect::<Vec<_>>();
-                if response.is_none()
-                    && !q.multi
-                    && let Some(first) = q.options.first()
-                {
-                    parts.push(&first.label);
-                }
-                (!parts.is_empty()).then(|| (q.question.clone(), parts.join(", ")))
-            })
+            .map(|(i, q)| Some((q.question.clone(), self.answer_for(id, i, q, cx)?)))
             .collect()
     }
 
+    fn current_question(&self, questions: &[Question]) -> Option<usize> {
+        self.active_question
+            .filter(|&i| questions.get(i).is_some_and(|q| !q.options.is_empty()))
+            .or_else(|| questions.iter().position(|q| !q.options.is_empty()))
+    }
+
+    fn toggle_option(
+        &mut self,
+        id: String,
+        i: usize,
+        o: usize,
+        multi: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_question = Some(i);
+        let picked = self.picked.entry(id).or_default().entry(i).or_default();
+        if !multi {
+            picked.options.clear();
+            picked.other = None;
+        }
+        if !picked.options.remove(&o) {
+            picked.options.insert(o);
+        }
+        cx.notify();
+    }
+
+    fn pick_option(&mut self, idx: usize, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.selected(cx) else {
+            return false;
+        };
+        let WaitingKind::Ask {
+            id,
+            session,
+            question: true,
+            ..
+        } = &entry.kind
+        else {
+            return false;
+        };
+        let Some((_, _, questions)) = session
+            .upgrade()
+            .and_then(|s| data::ask_item(s.read(cx), id))
+        else {
+            return false;
+        };
+        let Some(qi) = self.current_question(questions) else {
+            return false;
+        };
+        let Some(q) = questions.get(qi).filter(|q| idx < q.options.len()) else {
+            return false;
+        };
+        let multi = q.multi;
+        let next = (!multi)
+            .then(|| {
+                (qi + 1..questions.len()).chain(0..qi).find(|&i| {
+                    !questions[i].options.is_empty()
+                        && self.answer_for(id, i, &questions[i], cx).is_none()
+                })
+            })
+            .flatten();
+        self.toggle_option(id.clone(), qi, idx, multi, cx);
+        if let Some(next) = next {
+            self.active_question = Some(next);
+        }
+        true
+    }
+
+    fn step_question(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.selected(cx) else {
+            return false;
+        };
+        let WaitingKind::Ask {
+            id,
+            session,
+            question: true,
+            ..
+        } = &entry.kind
+        else {
+            return false;
+        };
+        let Some((_, _, questions)) = session
+            .upgrade()
+            .and_then(|s| data::ask_item(s.read(cx), id))
+        else {
+            return false;
+        };
+        let candidates: Vec<usize> = questions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, q)| (!q.options.is_empty()).then_some(i))
+            .collect();
+        if candidates.len() <= 1 {
+            return false;
+        }
+        let pos = self
+            .current_question(questions)
+            .and_then(|qi| candidates.iter().position(|&c| c == qi))
+            .unwrap_or(0);
+        let next = (pos as isize + delta).rem_euclid(candidates.len() as isize) as usize;
+        self.active_question = Some(candidates[next]);
+        cx.notify();
+        true
+    }
+
     fn question_fields(&self, id: &str, questions: &[Question], cx: &Context<Self>) -> AnyElement {
+        let active_q = self.current_question(questions);
         div()
             .flex()
             .flex_col()
@@ -121,31 +226,21 @@ impl AskSheet {
                     .and_then(|r| r.other.as_ref())
                     .map(|(input, _)| input);
                 let options = q.options.iter().enumerate().map(|(o, option)| {
-                    let on = picked.map_or(!multi && o == 0, |r| r.options.contains(&o));
+                    let on = picked.is_some_and(|r| r.options.contains(&o));
                     let id = id.to_owned();
+                    let key = (!self.native && active_q == Some(i) && o < 9)
+                        .then(|| SharedString::from((o + 1).to_string()));
                     ui::option_chip(
                         SharedString::from(format!("ask.sheet.option.{i}.{o}")),
                         option,
                         on,
                         multi,
+                        key,
                         cx,
                     )
                     .test_support()
                     .on_hint_click(cx.listener(move |this, _, _, cx| {
-                        let picked = this
-                            .picked
-                            .entry(id.clone())
-                            .or_default()
-                            .entry(i)
-                            .or_default();
-                        if !multi {
-                            picked.options.clear();
-                            picked.other = None;
-                        }
-                        if !picked.options.remove(&o) {
-                            picked.options.insert(o);
-                        }
-                        cx.notify();
+                        this.toggle_option(id.clone(), i, o, multi, cx);
                     }))
                 });
                 let listed = q.options.iter().any(|o| !o.description.is_empty());
@@ -210,6 +305,7 @@ impl AskSheet {
     }
 
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_question = None;
         self.slide_gen += 1;
         if !self.native
             && Waiting::get(cx).entries().next().is_none()
@@ -238,6 +334,7 @@ impl AskSheet {
         if let Some(i) = self.current(&entries).filter(|_| entries.len() > 1) {
             self.index = (i as isize + delta).rem_euclid(entries.len() as isize) as usize;
             self.key = Some(waiting::key(entries[self.index]));
+            self.active_question = None;
             self.slide_gen += 1;
             cx.notify();
         }
@@ -304,6 +401,17 @@ impl AskSheet {
         cx: &mut Context<Self>,
     ) -> bool {
         let m = &e.keystroke.modifiers;
+        let is_question =
+            |entry: &Entry| matches!(entry.kind, WaitingKind::Ask { question: true, .. });
+        let secondary_only =
+            m.secondary(cx) && !m.alt && !m.shift && !m.function && (m.control ^ m.platform);
+        if e.keystroke.key == "enter" && secondary_only {
+            if let Some(entry) = self.selected(cx).filter(is_question) {
+                self.act_allow(&entry, window, cx);
+                return true;
+            }
+            return false;
+        }
         if m.control
             || m.alt
             || m.platform
@@ -321,10 +429,23 @@ impl AskSheet {
         }
         match e.keystroke.key.as_str() {
             "a" => {
-                if let Some(entry) = self.selected(cx) {
+                if let Some(entry) = self.selected(cx).filter(|e| !is_question(e)) {
                     self.act_allow(&entry, window, cx);
+                    true
+                } else {
+                    false
                 }
-                true
+            }
+            "enter" if !m.shift => {
+                if let Some(entry) = self.selected(cx).filter(is_question) {
+                    self.act_allow(&entry, window, cx);
+                    true
+                } else {
+                    false
+                }
+            }
+            k if !m.shift && k.len() == 1 && matches!(k.as_bytes()[0], b'1'..=b'9') => {
+                self.pick_option((k.as_bytes()[0] - b'1') as usize, cx)
             }
             "w" => {
                 if let Some(entry) = self.selected(cx) {
@@ -338,6 +459,8 @@ impl AskSheet {
                 }
                 true
             }
+            "up" => self.step_question(-1, cx),
+            "down" => self.step_question(1, cx),
             "left" => {
                 self.step(-1, cx);
                 true
@@ -591,21 +714,24 @@ impl AskSheet {
                 )
             })
             .when(merge_available, |d| {
-                d.child(
-                    ui::primary_button("ask.sheet.allow", primary, cx)
-                        .test_support()
-                        .aria_label(primary)
-                        .h(segment::height())
-                        .px(space::LG)
-                        .gap(space::XS)
-                        .when(can_submit, |b| {
-                            b.on_hint_click(
-                                cx.listener(move |this, _, w, cx| this.act_allow(&allow, w, cx)),
-                            )
-                        })
-                        .when(!can_submit, |b| b.opacity(0.5).cursor_default())
-                        .when(!self.native, |b| b.child(kbd_on_primary("A", cx))),
-                )
+                let primary_key = if matches!(entry.kind, WaitingKind::Ask { question: true, .. }) {
+                    "↵"
+                } else {
+                    "A"
+                };
+                let button = ui::primary_button("ask.sheet.allow", primary, cx)
+                    .aria_label(primary)
+                    .h(segment::height())
+                    .px(space::LG)
+                    .gap(space::XS)
+                    .when(can_submit, |b| {
+                        b.on_hint_click(
+                            cx.listener(move |this, _, w, cx| this.act_allow(&allow, w, cx)),
+                        )
+                    })
+                    .when(!can_submit, |b| b.opacity(0.5).cursor_default())
+                    .when(!self.native, |b| b.child(kbd_on_primary(primary_key, cx)));
+                d.child(ui::disabled(button, !can_submit).test_support())
             });
         (
             main_block.into_any_element(),
@@ -713,7 +839,11 @@ impl Render for AskSheet {
 
         let entry = entries[index];
         self.index = index;
-        self.key = Some(waiting::key(entry));
+        let next_key = Some(waiting::key(entry));
+        if self.key != next_key {
+            self.active_question = None;
+        }
+        self.key = next_key;
         self.auto_close = None;
         let (card, foot_right, scope) = self.render_card(entry, padding, cx);
 
