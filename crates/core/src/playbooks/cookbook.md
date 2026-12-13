@@ -1,35 +1,10 @@
 # Cookbook
 
-Recipes for Detached's host tools. A `graphql` block is a `detached_read` query; a `json` block is
+Recipes for Detached's host tools; how to conduct a mission is in `{ playbook(name: "conductor") }`. A `graphql` block is a `detached_read` query; a `json` block is
 `detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are
 absolute; take them from the first recipe. An action your session lacks is refused by name.
 Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. The owner approves
 the mission scope once, in every mode. Each recipe describes the action-specific confirmation.
-
-## Start a mission
-
-1. Start from what the owner asks for now. Answer a question directly when it only needs a reply.
-2. Ask only for what is missing and not in the repos, the tracker or the docs. Decide the rest
-   yourself and record it in the mission.
-3. Read the matching playbook. Use `work` for one deliverable, `brainstorm` for options,
-   `plan-review` for a written plan or `loop` for several independently checkable results.
-4. Record the goal, limits, acceptance, verification and the exact assignments with `mission`, and
-   request the owner's approval once. Use `name` for a new mission and `track` for its checklist.
-5. Read `workspace.repos` for attached checkouts and `workspace.available` for main repositories.
-   Use `assemble` when the work needs an additional checkout.
-6. After the approval, do not ask again for anything the mission covers, and do not propose a
-   dispatch, plan or next phase and wait: launch it. In Auto or Full, act: dispatch, check each
-   report against the brief, run `gate`, fix a failure within the scope yourself, and go on until the acceptance is met.
-7. End a turn only when the work is done, you wait for a worker's or plan's report or a watch
-   (Detached wakes you), or you are blocked. Never end it with an offer to continue or a question
-   you can answer yourself. When blocked, say what is needed, from whom and what you tried, and
-   keep doing what does not depend on it.
-8. Name in the mission the deliveries the work ends with (a push, a merge request, a merge, a tag,
-   a tracker change): its approval then covers them and you do them without asking. The owner is
-   needed for an action outside the approved scope, something irreversible the mission does not
-   name, and a real product decision. Ask once with your recommendation; do not ask what he
-   answered in this mission.
-9. At the end report what was done, how it was checked, what remains and what you decided yourself.
 
 ## Look around
 
@@ -97,7 +72,7 @@ covered files newer than the doc: check the code before trusting it.
 ```graphql
 { playbook(name: "cookbook") }
 ```
-Playbooks: `work`, `brainstorm`, `plan-review`, `loop`, `cookbook`. Add `repo: "<checkout path>"`
+Playbooks: `conductor`, `work`, `brainstorm`, `plan-review`, `loop`, `cookbook`. Add `repo: "<checkout path>"`
 for the repo's accepted override.
 
 ## Processes and checks
@@ -176,27 +151,28 @@ Use `all: true` from the first page to include history and replay completed rows
 
 ## Councils
 
-A Council is several agents on one subject. The owner's setting decides: it may ask the owner
-first (the call waits for the answer) unless you are in Auto or Full mode, start freely, or
-refuse. One blocked on unaccepted agent settings waits for the owner in every mode. The answer is
-the run's id.
+A Council is several agents on one subject; when to call one and how to pick its arguments is in
+the conductor playbook. The owner's setting decides whether it asks the owner first (unless you are
+in Auto or Full mode), starts freely, or refuses; one blocked on unaccepted agent settings waits for
+the owner in every mode. `intent` and `focus` are required.
 
 ### Get a review of my branch
 ```json
-{"action": "council", "args": {"mode": "review", "repo": "<repo path>", "over": {"branch": {"branch": "<branch>", "base": "main"}}}}
+{"action": "council", "args": {"mode": "review", "repo": "<repo path>", "over": {"branch": {"branch": "<branch>", "base": "main"}}, "intent": "gate before the MR", "focus": "<what to look for>", "depth": "standard"}}
 ```
 Other subjects: `{"mr": 7}` (review, gate, triage), `{"issue": 3}` (triage), `{"document":
-"PLAN.md"}` (plan-review), `{"question": "..."}` (dialectic, brainstorm). `budget` pauses it after
-that many tokens.
+"PLAN.md"}` (plan-review), `{"question": "..."}` (dialectic, brainstorm). Optional: `criteria`,
+`paths`, `depth` (`quick`, `standard`, `deep`), `lenses`, `budget`.
 
 ### Weigh a decision
 ```json
-{"action": "council", "args": {"mode": "dialectic", "over": {"question": "Cache in memory or on disk?"}}}
+{"action": "council", "args": {"mode": "dialectic", "over": {"question": "Cache in memory or on disk?"}, "intent": "choose the cache for the index", "focus": "latency and memory at 100k files"}}
 ```
 
-### Follow a Council
+### Read a Council's result
+The result arrives in your inbox when the run ends; read one run's findings only to act on them:
 ```graphql
-{ councils { run mode stage participants { name role state } findings { id severity file line title verdict } } }
+{ councils(run: "<run id>") { run mode stage findings { id severity file line title verdict } } }
 ```
 
 ## Session and mission (a named session's chat)

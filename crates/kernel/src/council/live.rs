@@ -17,7 +17,7 @@ use detached_core::council::record::{self, Disposition, End, Event, Found, Gate,
 use detached_core::council::run::{self, Over, Prepared, Start};
 use detached_core::council::{track, tree};
 use detached_core::error::{Error, Result};
-use detached_core::host::Act;
+use detached_core::host::{Act, Judged, Severity};
 use detached_core::run_record::TurnRecord;
 use detached_core::state::AppState;
 use futures::channel::oneshot;
@@ -85,6 +85,11 @@ pub(crate) fn set_reach(cx: &mut App, reach: impl Fn() -> bool + Send + Sync + '
 #[cfg(test)]
 pub(crate) fn set_wall(cx: &mut App, wall: impl Fn() -> i64 + Send + Sync + 'static) {
     cx.global_mut::<Councils>().wall = Arc::new(wall);
+}
+
+#[cfg(test)]
+pub(crate) fn clear_owners(cx: &mut App) {
+    cx.global_mut::<Councils>().all.clear();
 }
 
 pub(crate) fn owners(cx: &App) -> &[Entity<Council>] {
@@ -225,6 +230,13 @@ pub struct Council {
     pub task: String,
     pub run: String,
     pub start: Start,
+    /// Subject and effective finder roles from launch preview, before `RunStarted` is emitted.
+    pub(crate) preview: Option<record::Subject>,
+    pub(crate) seats: Vec<String>,
+    /// The agent sessions told when it ends.
+    pub askers: Vec<String>,
+    told_paused: bool,
+    pauses: u32,
     pub phase: Phase,
     /// The mode's stages.
     pub graph: Vec<Stage>,
@@ -259,12 +271,27 @@ pub struct Council {
 
 /// "Review `feature/x`", "Triage !7".
 pub fn title(s: &Start) -> String {
-    let mut mode = s.mode.replace('-', " ");
+    title_parts(&s.mode, &s.branch, &s.over)
+}
+
+fn title_of(mode: &str, s: &record::Subject) -> String {
+    let over = match &s.of {
+        Of::Branch => Over::Branch,
+        Of::Mr { number, .. } => Over::Mr(*number),
+        Of::Issue { number, .. } => Over::Issue(*number),
+        Of::Document { path } => Over::Document(path.clone()),
+        Of::Question { text } => Over::Question(text.clone()),
+    };
+    title_parts(mode, &s.branch, &over)
+}
+
+fn title_parts(mode: &str, branch: &str, over: &Over) -> String {
+    let mut mode = mode.replace('-', " ");
     if let Some(c) = mode.get_mut(..1) {
         c.make_ascii_uppercase();
     }
-    let what = match &s.over {
-        Over::Branch => format!("`{}`", s.branch),
+    let what = match over {
+        Over::Branch => format!("`{branch}`"),
         Over::Mr(n) => format!("!{n}"),
         Over::Issue(n) => format!("#{n}"),
         Over::Document(path) => format!("`{path}`"),
@@ -324,6 +351,11 @@ impl Council {
             run,
             budget: start.budget,
             start,
+            preview: None,
+            seats: vec![],
+            askers: vec![],
+            told_paused: false,
+            pauses: 0,
             phase: Phase::Preparing,
             graph: vec![],
             state: State::default(),
@@ -365,6 +397,34 @@ impl Council {
 
     pub fn scope(&self) -> &ScopeId {
         &self.scope
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn paused_for_owner(&self) -> bool {
+        self.state.paused.is_some() && self.until.is_none() && self.offline.is_none()
+    }
+
+    pub(crate) fn add_asker(&mut self, session: String, cx: &mut Context<Self>) {
+        if !self.askers.contains(&session) {
+            self.askers.push(session.clone());
+            self.emit(Event::Asker { session }, cx);
+            if self.scope.is_local() && !matches!(self.phase, Phase::Ended | Phase::Failed(_)) {
+                crate::inbox::track_council(
+                    cx,
+                    self.run.clone(),
+                    detached_core::inbox::ActiveCouncil {
+                        workspace: self.scope.workspace.clone(),
+                        repo: self.repo.clone(),
+                        task: self.task.clone(),
+                        title: self.title(),
+                        askers: self.askers.clone(),
+                    },
+                );
+            }
+        }
     }
 
     fn task(
@@ -497,17 +557,18 @@ impl Council {
         let cancelled = self.cancelled.load(Ordering::SeqCst);
         let p = match prepared {
             Ok(p) => Arc::new(p),
-            Err(_) if cancelled => {
-                self.phase = Phase::Failed("Cancelled before it started".into());
-                return cx.notify();
-            }
             Err(e) => {
-                self.phase = Phase::Failed(e.to_string());
+                self.phase = Phase::Failed(match cancelled {
+                    true => "Cancelled before it started".into(),
+                    false => e.to_string(),
+                });
+                self.tell(cx);
                 return cx.notify();
             }
         };
         (self.sandboxed, self.phase) = (p.sandboxed, Phase::Running);
         self.graph = p.mode.graph.clone();
+        self.seats = p.mode.roster.iter().map(|s| s.role.clone()).collect();
         self.prepared = Some(p.clone());
         let mut limits = p.limits.clone();
         limits.extend(threat_lines(&p));
@@ -528,9 +589,12 @@ impl Council {
             untrusted: self.start.untrusted,
             budget: self.start.budget,
             codex: self.start.codex,
+            ask: self.start.ask.clone(),
+            depth: self.start.depth,
+            lenses: self.start.lenses.clone(),
         };
         self.record = Some(p.record.clone());
-        self.emit(Event::RunStarted(started), cx);
+        self.emit(Event::RunStarted(Box::new(started)), cx);
         // Cancelled while it prepared: its trees go at once.
         if cancelled {
             return self.end(End::Cancelled, cx);
@@ -869,6 +933,7 @@ impl Council {
                 ..
             }) => self.back_off(Some(resets), cx),
             Some(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
+                self.until = None;
                 self.pause(session::OUT_OF_EXTRA_USAGE.into(), cx);
             }
             Some(f) if limited(&f.text) => self.back_off(None, cx),
@@ -1152,8 +1217,26 @@ impl Council {
     }
 
     fn pause(&mut self, reason: String, cx: &mut Context<Self>) {
-        if self.state.paused.is_none() {
-            self.emit(Event::Paused { reason }, cx);
+        if self.state.paused.as_deref() != Some(reason.as_str()) {
+            self.emit(
+                Event::Paused {
+                    reason: reason.clone(),
+                },
+                cx,
+            );
+        }
+        if self.until.is_none() && self.offline.is_none() && !self.told_paused {
+            self.told_paused = true;
+            self.pauses += 1;
+            let text = format!(
+                "Council {} ({}) paused: {reason}. The owner must resume it in Council.",
+                self.run,
+                self.title()
+            );
+            let id = format!("council:{}:paused:{}", self.run, self.pauses);
+            for to in &self.askers {
+                crate::inbox::council_msg(cx, to, id.clone(), text.clone());
+            }
         }
     }
 
@@ -1163,6 +1246,7 @@ impl Council {
             return;
         }
         self.until = None;
+        self.told_paused = false;
         self.emit(Event::Resumed, cx);
         let idle: Vec<(String, Entity<Session>)> = (self.live.iter())
             .filter(|l| l.status == Status::Running)
@@ -1243,6 +1327,7 @@ impl Council {
                 if up.await {
                     this.update(cx, |p, cx| {
                         p.offline = None;
+                        p.told_paused = false;
                         p.emit(Event::Resumed, cx);
                         p.schedule(cx);
                     })
@@ -1313,7 +1398,7 @@ impl Council {
                 if heads.len() < 2 {
                     return self.schedule(cx);
                 }
-                let brief = brief::merge(&p.merge, &heads);
+                let brief = brief::merge(&p.merge, &p.data["ask"], &heads);
                 let model = p.mode.merge.clone().unwrap_or_else(|| "sonnet".into());
                 self.add(
                     &p,
@@ -1492,7 +1577,7 @@ impl Council {
             role,
             stage,
             model,
-            "high",
+            self.start.depth.effort(),
             p.pinned.clone(),
             brief,
             ids,
@@ -1601,6 +1686,7 @@ impl Council {
                 }
                 p.emit(Event::RunEnded(end), cx);
                 p.phase = Phase::Ended;
+                p.tell(cx);
                 // Dropped last, after the record's writes: it holds the untrusted root's lock.
                 p.release(cx);
             })
@@ -1608,6 +1694,18 @@ impl Council {
             // Outside the update: the others' scheduling reads this council.
             cx.update(|cx| poke(cx, this.entity_id()));
         });
+    }
+
+    /// The run's summary, into each asker's inbox.
+    fn tell(&self, cx: &mut Context<Self>) {
+        let failed = match &self.phase {
+            Phase::Failed(why) => Some(why.as_str()),
+            _ => None,
+        };
+        let text = summary(&self.run, &self.title(), &self.state, failed, true);
+        for to in &self.askers {
+            crate::inbox::council(cx, to, &self.run, text.clone());
+        }
     }
 
     /// Lets the prepared run go once its writes are out.
@@ -1854,7 +1952,7 @@ pub(crate) fn append_in(
     let scope = scope.clone();
     let standalone = local.is_none();
     let done = blocking::run(cx, {
-        let repo = repo.clone();
+        let (repo, run) = (repo.clone(), run.clone());
         move || {
             let path = Path::new(&repo);
             let e = op(&core, path)?;
@@ -1886,6 +1984,51 @@ pub fn close_interrupted(repo: &str, task: &str, run: &str, cx: &mut App) -> Tas
     close_in(scope, repo, task, run, cx)
 }
 
+fn close_locked(
+    core: &AppState,
+    path: &Path,
+    dir: &Path,
+    run: &str,
+    mut state: State,
+) -> Result<State> {
+    let r = record::Record {
+        dir: dir.to_path_buf(),
+    };
+    let root = tree::trusted_root(core, run);
+    for f in std::fs::read_dir(root.join("finders"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let branch = format!("{}/{run}/{name}", tree::PREFIX);
+        let sha = state
+            .started
+            .as_ref()
+            .map(|s| s.subject.head_sha.clone())
+            .unwrap_or_default();
+        if let Ok(left) = tree::finish(core, path, &f.path(), &branch, &sha)
+            && left != tree::Left::Nothing
+        {
+            r.append(
+                record::now(),
+                &Event::Kept {
+                    participant: name,
+                    branch,
+                    dirty: left == tree::Left::Dirty,
+                },
+            )?;
+        }
+    }
+    _ = tree::remove(core, path, &root.join("pinned"));
+    tree::prune(core, run);
+    run::unpin(core, path, run);
+    let at = record::now();
+    r.append(at, &Event::RunEnded(End::Interrupted))?;
+    state.apply(at, &Event::RunEnded(End::Interrupted));
+    Ok(state)
+}
+
 pub(crate) fn close_in(
     scope: ScopeId,
     repo: &str,
@@ -1899,54 +2042,115 @@ pub(crate) fn close_in(
     let core = crate::core(cx).clone();
     let (repo, task, run) = (repo.to_string(), task.to_string(), run.to_string());
     let done = blocking::run(cx, {
-        let repo = repo.clone();
+        let (repo, run) = (repo.clone(), run.clone());
         move || {
             let path = Path::new(&repo);
             let dir = run::dir(&core, path, &task, &run)?;
             let lock = core.locks.get(&dir);
             let _guard = lock.lock().unwrap();
-            let r = record::Record { dir: dir.clone() };
             let state = State::replay(&record::read(&dir)?);
             if state.started.is_none() || state.ended.is_some() {
                 return Err(Error::Other("Council is no longer interrupted".into()));
             }
-            let root = tree::trusted_root(&core, &run);
-            for f in std::fs::read_dir(root.join("finders"))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let name = f.file_name().to_string_lossy().into_owned();
-                let branch = format!("{}/{run}/{name}", tree::PREFIX);
-                let sha = state
-                    .started
-                    .as_ref()
-                    .map(|s| s.subject.head_sha.clone())
-                    .unwrap_or_default();
-                if let Ok(left) = tree::finish(&core, path, &f.path(), &branch, &sha)
-                    && left != tree::Left::Nothing
-                {
-                    r.append(
-                        record::now(),
-                        &Event::Kept {
-                            participant: name,
-                            branch,
-                            dirty: left == tree::Left::Dirty,
-                        },
-                    )?;
-                }
-            }
-            _ = tree::remove(&core, path, &root.join("pinned"));
-            tree::prune(&core, &run);
-            run::unpin(&core, path, &run);
-            r.append(record::now(), &Event::RunEnded(End::Interrupted))
+            close_locked(&core, path, &dir, &run, state)
         }
     });
     cx.spawn(async move |cx| {
-        done.await?;
-        cx.update(|cx| super::refresh_in(cx, &scope, &repo));
+        let state = done.await?;
+        if !state.askers.is_empty() {
+            let title = state
+                .started
+                .as_ref()
+                .map(|x| title_of(&x.mode, &x.subject))
+                .unwrap_or_else(|| run.clone());
+            let text = summary(&run, &title, &state, None, false);
+            for to in state.askers {
+                let sent =
+                    cx.update(|cx| crate::inbox::deliver_council(cx, &to, &run, text.clone()));
+                sent.await;
+                cx.update(|cx| crate::inbox::open_conductor(cx, to));
+            }
+        }
+        cx.update(|cx| {
+            crate::inbox::untrack_council(cx, run);
+            super::refresh_in(cx, &scope, &repo);
+        });
         Ok(())
     })
+}
+
+/// Startup recovery for an agent-started run kept in `messages.json`: closes an interrupted run,
+/// delivers any missing final summary to its askers and wakes or opens each conductor.
+pub(crate) fn recover_in(run: String, active: detached_core::inbox::ActiveCouncil, cx: &mut App) {
+    let scope = ScopeId::local(active.workspace.clone());
+    let core = crate::core(cx).clone();
+    let (repo, task, id) = (active.repo.clone(), active.task.clone(), run.clone());
+    let loaded = blocking::run(cx, move || {
+        let path = Path::new(&repo);
+        let dir = run::dir(&core, path, &task, &id).ok()?;
+        let lock = core.locks.get(&dir);
+        let _guard = lock.lock().unwrap();
+        let state = record::read(&dir)
+            .ok()
+            .map(|e| State::replay(&e))
+            .filter(|s| s.started.is_some());
+        let Some(state) = state else {
+            tree::prune(&core, &id);
+            run::unpin(&core, path, &id);
+            return None;
+        };
+        if state.ended.is_some() {
+            return Some(state);
+        }
+        close_locked(&core, path, &dir, &id, state).ok()
+    });
+    cx.spawn(async move |cx| {
+        let (state, closed) = match loaded.await {
+            Some(s) => (s, true),
+            None => (
+                State {
+                    ended: Some(End::Interrupted),
+                    ..Default::default()
+                },
+                false,
+            ),
+        };
+        let title = state
+            .started
+            .as_ref()
+            .map(|x| title_of(&x.mode, &x.subject))
+            .or_else(|| (!active.title.is_empty()).then(|| active.title.clone()))
+            .unwrap_or_else(|| run.clone());
+        let mut askers = state.askers.clone();
+        for a in active.askers {
+            if !askers.contains(&a) {
+                askers.push(a);
+            }
+        }
+        let text = summary(&run, &title, &state, None, false);
+        let msg_id = format!("council:{run}");
+        for to in askers {
+            let has = cx.update(|cx| {
+                crate::inbox::Messages::get(cx)
+                    .inbox(&to)
+                    .iter()
+                    .any(|m| m.id == msg_id)
+            });
+            if !has {
+                let sent =
+                    cx.update(|cx| crate::inbox::deliver_council(cx, &to, &run, text.clone()));
+                sent.await;
+                cx.update(|cx| crate::inbox::open_conductor(cx, to));
+            }
+        }
+        cx.update(|cx| {
+            crate::inbox::untrack_council(cx, run);
+            if closed {
+                super::refresh_in(cx, &scope, &active.repo);
+            }
+        });
+    })
+    .detach();
 }
 
 /// What the start dialog shows for `s`; an MR's, whose fetch can take a while, as an op.
@@ -1978,6 +2182,167 @@ pub fn accept(pv: run::Preview, cx: &App) -> Task<Result<()>> {
 pub fn change(cx: &App, f: impl FnOnce(&mut marks::Council) + Send + 'static) -> Task<Result<()>> {
     let core = crate::core(cx).clone();
     blocking::run(cx, move || marks::change(&core, f))
+}
+
+/// What an asker reads when a run ends, or ended: its outcome, verdicts by severity and the top
+/// confirmed findings, within about 2 KB. `failed` says why it could not start; `live` is whether
+/// `councils(run:)` can still read its details.
+pub(crate) fn summary(
+    run: &str,
+    title: &str,
+    s: &State,
+    failed: Option<&str>,
+    live: bool,
+) -> String {
+    let degraded = (s.participants.iter()).any(|p| p.status == record::Status::Degraded);
+    let outcome = match (failed, &s.ended) {
+        (Some(why), _) => format!("stopped: {why}"),
+        (_, Some(End::Done { gate: None })) if degraded => "degraded".into(),
+        (_, Some(End::Done { gate: None })) => "done".into(),
+        (_, Some(end @ End::Done { gate: Some(g) })) => {
+            let how = match degraded || *g == Gate::Incomplete {
+                true => "degraded",
+                false => "done",
+            };
+            format!("{how}: {}", ended(end))
+        }
+        (_, Some(end)) => format!("stopped: {}", ended(end)),
+        (_, None) => "stopped".into(),
+    };
+    let mut text = format!("Council {run} ({title}): {outcome}.\n");
+    let details = match live {
+        true => format!("Details: councils(run: \"{run}\")"),
+        false => "This summary is the whole result.".into(),
+    };
+    if failed.is_some() {
+        return text + &details;
+    }
+    let mode = s.started.as_ref().map_or("", |x| x.mode.as_str());
+    if mode == "brainstorm" || !s.ideas.is_empty() {
+        let clusters = s.clusters();
+        text.push_str(&format!("ideas: {}\n", clusters.len()));
+        let lines: Vec<String> = (clusters.into_iter())
+            .map(|(lead, rest)| {
+                let more = match rest.is_empty() {
+                    true => String::new(),
+                    false => format!(" (+{} similar)", rest.len()),
+                };
+                let rank = match &lead.rank {
+                    Some(r) => format!(
+                        "value {}/5, cost {}/5 — {}",
+                        r.value,
+                        r.cost,
+                        cut(&r.reason, 180)
+                    ),
+                    None => "unranked".into(),
+                };
+                format!("- {}{more} ({rank})\n", cut(&lead.idea.title, 120))
+            })
+            .collect();
+        push_lines(&mut text, lines, &details);
+        return text + &details;
+    }
+    if s.synthesis.is_some() || mode == "dialectic" {
+        if let Some(sy) = &s.synthesis {
+            text.push_str(&format!("recommends: {}\n", cut(&sy.recommendation, 400)));
+            text.push_str(&format!("why: {}\n", cut(&sy.why, 1000)));
+        }
+        return text + &details;
+    }
+    if s.outcome.is_some() || mode == "triage" {
+        if let Some(o) = &s.outcome {
+            text.push_str(&format!("recommends: {}\n", word(o.recommend)));
+            if let Some((_, why)) = o.answers().iter().find(|(a, _)| *a == o.recommend) {
+                text.push_str(&format!("why: {}\n", cut(why, 1000)));
+            }
+        }
+        return text + &details;
+    }
+    let heads: Vec<&Found> = s.heads().collect();
+    let judged = |of: &[Judged]| {
+        let is = |f: &&Found| {
+            f.unverified.is_none()
+                && (f.verdict.as_ref()).is_some_and(|(v, _)| of.contains(&v.verdict))
+        };
+        heads.iter().copied().filter(is).collect::<Vec<_>>()
+    };
+    let mut counted = 0;
+    let verdicts: [(&str, &[Judged]); 4] = [
+        ("confirmed", &[Judged::Confirmed]),
+        ("refined", &[Judged::Refined]),
+        ("pre_existing", &[Judged::PreExisting]),
+        ("rejected", &[Judged::Rejected, Judged::Immaterial]),
+    ];
+    for (name, of) in verdicts {
+        let these = judged(of);
+        counted += these.len();
+        let by: Vec<String> = [Severity::Critical, Severity::Major, Severity::Minor]
+            .into_iter()
+            .filter_map(|v| {
+                let n = these.iter().filter(|f| f.finding.severity == v).count();
+                (n > 0).then(|| format!("{n} {}", word(v)))
+            })
+            .collect();
+        let by = match by.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", by.join(", ")),
+        };
+        text.push_str(&format!("{name}: {}{by}\n", these.len()));
+    }
+    if heads.len() > counted {
+        text.push_str(&format!("unverified: {}\n", heads.len() - counted));
+    }
+    let mut top = judged(&[Judged::Confirmed, Judged::Refined]);
+    top.sort_by_key(|f| f.finding.severity as u8);
+    let lines: Vec<String> = (top.into_iter())
+        .map(|f| {
+            let at = &f.finding;
+            format!(
+                "{} {}:{} {}\n",
+                word(at.severity),
+                at.file,
+                at.line,
+                cut(&at.title, 160)
+            )
+        })
+        .collect();
+    push_lines(&mut text, lines, &details);
+    text + &details
+}
+
+/// Appends `lines` within `LIMIT`, leaving room for `details` and `"… and N more\n"` if cut.
+fn push_lines(text: &mut String, lines: Vec<String>, details: &str) {
+    let total = lines.len();
+    for (i, line) in lines.into_iter().enumerate() {
+        let left = total - i;
+        let tail = if left > 1 {
+            format!("… and {} more\n", left - 1)
+        } else {
+            String::new()
+        };
+        if text.len() + line.len() + tail.len() + details.len() > LIMIT {
+            text.push_str(&format!("… and {left} more\n"));
+            break;
+        }
+        text.push_str(&line);
+    }
+}
+
+/// About how long a run's summary may be.
+const LIMIT: usize = 2048;
+
+/// A snake_case enum's name.
+fn word(v: impl serde::Serialize) -> String {
+    let v = serde_json::to_value(v).unwrap_or_default();
+    v.as_str().unwrap_or_default().into()
+}
+
+/// `t` to `n` chars, with an ellipsis when cut.
+fn cut(t: &str, n: usize) -> String {
+    match t.chars().count() > n {
+        true => format!("{}…", t.chars().take(n).collect::<String>()),
+        false => t.into(),
+    }
 }
 
 /// How a run ended, in words.

@@ -592,7 +592,7 @@ fn host_tools(
                         _ = said.send(Err("The session is gone.".into()));
                         return;
                     };
-                    let done = crate::council::launch::start(cx, me, c);
+                    let done = crate::council::launch::start(cx, me, *c);
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }

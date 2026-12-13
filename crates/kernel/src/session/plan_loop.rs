@@ -1882,6 +1882,7 @@ mod tests {
                     roles: vec![],
                     over: Default::default(),
                     head: None,
+                    ..Default::default()
                 },
                 cx,
             )

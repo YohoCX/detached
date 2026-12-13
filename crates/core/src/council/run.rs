@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::marks::{self, Trust};
-use super::mode::{self, Mode, Role, Seat};
-use super::record::{Event, Of, Record, Subject};
+use super::mode::{self, Depth, Mode, Role, Seat, Stage};
+use super::record::{self, Event, Of, Record, Subject};
 use super::track::{self, Prior};
 use super::{brief, root, tree};
 use crate::adapters::{CLAUDE, CODEX};
@@ -18,7 +18,7 @@ use crate::backend::Probe;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, out};
 use crate::git::{self, remotes};
-use crate::host::{CouncilAct, CouncilOver};
+use crate::host::{CouncilAct, CouncilOver, Judged};
 use crate::state::{AppState, Cancel};
 use crate::{forge, trust};
 
@@ -43,6 +43,24 @@ pub struct Start {
     pub over: Over,
     /// The head the owner saw in the preview; the run refuses another.
     pub head: Option<String>,
+    #[serde(default)]
+    pub ask: Option<Ask>,
+    #[serde(default)]
+    pub depth: Depth,
+    /// The roles that sit as finders, in place of the mode's roster.
+    #[serde(default)]
+    pub lenses: Vec<String>,
+}
+
+/// What an agent asks of a run; the caller's text, so the briefs hold it as data.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+    pub intent: String,
+    pub focus: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 /// What a run is over: the branch's diff, an MR, an issue, a document or the owner's question.
@@ -93,13 +111,15 @@ pub struct Prepared {
     pub limits: Vec<String>,
     /// The task's earlier findings still tracked, mapped to this head.
     pub priors: Vec<Prior>,
+    /// Unchanged dismissed, deferred, and set-aside findings from earlier rounds.
+    pub known: Vec<Value>,
 }
 
 impl Prepared {
     /// A finder's brief: an untrusted one reads its diff through the host's tools.
     pub fn brief(&self, f: &Finder) -> String {
         let export = (!self.trust.trusted).then_some(self.subject.repo.as_str());
-        brief::find(&self.mode, &f.role, &self.data, export)
+        brief::find(&self.mode, &f.role, &self.data, &self.known, export)
     }
 
     /// An untrusted participant's own temp dir, made.
@@ -148,11 +168,24 @@ pub fn again(s: &Subject) -> Start {
             Of::Question { text } => Over::Question(text.clone()),
         },
         head: None,
+        ..Default::default()
     }
 }
 
 /// What an agent's act asks for in `repo`: an MR, issue, document or question reads the repo's current branch.
 pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
+    fn given(t: &Option<String>) -> Option<&str> {
+        t.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    }
+    let (Some(intent), Some(focus)) = (given(&a.intent), given(&a.focus)) else {
+        let why = match (given(&a.intent), given(&a.focus)) {
+            (None, Some(_)) => "`intent`: the decision the run informs",
+            (Some(_), None) => "`focus`: what to look for",
+            _ => "`intent` and `focus`: the decision the run informs and what to look for",
+        };
+        return Err(Error::Other(format!("council needs {why}")));
+    };
+    let (intent, focus) = (intent.to_string(), focus.to_string());
     let (modes, subject): (&[&str], _) = match &a.over {
         CouncilOver::Branch { .. } => (&["review", "gate"], "a branch"),
         CouncilOver::Mr(_) => (&["triage", "review", "gate"], "an MR"),
@@ -167,7 +200,17 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
             a.mode
         )));
     }
-    mode::mode(core, Path::new(repo), &a.mode)?;
+    let depth = a.depth.unwrap_or(Depth::Standard);
+    let m = mode::mode(core, Path::new(repo), &a.mode)?;
+    if m.sides() && !a.lenses.is_empty() {
+        return Err(Error::Other(format!("{} does not take lenses", a.mode)));
+    }
+    if depth == Depth::Quick && a.lenses.len() > 1 {
+        return Err(Error::Other("quick depth takes at most one lens".into()));
+    }
+    for l in &a.lenses {
+        mode::lens(core, Path::new(repo), &m, l)?;
+    }
     let (branch, base, over) = match &a.over {
         CouncilOver::Branch { branch, base } => {
             let base = base.clone().unwrap_or_else(|| "main".into());
@@ -203,8 +246,96 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
         mode: a.mode.clone(),
         budget: a.budget,
         over,
+        ask: Some(Ask {
+            intent,
+            focus,
+            criteria: given(&a.criteria).map(String::from),
+            paths: a.paths.clone(),
+        }),
+        depth,
+        lenses: a.lenses.clone(),
         ..Default::default()
     })
+}
+
+/// The finder roles that sit for `s`.
+pub fn seats(core: &AppState, s: &Start) -> Result<Vec<String>> {
+    let mut m = mode::mode(core, Path::new(&s.repo), &s.mode)?;
+    mode::sit(&mut m, s.depth, &s.lenses);
+    Ok(m.roster.into_iter().map(|seat| seat.role).collect())
+}
+
+/// How many known issues a finder's brief lists.
+const KNOWN: usize = 20;
+
+/// Unchanged dismissed/deferred threads and rejected/immaterial/pre-existing findings mapped to
+/// `head`, newest first.
+fn known(
+    env: &crate::env::Env,
+    repo: &Path,
+    head: &str,
+    priors: &[Prior],
+    rounds: &[(String, record::State)],
+) -> Vec<Value> {
+    let refs: Vec<(&str, &record::State)> = rounds.iter().map(|(r, s)| (r.as_str(), s)).collect();
+    let tr = track::track(&refs, &std::collections::BTreeSet::new());
+    let mut items: Vec<(i64, Value)> = vec![];
+    for p in priors.iter().filter(|p| !p.gone && !p.changed) {
+        let Some((run, id)) = p.key.split_once('/') else {
+            continue;
+        };
+        if !tr.of(run, id).is_some_and(|(t, _)| {
+            matches!(t.fate, track::Fate::Dismissed(_) | track::Fate::Deferred)
+        }) {
+            continue;
+        }
+        let at = rounds
+            .iter()
+            .find(|(r, _)| r == run)
+            .and_then(|(_, s)| s.found(id))
+            .map_or(0, |f| f.at);
+        let f = &p.finding;
+        items.push((
+            at,
+            json!({"title": f.title, "at": format!("{}:{}", f.file, f.line)}),
+        ));
+    }
+    for (_, s) in rounds {
+        let Some(started) = &s.started else { continue };
+        let from = [started.subject.head_sha.as_str(), head];
+        for f in s.heads().filter(|f| {
+            f.verdict.as_ref().is_some_and(|(v, _)| {
+                matches!(
+                    v.verdict,
+                    Judged::Rejected | Judged::Immaterial | Judged::PreExisting
+                )
+            })
+        }) {
+            let lines = [
+                f.finding.line,
+                f.finding.end_line.unwrap_or(0).max(f.finding.line),
+            ];
+            let Ok((Some((line, _)), false)) = track::map(env, repo, from, &f.finding.file, lines)
+            else {
+                continue;
+            };
+            items.push((
+                f.at,
+                json!({"title": f.finding.title, "at": format!("{}:{line}", f.finding.file)}),
+            ));
+        }
+    }
+    items.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut out: Vec<Value> = vec![];
+    for (_, v) in items {
+        if !out.contains(&v) {
+            out.push(v);
+            if out.len() == KNOWN {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// The subject at its two SHAs: the branch's head, and where it left its base. An issue, a
@@ -509,6 +640,7 @@ pub fn prepare(
         ));
     }
     let mut mode = mode::mode(core, repo, &s.mode)?;
+    mode::sit(&mut mode, s.depth, &s.lenses);
     for r in &s.roles {
         if !mode.roster.iter().any(|x| &x.role == r) {
             let seat = Seat {
@@ -539,6 +671,16 @@ pub fn prepare(
         "synthesizer"
     })?;
     let priors = track::priors(core, repo, task, &subject.head_sha)?;
+    let known = match !mode.graph.contains(&Stage::Gate) && !mode.sides() {
+        true => known(
+            &env,
+            repo,
+            &subject.head_sha,
+            &priors,
+            &track::rounds(core, repo, task)?,
+        ),
+        false => vec![],
+    };
     let common = common(core, repo)?;
     let record = Record::create(&dir(core, repo, task, run)?)?;
     let mut names: Vec<String> = vec![];
@@ -551,6 +693,9 @@ pub fn prepare(
     let mut data = brief::subject(&env, &subject)?;
     if let Some((key, text)) = text(core, &subject)? {
         data[key] = text;
+    }
+    if let Some(ask) = &s.ask {
+        data["ask"] = json!(ask);
     }
     let mut p = Prepared {
         record,
@@ -572,6 +717,7 @@ pub fn prepare(
         lock: None,
         limits: vec![],
         priors,
+        known,
         mode,
     };
     let sha = p.subject.head_sha.clone();
@@ -904,6 +1050,7 @@ mod tests {
             roles: vec![],
             over: Default::default(),
             head: None,
+            ..Default::default()
         };
         let pv = preview(&sb.state, &s, &Default::default()).unwrap();
         assert!(!pv.accepted && pv.items.iter().any(|i| i.contains("FROM_LOCAL")));
@@ -931,6 +1078,12 @@ mod tests {
             over,
             repo: None,
             budget: Some(5),
+            intent: Some("gate the MR".into()),
+            focus: Some("races".into()),
+            criteria: None,
+            paths: vec![],
+            depth: None,
+            lenses: vec![],
         };
         let at = repo.display().to_string();
         let q = act("dialectic", CouncilOver::Question("why".into()));
@@ -947,8 +1100,310 @@ mod tests {
                 .base,
             "main"
         );
-        let wrong = start_of(&sb.state, &act("dialectic", b), &at).unwrap_err();
+        let wrong = start_of(&sb.state, &act("dialectic", b.clone()), &at).unwrap_err();
         assert!(wrong.to_string().contains("review, gate"), "{wrong}");
+        let s = start_of(&sb.state, &act("review", b.clone()), &at).unwrap();
+        let ask = s.ask.unwrap();
+        assert_eq!(
+            (ask.intent.as_str(), ask.focus.as_str()),
+            ("gate the MR", "races")
+        );
+        assert_eq!(
+            (s.depth, Start::default().depth),
+            (Depth::Standard, Depth::Deep)
+        );
+        let refused = |a: CouncilAct| start_of(&sb.state, &a, &at).unwrap_err().to_string();
+        let blank = CouncilAct {
+            focus: Some(" ".into()),
+            ..act("review", b.clone())
+        };
+        assert!(refused(blank).ends_with("`focus`: what to look for"));
+        let neither = CouncilAct {
+            intent: None,
+            focus: None,
+            ..act("review", b.clone())
+        };
+        assert!(refused(neither).contains("`intent` and `focus`"));
+        let unknown = CouncilAct {
+            lenses: vec!["bugs".into(), "vibes".into()],
+            ..act("review", b.clone())
+        };
+        let said = refused(unknown);
+        assert!(
+            said.starts_with("No lens vibes: use bugs, architecture, docs, adversarial"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("verifier") && !said.contains("review,"),
+            "{said}"
+        );
+        let picked = CouncilAct {
+            lenses: vec!["risks".into()],
+            depth: Some(Depth::Quick),
+            ..act("review", b.clone())
+        };
+        let s = start_of(&sb.state, &picked, &at).unwrap();
+        assert_eq!(
+            (s.depth, &s.lenses[..]),
+            (Depth::Quick, &["risks".to_string()][..])
+        );
+        assert_eq!(seats(&sb.state, &s).unwrap(), ["risks"]);
+        assert!(
+            refused(CouncilAct {
+                lenses: vec!["bugs".into(), "docs".into()],
+                depth: Some(Depth::Quick),
+                ..act("review", b)
+            })
+            .contains("at most one lens")
+        );
+        assert!(
+            refused(CouncilAct {
+                lenses: vec!["bugs".into()],
+                ..q
+            })
+            .contains("does not take lenses")
+        );
+        assert!(
+            refused(CouncilAct {
+                lenses: vec!["bugs".into()],
+                ..act("triage", CouncilOver::Issue(1))
+            })
+            .contains("does not take lenses")
+        );
+    }
+
+    #[test]
+    fn known_lists_only_unchanged_dismissed_deferred_and_rejected_newest_first() {
+        use crate::host::{Class, Finding, Severity, Verdict};
+        let sb = Sandbox::new();
+        let repo = sb.path("r");
+        fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q", "-b", "main"]);
+        let lines =
+            |p: &str, n: usize| -> String { (1..=n).map(|i| format!("{p} {i}\n")).collect() };
+        sb.commit(&repo, "a.txt", &lines("a", 30), "a");
+        let h1 = sb.commit(&repo, "b.txt", &lines("b", 10), "b");
+        let dir = dir(&sb.state, &repo, "main", "r1").unwrap();
+        let r = Record::create(&dir).unwrap();
+        let finding = |file: &str, line: u32, title: &str| Finding {
+            severity: Severity::Major,
+            class: Class::Correctness,
+            title: title.into(),
+            body: "b".into(),
+            fix: None,
+            file: file.into(),
+            line,
+            end_line: None,
+            quote: format!("q {line}"),
+            lenses: vec!["bugs".into()],
+        };
+        let started = record::Started {
+            subject: Subject {
+                repo: repo.display().to_string(),
+                branch: "main".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: h1.clone(),
+                head_sha: h1.clone(),
+                of: Default::default(),
+            },
+            mode: "review".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: Default::default(),
+            cli: None,
+            schema: record::SCHEMA,
+            limits: vec![],
+            priors: vec![],
+            untrusted: false,
+            budget: None,
+            codex: false,
+            ask: None,
+            depth: Depth::Deep,
+            lenses: vec![],
+        };
+        r.append(1, &Event::RunStarted(Box::new(started))).unwrap();
+        let add = |at: i64, id: &str, f: Finding, v: Judged| {
+            r.append(
+                at,
+                &Event::Finding {
+                    participant: "f1".into(),
+                    id: id.into(),
+                    finding: f,
+                    unverified: None,
+                },
+            )
+            .unwrap();
+            r.append(
+                at + 1,
+                &Event::Verdict {
+                    participant: "v1".into(),
+                    model: "sonnet".into(),
+                    verdict: Verdict {
+                        finding: id.into(),
+                        verdict: v,
+                        quote: "q".into(),
+                        body: None,
+                        same_as: None,
+                    },
+                    earlier: vec![],
+                },
+            )
+            .unwrap();
+        };
+        add(
+            10,
+            "open",
+            finding("a.txt", 3, "still open"),
+            Judged::Confirmed,
+        );
+        add(
+            20,
+            "dism",
+            finding("a.txt", 5, "dismissed ok"),
+            Judged::Confirmed,
+        );
+        r.append(
+            25,
+            &Event::Disposition {
+                finding: "dism".into(),
+                disposition: record::Disposition::Dismissed,
+                reason: Some("by design".into()),
+            },
+        )
+        .unwrap();
+        add(
+            28,
+            "def-ok",
+            finding("a.txt", 7, "deferred ok"),
+            Judged::Confirmed,
+        );
+        r.append(
+            29,
+            &Event::Disposition {
+                finding: "def-ok".into(),
+                disposition: record::Disposition::Deferred,
+                reason: None,
+            },
+        )
+        .unwrap();
+        add(
+            30,
+            "def",
+            finding("b.txt", 2, "deferred moved"),
+            Judged::Confirmed,
+        );
+        r.append(
+            35,
+            &Event::Disposition {
+                finding: "def".into(),
+                disposition: record::Disposition::Deferred,
+                reason: None,
+            },
+        )
+        .unwrap();
+        add(
+            40,
+            "rej",
+            finding("a.txt", 10, "rejected ok"),
+            Judged::Rejected,
+        );
+        add(
+            50,
+            "imm",
+            finding("b.txt", 2, "immaterial moved"),
+            Judged::Immaterial,
+        );
+        add(
+            55,
+            "imm-ok",
+            finding("a.txt", 12, "immaterial ok"),
+            Judged::Immaterial,
+        );
+        add(
+            60,
+            "pre",
+            finding("a.txt", 15, "pre ok"),
+            Judged::PreExisting,
+        );
+        r.append(70, &Event::RunEnded(record::End::Done { gate: None }))
+            .unwrap();
+        // Shift a.txt lines by +1 without touching them; edit b.txt line 2.
+        sb.commit(
+            &repo,
+            "a.txt",
+            &format!("top\n{}", lines("a", 30)),
+            "shift a",
+        );
+        let h2 = sb.commit(
+            &repo,
+            "b.txt",
+            &lines("b", 10).replace("b 2\n", "b 2 changed\n"),
+            "edit b",
+        );
+        let priors = track::priors(&sb.state, &repo, "main", &h2).unwrap();
+        let rounds = track::rounds(&sb.state, &repo, "main").unwrap();
+        let got = known(&sb.state.env(), &repo, &h2, &priors, &rounds);
+        assert_eq!(
+            got,
+            [
+                json!({"title": "pre ok", "at": "a.txt:16"}),
+                json!({"title": "immaterial ok", "at": "a.txt:13"}),
+                json!({"title": "rejected ok", "at": "a.txt:11"}),
+                json!({"title": "deferred ok", "at": "a.txt:8"}),
+                json!({"title": "dismissed ok", "at": "a.txt:6"}),
+            ]
+        );
+        // prepare() passes known for review, but omits it for gate and debate modes.
+        sb.state
+            .set_block(
+                marks::BLOCK,
+                marks::Council {
+                    repos: vec![marks::Mark {
+                        name: repo.display().to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let prep = |mode: &str, run: &str| {
+            let s = Start {
+                repo: repo.display().to_string(),
+                branch: "main".into(),
+                base: "main".into(),
+                mode: mode.into(),
+                ..Default::default()
+            };
+            prepare(
+                &sb.state,
+                &s,
+                "main",
+                run,
+                Arc::new(|| Ok(Probe::Passed)),
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let rev = prep("review", "r-rev");
+        assert_eq!(rev.known.len(), 5);
+        assert!(prep("gate", "r-gate").known.is_empty());
+        assert!(prep("dialectic", "r-dial").known.is_empty());
+        // Truncation keeps the newest KNOWN entries.
+        for i in 0..25u32 {
+            let at = 100 + i as i64 * 2;
+            add(
+                at,
+                &format!("x{i}"),
+                finding("a.txt", 1 + i, &format!("extra {i}")),
+                Judged::Rejected,
+            );
+        }
+        let rounds = track::rounds(&sb.state, &repo, "main").unwrap();
+        let got = known(&sb.state.env(), &repo, &h2, &priors, &rounds);
+        assert_eq!(got.len(), KNOWN);
+        assert_eq!(got[0]["title"], "extra 24");
+        assert_eq!(got[KNOWN - 1]["title"], "extra 5");
     }
 
     #[test]
@@ -977,6 +1432,7 @@ mod tests {
             roles: vec![],
             over: Default::default(),
             head: None,
+            ..Default::default()
         };
         let shown = preview(&sb.state, &s, &Default::default()).unwrap();
         fs::write(repo.join(".claude/settings.json"), settings("never shown")).unwrap();
@@ -1024,6 +1480,7 @@ mod tests {
             roles: vec![],
             over: Default::default(),
             head: None,
+            ..Default::default()
         };
         let stop = Arc::new(AtomicBool::new(false));
         let later = stop.clone();

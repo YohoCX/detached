@@ -9,8 +9,8 @@ Start the Council; the host's launch policy decides whether the owner confirms. 
 path in `repo` and the plan path in `over`.
 
 ```json
-{"action": "council", "args": {"mode": "plan-review", "repo": "<checkout path>", "over": {"document": "<plan path>"}}}
+{"action": "council", "args": {"mode": "plan-review", "repo": "<checkout path>", "over": {"document": "<plan path>"}, "intent": "check the plan before the loop", "focus": "gaps, order of dependencies, steps without a check"}}
 ```
 
-Use the run id to track the Council. Act on its verified findings yourself; ask the owner only for a real product decision, once with
+Its result arrives in your inbox; Detached wakes you for it. Act on its verified findings yourself; ask the owner only for a real product decision, once with
 your recommendation, then go on with the plan.

@@ -260,6 +260,7 @@ fn an_orchestrator_finder_commits_on_its_branch_with_no_prompt_and_starts_no_rep
         roles: vec![],
         over: Default::default(),
         head: None,
+        ..Default::default()
     };
     let shown = detached_core::council::run::preview(&f.core, &start, &Default::default()).unwrap();
     detached_core::council::run::accept(&f.core, &shown).unwrap();
@@ -358,6 +359,7 @@ fn the_built_in_gate_says_ship_on_a_clean_branch_on_the_real_claude(cx: &mut Tes
             roles: vec![],
             over: Default::default(),
             head: None,
+            ..Default::default()
         };
         let p = cx.update(|cx| super::super::live::start(start, cx));
         wait_for(cx, START, |cx| {

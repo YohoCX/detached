@@ -68,7 +68,7 @@ impl Rounds {
             of: Default::default(),
         };
         let mut events = vec![
-            Event::RunStarted(Started {
+            Event::RunStarted(Box::new(Started {
                 subject,
                 mode: "review".into(),
                 trusted: true,
@@ -81,7 +81,10 @@ impl Rounds {
                 untrusted: false,
                 budget: None,
                 codex: false,
-            }),
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+            })),
             Event::ParticipantStarted {
                 participant: "f1".into(),
                 role: "f1".into(),

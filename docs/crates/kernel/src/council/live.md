@@ -23,6 +23,9 @@ independently of windows and subscribers; clients see a mirror.
 - `Council::cancel`, `resume`, `retry(name)`, `tokens`; `merge`, `discard`, `dispose`,
   `close_interrupted` — controls and record writes; `limits`/`change` — Council settings.
 - `launch::start(cx, session, act)` — an agent's `council` act; asks first unless the setting allows.
+  A live or recorded run on the same task, head, mode, depth and lenses is reused instead. The
+  asking session joins `Council::askers`, which get `summary` in their inbox when the run ends or
+  fails to start, and which `councils` in `detached_read` filters by (a worker reads its conductor's).
 - `Scope::start_council`, `council_action` (`CouncilAction`), `preview_council`, `accept_council`,
   `mark_council_branch`, `council_history` — the same on the serving kernel, by `CouncilRef`.
 - `Scope::preview_fix` and `fix_action` (`FixAction`) — a finding's Fix by `FindingRef`.
@@ -58,6 +61,7 @@ independently of windows and subscribers; clients see a mirror.
 - `crates/kernel/src/council/tests.rs`: `cancel_waits_for_running_and_retired_participants_before_teardown`,
   `the_cap_holds_with_a_chat_turn_first`, rate-limit tests on the GPUI clock,
   `a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect`.
-- `crates/kernel/src/council/tests/fixes.rs` (parallel Fixes, host discard), `tests/launch.rs`.
+- `crates/kernel/src/council/tests/fixes.rs` (parallel Fixes, host discard), `tests/launch.rs`
+  (`a_council_s_result_reaches_its_asker_s_inbox_and_a_repeat_call_reuses_the_run`).
 - `crates/app/tests/council.rs`: `council_lists_and_opens_a_host_round`.
 - Run: `cargo test -p detached-kernel council`.

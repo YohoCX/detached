@@ -333,9 +333,15 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("Message", "read", |_, n, _| val(n.message().read)),
     ("Message", "report", |_, n, _| val(n.message().report)),
-    ("Query", "councils", |c, _, _| {
+    ("Query", "councils", |c, _, a| {
+        let of = |p: &&CouncilSnap| text(a, "run").is_none_or(|r| p.run == r);
         Ok(Out::List(
-            c.snap.councils.iter().map(Node::Council).collect(),
+            c.snap
+                .councils
+                .iter()
+                .filter(of)
+                .map(Node::Council)
+                .collect(),
         ))
     }),
     ("Council", "run", |_, n, _| val(&n.council().run)),

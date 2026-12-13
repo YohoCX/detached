@@ -9,9 +9,9 @@ Start the Council; the host's launch policy decides whether the owner confirms. 
 path in `repo` and the question in `over`.
 
 ```json
-{"action": "council", "args": {"mode": "brainstorm", "repo": "<checkout path>", "over": {"question": "<question>"}}}
+{"action": "council", "args": {"mode": "brainstorm", "repo": "<checkout path>", "over": {"question": "<question>"}, "intent": "options for the owner to choose from", "focus": "<what the options must satisfy>"}}
 ```
 
-The Council groups and ranks ideas. Use the run id to track the Council and discuss the
-ranked options in its tab with the owner. Choosing among them is his decision: ask once with your
-recommendation, then carry on with the choice.
+The Council groups and ranks ideas; its ranked summary arrives in your inbox and Detached wakes
+you for it. Discuss the options with the owner: choosing among them is his decision, so ask once
+with your recommendation, then carry on with the choice.

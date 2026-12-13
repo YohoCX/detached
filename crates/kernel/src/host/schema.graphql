@@ -6,9 +6,9 @@ type Query {
   mission: Mission
   repo(path: String!): Repo
   availableSearch(path: String!, pattern: String!, source: ReadSource!, rev: String, limit: Int): [Match!]
-  playbook(name: String!, repo: String): String # work, brainstorm, plan-review, loop or cookbook; omit repo for the built-in
+  playbook(name: String!, repo: String): String # conductor, work, brainstorm, plan-review, loop or cookbook; omit repo for the built-in
   sessions(repo: String): [Session!]!
-  councils: [Council!]!                      # a participant sees its own run alone
+  councils(run: String): [Council!]!         # this session's runs and its conductor's; a participant its own run alone
   inbox(all: Boolean): [Message!]!           # this session's unread messages, or all; read once returned
   inboxPage(after: String, limit: Int, all: Boolean): [Message!]! # up to 32 KiB of text, default 50 rows (1-100). Pass the last cursor to continue.
   group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group

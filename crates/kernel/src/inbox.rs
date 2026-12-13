@@ -12,7 +12,8 @@ use detached_core::backend;
 use detached_core::error::{Error, Result};
 use detached_core::host::{SendAct, WatchAct};
 use detached_core::inbox::{
-    Dispatch, ObservedActivity, ObservedStop, Saved, Store, WorkerOutcome, WorkerReport,
+    ActiveCouncil, Dispatch, ObservedActivity, ObservedStop, Saved, Store, WorkerOutcome,
+    WorkerReport,
 };
 pub use detached_core::inbox::{Group, Inbox, Message};
 use futures::StreamExt;
@@ -147,6 +148,9 @@ pub(crate) fn init(cx: &mut App) {
                             cx.update(|cx| open_conductor(cx, conductor));
                         }).detach();
                     }
+                    for (run, active) in &saved.councils {
+                        crate::council::live::recover_in(run.clone(), active.clone(), cx);
+                    }
                     m.update(cx, |m, cx| {
                         m.local.saved = saved;
                         m.loaded = true;
@@ -226,10 +230,15 @@ async fn commit(
                 .is_none_or(|expected| expected.matches(cx))
         {
             if why == Wake::Report {
+                let title = match id.starts_with("council:") {
+                    true if id.contains(":paused") => "Council paused",
+                    true => "Council result received",
+                    false => "Worker report received",
+                };
                 Activity::global(cx).update(cx, |a, cx| {
                     a.notify(
                         Notice {
-                            title: "Worker report received".into(),
+                            title: title.into(),
                             ..Notice::default()
                         },
                         cx,
@@ -421,6 +430,7 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
         plans,
         saved: Saved {
             dispatches: HashMap::new(),
+            councils: HashMap::new(),
             groups: local.saved.groups.clone(),
             inboxes: local
                 .saved
@@ -858,6 +868,45 @@ pub(crate) fn report_as(
     )
 }
 
+/// A Council's result or pause notice into the inbox of a session that asked for it.
+pub(crate) fn council(cx: &App, to: &str, run: &str, text: String) {
+    council_msg(cx, to, format!("council:{run}"), text);
+}
+
+pub(crate) fn council_msg(cx: &App, to: &str, id: String, text: String) {
+    let done = report_as(cx, DETACHED, to, id, text);
+    save_in_background(cx, done);
+}
+
+pub(crate) fn deliver_council(cx: &App, to: &str, run: &str, text: String) -> Task<()> {
+    let done = report_as(cx, DETACHED, to, format!("council:{run}"), text);
+    cx.spawn(async move |cx| {
+        if let Err(e) = done.await {
+            cx.update(|cx| problem(cx, &e.to_string()));
+        }
+    })
+}
+
+pub(crate) fn track_council(cx: &App, run: String, active: ActiveCouncil) {
+    let done = write(
+        cx,
+        move |s| {
+            if s.councils.get(&run) == Some(&active) {
+                return Ok(false);
+            }
+            s.councils.insert(run, active);
+            Ok(true)
+        },
+        None,
+    );
+    save_in_background(cx, done);
+}
+
+pub(crate) fn untrack_council(cx: &App, run: String) {
+    let done = write(cx, move |s| Ok(s.councils.remove(&run).is_some()), None);
+    save_in_background(cx, done);
+}
+
 fn deliver(cx: &App, to: String, why: Wake, message: Message) -> Task<Result<()>> {
     deliver_checked(cx, to, why, message, None)
 }
@@ -900,12 +949,27 @@ fn deliver_checked(
                     .stop
                     .is_some_and(|stop| stop.initiator == FINISH_WORK);
             }
+            let mut untracked = false;
+            if message.report
+                && let Some(run) = message
+                    .id
+                    .strip_prefix("council:")
+                    .filter(|r| !r.contains(':'))
+                && let Some(active) = saved.councils.get_mut(run)
+            {
+                let before = active.askers.len();
+                active.askers.retain(|a| a != &to);
+                untracked = active.askers.len() != before || active.askers.is_empty();
+                if active.askers.is_empty() {
+                    saved.councils.remove(run);
+                }
+            }
             let inbox = &mut Arc::make_mut(saved.inboxes.entry(to).or_default()).messages;
             if message.report
                 && let Some(kept) = inbox.iter().find(|m| m.id == message.id)
             {
                 return if kept.text == message.text {
-                    Ok(false)
+                    Ok(untracked)
                 } else {
                     Err(Error::Other("This worker's report is already kept.".into()))
                 };
@@ -932,7 +996,7 @@ fn wake(cx: &mut App, id: &str, why: Wake) {
     }
 }
 
-fn open_conductor(cx: &App, id: String) {
+pub(crate) fn open_conductor(cx: &App, id: String) {
     use crate::chat;
     use detached_core::{adapters, chat_index, sessions};
 

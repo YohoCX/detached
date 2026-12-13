@@ -494,7 +494,7 @@ pub enum Kind {
     Draft,
 }
 
-pub const SESSION_CHAT_INSTRUCTIONS: &str = "Use this folder as scratch for this chat. Start with the owner's current request. Read detached_read { playbook(name: \"cookbook\") } for the mission startup steps. Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. The owner approves the mission scope once, in every mode; after that, launch what it covers instead of proposing it. Ask only for what the repos, tracker and docs do not answer, and decide the rest yourself. In Auto or Full, act until the acceptance is met: dispatch, check, run the gate, fix. End a turn only when the work is done, you wait for a report, or you are blocked; never with an offer to continue. Use detached_read to find your checkouts. Coordinate work there; make small changes and fixes yourself.";
+pub const SESSION_CHAT_INSTRUCTIONS: &str = "Use this folder as scratch for this chat. You conduct: you decide, dispatch and check; workers read, change and test code. Start with the owner's current request and read detached_read { playbook(name: \"conductor\") } once; recipes are in { playbook(name: \"cookbook\") }. Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. The owner approves the mission scope once, in every mode; after that, launch what it covers instead of proposing it. Ask only for what the repos, tracker and docs do not answer, and decide the rest yourself. Keep your context small: read only what you act on. End a turn only when the work is done, you wait for a report, or you are blocked; never with an offer to continue.";
 
 /// What an isolated session may not read or write, and its own temp dir.
 #[derive(Clone, Debug, Default, PartialEq)]

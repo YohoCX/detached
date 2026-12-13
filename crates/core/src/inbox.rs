@@ -273,6 +273,17 @@ impl Dispatch {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActiveCouncil {
+    pub workspace: String,
+    pub repo: String,
+    pub task: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub askers: Vec<String>,
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub inboxes: HashMap<String, Arc<Inbox>>,
@@ -280,6 +291,8 @@ pub struct Saved {
     pub wake: HashSet<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub dispatches: HashMap<String, Dispatch>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub councils: HashMap<String, ActiveCouncil>,
 }
 
 #[derive(Clone)]

@@ -131,6 +131,7 @@ fn run(
         roles: vec![],
         over: Default::default(),
         head: None,
+        ..Default::default()
     };
     cx.update(|cx| live::start(s, cx))
 }
@@ -871,17 +872,21 @@ fn the_read_scope_gives_a_participant_its_own_findings_and_a_verifier_its_one(
     wait_for(cx, LONG, |cx| p.read(cx).state.findings.len() == 2);
     let run = p.read_with(cx, |p, _| p.run.clone());
     let q = "{ councils { run findings { id } participants { name } } }";
-    let ask = |who: Identity, cx: &mut TestAppContext| {
+    let query = |who: Identity, q: &str, cx: &mut TestAppContext| {
         let t = cx.update(|cx| crate::host::query(cx, &who, q));
         cx.executor().allow_parking();
         cx.foreground_executor().block_test(t).unwrap()
     };
+    let ask = |who: Identity, cx: &mut TestAppContext| query(who, q, cx);
     let scope = |participant: &str, finding: Option<&str>| Scope {
         run: run.clone(),
         participant: participant.into(),
         finding: finding.map(String::from),
     };
-    let finder = Identity::participant(&f.repo, scope("f1", None), &["report_finding", "done"]);
+    let finder = Identity {
+        repos: Some(vec![]),
+        ..Identity::participant(&f.repo, scope("f1", None), &["report_finding", "done"])
+    };
     let got = ask(finder, cx);
     assert_eq!(
         got["data"]["councils"][0]["findings"],
@@ -927,6 +932,39 @@ fn the_read_scope_gives_a_participant_its_own_findings_and_a_verifier_its_one(
             .len(),
         2
     );
+    let chat = |id: &str| Identity {
+        session: Some(id.into()),
+        ..Identity::of(detached_core::backend::Kind::Chat, &f.repo)
+    };
+    let runs = "{ councils { run } }";
+    assert_eq!(query(chat("s1"), runs, cx)["data"]["councils"], json!([]));
+    p.update(cx, |p, _| p.askers.push("s1".into()));
+    let mine = json!([{"run": run}]);
+    assert_eq!(query(chat("s1"), runs, cx)["data"]["councils"], mine);
+    let one = format!("{{ councils(run: {run:?}) {{ run }} }}");
+    assert_eq!(query(chat("s1"), &one, cx)["data"]["councils"], mine);
+    let none = "{ councils(run: \"other\") { run } }";
+    assert_eq!(query(chat("s1"), none, cx)["data"]["councils"], json!([]));
+    let boss = detached_core::inbox::Dispatch {
+        conductor: "s1".into(),
+        checkout: f.repo.clone(),
+        brief: "b".into(),
+        ..Default::default()
+    };
+    let t = cx.update(|cx| crate::inbox::dispatch(cx, "w1".into(), boss));
+    cx.foreground_executor().block_test(t).unwrap();
+    assert_eq!(query(chat("w1"), runs, cx)["data"]["councils"], mine);
+    assert_eq!(query(chat("w2"), runs, cx)["data"]["councils"], json!([]));
+    // Non-owner identities without a session, or whose repo scope excludes the run, see none.
+    let draft = Identity::of(detached_core::backend::Kind::Draft, &f.repo);
+    assert_eq!(query(draft, runs, cx)["data"]["councils"], json!([]));
+    let unnamed = Identity::of(detached_core::backend::Kind::Chat, &f.repo);
+    assert_eq!(query(unnamed, runs, cx)["data"]["councils"], json!([]));
+    let other_repos = Identity {
+        repos: Some(vec![]),
+        ..chat("s1")
+    };
+    assert_eq!(query(other_repos, runs, cx)["data"]["councils"], json!([]));
     std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
     ended(&p, cx);
 }
@@ -1044,8 +1082,18 @@ fn a_run_left_without_an_end_closes_as_interrupted_and_its_trees_go(cx: &mut Tes
         untrusted: false,
         budget: None,
         codex: false,
+        ask: None,
+        depth: Default::default(),
+        lenses: vec![],
     };
-    r.append(record::now(), &Event::RunStarted(started))
+    r.append(
+        record::now(),
+        &Event::Asker {
+            session: "asker-int".into(),
+        },
+    )
+    .unwrap();
+    r.append(record::now(), &Event::RunStarted(Box::new(started)))
         .unwrap();
     let pinned = tree::pinned(&f.core, repo, "run1", &head).unwrap();
     let (work, branch) = tree::finder(&f.core, repo, "run1", "f1", &head).unwrap();
@@ -1057,6 +1105,211 @@ fn a_run_left_without_an_end_closes_as_interrupted_and_its_trees_go(cx: &mut Tes
     assert_eq!(s.ended, Some(End::Interrupted));
     assert_eq!(s.kept, [("f1".to_string(), branch, true)]);
     assert!(!pinned.exists() && work.join("b.txt").exists());
+    wait_for(cx, LONG, |cx| {
+        crate::inbox::Messages::get(cx)
+            .inbox("asker-int")
+            .iter()
+            .any(|m| m.id == "council:run1")
+    });
+    let note = cx.read(|cx| {
+        crate::inbox::Messages::get(cx)
+            .inbox("asker-int")
+            .iter()
+            .find(|m| m.id == "council:run1")
+            .unwrap()
+            .text
+            .clone()
+    });
+    assert!(
+        note.contains("stopped: interrupted") && note.contains("whole result"),
+        "{note}"
+    );
+}
+
+#[gpui::test]
+fn an_interrupted_agent_council_closes_and_notifies_on_startup(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use detached_core::council::record::{Event, Record, Subject};
+    use detached_core::inbox::{ActiveCouncil, Inbox, Message, Saved, Store};
+    let cli = detached_core::testutil::claude::fake();
+    let mut boot_dir = std::path::PathBuf::new();
+    let mut ended_dir = std::path::PathBuf::new();
+    let f = boot_on(cx, &cli, &[], &CLAUDE, |core| {
+        let repo = core.data_dir.parent().unwrap().join("repo");
+        let head = out(&core.env(), &repo, &["rev-parse", "HEAD"], Kind::Read)
+            .unwrap()
+            .trim()
+            .to_string();
+        let common = out(
+            &core.env(),
+            &repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            Kind::Read,
+        )
+        .unwrap();
+        let base_dir = Path::new(common.trim()).join("detached/council/main");
+        let started = || record::Started {
+            subject: Subject {
+                repo: repo.display().to_string(),
+                branch: "main".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: head.clone(),
+                head_sha: head.clone(),
+                of: Default::default(),
+            },
+            mode: "review".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: Default::default(),
+            cli: None,
+            schema: record::SCHEMA,
+            limits: vec![],
+            priors: vec![],
+            untrusted: false,
+            budget: None,
+            codex: false,
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+        };
+        // 1. Interrupted mid-run (RunStarted without RunEnded).
+        let r1 = Record::create(&base_dir.join("run-boot")).unwrap();
+        boot_dir = r1.dir.clone();
+        r1.append(
+            1,
+            &Event::Asker {
+                session: "boot-asker".into(),
+            },
+        )
+        .unwrap();
+        r1.append(2, &Event::RunStarted(Box::new(started())))
+            .unwrap();
+        // 2. Ended before crash, delivered to one asker and missing for the other.
+        let r2 = Record::create(&base_dir.join("run-ended")).unwrap();
+        ended_dir = r2.dir.clone();
+        r2.append(
+            1,
+            &Event::Asker {
+                session: "ended-kept".into(),
+            },
+        )
+        .unwrap();
+        r2.append(
+            2,
+            &Event::Asker {
+                session: "ended-new".into(),
+            },
+        )
+        .unwrap();
+        r2.append(3, &Event::RunStarted(Box::new(started())))
+            .unwrap();
+        r2.append(4, &Event::RunEnded(End::Done { gate: None }))
+            .unwrap();
+        // 3. Crashed during Phase::Preparing (no RunStarted / no record dir).
+        let mut saved = Saved::default();
+        for id in ["boot-asker", "ended-kept", "ended-new", "prep-asker"] {
+            saved.wake.insert(id.into());
+        }
+        saved.inboxes.insert(
+            "ended-kept".into(),
+            Arc::new(Inbox {
+                messages: vec![Message {
+                    id: "council:run-ended".into(),
+                    from: "detached".into(),
+                    text: "already kept".into(),
+                    reply_to: None,
+                    read: true,
+                    read_bytes: 0,
+                    report: true,
+                    worker: None,
+                }],
+            }),
+        );
+        saved.councils.insert(
+            "run-boot".into(),
+            ActiveCouncil {
+                workspace: String::new(),
+                repo: repo.display().to_string(),
+                task: "main".into(),
+                title: "Review `main`".into(),
+                askers: vec!["boot-asker".into()],
+            },
+        );
+        saved.councils.insert(
+            "run-ended".into(),
+            ActiveCouncil {
+                workspace: String::new(),
+                repo: repo.display().to_string(),
+                task: "main".into(),
+                title: "Review `main`".into(),
+                askers: vec!["ended-new".into()],
+            },
+        );
+        saved.councils.insert(
+            "run-prep".into(),
+            ActiveCouncil {
+                workspace: String::new(),
+                repo: repo.display().to_string(),
+                task: "main".into(),
+                title: "Review `main`".into(),
+                askers: vec!["prep-asker".into()],
+            },
+        );
+        Store::open(core).unwrap().save(&saved).unwrap();
+    });
+    wait_for(cx, LONG, |cx| {
+        let m = crate::inbox::Messages::get(cx);
+        m.saved.councils.is_empty()
+            && m.inbox("boot-asker")
+                .iter()
+                .any(|msg| msg.id == "council:run-boot")
+            && m.inbox("ended-new")
+                .iter()
+                .any(|msg| msg.id == "council:run-ended")
+            && m.inbox("prep-asker")
+                .iter()
+                .any(|msg| msg.id == "council:run-prep")
+    });
+    assert_eq!(
+        State::replay(&record::read(&boot_dir).unwrap()).ended,
+        Some(End::Interrupted)
+    );
+    assert_eq!(
+        State::replay(&record::read(&ended_dir).unwrap()).ended,
+        Some(End::Done { gate: None })
+    );
+    let text = |who: &str, id: &str| {
+        cx.read(|cx| {
+            crate::inbox::Messages::get(cx)
+                .inbox(who)
+                .iter()
+                .find(|msg| msg.id == id)
+                .unwrap()
+                .text
+                .clone()
+        })
+    };
+    let boot = text("boot-asker", "council:run-boot");
+    assert!(
+        boot.contains("stopped: interrupted") && boot.contains("whole result"),
+        "{boot}"
+    );
+    let ended = text("ended-new", "council:run-ended");
+    assert!(
+        ended.contains(": done.") && ended.contains("whole result"),
+        "{ended}"
+    );
+    assert_eq!(text("ended-kept", "council:run-ended"), "already kept");
+    let prep = text("prep-asker", "council:run-prep");
+    assert!(
+        prep.contains("Review `main`")
+            && prep.contains("stopped: interrupted")
+            && prep.contains("whole result"),
+        "{prep}"
+    );
+    drop(f);
 }
 
 fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
@@ -1316,7 +1569,7 @@ fn the_next_round_keeps_the_owner_s_trust_choice_budget_and_codex() {
             head_sha: "b".into(),
             of: Default::default(),
         };
-        let e = Event::RunStarted(Started {
+        let e = Event::RunStarted(Box::new(Started {
             subject,
             mode: "review".into(),
             trusted: !untrusted,
@@ -1329,7 +1582,10 @@ fn the_next_round_keeps_the_owner_s_trust_choice_budget_and_codex() {
             untrusted,
             budget,
             codex: untrusted,
-        });
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+        }));
         State::replay(&[(1, e)])
     };
     let rounds = |s: State| super::Rounds {

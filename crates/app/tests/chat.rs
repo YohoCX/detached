@@ -4737,8 +4737,7 @@ fn remove_drops_an_attachment(cx: &mut TestAppContext) {
     );
 }
 
-const COUNCIL: &str =
-    r#"{"action":"council","args":{"mode":"dialectic","over":{"question":"Why?"}}}"#;
+const COUNCIL: &str = r#"{"action":"council","args":{"mode":"dialectic","over":{"question":"Why?"},"intent":"i","focus":"f"}}"#;
 
 fn council_shown(cx: &mut VisualTestContext) -> bool {
     cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
@@ -5262,14 +5261,15 @@ fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut Te
     let setting = |cx: &mut TestApp| cx.settings(|s| s.block::<Config>(BLOCK).unwrap().council);
     assert_eq!(setting(cx), CouncilStart::Ask);
 
-    say(cx, &format!("act {COUNCIL}"));
+    // Another question each time: a repeat of a started one reuses its run.
+    say(cx, &format!("act {}", COUNCIL.replace("Why?", "Why not?")));
     let i = index_of(cx, "waiting");
     cx.click(("chat.council.always", i));
     wait_until(cx, council_shown);
     assert_eq!(setting(cx), CouncilStart::Free);
     back_to_the_chat(cx);
     idle(cx);
-    say(cx, &format!("act {COUNCIL}"));
+    say(cx, &format!("act {}", COUNCIL.replace("Why?", "How?")));
     wait_until(cx, council_shown);
     assert!(!items(cx).iter().any(|i| i.ends_with("waiting")));
 }
@@ -5312,7 +5312,7 @@ fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAp
     let cx = &mut open_seeded(cx, manual);
     let q = "Why does the cache grow without bound when entries expire early?";
     let act = json!({"action": "council", "args": {"mode": "dialectic", "budget": 5000,
-        "over": {"question": q}}});
+        "over": {"question": q}, "intent": "i", "focus": "f"}});
     say(cx, &format!("act {act}"));
     let i = index_of(cx, "waiting");
     let card = items(cx)[i].clone();
@@ -5357,7 +5357,7 @@ fn a_trusted_subject_with_unaccepted_settings_offers_no_start_even_when_free(
         sb.state.set_block(marks::BLOCK, p).unwrap();
     });
     let act = json!({"action": "council", "args": {"mode": "review",
-        "over": {"branch": {"branch": "feat"}}}});
+        "over": {"branch": {"branch": "feat"}}, "intent": "i", "focus": "f"}});
     say(cx, &format!("act {act}"));
     let i = index_of(cx, "waiting");
     assert!(items(cx)[i].contains("accept them in the Council form"));

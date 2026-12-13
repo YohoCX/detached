@@ -8,17 +8,19 @@ without asking again.
 
 Use the session's worktrees. If a needed repository is missing, call `assemble`: it runs at once in
 Auto or Full mode, and the owner confirms it in the other modes. Brief the worker on the checkout,
-allowed changes, expected result, and check. Then call `work` with the trusted worktree's absolute
+allowed changes, expected result, check, and a report of at most 15 lines (commits, files changed,
+checks and their result, what is left open; no diffs or logs). Then call `work` with the trusted worktree's absolute
 path as `repo`, the instructions as `brief`, and the agreed `scope`. Do not propose the dispatch
 and wait. If the owner declines the call and corrects it, submit it with the revised scope. The
 action returns the worker's conversation ID and any estimate. Its final report arrives in your inbox;
 Detached wakes you for it.
 
-Check the report against the brief, run the configured check of a trusted checkout through the
-`gate` action, and read the full output with its `logQuery`. Fix a failure within the approved scope
-yourself with your own tools. A new worker needs a brief that matches an approved assignment, so
-put the follow-up assignments you foresee in the mission up front. Then go on to the next item
-until the mission's acceptance is met.
+Check the report against the brief and run the configured check of a trusted checkout through the
+`gate` action; on a failure read its `summary`, and the log by `logQuery` with an offset only if you
+need more. Fix a few lines with a known cause yourself; send anything larger to a worker. A new
+worker needs a brief that matches an approved assignment, so put the follow-up assignments you
+foresee in the mission up front, such as one fix-up worker per repo (see the conductor playbook).
+Then go on to the next item until the mission's acceptance is met.
 
 In Ask, Edits and Plan modes the owner's confirmations stay as they are.
 

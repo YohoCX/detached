@@ -39,7 +39,7 @@ pub enum Act {
     Gate(GateAct),
     Send(SendAct),
     Watch(WatchAct),
-    Council(CouncilAct),
+    Council(Box<CouncilAct>),
     Assemble(AssembleAct),
     Work(WorkAct),
     Loop(Plan),
@@ -362,6 +362,17 @@ pub struct CouncilAct {
     pub repo: Option<String>,
     /// Tokens after which the run pauses and asks.
     pub budget: Option<u64>,
+    /// The decision the run informs; refused when missing.
+    pub intent: Option<String>,
+    /// What to look for; refused when missing.
+    pub focus: Option<String>,
+    pub criteria: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Standard when left out.
+    pub depth: Option<crate::council::mode::Depth>,
+    #[serde(default)]
+    pub lenses: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -556,8 +567,16 @@ fn tools(role: Role) -> Value {
                 (triage), {\"document\": \"PLAN.md\"} (plan-review), {\"question\": \"...\"} (dialectic, \
                 brainstorm)"},
             "repo": s("The repo's path; this session's when left out"),
-            "budget": {"type": "integer", "description": "Tokens after which the run pauses and asks"}}),
-        &["mode", "over"],
+            "budget": {"type": "integer", "description": "Tokens after which the run pauses and asks"},
+            "intent": s("The decision the run informs, e.g. \"gate before opening the MR for step 2\""),
+            "focus": s("What to look for"),
+            "criteria": s("Acceptance criteria to check the subject against"),
+            "paths": {"type": "array", "items": {"type": "string"}, "description": "The files or folders in scope"},
+            "depth": {"type": "string", "enum": ["quick", "standard", "deep"],
+                "description": "quick: one finder on Sonnet at medium effort; standard (default): first two finders or given lenses at medium effort; deep: full roster at high effort; debate and triage keep all sides"},
+            "lenses": {"type": "array", "items": {"type": "string"},
+                "description": "Which roles sit as finders, e.g. [\"bugs\", \"docs\"]; the mode's own when left out"}}),
+        &["mode", "over", "intent", "focus"],
     );
     let checkout = object(
         json!({"repo": s("The main checkout's absolute path from the workspace list"),
@@ -635,8 +654,10 @@ fn tools(role: Role) -> Value {
          this one's group; `watch` puts one message into this session's inbox when a process is \
          ready or a pipeline ends; `council` starts a Council, several agents that review a branch, \
          MR, issue or document or argue a question, as the person's setting allows: it may ask them \
-         first, and the answer is the run's id, whose results `councils` in `detached_read` gives. \
-         A Council's own participants cannot. `assemble` adds repositories in managed worktrees \
+         first. Give the decision it informs (`intent`) and what to look for (`focus`); `depth` \
+         sizes it. A run on the same head, mode, depth and lenses is reused, and the result \
+         arrives in this session's inbox when the run ends: do not poll `councils`. A \
+         Council's own participants cannot. `assemble` adds repositories in managed worktrees \
          to this chat's named session after the user confirms, unless this chat is in Auto or Full \
          mode. Call it with `repos: []` to list \
          its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
@@ -742,7 +763,7 @@ fn tools(role: Role) -> Value {
             ),
         ]);
         act_description.push_str(
-            " As the mission conductor, start with the steps in detached_read's `{ playbook(name: \"cookbook\") }` \
+            " As the mission conductor, follow detached_read's `{ playbook(name: \"conductor\") }` \
              and use the scope the owner agreed to. Auto or Full skips eligible action confirmations. \
              The owner approves the mission scope once, in every mode: record the brief and the exact `work` and `loop` arguments with `mission` and request the approval. After it, launch what it covers at once instead of proposing it and waiting; a launch that differs from it is refused. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
              session's task checklist: add items, tick them done, name who does one (`by`: a \
@@ -753,8 +774,8 @@ fn tools(role: Role) -> Value {
              in every mode. It answers `finished` once the owner confirms, or says that the owner declined or cancelled. Without a desktop to show the form it errors at once: report your summary instead.",
         );
         read_description.push_str(
-            " As the mission conductor, follow the short startup steps in \
-             `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
+            " As the mission conductor, follow \
+             `{ playbook(name: \"conductor\") }`; recipes are in `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
              Ask the owner only for goals, limits, acceptance or verification that the repos, tracker and docs do not answer. \
              Auto or Full skips eligible action confirmations. The owner approves the mission \
              scope once, in every mode; then act until the acceptance is met. Read the chosen playbook, for example `{ playbook(name: \"work\") }`. Pass `repo` with \
@@ -803,7 +824,11 @@ mod tests {
         let names = act["action"]["enum"].as_array().unwrap();
         let schemas = act["args"]["anyOf"].as_array().unwrap();
         let book = crate::playbooks::load("cookbook", None).unwrap();
-        let blocks: Vec<&str> = (book.split("```json\n").skip(1))
+        let guide = crate::playbooks::load("conductor", None).unwrap();
+        let blocks: Vec<&str> = book
+            .split("```json\n")
+            .skip(1)
+            .chain(guide.split("```json\n").skip(1))
             .map(|b| b.split("```").next().unwrap())
             .collect();
         assert!(blocks.len() > 10);
@@ -820,12 +845,12 @@ mod tests {
         let read = listed["tools"][0]["description"].as_str().unwrap();
         let act = listed["tools"][1]["description"].as_str().unwrap();
         for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
-            assert!(entry.contains(r#"playbook(name: "cookbook")"#));
+            assert!(entry.contains(r#"playbook(name: "conductor")"#));
             assert!(entry.contains("Auto or Full skips eligible action confirmations"));
             assert!(entry.contains("approves the mission scope once, in every mode"));
         }
         let opening = book
-            .split("## Start a mission")
+            .split("## Look around")
             .next()
             .unwrap()
             .replace('\n', " ");
@@ -1135,6 +1160,26 @@ mod tests {
         let mr = act(json!({"mode": "triage", "over": {"mr": 7}, "repo": "/r"}));
         assert!(matches!(mr, Ok(Act::Council(c)) if c.over == CouncilOver::Mr(7)));
         assert!(act(json!({"mode": "review", "over": {"tag": "v1"}})).is_err());
+        let asked = act(
+            json!({"mode": "gate", "over": {"mr": 7}, "intent": "i", "focus": "f",
+            "paths": ["src"], "depth": "quick", "lenses": ["bugs"]}),
+        );
+        let Ok(Act::Council(c)) = asked else { panic!() };
+        let depth = Some(crate::council::mode::Depth::Quick);
+        assert_eq!(
+            (c.depth, &c.paths[..], &c.lenses[..]),
+            (depth, &["src".to_string()][..], &["bugs".to_string()][..])
+        );
+        assert!(act(json!({"mode": "gate", "over": {"mr": 7}, "depth": "huge"})).is_err());
+        let listed = tools(Role::Chat);
+        let schemas = &listed["tools"][1]["inputSchema"]["properties"]["args"]["anyOf"];
+        let council = (schemas.as_array().unwrap().iter())
+            .find(|s| s["properties"].get("intent").is_some())
+            .unwrap();
+        assert_eq!(
+            council["required"],
+            json!(["mode", "over", "intent", "focus"])
+        );
     }
 
     #[test]

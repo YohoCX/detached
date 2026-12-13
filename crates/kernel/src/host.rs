@@ -373,7 +373,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         group: group.map_or(vec![], |(id, g)| {
             g.members.iter().filter(|x| *x != id).cloned().collect()
         }),
-        councils: councils(cx, who),
+        councils: councils(cx, who, visible_repos),
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
         gate_logs: who.subject.is_none(),
@@ -381,16 +381,25 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
 }
 
 /// The live councils `who` reads: the owner every one, a participant its own run with its own
-/// findings, a verifier the one it judges; another session none.
-fn councils(cx: &App, who: &Identity) -> Vec<CouncilSnap> {
-    if who.subject.is_some() && who.council.is_none() {
+/// findings, a verifier the one it judges, an agent session the ones it or its conductor started.
+fn councils(cx: &App, who: &Identity, visible_repos: &[RepoInfo]) -> Vec<CouncilSnap> {
+    let owner = *who == Identity::owner();
+    let scope = who.council.as_ref();
+    if !owner && scope.is_none() && (who.subject.is_some() || who.session.is_none()) {
         return vec![];
     }
-    let scope = who.council.as_ref();
+    let asker = who.session.as_ref().filter(|_| scope.is_none());
+    let boss = asker
+        .and_then(|id| crate::inbox::dispatch_info(cx, id))
+        .map(|d| d.conductor);
     let mut all = vec![];
     for p in crate::council::live::owners(cx) {
         let p = p.read(cx);
-        if who.workset.is_some() && !who.repos(cx).iter().any(|r| r.path == p.repo) {
+        let asked = |a: &String| Some(a) == asker || Some(a) == boss.as_ref();
+        if !owner
+            && scope.is_none()
+            && (!visible_repos.iter().any(|r| r.path == p.repo) || !p.askers.iter().any(asked))
+        {
             continue;
         }
         if scope.is_some_and(|s| s.run != p.run) {

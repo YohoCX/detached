@@ -47,7 +47,7 @@ fn seed_council_finding(sb: &Sandbox, repo: &Path) {
     let now = detached_core::council::record::now();
     rec.append(
         now,
-        &Event::RunStarted(Started {
+        &Event::RunStarted(Box::new(Started {
             subject: Subject {
                 repo: repo.display().to_string(),
                 branch: "feature".into(),
@@ -68,7 +68,10 @@ fn seed_council_finding(sb: &Sandbox, repo: &Path) {
             untrusted: false,
             budget: None,
             codex: false,
-        }),
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+        })),
     )
     .unwrap();
     rec.append(

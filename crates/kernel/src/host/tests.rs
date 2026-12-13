@@ -839,12 +839,18 @@ fn docs_search_plans_and_decisions_in_a_repo_without_an_index(cx: &mut TestAppCo
 fn only_a_chat_may_start_a_council() {
     use detached_core::backend::Kind as Session;
     use detached_core::host::{CouncilAct, CouncilOver};
-    let act = Act::Council(CouncilAct {
+    let act = Act::Council(Box::new(CouncilAct {
         mode: "triage".into(),
         over: CouncilOver::Mr(1),
         repo: None,
         budget: None,
-    });
+        intent: None,
+        focus: None,
+        criteria: None,
+        paths: vec![],
+        depth: None,
+        lenses: vec![],
+    }));
     assert_eq!(Identity::of(Session::Chat, "/r").may(&act), Ok(()));
     let scope = Scope {
         run: "r".into(),

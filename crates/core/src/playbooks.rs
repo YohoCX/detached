@@ -15,10 +15,11 @@ pub fn load(name: &str, repo: Option<(&AppState, &Path)>) -> Result<String> {
         "plan-review" => include_str!("playbooks/plan-review.md"),
         "loop" => include_str!("playbooks/loop.md"),
         "cookbook" => include_str!("playbooks/cookbook.md"),
+        "conductor" => include_str!("playbooks/conductor.md"),
         _ => return Err(Error::Other(format!("Unknown playbook: {name}"))),
     };
     let finish = |text: &str| match name {
-        "cookbook" => text.trim().to_owned(),
+        "cookbook" | "conductor" => text.trim().to_owned(),
         _ => format!("{}\n\n{SCOPE}", text.trim()),
     };
     let Some((core, repo)) = repo else {
@@ -59,6 +60,7 @@ mod tests {
             assert!(text.ends_with(SCOPE), "{text}");
         }
         assert!(!load("cookbook", None).unwrap().contains(SCOPE));
+        assert!(!load("conductor", None).unwrap().contains(SCOPE));
         assert!(load("../work", None).is_err());
     }
 

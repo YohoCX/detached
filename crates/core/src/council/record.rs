@@ -86,6 +86,13 @@ pub struct Started {
     /// Codex verified first.
     #[serde(default)]
     pub codex: bool,
+    #[serde(default)]
+    pub ask: Option<super::run::Ask>,
+    /// An older record's run was deep.
+    #[serde(default)]
+    pub depth: super::mode::Depth,
+    #[serde(default)]
+    pub lenses: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +129,7 @@ pub enum End {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    RunStarted(Started),
+    RunStarted(Box<Started>),
     Stage {
         stage: Stage,
     },
@@ -248,6 +255,9 @@ pub enum Event {
     },
     FixDiscarded {
         finding: String,
+    },
+    Asker {
+        session: String,
     },
     RunEnded(End),
 }
@@ -401,6 +411,8 @@ pub struct State {
     pub outcome: Option<host::Outcome>,
     pub synthesis: Option<host::Synthesis>,
     pub ideas: Vec<Idea>,
+    #[serde(default)]
+    pub askers: Vec<String>,
 }
 
 impl State {
@@ -418,7 +430,7 @@ impl State {
         }
         self.last = at;
         match e {
-            Event::RunStarted(s) => self.started = Some(s.clone()),
+            Event::RunStarted(s) => self.started = Some((**s).clone()),
             Event::Stage { stage } => {
                 self.stage = Some(*stage);
                 self.line(at, "stage", "", String::new());
@@ -691,6 +703,11 @@ impl State {
             Event::FixDiscarded { finding } => {
                 if let Some(f) = self.fixes.get_mut(finding) {
                     f.discarded = true;
+                }
+            }
+            Event::Asker { session } => {
+                if !self.askers.contains(session) {
+                    self.askers.push(session.clone());
                 }
             }
             Event::RunEnded(end) => {

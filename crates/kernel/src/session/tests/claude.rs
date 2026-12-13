@@ -819,7 +819,7 @@ fn a_council_call_is_refused_to_a_participant_and_where_the_setting_is_never(
     use detached_core::adapters::{BLOCK, Config as Agents, CouncilStart};
     let f = boot(cx, &[]);
     let act = json!({"action": "council",
-        "args": {"mode": "dialectic", "over": {"question": "why"}}});
+        "args": {"mode": "dialectic", "over": {"question": "why"}, "intent": "i", "focus": "f"}});
     let text = |r: Value| r["content"][0]["text"].as_str().unwrap().to_string();
     let participant = open(&f, Kind::Untrusted, cx);
     let refused = call(&participant, "detached_act", act.clone(), cx);

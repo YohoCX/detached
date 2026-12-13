@@ -19,6 +19,8 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
   (`report_*`, `done`), `proc`, `define`, `gate`, `send`, `watch`, `council`, `assemble`, `work`,
   `loop`, `resume_loop`, `stop_loop`, `report_step`, `track`, `name`, `mission`, `finish`, `title`. `Act::name()` is what `Identity::may` checks.
 - `Outcome::check`, `Synthesis::check`, `Rank::check` refuse blank arguments (and a rank outside 1–5).
+- `CouncilAct` carries the caller's `intent` and `focus` (required in the schema; `council::run::start_of`
+  refuses a call without them), `criteria`, `paths`, `depth` (standard when left out) and `lenses`.
 - `ProcAct`, `DefineAct`, `GateAct`, `SendAct`, `WatchAct`, `CouncilAct`, `AssembleAct`, `WorkAct`,
   `NameAct`, `FinishAct` (goal, result, checks, remaining), `TitleAct`, `ResumeLoop` — typed args; `define`, `gate`, `work`, `name`, `title`,
   `resume_loop` refuse unknown fields.

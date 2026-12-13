@@ -1,17 +1,22 @@
 //! An agent's call to start a Council: the person's setting says whether it asks first. The call
-//! waits for the answer, and its result is the run's place for `councils` to read.
+//! waits for the answer; a run on the same head, mode, depth and lenses is reused, and the result
+//! goes to the asker's inbox when the run ends.
 
+use std::path::Path;
 use std::time::Duration;
 
 use detached_core::adapters::{self, CLAUDE, CODEX, Config, CouncilStart};
 use detached_core::backend::{self, Tool};
-use detached_core::council::run::{self, Over, Start};
+use detached_core::council::mode::Depth;
+use detached_core::council::record::{End, Gate, Of, State, Status as RecStatus, Subject};
+use detached_core::council::run::{self, Ask, Over, Start};
+use detached_core::council::track;
 use detached_core::host::CouncilAct;
 use futures::channel::oneshot;
-use gpui::{App, AsyncApp, Entity, Task};
+use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
-use super::live;
+use super::live::{self, Phase, Status as LiveStatus};
 use crate::activity::Activity;
 use crate::blocking::{self, FRAME};
 use crate::doc::Doc;
@@ -43,6 +48,129 @@ fn subject(s: &Start) -> String {
     }
 }
 
+struct Want<'a> {
+    start: &'a Start,
+    subject: &'a Subject,
+    seats: &'a [String],
+}
+
+fn same_of(a: &Of, b: &Of) -> bool {
+    match (a, b) {
+        (Of::Branch, Of::Branch) => true,
+        (Of::Mr { number: a, .. }, Of::Mr { number: b, .. }) => a == b,
+        (Of::Issue { number: a, .. }, Of::Issue { number: b, .. }) => a == b,
+        (Of::Document { path: a }, Of::Document { path: b }) => a == b,
+        (Of::Question { text: a }, Of::Question { text: b }) => a == b,
+        _ => false,
+    }
+}
+
+fn degraded(st: &State) -> bool {
+    st.participants
+        .iter()
+        .any(|p| p.status == RecStatus::Degraded)
+}
+
+fn healthy_done(st: &State) -> bool {
+    matches!(
+        st.ended,
+        Some(End::Done {
+            gate: None | Some(Gate::Ship | Gate::Block)
+        })
+    ) && !degraded(st)
+}
+
+fn same(
+    w: &Want<'_>,
+    mode: &str,
+    depth: Depth,
+    seats: &[String],
+    ask: Option<&Ask>,
+    subject: &Subject,
+) -> bool {
+    w.start.mode == mode
+        && w.start.depth == depth
+        && w.seats == seats
+        && w.start.ask.as_ref() == ask
+        && w.subject.base_sha == subject.base_sha
+        && w.subject.head_sha == subject.head_sha
+        && same_of(&w.subject.of, &subject.of)
+}
+
+/// Newest healthy live run matching `w`, attaching `asker` and wake when still running.
+fn reuse_live(
+    cx: &mut App,
+    w: &Want<'_>,
+    task: &str,
+    asker: Option<&String>,
+) -> Option<(String, Option<String>)> {
+    let p = live::owners(cx)
+        .iter()
+        .rev()
+        .find(|p| {
+            let p = p.read(cx);
+            let healthy = !p.is_cancelled()
+                && !p.paused_for_owner()
+                && !degraded(&p.state)
+                && !p.live.iter().any(|l| l.status == LiveStatus::Degraded)
+                && match p.phase {
+                    Phase::Ended => healthy_done(&p.state),
+                    Phase::Preparing | Phase::Running => p.state.ended.is_none(),
+                    Phase::Ending | Phase::Failed(_) => false,
+                };
+            if !healthy || p.repo != w.start.repo || p.task != task {
+                return false;
+            }
+            let (subject, seats) = match &p.state.started {
+                Some(x) => (
+                    &x.subject,
+                    x.seats.iter().map(|s| s.role.clone()).collect::<Vec<_>>(),
+                ),
+                None => match &p.preview {
+                    Some(sub) => (sub, p.seats.clone()),
+                    None => return false,
+                },
+            };
+            same(
+                w,
+                &p.start.mode,
+                p.start.depth,
+                &seats,
+                p.start.ask.as_ref(),
+                subject,
+            )
+        })?
+        .clone();
+    let ended = p.read(cx).phase == Phase::Ended;
+    if let Some(a) = asker {
+        p.update(cx, |p, cx| p.add_asker(a.clone(), cx));
+        if !ended {
+            crate::inbox::set_wake(cx, a, true);
+        }
+    }
+    let p = p.read(cx);
+    let summary = ended.then(|| live::summary(&p.run, &p.title(), &p.state, None, true));
+    Some((p.run.clone(), summary))
+}
+
+fn reused_reply(s: &Start, id: String, result: Option<String>, is_live: bool) -> Value {
+    let alike = format!("Same head, mode, depth and lenses as run {id}");
+    let next = match (&result, is_live) {
+        (Some(_), true) => format!(
+            "{alike}, which ended: its result is in `result`, with details in councils(run: \"{id}\")."
+        ),
+        (Some(_), false) => {
+            format!("{alike}, which ended: `result` in this reply is the whole of it.")
+        }
+        (None, _) => format!(
+            "{alike}, still running: its result arrives in your inbox when it ends, \
+             with details in councils(run: \"{id}\"). Do not poll."
+        ),
+    };
+    json!({"reused": true, "run": id, "repo": s.repo, "task": run::task_of(s),
+        "result": result, "next": next})
+}
+
 pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<Value, String>> {
     if config(cx).council == CouncilStart::Never {
         return Task::ready(Err(NEVER.into()));
@@ -68,7 +196,11 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
         c.shows(&CODEX) && !c.shows(&CLAUDE)
     };
     let at_repo = repo.clone();
-    let made = blocking::run(cx, move || run::start_of(&core, &act, &at_repo));
+    let made = blocking::run(cx, move || {
+        let s = run::start_of(&core, &act, &at_repo)?;
+        let seats = run::seats(&core, &s)?;
+        Ok::<_, detached_core::error::Error>((s, seats))
+    });
     let rounds = super::rounds_in(
         cx,
         crate::calls::Scope::local(scope.workspace.clone()),
@@ -76,25 +208,61 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
         false,
     );
     let rounds = Interest::new(rounds, cx);
-    let gate = {
+    let check = {
         let me = me.clone();
-        move |cx: &mut AsyncApp| {
-            cx.update(|cx| match (me.read(cx).same_turn(at), config(cx).council) {
-                (false, _) => Err(CANCELLED.to_string()),
-                (_, CouncilStart::Never) => Err(NEVER.to_string()),
-                (_, c) => Ok(c),
-            })
+        move |cx: &mut App| match (me.read(cx).same_turn(at), config(cx).council) {
+            (false, _) => Err(CANCELLED.to_string()),
+            (_, CouncilStart::Never) => Err(NEVER.to_string()),
+            (_, c) => Ok(c),
         }
     };
     cx.spawn(async move |cx| {
-        let mut s = made.await.map_err(|e| e.to_string())?;
+        let (mut s, seats) = made.await.map_err(|e| e.to_string())?;
         s.codex = codex;
         let pv = cx.update(|cx| live::preview_in(scope.clone(), s.clone(), cx));
         let pv = pv.await.map_err(|e| e.to_string())?;
         s.head = Some(pv.subject.head_sha.clone());
+        let task = run::task_of(&s);
+        if let Some((id, result)) = cx.update(|cx| {
+            check(cx)?;
+            let sid = me.read(cx).id.clone();
+            let want = Want {
+                start: &s,
+                subject: &pv.subject,
+                seats: &seats,
+            };
+            Ok::<_, String>(reuse_live(cx, &want, &task, sid.as_ref()))
+        })? {
+            return Ok(reused_reply(&s, id, result, true));
+        }
+        let (repo_path, task_key) = (s.repo.clone(), task.clone());
+        let recorded = cx.update(|cx| {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || {
+                track::rounds(&core, Path::new(&repo_path), &task_key)
+            })
+        });
+        if let Ok(recorded) = recorded.await {
+            let want = Want {
+                start: &s,
+                subject: &pv.subject,
+                seats: &seats,
+            };
+            if let Some((run, st)) = recorded.iter().rev().find(|(_, st)| {
+                healthy_done(st)
+                    && st.started.as_ref().is_some_and(|x| {
+                        let got: Vec<String> = x.seats.iter().map(|s| s.role.clone()).collect();
+                        same(&want, &x.mode, x.depth, &got, x.ask.as_ref(), &x.subject)
+                    })
+            }) {
+                cx.update(&check)?;
+                let result = live::summary(run, &live::title(&s), st, None, false);
+                return Ok(reused_reply(&s, run.clone(), Some(result), false));
+            }
+        }
         let unaccepted = !pv.accepted && !pv.items.is_empty();
         let blocked = unaccepted && pv.trust.trusted;
-        if gate(cx)? == CouncilStart::Ask || blocked {
+        if cx.update(&check)? == CouncilStart::Ask || blocked {
             let until = cx.background_executor().now() + WAIT;
             while !cx.update(|cx| rounds.loaded(cx).is_some())
                 && cx.background_executor().now() < until
@@ -133,15 +301,34 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
                 Ok(backend::Answer::Reject) => return Err("Declined by the user.".into()),
                 _ => return Err("The turn ended before the user answered.".into()),
             }
-            gate(cx)?;
         }
-        Ok(cx.update(|cx| {
+        cx.update(|cx| {
+            check(cx)?;
+            let sid = me.read(cx).id.clone();
+            let want = Want {
+                start: &s,
+                subject: &pv.subject,
+                seats: &seats,
+            };
+            if let Some((id, result)) = reuse_live(cx, &want, &task, sid.as_ref()) {
+                return Ok(reused_reply(&s, id, result, true));
+            }
             let p = live::start_in(scope.clone(), s, cx);
+            p.update(cx, |p, cx| {
+                p.preview = Some(pv.subject);
+                p.seats = seats;
+                if let Some(a) = &sid {
+                    p.add_asker(a.clone(), cx);
+                }
+            });
             let (repo, task, run) = {
                 let p = p.read(cx);
                 (p.repo.clone(), p.task.clone(), p.run.clone())
             };
             let title = p.read(cx).title();
+            if let Some(a) = &sid {
+                crate::inbox::set_wake(cx, a, true);
+            }
             let asker = me.read(cx).spec.repo.clone();
             let w = Workspace::global(cx);
             if w.read(cx).scope().id() == &scope
@@ -157,8 +344,8 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
                 let said = format!("Council started: {title}");
                 Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
             }
-            json!({"started": title, "repo": repo, "task": task, "run": run,
-                "next": "Read its results through `councils` in detached_read."})
-        }))
+            Ok(json!({"started": title, "repo": repo, "task": task, "run": run,
+                "next": "Its result arrives in your inbox when the run ends. Do not poll `councils`."}))
+        })
     })
 }
