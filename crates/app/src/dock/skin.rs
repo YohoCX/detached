@@ -291,13 +291,17 @@ impl TabGroupRenderer for Group {
         let active = group.active_ix();
         let count = group.panels().len();
         let ids: Vec<_> = group.panels().iter().map(|p| p.panel_id(cx)).collect();
-        let closable: Vec<bool> = (labels.iter().zip(&ids))
+        let can_close: Vec<bool> = (labels.iter().zip(&ids))
             .map(|(l, id)| match &l.doc {
                 Some(doc) => gpui_kit::base::dock::Panel::closable(doc.read(cx), cx),
                 None => group.is_panel_closable(*id, cx),
             })
             .collect();
         let node = group.node();
+        let focused = self
+            .0
+            .upgrade()
+            .is_none_or(|a| panes::is_focused(a.read(cx), node, cx));
         let shown = 0..count;
         let widths: Vec<f32> = shown
             .clone()
@@ -305,7 +309,7 @@ impl TabGroupRenderer for Group {
                 Some(w) => w.as_f32(),
                 None => estimate(
                     &labels[ix].title,
-                    closable[ix],
+                    can_close[ix],
                     labels[ix].unsaved,
                     window,
                     cx,
@@ -323,7 +327,7 @@ impl TabGroupRenderer for Group {
             .into_iter()
             .map(|ix| {
                 let l = &labels[ix];
-                let (on, id, closable) = (active == ix, ids[ix], closable[ix]);
+                let (on, id, closable) = (active == ix, ids[ix], can_close[ix]);
                 let preview = l.doc.as_ref().is_some_and(|d| !d.read(cx).keep);
                 let group_ = group.clone();
                 let clicked = group.clone();
@@ -359,11 +363,42 @@ impl TabGroupRenderer for Group {
                 let drag_fit = fit.clone();
                 let drag_title = title.clone();
                 let ring = t.selected_ring;
+                let others: Vec<_> = ids
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| j != ix && can_close[j])
+                    .map(|(_, &pid)| pid)
+                    .collect();
+                let to_right: Vec<_> = ids
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| j > ix && can_close[j])
+                    .map(|(_, &pid)| pid)
+                    .collect();
+                let all_closable: Vec<_> = ids
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| can_close[j])
+                    .map(|(_, &pid)| pid)
+                    .collect();
+                let copy_path = l.doc.as_ref().and_then(|d| match &d.read(cx).doc {
+                    kernel::doc::Doc::File(loc) => {
+                        Some(ui::menu::checkout_path(&loc.repo, &loc.path))
+                    }
+                    kernel::doc::Doc::Diff(diff) => {
+                        Some(ui::menu::checkout_path(&diff.repo, &diff.path))
+                    }
+                    kernel::doc::Doc::Loose(path) => Some(path.clone()),
+                    _ => None,
+                });
+                let menu_closed = closed.clone();
+                let menu_select = select.clone();
                 div()
                     .id(l.id.clone())
                     .test_support()
                     .role(Role::Tab)
                     .aria_toggled(on.into())
+                    .aria_selected(on && focused)
                     .aria_label(l.marked())
                     .group("tab")
                     .flex()
@@ -386,15 +421,19 @@ impl TabGroupRenderer for Group {
                     })
                     .relative()
                     .font_weight(FontWeight::MEDIUM)
-                    .map(|d| match on {
-                        true => d
+                    .map(|d| match (on, focused) {
+                        (true, true) => d
                             .bg(t.segment_bg)
                             .shadow(vec![
                                 BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(px(2.)),
                             ])
                             .text_color(t.fg)
                             .font_weight(FontWeight::SEMIBOLD),
-                        false => d
+                        (true, false) => d
+                            .bg(t.tab_unfocused)
+                            .text_color(t.muted)
+                            .hover(|s| s.text_color(t.fg)),
+                        (false, _) => d
                             .text_color(t.muted)
                             .hover(|s| s.bg(t.tab_unfocused).text_color(t.fg))
                             .active(|s| s.bg(t.tab_active).text_color(t.fg)),
@@ -406,6 +445,49 @@ impl TabGroupRenderer for Group {
                         if let (2, Some(d)) = (e.click_count(), &kept) {
                             d.update(cx, |d, cx| d.keep(cx));
                         }
+                    })
+                    .on_aux_click(move |e, window, cx| {
+                        if !e.is_secondary() {
+                            return;
+                        }
+                        let mut menu = ui::Menu::default()
+                            .item_if(closable, "Close", {
+                                let closed = menu_closed.clone();
+                                move |w, cx| closed(w, cx)
+                            })
+                            .item_if(!others.is_empty(), "Close Others", {
+                                let others = others.clone();
+                                move |w, cx| panes::close_panels(others.clone(), w, cx)
+                            })
+                            .item_if(!to_right.is_empty(), "Close Tabs to the Right", {
+                                let to_right = to_right.clone();
+                                move |w, cx| panes::close_panels(to_right.clone(), w, cx)
+                            })
+                            .item_if(!all_closable.is_empty(), "Close All", {
+                                let all_closable = all_closable.clone();
+                                move |w, cx| panes::close_panels(all_closable.clone(), w, cx)
+                            })
+                            .separator()
+                            .item("Split Right", {
+                                let select = menu_select.clone();
+                                move |w, cx| {
+                                    select(w, cx);
+                                    actions::dispatch(w, cx, "pane.splitRight");
+                                }
+                            })
+                            .item("Split Down", {
+                                let select = menu_select.clone();
+                                move |w, cx| {
+                                    select(w, cx);
+                                    actions::dispatch(w, cx, "pane.splitDown");
+                                }
+                            });
+                        if let Some(path) = copy_path.as_deref() {
+                            menu = menu
+                                .separator()
+                                .item("Copy Path", ui::menu::copy_path(path));
+                        }
+                        menu.show(e.position(), window, cx);
                     })
                     .when(closable, |d| {
                         d.on_mouse_down(MouseButton::Middle, move |_, window, cx| {

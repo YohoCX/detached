@@ -5,7 +5,7 @@ use detached_core::council::record::{self, State};
 use detached_core::council::run::Preview;
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::{AnyElement, ClickEvent, FocusHandle, Focusable, KeyDownEvent, Task};
+use gpui_kit::{AnyElement, ClickEvent, FocusHandle, Focusable, KeyDownEvent, Role, Task};
 use kernel::calls::{FixAction, Scope};
 use kernel::council::fixes::{self, Phase};
 use kernel::council::live;
@@ -564,14 +564,25 @@ impl Render for FixCard {
         let mut out_card = card(passed, cx).child(head);
         out_card = out_card.children(commits.iter().enumerate().map(|(i, [sha, _, subject])| {
             let line = format!("{} {subject}", &sha[..sha.len().min(8)]);
+            let (repo, sha) = (self.repo.clone(), sha.clone());
             div()
                 .id(("council.fix.commit", i))
                 .test_support()
+                .role(Role::Button)
                 .aria_label(line.clone())
+                .tab_index(0)
+                .cursor_pointer()
+                .rounded(theme::radius::ITEM)
+                .px(space::XS)
+                .py(space::XXS)
                 .text_size(text::small())
                 .text_color(t.muted)
                 .font_family(theme::mono(cx))
                 .truncate()
+                .hover(|s| s.bg(t.hover).text_color(t.fg))
+                .on_hint_click(move |_, window, cx| {
+                    crate::history::open_commit(&repo, &sha, window, cx);
+                })
                 .child(line)
         }));
         if let Some(hooks) = state.map(|s| &s.hooks).filter(|h| !h.is_empty()) {

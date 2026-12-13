@@ -1205,6 +1205,14 @@ pub(super) fn confirm_unsaved(
     .detach();
 }
 
+pub(super) fn close_panels(ids: Vec<PanelId>, w: &mut Window, cx: &mut App) {
+    if !ids.is_empty()
+        && let Some(area) = super::current_area(cx)
+    {
+        confirm_close(area, ids, None, w, cx);
+    }
+}
+
 fn close(pane: bool, w: &mut Window, cx: &mut App) {
     let Some(a) = super::current_area(cx) else {
         return;

@@ -1253,9 +1253,9 @@ fn label(app: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String
 }
 
 /// Clicks `id` in the finding's detail, scrolled to the middle of its column first.
-fn fix_click(app: &mut VisualTestContext, id: &'static str) {
+fn fix_click(app: &mut VisualTestContext, id: impl Into<ElementId> + Clone) {
     let detail = app.find("council.findings.detail").unwrap().bounds();
-    let dy = detail.center().y - app.find(id).unwrap().bounds().center().y;
+    let dy = detail.center().y - app.find(id.clone()).unwrap().bounds().center().y;
     // On the column's padding: the brief under its middle would take the wheel.
     app.simulate_event(ScrollEvent {
         position: point(detail.origin.x + px(4.), detail.center().y),
@@ -1904,4 +1904,428 @@ fn council_lists_and_opens_a_host_round(cx: &mut TestAppContext) {
     wait_until(&mut app, |app| {
         app.find(("council.participant", 3usize)).is_some()
     });
+}
+
+#[gpui_kit::test]
+fn fix_diff_button_and_commit_row_open_fix_branch_changes(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "reviewed");
+        sb.git(&r, &["switch", "-qc", "feat"]);
+        sb.commit(&r, "a.txt", "let x = 1\n", "feat");
+        mark_trusted(sb, &r);
+        fix_mode(sb);
+    });
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    app.click("council.form.start");
+    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
+    app.click("council.finding.f1-1");
+    wait_until(&mut app, |cx| cx.find("council.fix").is_some());
+    quiet(&app.sb);
+    fix_click(&mut app, "council.fix");
+    start_fix(
+        &mut app,
+        "write a.txt let x = 2;commit fix x;write b.txt let y = 3;commit add b",
+    );
+    wait_until(&mut app, |cx| {
+        label(cx, ("council.fix.commit", 0usize)).is_some_and(|l| l.ends_with(" add b"))
+            && label(cx, ("council.fix.commit", 1usize)).is_some_and(|l| l.ends_with(" fix x"))
+    });
+
+    fix_click(&mut app, ("council.fix.commit", 1usize));
+    wait_until(&mut app, |cx| {
+        cx.find("details.files").is_some()
+            && matches!(
+                cx.workspace(|w, _| w.shown().cloned()),
+                Some(Doc::Log { .. })
+            )
+    });
+
+    app.click("rail.overview");
+    wait_until(&mut app, |cx| cx.find(("needs.diffFix", 0usize)).is_some());
+    app.click(("needs.diffFix", 0usize));
+    wait_until(
+        &mut app,
+        |cx| matches!(cx.workspace(|w, _| w.shown().cloned()), Some(Doc::Diff(d)) if d.path == "a.txt"),
+    );
+    wait_until(&mut app, |cx| {
+        diff_line(cx, "new", 1).as_deref() == Some("let x = 2")
+    });
+    assert_eq!(diff_line(&mut app, "old", 1).as_deref(), Some("let x = 1"));
+}
+
+#[gpui_kit::test]
+fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
+    use std::collections::BTreeMap;
+
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "reviewed");
+        sb.commit(&r, "a.txt", "one\ntwo\n", "init");
+        let base = sb.git(&r, &["rev-parse", "HEAD"]);
+        sb.commit(&r, "a.txt", "one changed\ntwo\n", "edit");
+        let head = sb.git(&r, &["rev-parse", "HEAD"]);
+        let dir = run::dir(&sb.state, &r, "triage-ui", "01-review").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        let now = detached_core::council::record::now();
+        rec.append(
+            now,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: r.display().to_string(),
+                    branch: "main".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: base.clone(),
+                    head_sha: head.clone(),
+                    of: Default::default(),
+                },
+                mode: "review".into(),
+                trusted: true,
+                seats: vec![],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+            })),
+        )
+        .unwrap();
+        rec.append(
+            now + 1,
+            &Event::Finding {
+                participant: "bugs".into(),
+                id: "f1".into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: "First verified finding".into(),
+                    body: "Body 1".into(),
+                    fix: None,
+                    file: "a.txt".into(),
+                    line: 1,
+                    end_line: None,
+                    quote: "one".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 2,
+            &Event::Verdict {
+                participant: "verify".into(),
+                model: "sonnet".into(),
+                verdict: Verdict {
+                    finding: "f1".into(),
+                    verdict: Judged::Confirmed,
+                    quote: "one".into(),
+                    body: None,
+                    same_as: None,
+                },
+                earlier: vec![],
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 3,
+            &Event::Finding {
+                participant: "bugs".into(),
+                id: "f2".into(),
+                finding: HostFinding {
+                    severity: Severity::Minor,
+                    class: Class::Correctness,
+                    title: "Second unverified finding".into(),
+                    body: "Body 2".into(),
+                    fix: None,
+                    file: "a.txt".into(),
+                    line: 2,
+                    end_line: None,
+                    quote: "two".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: Some("skipped".into()),
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 4,
+            &Event::RunEnded(End::Done {
+                gate: Some(Gate::Block),
+            }),
+        )
+        .unwrap();
+
+        let empty_dir = run::dir(&sb.state, &r, "triage-ui", "02-unverified").unwrap();
+        let rec2 = Record::create(&empty_dir).unwrap();
+        rec2.append(
+            now + 5,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: r.display().to_string(),
+                    branch: "main".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: base,
+                    head_sha: head,
+                    of: Default::default(),
+                },
+                mode: "review".into(),
+                trusted: true,
+                seats: vec![],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+            })),
+        )
+        .unwrap();
+        rec2.append(
+            now + 6,
+            &Event::Finding {
+                participant: "bugs".into(),
+                id: "u1".into(),
+                finding: HostFinding {
+                    severity: Severity::Minor,
+                    class: Class::Correctness,
+                    title: "Only unverified finding".into(),
+                    body: "Body u1".into(),
+                    fix: None,
+                    file: "a.txt".into(),
+                    line: 1,
+                    end_line: None,
+                    quote: "one".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: Some("skipped".into()),
+            },
+        )
+        .unwrap();
+        rec2.append(now + 7, &Event::RunEnded(End::Done { gate: None }))
+            .unwrap();
+    });
+
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "triage-ui", "01-review");
+    wait_until(&mut app, |cx| {
+        cx.find("council.finding.f1").is_some() && cx.find("council.finding.f2").is_some()
+    });
+
+    app.click("council.finding.f1");
+    assert_eq!(
+        app.find("council.finding.f1").unwrap().selected(),
+        Some(true)
+    );
+    app.press("j");
+    assert_eq!(
+        app.find("council.finding.f2").unwrap().selected(),
+        Some(true)
+    );
+    app.press("k");
+    assert_eq!(
+        app.find("council.finding.f1").unwrap().selected(),
+        Some(true)
+    );
+    app.press("down");
+    assert_eq!(
+        app.find("council.finding.f2").unwrap().selected(),
+        Some(true)
+    );
+    app.press("up");
+    assert_eq!(
+        app.find("council.finding.f1").unwrap().selected(),
+        Some(true)
+    );
+
+    // j/k do not hijack input inside DiffView's Go to Line field.
+    wait_until(&mut app, |cx| diff_line(cx, "new", 1).is_some());
+    app.press("secondary-l");
+    wait_until(&mut app, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("input-state")
+                .into_iter()
+                .any(|e| e.focused() == Some(true))
+        })
+    });
+    app.press("j");
+    app.press("k");
+    assert_eq!(
+        app.find("council.finding.f1").unwrap().selected(),
+        Some(true)
+    );
+    app.press("escape");
+    settle(&app);
+
+    // Dismiss: Cancel button and Escape abort, Enter confirms and returns focus to the list.
+    app.click("council.dismiss");
+    assert!(app.find("council.dismiss.cancel").is_some());
+    app.click("council.dismiss.cancel");
+    assert!(app.find("council.dismiss.cancel").is_none());
+    assert!(app.find("council.dismiss").is_some());
+
+    app.click("council.dismiss");
+    assert!(app.find("council.dismiss.confirm").is_some());
+    app.press("escape");
+    assert!(app.find("council.dismiss.confirm").is_none());
+    assert!(app.find("council.dismiss").is_some());
+
+    app.click("council.dismiss");
+    app.input("false positive");
+    app.press("enter");
+    assert!(app.find("council.dismiss.confirm").is_none());
+    wait_until(&mut app, |cx| cx.find("council.reopen").is_some());
+    app.press("j");
+    assert_eq!(
+        app.find("council.finding.f2").unwrap().selected(),
+        Some(true)
+    );
+    app.press("k");
+    assert_eq!(
+        app.find("council.finding.f1").unwrap().selected(),
+        Some(true)
+    );
+
+    // Filter All / Open / Verified keeps selection and keyboard focus in sync.
+    app.update(|w, cx| w.within("council.findings.filter").click(1usize, cx));
+    settle(&app);
+    assert!(app.find("council.finding.f1").is_none());
+    assert_eq!(
+        app.find("council.finding.f2").unwrap().selected(),
+        Some(true)
+    );
+    assert!(app.find("council.reopen").is_none());
+
+    app.update(|w, cx| w.within("council.findings.filter").click(2usize, cx));
+    settle(&app);
+    assert_eq!(
+        app.find("council.finding.f1").unwrap().selected(),
+        Some(true)
+    );
+    assert!(app.find("council.finding.f2").is_none());
+    assert!(app.find("council.reopen").is_some());
+
+    app.update(|w, cx| w.within("council.findings.filter").click(0usize, cx));
+    settle(&app);
+    assert!(app.find("council.finding.f1").is_some());
+    assert!(app.find("council.finding.f2").is_some());
+    app.press("j");
+    assert_eq!(
+        app.find("council.finding.f2").unwrap().selected(),
+        Some(true)
+    );
+
+    // Filtering out every finding clears selection without re-selecting a hidden row.
+    app.click("tab.council");
+    open_round(&mut app, "triage-ui", "02-unverified");
+    wait_until(&mut app, |cx| cx.find("council.finding.u1").is_some());
+    assert!(app.find("council.diff").is_some());
+    app.update(|w, cx| w.within("council.findings.filter").click(2usize, cx));
+    settle(&app);
+    assert!(app.find("council.findings.empty").is_some());
+    assert!(app.find("council.diff").is_none());
+}
+
+#[gpui_kit::test]
+fn non_code_outcome_takes_full_height_without_empty_findings(cx: &mut TestAppContext) {
+    use detached_core::council::record::{End, Event, Of, Record, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::host::Synthesis;
+    use std::collections::BTreeMap;
+
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "reviewed");
+        let head = sb.git(&r, &["rev-parse", "HEAD"]);
+        let dir = run::dir(&sb.state, &r, "question-ui", "01-dialectic").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        let now = detached_core::council::record::now();
+        rec.append(
+            now,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: r.display().to_string(),
+                    branch: "main".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: head.clone(),
+                    head_sha: head,
+                    of: Of::Question {
+                        text: "Keep it?".into(),
+                    },
+                },
+                mode: "dialectic".into(),
+                trusted: true,
+                seats: vec![],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+            })),
+        )
+        .unwrap();
+        rec.append(
+            now + 1,
+            &Event::Synthesis {
+                participant: "judge".into(),
+                synthesis: Synthesis {
+                    recommendation: "Keep it".into(),
+                    why: "Clearer and simpler.".into(),
+                },
+            },
+        )
+        .unwrap();
+        rec.append(now + 2, &Event::RunEnded(End::Done { gate: None }))
+            .unwrap();
+    });
+
+    app.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "question-ui", "01-dialectic");
+    wait_until(&mut app, |cx| cx.find("council.outcome").is_some());
+    assert!(app.find("council.findings").is_none());
+    let h = app.find("council.outcome").unwrap().bounds().size.height;
+    assert!(
+        h > detached_app::ui::theme::graph::CHART * 2.,
+        "expected full height, got {h:?}"
+    );
+
+    // Switching back to a non-code round tab keeps global shortcuts working (no unmounted focus).
+    let tab_id = format!(
+        "doc.council.{}.question-ui.01-dialectic",
+        app.sb.path("repos/reviewed").display()
+    );
+    app.click("tab.council");
+    wait_until(&mut app, |cx| cx.find("council.outcome").is_none());
+    app.click(tab_id.clone());
+    wait_until(&mut app, |cx| cx.find("council.outcome").is_some());
+    app.press("secondary-w");
+    wait_until(&mut app, |cx| cx.find(tab_id.clone()).is_none());
 }

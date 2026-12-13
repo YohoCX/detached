@@ -95,7 +95,7 @@ impl Render for Notices {
                 toast(n, remaining, paused, focus, cx)
             })
             .collect();
-        toast_stack(items).into_any_element()
+        toast_stack(items, window)
     }
 }
 

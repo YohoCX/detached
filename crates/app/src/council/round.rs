@@ -7,8 +7,8 @@ use crate::ui::key_hints::HintClick;
 use detached_core::council::record::{Disposition, End, Gate, Of, State};
 use detached_core::council::track::{self, Fate, Track};
 use detached_core::council::{Finding, Run};
-use gpui_kit::component::input::InputState;
-use gpui_kit::{AnyElement, ClipboardItem, component::tooltip::Tooltip};
+use gpui_kit::component::input::{Enter, Escape, InputState};
+use gpui_kit::{AnyElement, ClipboardItem, FocusHandle, KeyDownEvent, component::tooltip::Tooltip};
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::live;
 
@@ -35,6 +35,8 @@ impl DocKind for CouncilDocs {
             fixes: HashMap::new(),
             timeline_events: false,
             timeline_toggle: cx.focus_handle().tab_stop(true),
+            findings_focus: cx.focus_handle().tab_stop(true),
+            filter: FindingsFilter::All,
             flow_focus: HashMap::new(),
             flow_selection: None,
             rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
@@ -75,27 +77,37 @@ impl DocKind for CouncilDocs {
             });
         }
     }
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {
+        let v = view.clone().downcast::<RunView>().ok()?;
+        let v = v.read(cx);
+        v.shows_findings(cx).then(|| v.findings_focus.clone())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FindingsFilter {
+    All,
+    Open,
+    Verified,
 }
 
 pub(super) struct RunView {
     scope: Scope,
     _runs: Subscription,
     read_only: bool,
-    /// The run while it is live in this app, with its observer and ticker.
     live: Option<(
         Entity<kernel::council::live::Council>,
         Subscription,
         gpui_kit::Task<()>,
     )>,
-    /// A kept branch whose Discard waits for a second click.
     confirm: Option<String>,
-    /// The finding being dismissed, and its reason's field.
     reason: Option<(String, Entity<InputState>)>,
-    /// Drafts are retained per finding when the selected card changes.
     fixes: HashMap<String, (Entity<super::fix::FixCard>, Subscription)>,
     pub(super) timeline_events: bool,
-    timeline_toggle: gpui_kit::FocusHandle,
-    flow_focus: HashMap<usize, gpui_kit::FocusHandle>,
+    timeline_toggle: FocusHandle,
+    findings_focus: FocusHandle,
+    filter: FindingsFilter,
+    flow_focus: HashMap<usize, FocusHandle>,
     pub(super) flow_selection: Option<usize>,
     pub repo: String,
     task: String,
@@ -168,7 +180,27 @@ impl RunView {
         Some((text, thread.fate.clone()))
     }
 
-    fn dispose(&mut self, id: &str, d: Disposition, why: Option<String>, cx: &mut Context<Self>) {
+    fn shows_findings(&self, cx: &App) -> bool {
+        self.mode == 2
+            && self.run(cx).is_some_and(|run| {
+                !run.findings.is_empty()
+                    || !run.set_aside.is_empty()
+                    || !self.record(cx).is_some_and(super::outcome::has)
+            })
+    }
+
+    fn dispose(
+        &mut self,
+        id: &str,
+        d: Disposition,
+        why: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reason.take().is_some() {
+            window.focus(&self.findings_focus, cx);
+            cx.notify();
+        }
         let run = CouncilRef {
             repo: self.repo.clone(),
             task: self.task.clone(),
@@ -180,15 +212,6 @@ impl RunView {
             reason: why,
         };
         let t = super::live::current_route(&self.scope, cx).council_action(cx, run, action);
-        let t = cx.spawn(async move |this, cx| {
-            t.await?;
-            this.update(cx, |v, cx| {
-                v.reason = None;
-                cx.notify();
-            })
-            .ok();
-            Ok(())
-        });
         super::live::report(t, cx);
     }
 
@@ -217,6 +240,94 @@ impl RunView {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Why dismiss it?"));
         input.update(cx, |s, cx| s.focus(window, cx));
         self.reason = Some((id, input));
+        cx.notify();
+    }
+
+    fn confirm_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, input)) = self.reason.as_ref() {
+            let (id, why) = (id.clone(), Some(input.read(cx).value().to_string()));
+            self.dispose(&id, Disposition::Dismissed, why, window, cx);
+        }
+    }
+
+    fn cancel_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reason.take().is_some() {
+            window.focus(&self.findings_focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn matches_filter(&self, f: &Finding, cx: &App) -> bool {
+        match self.filter {
+            FindingsFilter::All => true,
+            FindingsFilter::Open => self
+                .mark(&f.id, cx)
+                .is_none_or(|(_, fate)| matches!(fate, Fate::Open | Fate::FixReady)),
+            FindingsFilter::Verified => {
+                matches!(f.verdict.as_deref(), Some("confirmed" | "refined"))
+            }
+        }
+    }
+
+    fn visible_findings(&self, run: &Run, cx: &App) -> Vec<Finding> {
+        let mut out: Vec<_> = ["critical", "major", "minor"]
+            .into_iter()
+            .flat_map(|s| {
+                run.findings
+                    .iter()
+                    .filter(move |f| f.severity == s && self.matches_filter(f, cx))
+            })
+            .cloned()
+            .collect();
+        if self.show_aside {
+            out.extend(run.set_aside.iter().cloned());
+        }
+        out
+    }
+
+    fn step_finding(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(run) = self.run(cx) else { return };
+        let items = self.visible_findings(&run, cx);
+        if items.is_empty() {
+            return;
+        }
+        let next = match self
+            .selected
+            .as_deref()
+            .and_then(|id| items.iter().position(|f| f.id == id))
+        {
+            Some(i) => (i as isize + delta).clamp(0, items.len() as isize - 1) as usize,
+            None if delta > 0 => 0,
+            None => items.len() - 1,
+        };
+        self.select(&items[next], cx);
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.selected_data = None;
+        self.markdown = None;
+        self.diff = None;
+        let key = selection_key(self.scope.id(), &self.repo, &self.task, &self.round);
+        kernel::ui_state::set(&key, Option::<String>::None, cx);
+    }
+
+    fn set_filter(&mut self, filter: FindingsFilter, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter = filter;
+        window.focus(&self.findings_focus, cx);
+        if let Some(run) = self.run(cx) {
+            let items = self.visible_findings(&run, cx);
+            if !self
+                .selected
+                .as_deref()
+                .is_some_and(|id| items.iter().any(|f| f.id == id))
+            {
+                match items.first() {
+                    Some(f) => self.select(f, cx),
+                    None => self.clear_selection(cx),
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -261,16 +372,31 @@ impl RunView {
                 let reason = (self.reason.as_ref()).filter(|(r, _)| *r == f.id);
                 row = match reason {
                     Some((_, input)) => row
-                        .child(div().w(theme::graph::CHART).child(ui::input(input, cx)))
+                        .child(
+                            div()
+                                .w(theme::graph::CHART)
+                                .capture_action(cx.listener(|v, _: &Enter, window, cx| {
+                                    v.confirm_dismiss(window, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .capture_action(cx.listener(|v, _: &Escape, window, cx| {
+                                    v.cancel_dismiss(window, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .child(ui::input(input, cx)),
+                        )
                         .child(
                             ui::button("council.dismiss.confirm", "Dismiss", cx)
                                 .test_support()
-                                .on_hint_click(cx.listener(move |v, _, _, cx| {
-                                    let why = v
-                                        .reason
-                                        .as_ref()
-                                        .map(|(_, i)| i.read(cx).value().to_string());
-                                    v.dispose(&id, Disposition::Dismissed, why, cx);
+                                .on_hint_click(cx.listener(|v, _, window, cx| {
+                                    v.confirm_dismiss(window, cx);
+                                })),
+                        )
+                        .child(
+                            ui::quiet_button("council.dismiss.cancel", "Cancel", cx)
+                                .test_support()
+                                .on_hint_click(cx.listener(|v, _, window, cx| {
+                                    v.cancel_dismiss(window, cx);
                                 })),
                         ),
                     None => row.child(
@@ -286,8 +412,8 @@ impl RunView {
                     row = row.child(
                         ui::button("council.defer", "Defer", cx)
                             .test_support()
-                            .on_hint_click(cx.listener(move |v, _, _, cx| {
-                                v.dispose(&id, Disposition::Deferred, None, cx);
+                            .on_hint_click(cx.listener(move |v, _, window, cx| {
+                                v.dispose(&id, Disposition::Deferred, None, window, cx);
                             })),
                     );
                 }
@@ -309,8 +435,8 @@ impl RunView {
                 row = row.child(
                     ui::button("council.reopen", "Reopen", cx)
                         .test_support()
-                        .on_hint_click(cx.listener(move |v, _, _, cx| {
-                            v.dispose(&id, Disposition::Open, None, cx)
+                        .on_hint_click(cx.listener(move |v, _, window, cx| {
+                            v.dispose(&id, Disposition::Open, None, window, cx)
                         })),
                 );
             }
@@ -344,13 +470,7 @@ impl RunView {
                     self.mode = mode;
                     kernel::ui_state::set("council.mode", mode, cx);
                 }
-                None if run.is_some() => {
-                    self.selected = None;
-                    self.selected_data = None;
-                    self.markdown = None;
-                    self.diff = None;
-                    kernel::ui_state::set(&key, Option::<String>::None, cx);
-                }
+                None if run.is_some() => self.clear_selection(cx),
                 _ => {}
             }
         }
@@ -489,6 +609,7 @@ impl RunView {
                 cx,
             )
             .test_support()
+            .aria_selected(on)
             .aria_label(format!("{} · {verdict} · {}", f.severity, f.title))
             .group(ui::HOVER)
             .min_w_0()
@@ -559,54 +680,103 @@ impl RunView {
                         row_trigger.is_some_and(|trigger| trigger.is_focused(window)),
                     )),
             )
-            .on_hint_click(cx.listener(move |v, _, _, cx| v.select(&finding, cx)))
+            .on_hint_click(cx.listener(move |v, _, window, cx| {
+                window.focus(&v.findings_focus, cx);
+                v.select(&finding, cx);
+            }))
         };
+        let filtered: Vec<&Finding> = run
+            .findings
+            .iter()
+            .filter(|f| self.matches_filter(f, cx))
+            .collect();
+        let view = cx.entity().downgrade();
+        let filter_bar = div().flex_none().px(GAP).pb(space::SM).child(ui::segmented(
+            "council.findings.filter",
+            &[
+                (FindingsFilter::All, "All"),
+                (FindingsFilter::Open, "Open"),
+                (FindingsFilter::Verified, "Verified"),
+            ],
+            self.filter,
+            move |filter, window, cx| {
+                let _ = view.update(cx, |v, cx| v.set_filter(filter, window, cx));
+            },
+            cx,
+        ));
         let list = div()
-            .id("council.findings.list")
-            .test_support()
+            .flex()
+            .flex_col()
             .size_full()
-            .pr(GAP)
-            .overflow_y_scroll()
-            .children(["critical", "major", "minor"].into_iter().map(|s| {
+            .min_h_0()
+            .child(filter_bar)
+            .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .when(run.findings.iter().any(|f| f.severity == s), |d| {
+                    .id("council.findings.list")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .pr(GAP)
+                    .overflow_y_scroll()
+                    .children(["critical", "major", "minor"].into_iter().map(|s| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(filtered.iter().any(|f| f.severity == s), |d| {
+                                d.child(
+                                    div()
+                                        .px(GAP)
+                                        .pt(GAP)
+                                        .pb(space::XS)
+                                        .text_size(text::label())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme(cx).muted)
+                                        .child(s.to_uppercase()),
+                                )
+                            })
+                            .children(
+                                filtered
+                                    .iter()
+                                    .copied()
+                                    .filter(|f| f.severity == s)
+                                    .map(row),
+                            )
+                    }))
+                    .when(filtered.is_empty() && !run.findings.is_empty(), |d| {
                         d.child(
                             div()
+                                .id("council.findings.empty")
+                                .test_support()
                                 .px(GAP)
-                                .pt(GAP)
-                                .pb(space::XS)
-                                .text_size(text::label())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme(cx).muted)
-                                .child(s.to_uppercase()),
+                                .py(space::MD)
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .child("No matching findings"),
                         )
                     })
-                    .children(run.findings.iter().filter(|f| f.severity == s).map(row))
-            }))
-            .when(!run.set_aside.is_empty(), |d| {
-                d.child(
-                    ui::row("council.setAside", self.show_aside, cx)
-                        .test_support()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .truncate()
-                                .child(format!("Set aside ({})", run.set_aside.len())),
+                    .when(!run.set_aside.is_empty(), |d| {
+                        d.child(
+                            ui::row("council.setAside", self.show_aside, cx)
+                                .test_support()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(format!("Set aside ({})", run.set_aside.len())),
+                                )
+                                .on_hint_click(cx.listener(|v, _, _, cx| {
+                                    v.show_aside = !v.show_aside;
+                                    cx.notify();
+                                })),
                         )
-                        .on_hint_click(cx.listener(|v, _, _, cx| {
-                            v.show_aside = !v.show_aside;
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(self.show_aside, |d| {
-                d.children(run.set_aside.iter().map(row))
-            });
+                    })
+                    .when(self.show_aside, |d| {
+                        d.children(run.set_aside.iter().map(row))
+                    }),
+            );
         let detail = div()
             .id("council.findings.detail")
             .test_support()
@@ -699,6 +869,24 @@ impl RunView {
         div()
             .id("council.findings")
             .test_support()
+            .track_focus(&self.findings_focus)
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| {
+                let m = &e.keystroke.modifiers;
+                if m.control || m.alt || m.platform || !crate::keymap::navigating(window) {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "j" | "down" => {
+                        v.step_finding(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "k" | "up" => {
+                        v.step_finding(-1, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             .flex()
             .flex_1()
             .min_h_0()
@@ -910,10 +1098,13 @@ impl Render for RunView {
             .overflow_hidden()
             .gap(GAP);
         if let Some(run) = run {
-            let outcome = (record.as_ref()).and_then(|s| super::outcome::render(s, &run, cx));
+            let has_findings = !run.findings.is_empty() || !run.set_aside.is_empty();
+            let outcome =
+                (record.as_ref()).and_then(|s| super::outcome::render(s, &run, !has_findings, cx));
+            let show_findings = has_findings || outcome.is_none();
             if self.selected.is_none()
                 && self.mode == 2
-                && let Some(f) = run.findings.first()
+                && let Some(f) = self.visible_findings(&run, cx).first()
             {
                 self.select(f, cx);
             }
@@ -1061,7 +1252,7 @@ impl Render for RunView {
                     .min_w_0()
                     .gap(GAP)
                     .children(outcome)
-                    .child(self.findings(&run, window, cx))
+                    .when(show_findings, |d| d.child(self.findings(&run, window, cx)))
                     .into_any_element(),
             });
         } else {

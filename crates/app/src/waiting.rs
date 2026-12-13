@@ -3,9 +3,9 @@ use gpui_kit::{
     AnyElement, App, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
-use kernel::calls::{Machine, ScopeId};
+use kernel::calls::{CommitComparison, Machine, Scope, ScopeId};
 use kernel::council::{fixes, live};
-use kernel::doc::Doc;
+use kernel::doc::{DiffDoc, Doc};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 
@@ -332,6 +332,17 @@ fn council_doc(id: EntityId, cx: &App) -> Option<Doc> {
     })
 }
 
+fn show_doc(entry: &Entry, doc: Doc, cx: &mut App) {
+    let owner = owner(entry, cx);
+    if let (Some(scope), Some((_, workset))) = (&entry.scope, &owner) {
+        chat::show_scoped(scope.clone(), workset.clone(), doc, cx);
+    } else if let Some((workspace, workset)) = owner {
+        chat::show_scoped(ScopeId::local(workspace), workset, doc, cx);
+    } else if Workspace::get(cx).scope().id().is_local() {
+        chat::show_owned(None, doc, cx);
+    }
+}
+
 pub(crate) fn open(entry: &Entry, cx: &mut App) {
     if !Waiting::get(cx).entries().any(|pending| pending == entry) {
         return;
@@ -357,22 +368,70 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
             task,
             round,
             finding,
+            review,
             ..
         } => {
-            let scope = entry
+            let scope_id = entry
                 .scope
-                .as_ref()
-                .unwrap_or_else(|| Workspace::get(cx).local_id())
-                .clone();
-            council::round_doc(&scope, repo, task, round, Some(finding), cx)
+                .clone()
+                .unwrap_or_else(|| Workspace::get(cx).local_id().clone());
+            let scope = if let Some(scope) = &entry.scope {
+                chat::route(scope, cx)
+            } else {
+                let ws = owner(entry, cx)
+                    .map(|(ws, _)| ws)
+                    .unwrap_or_else(|| scope_id.workspace.clone());
+                Some(Scope::local(ws))
+            };
+            let mut shas = vec![review.head.clone()];
+            if let Some(oldest) = &review.oldest {
+                shas.push(oldest.clone());
+            }
+            let preferred = review.file.clone();
+            if let Some(scope) = scope.filter(Scope::is_connected) {
+                let (entry, repo, task, round, finding) = (
+                    entry.clone(),
+                    repo.to_owned(),
+                    task.clone(),
+                    round.clone(),
+                    finding.clone(),
+                );
+                let job = scope.commit_details(cx, repo.clone(), shas, CommitComparison::Range);
+                cx.spawn(async move |cx| {
+                    let details = job.await.ok();
+                    cx.update(|cx| {
+                        let doc = details
+                            .and_then(|view| {
+                                let file = preferred
+                                    .as_deref()
+                                    .and_then(|p| view.files.iter().find(|f| f.path == p))
+                                    .or_else(|| view.files.first())?;
+                                Some(Doc::Diff(DiffDoc {
+                                    repo: repo.clone(),
+                                    path: file.path.clone(),
+                                    orig_path: file.orig_path.clone(),
+                                    left: view.left,
+                                    right: view.right,
+                                }))
+                            })
+                            .unwrap_or_else(|| {
+                                council::round_doc(
+                                    &scope_id,
+                                    &repo,
+                                    &task,
+                                    &round,
+                                    Some(&finding),
+                                    cx,
+                                )
+                            });
+                        show_doc(&entry, doc, cx);
+                    });
+                })
+                .detach();
+                return;
+            }
+            council::round_doc(&scope_id, repo, task, round, Some(finding), cx)
         }
     };
-    let owner = owner(entry, cx);
-    if let (Some(scope), Some((_, workset))) = (&entry.scope, &owner) {
-        chat::show_scoped(scope.clone(), workset.clone(), doc, cx);
-    } else if let Some((workspace, workset)) = owner {
-        chat::show_scoped(kernel::calls::ScopeId::local(workspace), workset, doc, cx);
-    } else if Workspace::get(cx).scope().id().is_local() {
-        chat::show_owned(None, doc, cx);
-    }
+    show_doc(entry, doc, cx);
 }

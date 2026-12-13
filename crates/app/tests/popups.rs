@@ -837,3 +837,127 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
     settle(app);
     assert!(app.find(fail_el).is_none());
 }
+
+#[gpui_kit::test]
+fn toasts_draw_above_settings_and_overlays_and_actionable_info_logs(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    // Open Settings and post an actionable Info toast: toast draws above Settings and is logged.
+    app.press("secondary-,");
+    wait_until(app, |cx| cx.find("settings").is_some());
+    let id = app.activity(|a, cx| {
+        a.notify(
+            Notice {
+                level: Level::Info,
+                signal: Some(ToastSignal::Ready),
+                title: "Sync finished".into(),
+                body: Some("Updated 1 repo".into()),
+                action: Some(("Events".into(), ToastAction::Command("panel.events".into()))),
+                duration_ms: Some(10_000),
+                ..Notice::default()
+            },
+            cx,
+        )
+    });
+    let el = ElementId::from(("notice", id as usize));
+    assert!(app.find("settings").is_some_and(|e| e.visible()));
+    assert!(app.find(el.clone()).is_some_and(|e| e.visible()));
+    assert!(app.activity(|a, _| {
+        a.log
+            .iter()
+            .any(|e| e.level == Level::Info && e.text.contains("Sync finished"))
+    }));
+    app.update(|w, cx| w.within(el.clone()).click("close", cx));
+    settle(app);
+    assert!(app.find(el).is_none());
+    app.press("escape");
+    wait_until(app, |cx| cx.find("settings").is_none());
+
+    // Open AskSheet overlay and verify toast still draws and dismisses on top of it.
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo_path, r#"ask Bash {"command":"echo hi"}"#.into(), cx));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| Waiting::get(cx).entries().count() == 1)
+    });
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    let over_id = app.activity(|a, cx| {
+        a.notify(
+            Notice {
+                level: Level::Warn,
+                title: "Above sheet".into(),
+                duration_ms: Some(10_000),
+                ..Notice::default()
+            },
+            cx,
+        )
+    });
+    let over_el = ElementId::from(("notice", over_id as usize));
+    assert!(app.find(over_el.clone()).is_some_and(|e| e.visible()));
+    app.update(|w, cx| w.within(over_el.clone()).click("close", cx));
+    settle(app);
+    assert!(app.find(over_el).is_none());
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+}
+
+#[gpui_kit::test]
+fn ask_sheet_counts_and_steps_through_waiting_and_mission_attention(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+        claude(sb, &detached_core::testutil::claude::fake());
+        detached_core::chat_settings::Preset::save(&sb.state, |p| {
+            p.choices("claude").mode = Some("ask".into());
+        })
+        .unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let repos = app.workspace(|w, _| w.repos().iter().map(|r| r.path.clone()).collect::<Vec<_>>());
+    app.update(|_, cx| {
+        chat::ask(
+            repos[0].clone(),
+            r#"ask Bash {"command":"echo check"}"#.into(),
+            cx,
+        );
+    });
+    wait_until(app, |cx| {
+        cx.update(|_, cx| Waiting::get(cx).entries().count() == 1)
+    });
+    app.update(|_, cx| chat::ask(repos[1].clone(), "die".into(), cx));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&repos[1], 0, cx)
+                .is_some_and(|c| c.read(cx).state(cx) == chat::State::Failed)
+        })
+    });
+
+    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 2"));
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert_eq!(
+        label(app, "ask.sheet.kicker").as_deref(),
+        Some("Needs you · 1 of 2")
+    );
+    assert!(app.find("ask.sheet.next").is_some());
+
+    app.click("ask.sheet.next");
+    settle(app);
+    assert_eq!(
+        label(app, "ask.sheet.kicker").as_deref(),
+        Some("Needs you · 2 of 2")
+    );
+    assert!(app.find("ask.sheet.command").is_none());
+
+    app.press("left");
+    settle(app);
+    assert_eq!(
+        label(app, "ask.sheet.kicker").as_deref(),
+        Some("Needs you · 1 of 2")
+    );
+    assert!(app.find("ask.sheet.command").is_some());
+}

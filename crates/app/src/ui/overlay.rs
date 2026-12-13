@@ -450,11 +450,13 @@ impl Render for Overlay {
     }
 }
 
-/// Passive bottom-right toast stack; never displaces an active overlay layer.
+/// Passive bottom-right toast stack; draws above Settings and overlays.
 pub fn toast_stack<E: IntoElement>(
     toasts: impl IntoIterator<Item = E>,
-) -> ObservedElement<Stateful<Div>> {
-    div()
+    window: &Window,
+) -> AnyElement {
+    let vp = window.viewport_size();
+    let stack = div()
         .id("overlay.toasts")
         .test_support()
         .absolute()
@@ -464,7 +466,11 @@ pub fn toast_stack<E: IntoElement>(
         .flex()
         .flex_col()
         .gap(space::MD)
-        .children(toasts)
+        .children(toasts);
+    let layer = div().relative().w(vp.width).h(vp.height).child(stack);
+    deferred(anchored().position(point(px(0.), px(0.))).child(layer))
+        .with_priority(POPUP_PRIORITY + 2)
+        .into_any_element()
 }
 
 /// One toast surface for `toast_stack`, with a leading signal dot and title.
@@ -559,7 +565,7 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let trigger = div()
                 .id("host.trigger")
                 .test_support()
@@ -574,7 +580,7 @@ mod tests {
                 .size_full()
                 .child(trigger)
                 .child(self.overlay.clone())
-                .when_some(toasts, |d, t| d.child(toast_stack([t])))
+                .when_some(toasts, |d, t| d.child(toast_stack([t], window)))
         }
     }
 

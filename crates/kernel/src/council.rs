@@ -110,6 +110,12 @@ impl Rounds {
                                         branch: fix.branch.clone(),
                                         head: head.clone(),
                                         mergeable: !subject.remote,
+                                        oldest: status
+                                            .commits
+                                            .last()
+                                            .map(|[sha, ..]| sha.clone())
+                                            .filter(|sha| sha != head),
+                                        file: state.found(finding).map(|f| f.finding.file.clone()),
                                     },
                                 ))
                             },

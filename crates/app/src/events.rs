@@ -141,8 +141,9 @@ impl Render for Events {
         let shown = s.log.iter().rev().filter(|e| e.matches(filter));
         let rows = shown.enumerate().map(|(i, e)| {
             let (icon, color) = match e.level {
-                Level::Error => (Icon::Close, t.error),
-                _ => (Icon::Question, t.warning),
+                Level::Error => (Icon::Error, t.error),
+                Level::Warn => (Icon::Warning, t.warning),
+                Level::Info => (Icon::Bell, t.muted),
             };
             let copied = e.text.clone();
             div()

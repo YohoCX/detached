@@ -62,6 +62,7 @@ pub(crate) fn pending(cx: &App) -> Vec<MissionAttention> {
     rows.sort_by_cached_key(|r| {
         (
             r.scope.ui_key("", &[&r.session]),
+            matches!(&r.item, Attention::Failed(_)),
             match &r.item {
                 Attention::Failed(c) => c.read(cx).id().to_owned(),
                 Attention::Plan(p) => p.step.plan.clone(),
@@ -97,6 +98,20 @@ pub(crate) fn mission_name(scope: &ScopeId, id: &str, cx: &App) -> String {
 }
 
 impl MissionAttention {
+    pub fn key(&self, cx: &App) -> String {
+        match &self.item {
+            Attention::Failed(c) => self.scope.ui_key("needs.failed", &[c.read(cx).id()]),
+            Attention::Plan(p) => self.scope.ui_key("room.plan", &[&p.step.plan]),
+        }
+    }
+
+    pub fn label(&self) -> (&'static str, ui::Signal) {
+        match &self.item {
+            Attention::Failed(_) => ("Chat failed", ui::Signal::Fail),
+            Attention::Plan(_) => ("Mission attention", ui::Signal::Wait),
+        }
+    }
+
     pub fn row(&self, cx: &App) -> AnyElement {
         match &self.item {
             Attention::Plan(p) => plan_row(&self.scope, p, cx),

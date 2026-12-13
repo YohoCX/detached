@@ -334,7 +334,8 @@ impl Activity {
         self.last_notice += 1;
         let id = self.last_notice;
         n.id = id;
-        if n.level != Level::Info {
+        let actionable = n.action.is_some() || n.open.is_some() || n.reveal.is_some();
+        if n.level != Level::Info || actionable {
             let text = std::iter::once(n.title.as_str())
                 .chain(n.body.as_deref())
                 .chain(details.as_deref().filter(|d| Some(*d) != n.body.as_deref()))
@@ -844,5 +845,35 @@ mod tests {
             activity.read_with(cx, |a, _| (a.unread, a.log.len())),
             (0, 0)
         );
+    }
+
+    #[gpui::test]
+    fn actionable_info_notice_is_logged_while_plain_info_is_not(cx: &mut TestAppContext) {
+        let (_dir, activity) = boot(cx);
+        activity.update(cx, |a, cx| {
+            a.notify(
+                Notice {
+                    level: Level::Info,
+                    title: "Plain info".into(),
+                    ..Notice::default()
+                },
+                cx,
+            );
+            a.notify(
+                Notice {
+                    level: Level::Info,
+                    title: "Export ready".into(),
+                    body: Some("Saved to disk".into()),
+                    action: Some(("Open".into(), ToastAction::Command("panel.events".into()))),
+                    ..Notice::default()
+                },
+                cx,
+            );
+        });
+        activity.read_with(cx, |a, _| {
+            assert_eq!(a.log.len(), 1);
+            assert_eq!(a.log[0].level, Level::Info);
+            assert_eq!(a.log[0].text, "Export ready\nSaved to disk");
+        });
     }
 }

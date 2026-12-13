@@ -34,6 +34,20 @@ struct Response {
     other: Option<(Entity<InputState>, Subscription)>,
 }
 
+enum SheetItem {
+    Waiting(Entry),
+    Attention(attention::MissionAttention),
+}
+
+impl SheetItem {
+    fn key(&self, cx: &App) -> String {
+        match self {
+            Self::Waiting(entry) => waiting::key(entry),
+            Self::Attention(attn) => attn.key(cx),
+        }
+    }
+}
+
 pub(super) struct AskSheet {
     native: bool,
     key: Option<String>,
@@ -65,11 +79,23 @@ impl AskSheet {
         }
     }
 
-    fn current(&self, entries: &[&Entry]) -> Option<usize> {
+    fn items(&self, cx: &App) -> Vec<SheetItem> {
+        let mut items: Vec<_> = Waiting::get(cx)
+            .entries()
+            .cloned()
+            .map(SheetItem::Waiting)
+            .collect();
+        if !self.native {
+            items.extend(attention::pending(cx).into_iter().map(SheetItem::Attention));
+        }
+        items
+    }
+
+    fn current(&self, items: &[SheetItem], cx: &App) -> Option<usize> {
         self.key
             .as_ref()
-            .and_then(|key| entries.iter().position(|e| waiting::key(e) == *key))
-            .or_else(|| (!entries.is_empty()).then(|| self.index.min(entries.len() - 1)))
+            .and_then(|key| items.iter().position(|item| item.key(cx) == *key))
+            .or_else(|| (!items.is_empty()).then(|| self.index.min(items.len() - 1)))
     }
 
     fn selected(&self, cx: &App) -> Option<Entry> {
@@ -330,10 +356,10 @@ impl AskSheet {
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let entries: Vec<_> = Waiting::get(cx).entries().collect();
-        if let Some(i) = self.current(&entries).filter(|_| entries.len() > 1) {
-            self.index = (i as isize + delta).rem_euclid(entries.len() as isize) as usize;
-            self.key = Some(waiting::key(entries[self.index]));
+        let items = self.items(cx);
+        if let Some(i) = self.current(&items, cx).filter(|_| items.len() > 1) {
+            self.index = (i as isize + delta).rem_euclid(items.len() as isize) as usize;
+            self.key = Some(items[self.index].key(cx));
             self.active_question = None;
             self.slide_gen += 1;
             cx.notify();
@@ -475,20 +501,23 @@ impl AskSheet {
 
     fn render_header(&self, me: Entity<Self>, cx: &App) -> AnyElement {
         let t = theme(cx);
-        let entries: Vec<_> = Waiting::get(cx).entries().collect();
-        let count = entries.len();
-        let (dot, kicker, tag) = match self.current(&entries) {
+        let items = self.items(cx);
+        let count = items.len();
+        let (dot, kicker, tag) = match self.current(&items, cx) {
             Some(idx) => {
-                let (label, _, signal) = waiting::label(entries[idx], cx);
+                let (label, signal) = match &items[idx] {
+                    SheetItem::Waiting(entry) => {
+                        let (label, _, signal) = waiting::label(entry, cx);
+                        (label, signal)
+                    }
+                    SheetItem::Attention(attn) => attn.label(),
+                };
                 let kicker = if self.native {
                     format!("Needs you · {count}")
                 } else {
                     format!("Needs you · {} of {count}", idx + 1)
                 };
                 (signal, kicker, label)
-            }
-            None if !self.native && !attention::pending(cx).is_empty() => {
-                (Signal::Wait, "Needs you".into(), "Mission attention")
             }
             None => (Signal::Ready, "Needs you · 0 remaining".into(), "Caught up"),
         };
@@ -752,40 +781,10 @@ impl AskSheet {
 impl Render for AskSheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let entries: Vec<_> = Waiting::get(cx).entries().collect();
+        let items = self.items(cx);
         let padding = if self.native { space::MD } else { space::XL };
-        let extra = if self.native {
-            vec![]
-        } else {
-            attention::pending(cx)
-        };
-        let mission_rows = div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .children(extra.iter().map(|r| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .child(section_label(
-                        attention::mission_name(&r.scope, &r.session, cx),
-                        cx,
-                    ))
-                    .child(r.row(cx))
-            }));
-        let Some(index) = self.current(&entries) else {
+        let Some(index) = self.current(&items, cx) else {
             self.key = None;
-            if !extra.is_empty() {
-                return div()
-                    .id("ask.sheet")
-                    .test_support()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(padding)
-                    .child(mission_rows)
-                    .into_any_element();
-            }
             return div()
                 .id("ask.sheet")
                 .test_support()
@@ -845,107 +844,133 @@ impl Render for AskSheet {
                 .into_any_element();
         };
 
-        let entry = entries[index];
         self.index = index;
-        let next_key = Some(waiting::key(entry));
+        let next_key = Some(items[index].key(cx));
         if self.key != next_key {
             self.active_question = None;
         }
         self.key = next_key;
         self.auto_close = None;
-        let (card, foot_right, scope) = self.render_card(entry, padding, cx);
 
-        let owner = waiting::owner(entry, cx);
-        let workspace = data::workspace_label_in(
-            entry.scope.as_ref(),
-            owner.as_ref().map(|(ws, _)| ws.as_str()),
-            cx,
-        );
-        let session = match &entry.kind {
-            WaitingKind::Ask { session, .. } => session.upgrade(),
-            _ => None,
+        let (body, foot_right) = match &items[index] {
+            SheetItem::Attention(attn) => {
+                let content = ui::appear(
+                    ("ask.slide", self.slide_gen),
+                    div()
+                        .id("ask.sheet.scroll")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p(padding)
+                        .gap(space::SM)
+                        .child(section_label(
+                            attention::mission_name(&attn.scope, &attn.session, cx),
+                            cx,
+                        ))
+                        .child(attn.row(cx)),
+                    4.,
+                    ui::motion::FAST,
+                );
+                (content, div().into_any_element())
+            }
+            SheetItem::Waiting(entry) => {
+                let (card, foot_right, scope) = self.render_card(entry, padding, cx);
+
+                let owner = waiting::owner(entry, cx);
+                let workspace = data::workspace_label_in(
+                    entry.scope.as_ref(),
+                    owner.as_ref().map(|(ws, _)| ws.as_str()),
+                    cx,
+                );
+                let session = match &entry.kind {
+                    WaitingKind::Ask { session, .. } => session.upgrade(),
+                    _ => None,
+                };
+                let cwd = session
+                    .as_ref()
+                    .map_or(&entry.repo, |session| &session.read(cx).spec.repo)
+                    .clone();
+                let checkout = data::checkout_label_in(entry.scope.as_ref(), &cwd, cx);
+
+                let meta_grid = div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(space::MD)
+                    .child(
+                        ui::card(div(), cx)
+                            .id("ask.sheet.workspace")
+                            .test_support()
+                            .aria_label(workspace.clone())
+                            .flex()
+                            .flex_col()
+                            .gap(space::XS)
+                            .p(padding)
+                            .child(section_label("Workspace", cx))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(mono(cx))
+                                    .text_size(text::label())
+                                    .text_color(t.fg)
+                                    .child(workspace),
+                            ),
+                    )
+                    .child(
+                        ui::card(div(), cx)
+                            .id("ask.sheet.checkout")
+                            .test_support()
+                            .aria_label(checkout.clone())
+                            .flex()
+                            .flex_col()
+                            .gap(space::XS)
+                            .p(padding)
+                            .tooltip(move |window, cx| Tooltip::new(cwd.clone()).build(window, cx))
+                            .child(section_label("Checkout", cx))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(mono(cx))
+                                    .text_size(text::label())
+                                    .text_color(t.fg)
+                                    .child(checkout),
+                            ),
+                    );
+
+                let always_card = scope.map(|scope| {
+                    ui::card(div(), cx)
+                        .id("ask.sheet.alwaysScope")
+                        .test_support()
+                        .aria_label(scope.clone())
+                        .flex()
+                        .flex_col()
+                        .gap(space::XS)
+                        .p(padding)
+                        .child(section_label("What \"Always\" allows", cx))
+                        .child(div().text_size(text::small()).text_color(t.fg).child(scope))
+                });
+
+                let content = ui::appear(
+                    ("ask.slide", self.slide_gen),
+                    div()
+                        .id("ask.sheet.scroll")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p(padding)
+                        .gap(space::MD)
+                        .child(card)
+                        .child(meta_grid)
+                        .children(always_card),
+                    4.,
+                    ui::motion::FAST,
+                );
+                (content, foot_right)
+            }
         };
-        let cwd = session
-            .as_ref()
-            .map_or(&entry.repo, |session| &session.read(cx).spec.repo)
-            .clone();
-        let checkout = data::checkout_label_in(entry.scope.as_ref(), &cwd, cx);
-
-        let meta_grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap(space::MD)
-            .child(
-                ui::card(div(), cx)
-                    .id("ask.sheet.workspace")
-                    .test_support()
-                    .aria_label(workspace.clone())
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .p(padding)
-                    .child(section_label("Workspace", cx))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_family(mono(cx))
-                            .text_size(text::label())
-                            .text_color(t.fg)
-                            .child(workspace),
-                    ),
-            )
-            .child(
-                ui::card(div(), cx)
-                    .id("ask.sheet.checkout")
-                    .test_support()
-                    .aria_label(checkout.clone())
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .p(padding)
-                    .tooltip(move |window, cx| Tooltip::new(cwd.clone()).build(window, cx))
-                    .child(section_label("Checkout", cx))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_family(mono(cx))
-                            .text_size(text::label())
-                            .text_color(t.fg)
-                            .child(checkout),
-                    ),
-            );
-
-        let always_card = scope.map(|scope| {
-            ui::card(div(), cx)
-                .id("ask.sheet.alwaysScope")
-                .test_support()
-                .aria_label(scope.clone())
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .p(padding)
-                .child(section_label("What \"Always\" allows", cx))
-                .child(div().text_size(text::small()).text_color(t.fg).child(scope))
-        });
-
-        let body = ui::appear(
-            ("ask.slide", self.slide_gen),
-            div()
-                .id("ask.sheet.scroll")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(padding)
-                .gap(space::MD)
-                .child(card)
-                .child(meta_grid)
-                .children(always_card)
-                .when(!extra.is_empty(), |d| d.child(mission_rows)),
-            4.,
-            ui::motion::FAST,
-        );
 
         let footer = div()
             .flex()
@@ -1023,6 +1048,7 @@ impl Render for AskSheet {
 pub(crate) fn open(key: Option<String>, window: &mut Window, cx: &mut App) {
     if let Some(key) = &key
         && !Waiting::get(cx).entries().any(|e| waiting::key(e) == *key)
+        && !attention::pending(cx).iter().any(|a| a.key(cx) == *key)
     {
         return;
     }

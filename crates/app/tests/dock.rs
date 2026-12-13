@@ -1029,3 +1029,78 @@ fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps
         "dropping on the bottom zone splits the pane below"
     );
 }
+
+#[gpui_kit::test]
+fn split_panes_dim_unfocused_tab_and_tab_context_menu_closes_others_and_copies_path(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "only");
+        sb.commit(&r, "a.txt", "a\n", "a");
+        sb.commit(&r, "b.txt", "b\n", "b");
+        sb.commit(&r, "c.txt", "c\n", "c");
+    });
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+    let root = cx.sb.repo("only");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        cx.workspace(|w, cx| {
+            let scope = w.scope().id().clone();
+            let session = w.session_id().to_owned();
+            w.show_in_scope(scope, session, file(&root, name), true, cx);
+        });
+        settle(cx);
+    }
+    assert!(cx.find("doc.file.a.txt").is_some());
+    assert!(cx.find("doc.file.b.txt").is_some());
+    assert!(cx.find("doc.file.c.txt").is_some());
+
+    // Split right: c.txt moves/opens in right pane and becomes focused; left pane's active tab dims.
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
+    settle(cx);
+    let c_tabs = cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.find_all("doc.file.c.txt")
+            .into_iter()
+            .map(|e| (e.checked(), e.selected()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(c_tabs.len(), 2);
+    assert_eq!(
+        c_tabs.iter().filter(|(_, sel)| *sel == Some(true)).count(),
+        1,
+        "only the focused split's active tab is selected: {c_tabs:?}"
+    );
+    assert_eq!(
+        c_tabs.iter().filter(|(_, sel)| *sel == Some(false)).count(),
+        1,
+        "the unfocused split's active tab is dimmed: {c_tabs:?}"
+    );
+
+    // Focusing left pane via clicking a.txt flips focus to left pane.
+    cx.click("doc.file.a.txt");
+    settle(cx);
+    assert_eq!(cx.find("doc.file.a.txt").unwrap().selected(), Some(true));
+    assert!(
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("doc.file.c.txt")
+                .into_iter()
+                .all(|e| e.selected() == Some(false))
+        }),
+        "right pane tab dims once left pane is focused"
+    );
+
+    // Tab context menu: Copy Path and Close Others.
+    cx.update(|w, cx| w.right_click("doc.file.a.txt", cx));
+    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("Copy Path", w, cx)));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(root.join("a.txt").to_string_lossy().as_ref())
+    );
+
+    cx.update(|w, cx| w.right_click("doc.file.a.txt", cx));
+    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("Close Others", w, cx)));
+    settle(cx);
+    assert!(cx.find("doc.file.a.txt").is_some());
+    assert!(cx.find("doc.file.b.txt").is_none());
+}

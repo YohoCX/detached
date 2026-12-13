@@ -4,7 +4,7 @@
 
 use detached_core::council::Run;
 use detached_core::council::record::{Of, State};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
@@ -14,29 +14,45 @@ use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{GAP, text};
 use crate::ui::{self, theme};
 
-pub(super) fn render(state: &State, run: &Run, cx: &App) -> Option<AnyElement> {
-    let started = state.started.as_ref()?;
-    if let Of::Document { path } = &started.subject.of {
-        return Some(edits(path, run, cx));
-    }
-    if state.synthesis.is_some() || started.mode == "dialectic" {
-        return Some(dialectic(state, cx));
-    }
-    if !state.ideas.is_empty() || started.mode == "brainstorm" {
-        return Some(brainstorm(state, cx));
-    }
-    (state.outcome.is_some() || started.mode == "triage").then(|| triage(state, cx))
+pub(super) fn has(state: &State) -> bool {
+    let Some(started) = &state.started else {
+        return false;
+    };
+    matches!(started.subject.of, Of::Document { .. })
+        || state.synthesis.is_some()
+        || !state.ideas.is_empty()
+        || state.outcome.is_some()
+        || matches!(started.mode.as_str(), "dialectic" | "brainstorm" | "triage")
 }
 
-fn block(id: &'static str, label: String, rows: Vec<AnyElement>) -> AnyElement {
+pub(super) fn render(state: &State, run: &Run, full: bool, cx: &App) -> Option<AnyElement> {
+    let started = state.started.as_ref()?;
+    if let Of::Document { path } = &started.subject.of {
+        return Some(edits(path, run, full, cx));
+    }
+    if state.synthesis.is_some() || started.mode == "dialectic" {
+        return Some(dialectic(state, full, cx));
+    }
+    if !state.ideas.is_empty() || started.mode == "brainstorm" {
+        return Some(brainstorm(state, full, cx));
+    }
+    (state.outcome.is_some() || started.mode == "triage").then(|| triage(state, full, cx))
+}
+
+fn block(id: &'static str, label: String, rows: Vec<AnyElement>, full: bool) -> AnyElement {
     div()
         .id(id)
         .test_support()
         .aria_label(label)
         .flex()
         .flex_col()
-        .flex_none()
-        .max_h(theme::graph::CHART * 2.)
+        .map(|d| {
+            if full {
+                d.flex_1().min_h_0()
+            } else {
+                d.flex_none().max_h(theme::graph::CHART * 2.)
+            }
+        })
         .overflow_y_scroll()
         .gap(GAP)
         .children(rows)
@@ -45,12 +61,14 @@ fn block(id: &'static str, label: String, rows: Vec<AnyElement>) -> AnyElement {
 
 fn row(id: SharedString, label: String, body: String, strong: bool, cx: &App) -> AnyElement {
     let t = theme(cx);
+    let body_id = SharedString::from(format!("{id}.body"));
     div()
         .id(id)
         .test_support()
         .aria_label(format!("{label} · {body}"))
         .flex()
         .flex_col()
+        .flex_none()
         .p(GAP)
         .rounded(theme::radius::ITEM)
         .bg(t.header_bg)
@@ -59,7 +77,11 @@ fn row(id: SharedString, label: String, body: String, strong: bool, cx: &App) ->
                 .text_color(if strong { t.accent } else { t.fg })
                 .child(label),
         )
-        .child(div().text_size(text::small()).child(body))
+        .child(
+            div()
+                .text_size(text::small())
+                .child(SelectableText::new(body_id, body)),
+        )
         .into_any_element()
 }
 
@@ -81,8 +103,7 @@ fn capital(s: &str) -> String {
         .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
-/// The six answers with their arguments, the recommended one marked, then each finder's case.
-fn triage(state: &State, cx: &App) -> AnyElement {
+fn triage(state: &State, full: bool, cx: &App) -> AnyElement {
     let Some(o) = &state.outcome else {
         let waits = waits(
             state,
@@ -90,7 +111,7 @@ fn triage(state: &State, cx: &App) -> AnyElement {
             "come once the synthesis reports",
             cx,
         );
-        return block("council.outcome", String::new(), vec![waits]);
+        return block("council.outcome", String::new(), vec![waits], full);
     };
     let answers = o.answers().into_iter().map(|(a, arg)| {
         let id = format!("council.answer.{}", a.text());
@@ -105,11 +126,15 @@ fn triage(state: &State, cx: &App) -> AnyElement {
         row(id.into(), format!("{by}'s case"), case, false, cx)
     });
     let label = format!("Recommended: {}", o.recommend.text());
-    block("council.outcome", label, answers.chain(cases).collect())
+    block(
+        "council.outcome",
+        label,
+        answers.chain(cases).collect(),
+        full,
+    )
 }
 
-/// The synthesis, then each side's case and its rebuttal of the other's.
-fn dialectic(state: &State, cx: &App) -> AnyElement {
+fn dialectic(state: &State, full: bool, cx: &App) -> AnyElement {
     let (top, label) = match &state.synthesis {
         Some(s) => {
             let label = format!("Recommended: {}", s.recommendation);
@@ -130,15 +155,14 @@ fn dialectic(state: &State, cx: &App) -> AnyElement {
         row(id.into(), format!("{by}'s rebuttal"), text, false, cx)
     });
     let rows = std::iter::once(top).chain(cases).chain(rebuttals);
-    block("council.outcome", label, rows.collect())
+    block("council.outcome", label, rows.collect(), full)
 }
 
-/// Each cluster of ideas, best first, with its value, cost and why, and its variants.
-fn brainstorm(state: &State, cx: &App) -> AnyElement {
+fn brainstorm(state: &State, full: bool, cx: &App) -> AnyElement {
     let clusters = state.clusters();
     if clusters.is_empty() {
         let waits = waits(state, "ideas", "come once the generators report", cx);
-        return block("council.outcome", String::new(), vec![waits]);
+        return block("council.outcome", String::new(), vec![waits], full);
     }
     let ranked = clusters.iter().filter(|(c, _)| c.rank.is_some()).count();
     let rows = clusters.iter().enumerate().map(|(i, (lead, rest))| {
@@ -159,11 +183,10 @@ fn brainstorm(state: &State, cx: &App) -> AnyElement {
         row(id.into(), label, body, i == 0 && lead.rank.is_some(), cx)
     });
     let label = format!("{ranked} of {} ideas ranked", clusters.len());
-    block("council.outcome", label, rows.collect())
+    block("council.outcome", label, rows.collect(), full)
 }
 
-/// Each standing, verified finding with an edit, as the change to the document it proposes.
-fn edits(path: &str, run: &Run, cx: &App) -> AnyElement {
+fn edits(path: &str, run: &Run, full: bool, cx: &App) -> AnyElement {
     let verified = |v: &Option<String>| matches!(v.as_deref(), Some("confirmed" | "refined"));
     let all: Vec<_> = (run.findings.iter())
         .filter(|f| verified(&f.verdict) && !f.fix.is_empty())
@@ -226,5 +249,6 @@ fn edits(path: &str, run: &Run, cx: &App) -> AnyElement {
         std::iter::once(head.into_any_element())
             .chain(rows)
             .collect(),
+        full,
     )
 }

@@ -6,11 +6,13 @@ use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
+    App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, RenderOnce, Role, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, point, px,
 };
 
 use super::content::{self, Loaded, TabContent};
@@ -39,6 +41,8 @@ pub(super) struct Code {
     kept: Option<Draft>,
     disk: Option<String>,
     external: Option<Option<String>>,
+    compare: Option<Entity<DiffState>>,
+    _compare: Task<()>,
     reload_requested: bool,
     _change: Subscription,
 }
@@ -64,6 +68,8 @@ impl Code {
             kept: None,
             disk: None,
             external: None,
+            compare: None,
+            _compare: Task::ready(()),
             reload_requested: false,
             _change: change,
         }
@@ -72,6 +78,7 @@ impl Code {
     pub(super) fn set_file(&mut self, file: Option<(Scope, FileSource)>) {
         if file.is_none() {
             self.reload_requested = false;
+            self.compare = None;
         }
         self.file = file;
     }
@@ -111,6 +118,7 @@ impl Code {
             return Task::ready(());
         }
         self.dirty = false;
+        self.compare = None;
         let removed = self.remove_draft(cx);
         cx.notify();
         removed
@@ -157,6 +165,7 @@ impl Code {
                         c.dirty = current != text && current != written;
                         c.disk = Some(written);
                         c.external = None;
+                        c.compare = None;
                         Ok(())
                     }
                     WriteOutcome::Confirmed(TextWrite::Conflict(current)) => {
@@ -271,6 +280,11 @@ impl Code {
         if self.dirty {
             if !reload && !self.matches_disk(&self.text(cx), self.disk.as_deref(), text) {
                 self.external = (text != self.disk.as_deref()).then(|| text.map(String::from));
+                if self.external.as_ref().is_none_or(Option::is_none) {
+                    self.compare = None;
+                } else if self.compare.is_some() {
+                    self.load_compare(cx);
+                }
                 cx.notify();
                 return;
             }
@@ -280,6 +294,7 @@ impl Code {
         }
         self.disk = text.map(String::from);
         self.external = None;
+        self.compare = None;
         let text = text.unwrap_or_default();
         let lang = language_for(path);
         self.editor.update(cx, |e, cx| {
@@ -362,11 +377,17 @@ impl Code {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> gpui_kit::FocusHandle {
-        gpui_kit::Focusable::focus_handle(self.editor.read(cx), cx)
+        match &self.compare {
+            Some(diff) => diff.read(cx).focus_handle(cx),
+            None => self.editor.read(cx).focus_handle(cx),
+        }
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.editor.update(cx, |e, cx| e.focus(window, cx));
+        match &self.compare {
+            Some(diff) => window.focus(&diff.focus_handle(cx), cx),
+            None => self.editor.update(cx, |e, cx| e.focus(window, cx)),
+        }
     }
 
     pub(super) fn save_button(
@@ -389,6 +410,59 @@ impl Code {
                     c.save(resource.clone(), cx).detach();
                 })),
         )
+    }
+
+    fn toggle_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compare.take().is_some() {
+            self._compare = Task::ready(());
+            self.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        self.load_compare(cx);
+        self.focus(window, cx);
+    }
+
+    fn load_compare(&mut self, cx: &mut Context<Self>) {
+        let Some(Some(disk)) = self.external.clone() else {
+            self.compare = None;
+            return;
+        };
+        let draft = self.text(cx);
+        let path = match self.file.as_ref().map(|(_, s)| s) {
+            Some(FileSource::Repo { path, .. }) | Some(FileSource::Loose(path)) => path.clone(),
+            None => String::from("file"),
+        };
+        let lang = language_for(&path);
+        let state = self.compare.get_or_insert_with(|| {
+            cx.new(|cx| {
+                DiffState::new([], cx)
+                    .with_context_lines(None)
+                    .with_mode(DiffMode::Split)
+            })
+        });
+        let target = state.clone();
+        let job = blocking::run(cx, move || {
+            let patch = detached_core::git::patch::unified(&path, &path, Some(&disk), Some(&draft));
+            DiffFile::parse(&patch)
+                .map(|files| {
+                    files
+                        .into_iter()
+                        .map(|f| f.with_language(lang))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        self._compare = cx.spawn(async move |this, cx| {
+            let files = job.await;
+            let _ = this.update(cx, |c, cx| {
+                if c.compare.as_ref() == Some(&target) {
+                    target.update(cx, |s, cx| s.set_files(files, cx));
+                    cx.notify();
+                }
+            });
+        });
+        cx.notify();
     }
 
     pub(super) fn conflict_bar(
@@ -442,20 +516,40 @@ impl Code {
             .test_support()
             .role(Role::Button)
             .aria_label("Keep draft")
-            .on_hint_click(window.listener_for(code, |c, _, _, cx| {
+            .on_hint_click(window.listener_for(code, |c, _, window, cx| {
                 if let Some(disk) = c.external.take() {
                     c.disk = disk;
+                    if c.compare.take().is_some() {
+                        c.focus(window, cx);
+                    }
                     cx.notify();
                 }
             }));
+        let compare = disk.as_ref().map(|_| {
+            let label = if state.compare.is_some() {
+                "Hide diff"
+            } else {
+                "Compare"
+            };
+            ui::button("code.compare", label, cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label)
+                .on_hint_click(window.listener_for(code, |c, _, window, cx| {
+                    c.toggle_compare(window, cx);
+                }))
+        });
         let resource = resource.clone();
         let reload = ui::button("code.reload", reload_label, cx)
             .test_support()
             .role(Role::Button)
             .aria_label(reload_label)
-            .on_hint_click(window.listener_for(code, move |c, _, _, cx| {
+            .on_hint_click(window.listener_for(code, move |c, _, window, cx| {
                 if c.external.is_some() {
                     c.reload_requested = true;
+                    if c.compare.take().is_some() {
+                        c.focus(window, cx);
+                    }
                     resource.update(cx, |r, cx| r.refresh(cx));
                     cx.notify();
                 }
@@ -473,6 +567,7 @@ impl Code {
                     .flex_wrap()
                     .gap(ui::space::SM)
                     .child(keep)
+                    .children(compare)
                     .child(reload),
             ),
         )
@@ -516,6 +611,38 @@ impl Render for Code {
                 None => window.request_animation_frame(),
             }
         }
+        if let Some(diff) = &self.compare {
+            let t = theme(cx);
+            let body = window.with_rem_size(Some(ui::text::body()), |window| {
+                Diff::new(diff)
+                    .header_visible(false)
+                    .soft_wrap(true)
+                    .bg(t.code)
+                    .border_0()
+                    .render(window, cx)
+                    .into_any_element()
+            });
+            return div()
+                .id("code.diff")
+                .test_support()
+                .aria_label("Disk ↔ Draft")
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(
+                    div()
+                        .flex_none()
+                        .px(ui::space::XL)
+                        .py(ui::space::XS)
+                        .border_b_1()
+                        .border_color(t.line)
+                        .text_size(ui::text::small())
+                        .text_color(t.muted)
+                        .child("Disk ↔ Draft"),
+                )
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element();
+        }
         div()
             .id("viewer.code")
             .key_context(keymap::VIEWER)
@@ -530,6 +657,7 @@ impl Render for Code {
                         .h_full(),
                 ),
             )
+            .into_any_element()
     }
 }
 

@@ -76,7 +76,7 @@ pub fn file_patch(
 }
 
 /// `a` and `b` are the old and new text, `None` for a missing side.
-fn unified(from: &str, to: &str, a: Option<&str>, b: Option<&str>) -> String {
+pub fn unified(from: &str, to: &str, a: Option<&str>, b: Option<&str>) -> String {
     let input = InternedInput::new(a.unwrap_or_default(), b.unwrap_or_default());
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);

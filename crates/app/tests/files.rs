@@ -2739,3 +2739,48 @@ fn change_rows_share_context_menu_and_tree_shows_file_status(cx: &mut TestAppCon
             == Some("src/deep/widget.rs")
     });
 }
+
+#[gpui_kit::test]
+fn disk_conflict_compare_shows_disk_vs_draft_diff_and_toggles_back(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "app");
+        sb.commit(&r, "notes.txt", "base line\n", "init");
+        sb.commit(&r, "other.txt", "other\n", "other");
+    });
+    let root = cx.sb.path("repos/app");
+    let repo_path = root.display().to_string();
+    open(cx, &root, None, "notes.txt", Some(1));
+    shown(cx, "base line");
+    cx.input("draft ");
+    wait_until(cx, |cx| {
+        label(cx, "doc.file.notes.txt").is_some_and(|l| l.ends_with('•'))
+    });
+
+    write(&root, [("notes.txt", "disk line\n")]);
+    cx.update(|_, cx| invalidate::status(cx, &repo_path).detach());
+    wait_until(cx, |cx| cx.find("code.changed").is_some());
+    assert_eq!(label(cx, "code.compare").as_deref(), Some("Compare"));
+
+    cx.click("code.compare");
+    wait_until(cx, |cx| text(cx, "old", 1).is_some());
+    assert_eq!(label(cx, "code.diff").as_deref(), Some("Disk ↔ Draft"));
+    assert_eq!(label(cx, "code.compare").as_deref(), Some("Hide diff"));
+    assert_eq!(text(cx, "old", 1).as_deref(), Some("disk line"));
+    assert_eq!(text(cx, "new", 1).as_deref(), Some("draft base line"));
+
+    // Switching tabs and returning while Compare is active keeps focus on the diff and shortcuts working.
+    open(cx, &root, None, "other.txt", Some(1));
+    wait_until(cx, |cx| cx.find("code.diff").is_none());
+    cx.click("doc.file.notes.txt");
+    wait_until(cx, |cx| cx.find("code.diff").is_some());
+    cx.press("secondary-e");
+    wait_until(cx, |cx| cx.find("palette.query").is_some());
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("palette.query").is_none());
+
+    cx.click("code.compare");
+    wait_until(cx, |cx| cx.find("code.diff").is_none());
+    assert_eq!(label(cx, "code.compare").as_deref(), Some("Compare"));
+    assert_eq!(editor_text(cx).as_deref(), Some("draft base line\n"));
+    assert!(editor_focused(cx));
+}
