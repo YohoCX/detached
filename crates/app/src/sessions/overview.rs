@@ -127,6 +127,7 @@ struct NamedOverview {
     session: String,
     lens: Lens,
     narrow: bool,
+    right_compact: bool,
     expanded_turns: HashSet<(EntityId, (usize, usize))>,
     expanded_chats: HashSet<EntityId>,
     prompt: Entity<InputState>,
@@ -158,6 +159,7 @@ impl NamedOverview {
             session: ws.session_id().to_string(),
             lens: Lens::Changes,
             narrow: false,
+            right_compact: false,
             expanded_turns: HashSet::new(),
             expanded_chats: HashSet::new(),
             prompt,
@@ -339,7 +341,7 @@ impl Overview {
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();
 
-        let (mut waiting, running, statuses, lens, narrow) = {
+        let (mut waiting, running, statuses, lens, narrow, right_compact) = {
             let named = self.named.as_mut().expect("named overview");
             if has_repos {
                 named.overlaps.get_or_insert_with(|| {
@@ -378,7 +380,14 @@ impl Overview {
                     });
                 }
             }
-            (waiting, running, statuses, named.lens, named.narrow)
+            (
+                waiting,
+                running,
+                statuses,
+                named.lens,
+                named.narrow,
+                named.right_compact,
+            )
         };
 
         let w = Workspace::get(cx);
@@ -435,6 +444,8 @@ impl Overview {
         let left_head = ui::band(div(), cx)
             .flex()
             .flex_none()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .justify_between()
             .gap(space::SM)
@@ -525,7 +536,7 @@ impl Overview {
             ))
             .child(named.tasks.clone())
             .child(room::group_section(&group, cx))
-            .child(room::commits_section(&commits, cx));
+            .child(room::commits_section(&commits, repos.len() > 1, cx));
 
         let prompt_bar = div()
             .id("room.prompt")
@@ -584,42 +595,59 @@ impl Overview {
 
         let lens_control = ui::segmented::group("room.lenses", cx)
             .test_support()
+            .flex_initial()
             .gap(space::XXS)
             .child(lens_button(
                 "room.lens.changes",
-                "Changes".into(),
+                "Changes",
+                "Changes",
                 Lens::Changes,
                 lens,
+                right_compact,
                 cx,
             ))
             .child(lens_button(
                 "room.lens.preview",
-                "Preview".into(),
+                "Preview",
+                "Preview",
                 Lens::Preview,
                 lens,
+                right_compact,
                 cx,
             ))
             .child(lens_button(
                 "room.lens.council",
-                "Council & CI".into(),
+                "Council & CI",
+                "Council",
                 Lens::Council,
                 lens,
+                right_compact,
                 cx,
             ))
             .child(lens_button(
                 "room.lens.processes",
-                "Processes & Files".into(),
+                "Processes & Files",
+                "Processes",
                 Lens::Processes,
                 lens,
+                right_compact,
                 cx,
             ));
 
         let right_trailing: Option<AnyElement> = match lens {
             Lens::Changes => base_label.map(|b| {
+                let tip = b.clone();
                 div()
+                    .id("room.base")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
                     .font_family(mono(cx))
                     .text_size(text::label())
                     .text_color(t.muted)
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .child(b)
                     .into_any_element()
             }),
@@ -648,11 +676,13 @@ impl Overview {
         let right_head = ui::band(div(), cx)
             .flex()
             .flex_none()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .justify_between()
             .gap(space::SM)
             .h(room_size::band())
-            .px(space::LG)
+            .px(if right_compact { space::MD } else { space::LG })
             .child(lens_control)
             .children(right_trailing);
 
@@ -690,6 +720,7 @@ impl Overview {
             }
         };
 
+        let right_this = cx.weak_entity();
         let right_col = div()
             .id("room.rightCol")
             .test_support()
@@ -698,6 +729,19 @@ impl Overview {
             .flex_1()
             .min_w(room_size::DIFF_MIN)
             .min_h_0()
+            .on_prepaint(move |bounds, window, cx| {
+                let next_compact = bounds.size.width < room_size::lens_compact();
+                if next_compact != right_compact {
+                    window.defer(cx, move |_, cx| {
+                        let _ = right_this.update(cx, |this, cx| {
+                            if let Some(named) = this.named.as_mut() {
+                                named.right_compact = next_compact;
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            })
             .child(right_head)
             .child(right_body);
 
@@ -732,20 +776,24 @@ impl Overview {
 
 fn lens_button(
     id: &'static str,
-    label: String,
+    full_label: &'static str,
+    compact_label: &'static str,
     target: Lens,
     current: Lens,
+    compact: bool,
     cx: &Context<Overview>,
 ) -> impl IntoElement + use<> {
     let t = theme(cx);
     let on = current == target;
-    ui::pressable(id)
+    let shown = if compact { compact_label } else { full_label };
+    ui::pressable_shrink(id)
         .test_support()
         .role(Role::Tab)
-        .aria_label(label.clone())
+        .aria_label(full_label)
         .aria_toggled(on.into())
+        .tooltip(move |w, cx| Tooltip::new(full_label).build(w, cx))
         .h(segment::height())
-        .px(segment::PAD)
+        .px(if compact { space::SM } else { segment::PAD })
         .rounded(radius::SEGMENT)
         .text_size(text::small())
         .font_weight(if on {
@@ -762,7 +810,7 @@ fn lens_button(
                 cx.notify();
             }
         }))
-        .child(label)
+        .child(div().min_w_0().truncate().child(shown))
 }
 
 fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
@@ -853,7 +901,8 @@ pub(super) fn section_label<L: Into<SharedString>>(
         .id(id)
         .test_support()
         .aria_label(label.clone())
-        .flex_none()
+        .min_w_0()
+        .truncate()
         .text_size(text::label())
         .text_color(theme(cx).muted)
         .font_weight(FontWeight::SEMIBOLD)

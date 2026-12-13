@@ -5,6 +5,7 @@ use detached_core::backend::{Kind, Past, Spec, Update};
 use detached_core::sessions::{MAIN, MemberState, Plan, Stage, Tree, Workset, older_than};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -96,6 +97,7 @@ struct Archive {
     confirm_clear: bool,
     clearing: bool,
     days: Entity<InputState>,
+    _days: Subscription,
     delete: Option<Deletion>,
     _workspace: Subscription,
     _settings: Subscription,
@@ -135,6 +137,11 @@ impl Archive {
             category: None,
             confirm_clear: false,
             clearing: false,
+            _days: cx.subscribe(&days, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
             days,
             delete: None,
             _workspace: Workspace::observe(cx, Self::sync),
@@ -436,6 +443,8 @@ fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
             id: past.id.clone(),
             title: past.title.clone(),
         };
+        let meta = format!("{} · {}", crate::chat::label(repo, cx), provider.name);
+        let meta_tip = meta.clone();
         rows = rows.child(
             ui::row(("archive.pastChat", *index), false, cx)
                 .test_support()
@@ -462,16 +471,25 @@ fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
                     })
                 })
                 .on_hint_click(move |_, window, cx| dock::show(doc.clone(), window, cx))
-                .child(div().flex_1().truncate().child(past.title.clone()))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(past.title.clone()),
+                )
+                .child(
+                    div()
+                        .id(("archive.pastChat.meta", *index))
+                        .test_support()
+                        .flex_initial()
+                        .min_w_0()
+                        .max_w(ui::theme::control::workspace_max())
+                        .truncate()
                         .text_size(text::small())
                         .text_color(theme(cx).muted)
-                        .child(format!(
-                            "{} · {}",
-                            crate::chat::label(repo, cx),
-                            provider.name
-                        )),
+                        .tooltip(move |w, cx| Tooltip::new(meta_tip.clone()).build(w, cx))
+                        .child(meta),
                 ),
         );
         *index += 1;
@@ -628,33 +646,46 @@ impl Render for Archive {
                 continue;
             }
             if !showed_session {
-                let days = self.days.read(cx).value().trim().to_owned();
+                let cleanup_label = match self.days.read(cx).value().trim().parse::<u32>() {
+                    Ok(n) if n <= 9999 => format!("Clean up older than {n} days…"),
+                    _ => "Clean up older…".into(),
+                };
                 page = page.child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w_0()
                         .items_center()
+                        .justify_between()
                         .gap(GAP)
                         .child(
                             div()
-                                .flex_1()
+                                .id("sessions.archive.head")
+                                .test_support()
+                                .min_w_0()
+                                .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Archived sessions"),
                         )
                         .child(
                             div()
-                                .id("archive.days")
-                                .test_support()
-                                .w(GAP * 8.)
-                                .child(ui::input(&self.days, cx)),
-                        )
-                        .child(
-                            ui::quiet_button(
-                                "sessions.archive.cleanup",
-                                format!("Clean up older than {days} days…"),
-                                cx,
-                            )
-                            .test_support()
-                            .on_hint_click(cx.listener(|s, _, _, cx| s.older_than(cx))),
+                                .flex()
+                                .flex_wrap()
+                                .min_w_0()
+                                .items_center()
+                                .gap(GAP)
+                                .child(
+                                    div()
+                                        .id("archive.days")
+                                        .test_support()
+                                        .w(ui::theme::scale(GAP * 8.))
+                                        .child(ui::input(&self.days, cx)),
+                                )
+                                .child(
+                                    ui::quiet_button("sessions.archive.cleanup", cleanup_label, cx)
+                                        .test_support()
+                                        .on_hint_click(cx.listener(|s, _, _, cx| s.older_than(cx))),
+                                ),
                         ),
                 );
                 showed_session = true;
@@ -683,9 +714,19 @@ impl Render for Archive {
                 .map(|m| crate::util::folder_name(&m.repo))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let repo_line = match set.default_branch() {
+                Some(branch) => format!("{names} · {branch}"),
+                None => names,
+            };
+            let tree_line = match when {
+                Some(when) => format!("{worktrees} · {when}"),
+                None => worktrees.to_owned(),
+            };
+            let tip = format!("{}\n{repo_line}", set.name);
             page = page.child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_start()
                     .gap(GAP)
                     .p(GAP)
@@ -696,6 +737,7 @@ impl Render for Archive {
                             .test_support()
                             .aria_label(set.name.clone())
                             .aria_expanded(expanded)
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                             .on_hint_click(cx.listener(move |s, _, _, cx| {
                                 if !s.expanded.remove(&id) {
                                     s.expanded.insert(id.clone());
@@ -703,74 +745,104 @@ impl Render for Archive {
                                 cx.notify();
                             }))
                             .flex_col()
+                            .items_start()
                             .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .gap(GAP / 3.)
                             .child(
                                 div()
                                     .flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .items_center()
                                     .gap(GAP)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(ui::tree::chevron(expanded))
-                                    .child(set.name.clone()),
+                                    .child(div().min_w_0().truncate().child(set.name.clone())),
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_color(t.muted)
                                     .text_size(text::small())
-                                    .child(names)
-                                    .when_some(set.default_branch(), |d, branch| {
-                                        d.child(format!(" · {branch}"))
-                                    }),
+                                    .child(repo_line),
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_color(t.muted)
                                     .text_size(text::small())
-                                    .child(worktrees.to_owned())
-                                    .when_some(when, |d, when| d.child(format!(" · {when}"))),
+                                    .child(tree_line),
                             ),
                     )
                     .child(
-                        ui::primary_button(
-                            ("sessions.archive.resume", i),
-                            if needs_recreate {
-                                "Resume…"
-                            } else {
-                                "Resume"
-                            },
-                            cx,
-                        )
-                        .test_support()
-                        .on_hint_click(move |_, window, cx| {
-                            super::provision::resume(resume.clone(), window, cx)
-                        }),
-                    )
-                    .child(
-                        ui::quiet_button(("sessions.archive.delete", i), "Delete…", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(move |s, _, _, cx| {
-                                s.preview_delete(
-                                    format!("Delete {name}?"),
-                                    vec![delete_id.clone()],
-                                    cx,
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .items_end()
+                            .gap(ui::space::XS)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(GAP)
+                                    .child(
+                                        ui::primary_button(
+                                            ("sessions.archive.resume", i),
+                                            if needs_recreate {
+                                                "Resume…"
+                                            } else {
+                                                "Resume"
+                                            },
+                                            cx,
+                                        )
+                                        .test_support()
+                                        .on_hint_click(
+                                            move |_, window, cx| {
+                                                super::provision::resume(resume.clone(), window, cx)
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        ui::quiet_button(
+                                            ("sessions.archive.delete", i),
+                                            "Delete…",
+                                            cx,
+                                        )
+                                        .test_support()
+                                        .on_hint_click(
+                                            cx.listener(move |s, _, _, cx| {
+                                                s.preview_delete(
+                                                    format!("Delete {name}?"),
+                                                    vec![delete_id.clone()],
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .when(kept > 0, |col| {
+                                let label = if kept == 1 {
+                                    "Remove 1 worktree…"
+                                } else {
+                                    "Remove worktrees…"
+                                };
+                                col.child(
+                                    ui::quiet_button(("sessions.archive.remove", i), label, cx)
+                                        .test_support()
+                                        .on_hint_click(move |_, window, cx| {
+                                            super::provision::cleanup(cleanup.clone(), window, cx)
+                                        }),
                                 )
-                            })),
-                    )
-                    .when(kept > 0, |row| {
-                        let label = if kept == 1 {
-                            "Remove 1 worktree…"
-                        } else {
-                            "Remove worktrees…"
-                        };
-                        row.child(
-                            ui::quiet_button(("sessions.archive.remove", i), label, cx)
-                                .test_support()
-                                .on_hint_click(move |_, window, cx| {
-                                    super::provision::cleanup(cleanup.clone(), window, cx)
-                                }),
-                        )
-                    }),
+                            }),
+                    ),
             );
             if expanded {
                 page = page.child(chat_rows(&chats, &mut index, cx));

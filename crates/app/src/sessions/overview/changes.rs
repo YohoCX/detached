@@ -455,21 +455,19 @@ impl WorkingChanges {
                 .iter()
                 .filter_map(|(doc, _)| self.line_counts(doc, cx).flatten())
                 .fold((0, 0), |(a, d), (x, y)| (a + x, d + y));
-            let label = format!(
-                "{} · {} {}",
-                repo.name,
-                files.len(),
-                plural(files.len(), "file", "files")
-            );
+            let count_text = format!("· {} {}", files.len(), plural(files.len(), "file", "files"));
+            let label = format!("{} {count_text}", repo.name);
+            let tip = label.clone();
             let path = repo.path.clone();
-            ui::pressable(SharedString::from(format!("room.changes.repo.{i}")))
+            ui::pressable_shrink(SharedString::from(format!("room.changes.repo.{i}")))
                 .test_support()
                 .role(Role::Button)
-                .aria_label(label.clone())
+                .aria_label(label)
                 .aria_selected(on)
-                .flex_none()
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .max_w_full()
                 .h(room::chip())
-                .gap(space::SM)
+                .gap(space::XS)
                 .px(space::MD)
                 .rounded(radius::ITEM)
                 .text_size(text::label())
@@ -482,13 +480,22 @@ impl WorkingChanges {
                 .bg(if on { t.active_bg } else { t.card })
                 .when(on, |d| d.shadow(vec![ui::marker(cx)]))
                 .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
-                .child(label)
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(room::repo_chip_max())
+                        .truncate()
+                        .child(repo.name.clone()),
+                )
+                .child(div().flex_none().whitespace_nowrap().child(count_text))
                 .when(added + deleted > 0, |d| {
                     d.child(
                         div()
                             .flex()
+                            .flex_none()
                             .gap(space::XS)
                             .font_family(mono(cx))
+                            .whitespace_nowrap()
                             .child(div().text_color(t.added).child(format!("+{added}")))
                             .child(div().text_color(t.deleted).child(format!("−{deleted}"))),
                     )
@@ -524,17 +531,35 @@ impl WorkingChanges {
             .test_support()
             .flex()
             .flex_none()
-            .flex_wrap()
-            .items_center()
+            .min_w_0()
+            .items_start()
             .gap(space::SM)
             .px(space::LG)
             .py(space::SM)
             .border_b_1()
             .border_color(t.line)
-            .children(chips)
-            .child(div().flex_1())
-            .children(keys)
-            .children(full);
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(segment::height())
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space::SM)
+                    .children(chips),
+            )
+            .when(full.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::SM)
+                        .children(keys)
+                        .children(full),
+                )
+            });
         let note = if offline {
             Some(("overview.changeUnavailable", "Host offline"))
         } else if unavailable {

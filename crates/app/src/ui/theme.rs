@@ -189,6 +189,14 @@ pub mod control {
     pub fn tab_min() -> Pixels {
         super::scale(px(80.))
     }
+
+    pub fn action_button_max() -> Pixels {
+        super::scale(px(260.))
+    }
+
+    pub fn modal_button_max() -> Pixels {
+        super::scale(px(320.))
+    }
 }
 
 pub mod segment {
@@ -284,6 +292,34 @@ pub mod room {
 
     pub fn sha() -> Pixels {
         super::scale(px(62.))
+    }
+
+    pub fn lens_compact() -> Pixels {
+        super::scale(px(480.))
+    }
+
+    pub fn notes_choose_max() -> Pixels {
+        super::scale(px(220.))
+    }
+
+    pub fn dur_min() -> Pixels {
+        super::scale(px(48.))
+    }
+
+    pub fn commit_repo_max() -> Pixels {
+        super::scale(px(110.))
+    }
+
+    pub fn restore_slot() -> Pixels {
+        super::scale(px(108.))
+    }
+
+    pub fn repo_chip_max() -> Pixels {
+        super::scale(px(160.))
+    }
+
+    pub fn checkout_actions() -> Pixels {
+        super::scale(px(96.))
     }
 
     pub const DIFF_MIN: Pixels = px(280.);

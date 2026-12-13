@@ -166,7 +166,7 @@ impl Overview {
             .min_w_0()
             .gap(GAP)
             .on_prepaint(move |bounds, window, cx| {
-                let narrow = bounds.size.width < GAP * 56.;
+                let narrow = bounds.size.width < theme::scale(GAP * 56.);
                 if narrow != compact {
                     window.defer(cx, move |_, cx| {
                         let _ = this.update(cx, |this, cx| {
@@ -311,10 +311,9 @@ impl Overview {
                     },
                 ),
             );
-        let name = ui::pressable(("overview.repository", ix))
+        let name = ui::pressable_shrink(("overview.repository", ix))
             .test_support()
             .aria_label(info.name.clone())
-            .min_w_0()
             .gap(GAP / 2.)
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
             .when(!changes.is_empty(), |b| {
@@ -354,6 +353,7 @@ impl Overview {
             .items_baseline()
             .gap(GAP)
             .min_w_0()
+            .overflow_hidden()
             .child(name)
             .when_some(status, |d, status| {
                 d.child(
@@ -471,7 +471,12 @@ fn columns(
         .child(column(1.4).child(repo))
         .child(column(1.).child(local))
         .child(column(1.1).child(upstream))
-        .child(div().flex_none().w(GAP * 9.).child(actions))
+        .child(
+            div()
+                .flex_none()
+                .w(theme::room::checkout_actions())
+                .child(actions),
+        )
 }
 
 pub(super) fn branch_label(s: &RepoStatus) -> String {
@@ -515,6 +520,7 @@ fn checkout_status(
     let has_sync = sync.is_some();
     let upstream = s.upstream.clone().unwrap_or_else(|| "No upstream".into());
     let local = div()
+        .min_w_0()
         .child(
             line(("overview.status", ix), changed)
                 .aria_label(label)
@@ -530,6 +536,7 @@ fn checkout_status(
             d.child(line(("overview.conflict", ix), label).text_color(t.conflict))
         });
     let upstream = div()
+        .min_w_0()
         .when_some(sync, |d, sync| {
             d.child(
                 line(("overview.sync", ix), sync)
@@ -564,6 +571,7 @@ fn line(
 
 fn ref_line(id: impl Into<ElementId>, label: String) -> ObservedElement<Stateful<Div>> {
     line(id, label.clone())
+        .min_w_0()
         .truncate()
         .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
 }

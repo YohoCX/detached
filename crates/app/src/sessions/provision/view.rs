@@ -4,8 +4,8 @@ use gpui_kit::component::input::Escape;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, ElementId, FontWeight, InteractiveElement, KeyDownEvent, ParentElement, Role,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, ElementId, FontWeight, InteractiveElement, KeyDownEvent, ParentElement, Pixels,
+    Role, StatefulInteractiveElement, Styled, div, px,
 };
 use kernel::doc::Doc;
 
@@ -57,13 +57,21 @@ impl Render for Sheet {
                     )
                 })
             });
-        let header = div().flex().flex_none().items_center().gap(GAP).child(
-            div()
-                .flex_1()
-                .text_size(text::title())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.clone()),
-        );
+        let header = div()
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .items_center()
+            .gap(GAP)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::title())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.clone()),
+            );
         let frame = div()
             .id("sessions.provision")
             .flex()
@@ -316,31 +324,41 @@ impl Sheet {
                 div()
                     .flex()
                     .flex_none()
+                    .min_w_0()
+                    .overflow_hidden()
                     .items_center()
                     .gap(GAP)
-                    .h(ui::theme::scale(px(28.)))
-                    .child(
-                        Checkbox::new(("sessions.repository", i))
-                            .checked(row.checked)
-                            .disabled(self.busy)
-                            .label(row.repo.name.clone())
-                            .on_hint_change(
-                                !self.busy,
-                                cx.listener(move |s, checked: &bool, _, cx| {
-                                    if let Some(Dialog::Form(f)) = &mut s.dialog {
-                                        if f.set.is_some() {
-                                            for row in &mut f.rows {
-                                                row.checked = false;
-                                                row.adopt = false;
+                    .h(ui::theme::control::height())
+                    .child({
+                        let tip = row.repo.name.clone();
+                        div()
+                            .id(("sessions.repository.wrap", i))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .child(
+                                Checkbox::new(("sessions.repository", i))
+                                    .checked(row.checked)
+                                    .disabled(self.busy)
+                                    .label(row.repo.name.clone())
+                                    .on_hint_change(
+                                        !self.busy,
+                                        cx.listener(move |s, checked: &bool, _, cx| {
+                                            if let Some(Dialog::Form(f)) = &mut s.dialog {
+                                                if f.set.is_some() {
+                                                    for row in &mut f.rows {
+                                                        row.checked = false;
+                                                        row.adopt = false;
+                                                    }
+                                                }
+                                                f.rows[i].checked = *checked;
                                             }
-                                        }
-                                        f.rows[i].checked = *checked;
-                                    }
-                                    s.preview(cx);
-                                }),
-                            ),
-                    )
-                    .child(div().flex_1())
+                                            s.preview(cx);
+                                        }),
+                                    ),
+                            )
+                    })
                     .when(row.checked && !row.adopt, |d| {
                         d.when(ready_to_check && row.preview.is_none(), |d| {
                             d.child(detail("Checking…", cx))
@@ -371,7 +389,7 @@ impl Sheet {
             );
         card.when(row.checked, |card| {
             card.when_some(candidate, |d, c| {
-                d.child(button(
+                d.child(button_capped(
                     ("sessions.useWorktree", i),
                     if row.adopt {
                         "A new worktree".into()
@@ -379,6 +397,7 @@ impl Sheet {
                         format!("Use the worktree at {}", c.path)
                     },
                     Kind::Quiet,
+                    ui::theme::control::modal_button_max(),
                     !self.busy,
                     {
                         let handle = cx.weak_entity();
@@ -481,10 +500,11 @@ impl Sheet {
             },
             |b| format!("{} · chosen", b.trim_start_matches("refs/remotes/")),
         );
-        button(
+        button_capped(
             ("sessions.basePicker", i),
             caption,
             Kind::Quiet,
+            ui::theme::control::modal_button_max(),
             !self.busy,
             move |window, cx| {
                 let mut menu = ui::Menu::default();
@@ -523,10 +543,11 @@ impl Sheet {
                 n => format!("Create {n} worktrees"),
             }
         };
-        button(
+        button_capped(
             "sessions.create.submit",
             label,
             Kind::Primary,
+            ui::theme::control::action_button_max(),
             !self.busy
                 && valid(
                     f,
@@ -981,10 +1002,11 @@ impl Sheet {
         let (id, scope) = (set.id.clone(), scope.clone());
         let title = format!("Open {}", set.name);
         d.child(self.footer(
-            button(
+            button_capped(
                 "sessions.openCreated",
                 title,
                 Kind::Primary,
+                ui::theme::control::action_button_max(),
                 enabled,
                 {
                     let handle = cx.weak_entity();
@@ -1007,6 +1029,7 @@ impl Sheet {
     fn footer(&self, button: AnyElement, cx: &Context<Self>) -> gpui_kit::Div {
         div()
             .flex()
+            .min_w_0()
             .justify_end()
             .gap(GAP)
             .child(self.action(
@@ -1141,13 +1164,41 @@ fn button(
         Kind::Primary => ui::primary_button(id, label.clone(), cx),
         Kind::Quiet => ui::quiet_button(id, label.clone(), cx),
         Kind::Danger => ui::danger_button(id, label.clone(), cx),
-    }
-    .role(Role::Button)
-    .aria_label(label)
-    .when(!enabled, |d| d.opacity(0.5))
-    .when(enabled, |d| {
-        d.on_hint_click(move |_, window, cx| click(window, cx))
-    });
+    };
+    finish_button(button, label, enabled, click)
+}
+
+fn button_capped(
+    id: impl Into<ElementId>,
+    label: impl Into<gpui_kit::SharedString>,
+    kind: Kind,
+    max_w: Pixels,
+    enabled: bool,
+    click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let label = label.into();
+    let button = match kind {
+        Kind::Primary => ui::primary_button_capped(id, label.clone(), max_w, cx),
+        Kind::Quiet => ui::quiet_button_capped(id, label.clone(), max_w, cx).self_start(),
+        Kind::Danger => ui::danger_button_capped(id, label.clone(), max_w, cx),
+    };
+    finish_button(button, label, enabled, click)
+}
+
+fn finish_button(
+    button: gpui_kit::Stateful<gpui_kit::Div>,
+    label: gpui_kit::SharedString,
+    enabled: bool,
+    click: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let button = button
+        .role(Role::Button)
+        .aria_label(label)
+        .when(!enabled, |d| d.opacity(0.5))
+        .when(enabled, |d| {
+            d.on_hint_click(move |_, window, cx| click(window, cx))
+        });
     ui::disabled(button, !enabled)
         .test_support()
         .into_any_element()

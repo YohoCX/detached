@@ -674,18 +674,12 @@ fn ensure_current_drafts(
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = ui::theme(cx);
-        let mut out = div()
-            .id("work.finish.sheet")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .p(space::LG);
+        let mut out = div().flex().flex_col().gap(space::MD).p(space::LG);
         if let Some(why) = &self.error {
             out = out.child(error("work.finish.error", why.clone(), cx));
         }
         let Some(history) = &self.history else {
-            return out.child(if self.error.is_some() {
+            out = out.child(if self.error.is_some() {
                 button("work.finish.reload", "Retry", true, cx, |sheet, _, cx| {
                     sheet.read(cx)
                 })
@@ -693,7 +687,11 @@ impl Render for Sheet {
             } else {
                 muted("Reading work history…", cx).into_any_element()
             });
+            return ui::overlay::sheet_body(out, None, cx)
+                .id("work.finish.sheet")
+                .test_support();
         };
+        let mut footer = None;
         if let Some(target) = &self.target {
             let plan = preview(&self.scope, &self.workspace, target, cx);
             let pending = last_pending(history, target);
@@ -752,46 +750,49 @@ impl Render for Sheet {
                             )
                         },
                     ))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(space::SM)
-                        .child(button(
-                            "work.finish.back",
-                            "Return to work",
-                            !self.busy,
+                });
+            footer = Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(space::SM)
+                    .px(space::LG)
+                    .py(space::MD)
+                    .child(button(
+                        "work.finish.back",
+                        "Return to work",
+                        !self.busy,
+                        cx,
+                        |_, w, cx| crate::shell::close_overlay(w, cx),
+                    ))
+                    .children(active.then(|| {
+                        button(
+                            "work.finish.wait",
+                            "Wait for active work",
+                            !self.busy && !self.waiting,
                             cx,
-                            |_, w, cx| crate::shell::close_overlay(w, cx),
-                        ))
-                        .children(active.then(|| {
-                            button(
-                                "work.finish.wait",
-                                "Wait for active work",
-                                !self.busy && !self.waiting,
-                                cx,
-                                |p, _, cx| p.wait_for_work(cx),
-                            )
-                        }))
-                        .child(primary(
-                            "work.finish.start",
-                            if self.busy {
-                                "Finishing…"
-                            } else if pending.is_some() {
-                                "Resume finish"
-                            } else if active {
-                                "Stop listed work and finish"
-                            } else {
-                                "Save and finish"
-                            },
-                            !self.busy,
-                            cx,
-                            move |sheet, w, cx| {
-                                sheet.run(target.clone(), plan.jobs.clone(), pending.clone(), w, cx)
-                            },
-                        )),
-                );
+                            |p, _, cx| p.wait_for_work(cx),
+                        )
+                    }))
+                    .child(primary(
+                        "work.finish.start",
+                        if self.busy {
+                            "Finishing…"
+                        } else if pending.is_some() {
+                            "Resume finish"
+                        } else if active {
+                            "Stop listed work and finish"
+                        } else {
+                            "Save and finish"
+                        },
+                        !self.busy,
+                        cx,
+                        move |sheet, w, cx| {
+                            sheet.run(target.clone(), plan.jobs.clone(), pending.clone(), w, cx)
+                        },
+                    ))
+                    .into_any_element(),
+            );
         } else {
             out = out.child(
                 div()
@@ -871,11 +872,13 @@ impl Render for Sheet {
                         };
                         let session = session.clone();
                         Some(
-                            ui::button(
+                            ui::quiet_button_capped(
                                 format!("work.history.archive.{session}"),
                                 format!("Open {name} in archive"),
+                                ui::theme::control::modal_button_max(),
                                 cx,
                             )
+                            .self_start()
                             .test_support()
                             .on_hint_click(cx.listener(
                                 move |sheet, _, window, cx| {
@@ -893,6 +896,8 @@ impl Render for Sheet {
                 out = out.child(muted("No finished work recorded.", cx));
             }
         }
-        out
+        ui::overlay::sheet_body(out, footer, cx)
+            .id("work.finish.sheet")
+            .test_support()
     }
 }

@@ -2396,3 +2396,176 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
     assert!(!trees[1].exists());
     assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_ok());
 }
+
+#[gpui_kit::test]
+fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
+    use detached_app::ui::theme::control;
+    use gpui_kit::{px, size};
+
+    let long_repo = "extremely-long-backend-microservices-repository-identifier-alpha";
+    let long_session = "Extremely Long Archived Session Name That Should Truncate Cleanly Without Shifting Actions";
+    let mut active_id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let codex_home = sb.path("codex");
+        sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("CODEX_HOME".into(), codex_home.display().to_string()));
+        let ws = workspace(sb);
+        let main = repo(sb, long_repo);
+        rollout(
+            sb,
+            1,
+            &main,
+            "Very long archived past chat title that must truncate cleanly alongside repo metadata",
+        );
+        sb.git(
+            &main,
+            &[
+                "checkout",
+                "-b",
+                "feature/extremely-long-checkout-branch-name-for-truncation-verification",
+            ],
+        );
+        std::fs::write(main.join("dirty.txt"), "changed\n").unwrap();
+        let tree = sb.path("archived-long-tree");
+        sb.git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feature/very-long-archived-session-branch-name",
+                tree.to_str().unwrap(),
+            ],
+        );
+        let archived =
+            sessions::adopt(&sb.state, &ws, long_session, &[tree.display().to_string()]).unwrap();
+        sessions::archive(&sb.state, &ws, &archived.id).unwrap();
+
+        let other = repo(sb, "short-repo");
+        let active_tree = sb.path("active-tree");
+        sb.git(
+            &other,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic/active",
+                active_tree.to_str().unwrap(),
+            ],
+        );
+        active_id = sessions::adopt(
+            &sb.state,
+            &ws,
+            "Active Session With Very Long Title For Modal Footer Button Cap",
+            &[active_tree.display().to_string()],
+        )
+        .unwrap()
+        .id;
+    });
+    app.simulate_resize(size(px(860.), px(640.)));
+
+    app.click("rail.session.main");
+    wait_until(app, |cx| cx.find(("overview.repository", 0usize)).is_some());
+    let overview = app.find("session.overview").unwrap().bounds();
+    let repo_b = app.find(("overview.repository", 0usize)).unwrap().bounds();
+    let branch_b = app.find(("overview.branch", 0usize)).unwrap().bounds();
+    assert!(
+        repo_b.right() <= overview.right() + px(1.)
+            && branch_b.right() <= overview.right() + px(1.),
+        "checkouts stay inside overview: repo={repo_b:?} branch={branch_b:?} overview={overview:?}"
+    );
+
+    app.click("sessions.archive");
+    wait_until(app, |cx| {
+        cx.find(("sessions.archive.remove", 0usize)).is_some()
+            && cx.find(("archive.pastChat.meta", 0usize)).is_some()
+    });
+    let page = app.find("sessions.archive.page").unwrap().bounds();
+    let past_row = app.find(("archive.pastChat", 0usize)).unwrap().bounds();
+    let past_meta = app
+        .find(("archive.pastChat.meta", 0usize))
+        .unwrap()
+        .bounds();
+    assert!(
+        past_meta.right() <= past_row.right() + px(1.)
+            && past_meta.size.width <= control::workspace_max() + px(1.),
+        "archive pastChat meta stays capped inside row: meta={past_meta:?} row={past_row:?}"
+    );
+    let expand = app
+        .find(("sessions.archive.expand", 0usize))
+        .unwrap()
+        .bounds();
+    let resume = app
+        .find(("sessions.archive.resume", 0usize))
+        .unwrap()
+        .bounds();
+    let delete = app
+        .find(("sessions.archive.delete", 0usize))
+        .unwrap()
+        .bounds();
+    let remove = app
+        .find(("sessions.archive.remove", 0usize))
+        .unwrap()
+        .bounds();
+    assert!(
+        expand.right() <= resume.left() + px(1.)
+            && delete.right() <= page.right() + px(1.)
+            && remove.right() <= page.right() + px(1.),
+        "archive row stays inside page: expand={expand:?} resume={resume:?} delete={delete:?} remove={remove:?} page={page:?}"
+    );
+    assert!(
+        (resume.top() - delete.top()).abs() <= px(2.) && remove.top() >= resume.bottom(),
+        "Remove worktrees sits under Resume/Delete without shifting them horizontally: resume={resume:?} delete={delete:?} remove={remove:?}"
+    );
+    let cleanup_before = app.find("sessions.archive.cleanup").unwrap().bounds();
+    app.click("archive.days");
+    app.press("secondary-a");
+    let huge_days = "9".repeat(65);
+    app.input(&huge_days);
+    settle(app);
+    let cleanup = app.find("sessions.archive.cleanup").unwrap().bounds();
+    assert!(
+        cleanup.size.width <= cleanup_before.size.width + px(1.)
+            && cleanup.right() <= page.right() + px(1.),
+        "cleanup button stays bounded for huge days input: before={cleanup_before:?} after={cleanup:?} page={page:?}"
+    );
+    app.simulate_resize(size(px(420.), px(640.)));
+    settle(app);
+    let narrow_page = app.find("sessions.archive.page").unwrap().bounds();
+    let head = app.find("sessions.archive.head").unwrap().bounds();
+    let narrow_cleanup = app.find("sessions.archive.cleanup").unwrap().bounds();
+    assert!(
+        head.size.width >= px(60.) && narrow_cleanup.right() <= narrow_page.right() + px(1.),
+        "archive header wraps cleanly when narrow: head={head:?} cleanup={narrow_cleanup:?} page={narrow_page:?}"
+    );
+    app.simulate_resize(size(px(860.), px(640.)));
+    settle(app);
+
+    app.click(SharedString::from(format!("rail.session.{active_id}")));
+    wait_until(app, |cx| cx.find("room.leftCol").is_some());
+    app.simulate_resize(size(px(1200.), px(640.)));
+    settle(app);
+    session_menu(app, "Add repository…");
+    wait_until(app, |cx| cx.find(("sessions.repository", 0usize)).is_some());
+    app.simulate_resize(size(px(860.), px(640.)));
+    settle(app);
+    app.click(("sessions.repository", 0usize));
+    wait_until(app, |cx| cx.find(("sessions.customize", 0usize)).is_some());
+
+    let modal = app.find("sessions.provision").unwrap().bounds();
+    let customize = app.find(("sessions.customize", 0usize)).unwrap().bounds();
+    let submit = app.find("sessions.create.submit").unwrap().bounds();
+    assert!(
+        customize.right() <= modal.right() + px(1.) && submit.right() <= modal.right() + px(1.),
+        "provision modal controls stay inside modal: customize={customize:?} submit={submit:?} modal={modal:?}"
+    );
+    assert!(
+        submit.size.width <= control::action_button_max() + px(1.),
+        "provision submit button capped: submit={submit:?}"
+    );
+}

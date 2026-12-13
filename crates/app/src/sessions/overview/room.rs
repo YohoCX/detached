@@ -10,10 +10,11 @@ use detached_core::git::snapshot::Skip;
 use detached_core::processes::{Agents, Entry as ProcEntry};
 use detached_core::types::{Content, FileChange, RepoInfo, Side};
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Task,
-    div, prelude::FluentBuilder,
+    div, prelude::FluentBuilder, relative,
 };
 use kernel::calls::{FileData, FileSource, PreviewDocs};
 use kernel::council::live;
@@ -488,14 +489,15 @@ pub(super) fn turn_card(
         .child(
             div()
                 .flex()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_between()
                 .gap(space::SM)
                 .child(
-                    ui::pressable(("room.turn.open", ix))
+                    ui::pressable_shrink(("room.turn.open", ix))
                         .test_support()
                         .flex_1()
-                        .min_w_0()
                         .gap(space::SM)
                         .text_size(text::small())
                         .font_weight(FontWeight::SEMIBOLD)
@@ -509,17 +511,32 @@ pub(super) fn turn_card(
                                 .child(format!("Turn #{}", turn.number)),
                         ),
                 )
-                .child(
+                .child({
+                    let tip = meta.clone();
                     div()
-                        .flex_none()
+                        .id(("room.turn.metrics", ix))
+                        .test_support()
+                        .aria_label(meta)
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .flex()
+                        .flex_initial()
+                        .min_w_0()
+                        .max_w(relative(0.65))
+                        .overflow_hidden()
+                        .items_center()
+                        .gap(space::XS)
                         .font_family(mono(cx))
                         .text_size(text::label())
                         .text_color(t.muted)
-                        .id(("room.turn.metrics", ix))
-                        .test_support()
-                        .aria_label(meta.clone())
-                        .child(meta),
-                ),
+                        .child(div().min_w_0().truncate().child(turn.model.clone()))
+                        .when_some(turn.duration.as_ref(), |d, dur| {
+                            d.child(div().flex_none().child("·")).child(ui::metric(
+                                dur.clone(),
+                                room::dur_min(),
+                                cx,
+                            ))
+                        })
+                }),
         )
         .child(
             div()
@@ -746,47 +763,53 @@ fn snapshot_bar(
             }))
     });
 
+    let title_tip = title.clone();
     ui::card_inset(div(), cx)
         .id(("room.turn.snapshot", key))
         .test_support()
         .flex()
         .flex_col()
+        .min_w_0()
         .gap(space::XS)
         .px(space::MD)
         .py(space::SM)
         .child(
             div()
+                .id(("room.turn.snapshot.title", key))
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(t.fg)
+                .tooltip(move |w, cx| Tooltip::new(title_tip.clone()).build(w, cx))
+                .child(title),
+        )
+        .child(
+            div()
                 .flex()
+                .flex_wrap()
+                .min_w_0()
                 .items_center()
-                .justify_between()
-                .gap(space::SM)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono(cx))
-                        .text_size(text::label())
-                        .text_color(t.fg)
-                        .child(title),
-                )
-                .when_some(status_badge, |d, badge| {
-                    d.child(
-                        div()
-                            .text_size(text::label())
-                            .text_color(t.ready)
-                            .child(badge),
-                    )
-                })
+                .gap(space::XS)
+                .child(diff_btn)
                 .child(
                     div()
                         .flex()
                         .flex_none()
+                        .min_w(room::restore_slot())
                         .items_center()
-                        .gap(space::XXS)
-                        .child(diff_btn)
                         .children(action_el),
-                ),
+                )
+                .when_some(status_badge, |d, badge| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(text::label())
+                            .text_color(t.ready)
+                            .child(badge),
+                    )
+                }),
         )
         .children(file_list)
         .children(detail_el)
@@ -884,29 +907,35 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 )
         }))
         .when(!group.watches.is_empty(), |d| {
-            d.child(div().flex().flex_wrap().gap(space::XS).children(
+            d.child(div().flex().flex_wrap().min_w_0().gap(space::XS).children(
                 group.watches.iter().enumerate().map(|(i, w)| {
+                    let label = format!("watch: {}", w.target);
+                    let tip = label.clone();
                     ui::card(div(), cx)
                         .id(("room.watch", i))
                         .test_support()
-                        .aria_label(format!("watch: {}", w.target))
+                        .aria_label(label.clone())
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         .flex()
                         .items_center()
                         .gap(space::XS)
                         .h(room::chip())
+                        .max_w_full()
+                        .min_w_0()
+                        .overflow_hidden()
                         .px(space::MD)
                         .rounded(radius::ITEM)
                         .text_size(text::label())
                         .text_color(t.muted)
                         .child(ui::signal_dot(Signal::Neutral, cx))
-                        .child(format!("watch: {}", w.target))
+                        .child(div().min_w_0().truncate().child(label))
                 }),
             ))
         })
         .into_any_element()
 }
 
-pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement {
+pub(super) fn commits_section(commits: &[SessionCommit], multi_repo: bool, cx: &App) -> AnyElement {
     let t = theme(cx);
     let heading = if commits.is_empty() {
         "Commits".to_string()
@@ -946,10 +975,12 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                     subject: c.subject.clone(),
                 })
                 .collect();
+            let tip = label.clone();
             ui::row(("room.commit", i), false, cx)
                 .test_support()
                 .role(Role::Button)
                 .aria_label(label)
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .h(room::row())
                 .gap(space::SM)
                 .on_hint_click(move |_, w, cx| {
@@ -966,21 +997,28 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                 )
                 .child(
                     div()
+                        .id(("room.commit.subject", i))
+                        .test_support()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(relative(0.3))
                         .truncate()
                         .text_size(text::small())
                         .text_color(t.fg)
                         .child(c.subject.clone()),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(mono(cx))
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(c.repo_name.clone()),
-                )
+                .when(multi_repo, |d| {
+                    d.child(
+                        div()
+                            .flex_initial()
+                            .min_w_0()
+                            .max_w(room::commit_repo_max())
+                            .truncate()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .child(c.repo_name.clone()),
+                    )
+                })
                 .child(
                     ui::quiet_button(("room.commit.peek", i), "Peek", cx)
                         .test_support()
@@ -1165,6 +1203,7 @@ impl PreviewPane {
             div()
                 .flex()
                 .flex_wrap()
+                .min_w_0()
                 .items_center()
                 .gap(space::XS)
                 .px(space::LG)
@@ -1180,12 +1219,19 @@ impl PreviewPane {
                         } else {
                             path.clone()
                         };
-                        ui::pressable(("room.preview.pick", i))
+                        let tip = if repos.len() > 1 {
+                            format!("{repo_name}/{path}")
+                        } else {
+                            path.clone()
+                        };
+                        ui::pressable_shrink(("room.preview.pick", i))
                             .test_support()
                             .role(Role::Button)
                             .aria_label(path.clone())
                             .aria_selected(on)
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                             .h(room::chip())
+                            .max_w_full()
                             .px(space::MD)
                             .rounded(radius::ITEM)
                             .font_family(mono(cx))
@@ -1199,7 +1245,14 @@ impl PreviewPane {
                                     named.preview.pick(key.clone(), cx);
                                 }
                             }))
-                            .child(label)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis_start()
+                                    .child(label),
+                            )
                     },
                 ));
         let body: AnyElement = match &self.loaded {
@@ -1359,11 +1412,14 @@ pub(super) fn council_ci_lens(
             .children(repos.iter().enumerate().map(|(i, r)| {
                 let on = current == Some(r.path.as_str());
                 let path = r.path.clone();
-                ui::pressable(("room.ci.repo", i))
+                let tip = r.name.clone();
+                ui::pressable_shrink(("room.ci.repo", i))
                     .test_support()
                     .role(Role::Button)
                     .aria_selected(on)
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .h(room::chip())
+                    .max_w_full()
                     .px(space::MD)
                     .rounded(radius::ITEM)
                     .text_size(text::label())
@@ -1374,7 +1430,7 @@ pub(super) fn council_ci_lens(
                     .on_hint_click(cx.listener(move |this, _, w, cx| {
                         this.pick_ci_repo(path.clone(), w, cx);
                     }))
-                    .child(r.name.clone())
+                    .child(div().min_w_0().truncate().child(r.name.clone()))
             }))
     });
 
@@ -1430,9 +1486,11 @@ pub(super) fn processes_files_lens(
         .child(
             div()
                 .flex()
+                .flex_wrap()
+                .min_w_0()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::SM)
                 .child(section_label(
                     "room.processes.head",
                     "Defined processes",
@@ -1441,6 +1499,8 @@ pub(super) fn processes_files_lens(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .min_w_0()
                         .items_center()
                         .gap(space::XS)
                         .when(manage_repo.is_some(), |d| {

@@ -321,18 +321,40 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
         .hover(|s| s.bg(t.hover))
 }
 
+fn primary_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    b.bg(t.primary)
+        .border_color(t.primary)
+        .text_color(t.primary_fg)
+        .hover(|s| s.bg(t.primary.opacity(0.88)))
+}
+
+fn quiet_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    b.px(space::MD)
+        .rounded(radius::ITEM)
+        .border_color(transparent_black())
+        .text_color(t.muted)
+        .hover(|s| s.bg(t.hover).text_color(t.fg))
+}
+
 /// A `button` the eye goes to first.
 pub fn primary_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let t = theme(cx);
-    pill(id, label)
-        .bg(t.primary)
-        .border_color(t.primary)
-        .text_color(t.primary_fg)
-        .hover(|s| s.bg(t.primary.opacity(0.88)))
+    primary_style(pill(id, label), cx)
+}
+
+/// A `primary_button` capped at `max_w`, truncating with a tooltip.
+pub fn primary_button_capped(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    max_w: Pixels,
+    cx: &App,
+) -> Stateful<Div> {
+    primary_style(pill_capped(id, label, max_w), cx)
 }
 
 /// A `button` without a fill until hovered.
@@ -341,13 +363,17 @@ pub fn quiet_button(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let t = theme(cx);
-    pill(id, label)
-        .px(space::MD)
-        .rounded(radius::ITEM)
-        .border_color(transparent_black())
-        .text_color(t.muted)
-        .hover(|s| s.bg(t.hover).text_color(t.fg))
+    quiet_style(pill(id, label), cx)
+}
+
+/// A `quiet_button` capped at `max_w`, truncating with a tooltip.
+pub fn quiet_button_capped(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    max_w: Pixels,
+    cx: &App,
+) -> Stateful<Div> {
+    quiet_style(pill_capped(id, label, max_w), cx)
 }
 
 pub(crate) fn option_chip(
@@ -407,17 +433,30 @@ pub(crate) fn option_chip(
         })
 }
 
+fn danger_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    b.border_color(t.error.opacity(0.5))
+        .text_color(t.error)
+        .hover(|s| s.bg(t.error.opacity(0.14)))
+}
+
 /// A `button` that deletes or discards: an `error` outline, filled faintly on hover.
 pub fn danger_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let t = theme(cx);
-    pill(id, label)
-        .border_color(t.error.opacity(0.5))
-        .text_color(t.error)
-        .hover(|s| s.bg(t.error.opacity(0.14)))
+    danger_style(pill(id, label), cx)
+}
+
+/// A `danger_button` capped at `max_w`, truncating with a tooltip.
+pub fn danger_button_capped(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    max_w: Pixels,
+    cx: &App,
+) -> Stateful<Div> {
+    danger_style(pill_capped(id, label, max_w), cx)
 }
 
 fn pill_box(p: Stateful<Div>) -> Stateful<Div> {

@@ -516,3 +516,77 @@ fn a_conductor_s_finish_fills_the_form_and_waits_for_the_owner(cx: &mut TestAppC
             .is_some()
     );
 }
+
+#[gpui_kit::test]
+fn finish_sheet_scrolls_long_history_and_pins_actions_in_short_viewport(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        for i in 0..6 {
+            let set = sessions::new_mission(&sb.state, Some(&ws)).unwrap().1;
+            let record = finish::edit(
+                &sb.state,
+                &ws,
+                finish::Edit::Begin {
+                    target: Target::Session(set.id.clone()),
+                    summary: finish::Summary {
+                        goal: format!("Goal {i} with a long summary line"),
+                        outcome: format!("Outcome {i} completed cleanly"),
+                        checks: "cargo test -p detached-app".into(),
+                        remaining: String::new(),
+                    },
+                    jobs: vec![Job::Tabs {
+                        session: set.id.clone(),
+                    }],
+                },
+            )
+            .unwrap();
+            finish::edit(
+                &sb.state,
+                &ws,
+                finish::Edit::Record {
+                    id: record.id,
+                    key: format!("tabs:{}", set.id),
+                    outcome: Outcome::Confirmed("Tabs closed".into()),
+                },
+            )
+            .unwrap();
+        }
+    });
+    app.simulate_resize(size(px(900.), px(460.)));
+    app.click("rail.overview");
+    app.click("overview.finish");
+    wait_until(&mut app, |app| app.find("work.finish.start").is_some());
+
+    let panel = app.find("overlay.panel").unwrap().bounds();
+    let back = app.find("work.finish.back").unwrap().bounds();
+    let start = app.find("work.finish.start").unwrap().bounds();
+    assert!(
+        panel.size.height <= px(460.),
+        "sheet clamped to viewport: {panel:?}"
+    );
+    assert!(
+        back.bottom() <= panel.bottom() + px(1.) && start.bottom() <= panel.bottom() + px(1.),
+        "finish actions pinned inside panel: back={back:?} start={start:?} panel={panel:?}"
+    );
+    assert!(
+        back.right() <= panel.right() + px(1.) && start.right() <= panel.right() + px(1.),
+        "finish actions stay within panel width: back={back:?} start={start:?} panel={panel:?}"
+    );
+
+    app.click("work.finish.back");
+    assert!(app.find("work.finish.sheet").is_none());
+
+    app.click("overview.history");
+    wait_until(&mut app, |app| app.find("work.finish.sheet").is_some());
+    let panel = app.find("overlay.panel").unwrap().bounds();
+    let sheet = app.find("work.finish.sheet").unwrap().bounds();
+    assert!(
+        panel.size.height <= px(460.),
+        "history sheet clamped to viewport: {panel:?}"
+    );
+    assert!(
+        sheet.bottom() <= panel.bottom() + px(1.),
+        "history body scrolls within panel: sheet={sheet:?} panel={panel:?}"
+    );
+}

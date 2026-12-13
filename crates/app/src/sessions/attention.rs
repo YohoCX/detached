@@ -1,5 +1,6 @@
 use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
@@ -128,18 +129,22 @@ pub(super) fn failed_row(entity: &Entity<chat::Chat>, cx: &App) -> AnyElement {
         chat.topic(cx)
             .map_or_else(|| chat::chat_place(chat, cx), util::first_line)
     );
+    let tip = title.clone();
     let open = entity.clone();
     let restart = entity.clone();
     ui::card(div(), cx)
         .id(SharedString::from(id.clone()))
         .test_support()
         .aria_label(title.clone())
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .flex()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .gap(space::SM)
         .p(space::MD)
         .text_size(text::small())
-        .child(div().flex_1().child(title))
+        .child(div().flex_1().min_w_0().truncate().child(title))
         .child(
             ui::quiet_button(SharedString::from(format!("{id}.open")), "Open chat", cx)
                 .test_support()

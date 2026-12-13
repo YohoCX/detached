@@ -226,11 +226,12 @@ impl WorkingChanges {
             }
             menu.button(
                 "room.notes.destination",
-                ui::quiet_button(
+                ui::quiet_button_capped(
                     "room.notes.choose",
                     self.notes_destination
                         .as_ref()
                         .map_or_else(|| "Choose chat…".into(), |(_, title)| title.clone()),
+                    room::notes_choose_max(),
                     cx,
                 )
                 .test_support(),
@@ -303,9 +304,15 @@ impl WorkingChanges {
                 .clone()
                 .unwrap_or_else(|| (Destination::Session, "conductor".into()));
             let noun = if count == 1 { "note" } else { "notes" };
-            let send = match destination {
-                Destination::New => format!("Create chat and send {count} {noun}"),
-                _ => format!("Send {count} {noun} to {receiver} →"),
+            let (send, aria) = match destination {
+                Destination::New => {
+                    let s = format!("Create chat and send {count} {noun}");
+                    (s.clone(), s)
+                }
+                _ => (
+                    format!("Send {count} {noun} →"),
+                    format!("Send {count} {noun} to {receiver} →"),
+                ),
             };
             let mut files = Vec::new();
             for note in &notes {
@@ -372,9 +379,8 @@ impl WorkingChanges {
                 )
                 .children(picker)
                 .child(
-                    ui::primary_button("room.notes.send", send.clone(), cx)
+                    ui::titled(ui::primary_button("room.notes.send", send, cx), aria)
                         .test_support()
-                        .aria_label(send)
                         .on_hint_click(cx.listener(move |this, _, _, cx| {
                             this.send_review(destination.clone(), cx)
                         })),

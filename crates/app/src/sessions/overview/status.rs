@@ -3,7 +3,7 @@ use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative,
 };
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
@@ -73,10 +73,12 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 forge::number(mr),
                 util::first_line(forge::bare_title(mr))
             );
-            ui::pressable(("overview.repo.mr", index))
+            let tip = label.clone();
+            ui::pressable_shrink(("overview.repo.mr", index))
                 .test_support()
                 .role(Role::Button)
                 .aria_label(label.clone())
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .max_w_full()
                 .px(space::XS)
                 .py(space::XXS)
@@ -99,6 +101,55 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 })
         }
     });
+    let repo_tip = repo.name.clone();
+    let branch_tip = branch.clone();
+    let base_tip = base_error.unwrap_or_else(|| base.clone());
+    let pipeline = monitor.latest(cx).and_then(|r| {
+        if let Some(e) = &r.error {
+            let text = format!("Pipeline: {e}");
+            let tip = text.clone();
+            Some(
+                labeled(("overview.repo.pipelineError", index), text)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.fail)
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .into_any_element(),
+            )
+        } else if let Some(p) = r.value.as_ref().and_then(|list| list.first()) {
+            let label = format!("Pipeline #{} · {}", p.id, forge::name(&p.status));
+            let tip = label.clone();
+            Some(
+                labeled(("overview.repo.pipeline", index), label)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(forge::color(&p.status, cx))
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        }
+    });
+    let mr_cell = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .gap(space::XS)
+        .children(mr)
+        .when_some(mr_error, |d, e| {
+            let text = format!("MR: {e}");
+            let tip = text.clone();
+            d.child(
+                labeled(("overview.repo.mrError", index), text)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.fail)
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+            )
+        });
     ui::card(div(), cx)
         .id(("overview.repo", index))
         .when_some(member, |d, repo| {
@@ -113,75 +164,100 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
         })
         .flex()
         .flex_col()
+        .min_w_0()
+        .overflow_hidden()
         .gap(space::XS)
         .px(space::LG)
         .py(space::MD)
         .child(
             div()
                 .flex()
-                .flex_wrap()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .gap(space::MD)
                 .child(
                     labeled(("overview.repo.name", index), repo.name.clone())
+                        .flex_initial()
+                        .min_w_0()
+                        .max_w(relative(0.5))
+                        .truncate()
                         .text_size(text::body())
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tooltip(move |w, cx| Tooltip::new(repo_tip.clone()).build(w, cx)),
                 )
                 .child(
                     labeled(("overview.repo.branch", index), branch)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .font_family(theme::mono(cx))
                         .text_size(text::small())
-                        .text_color(t.muted),
+                        .text_color(t.muted)
+                        .tooltip(move |w, cx| Tooltip::new(branch_tip.clone()).build(w, cx)),
                 ),
         )
         .child(
             div()
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_x(space::LG)
-                .gap_y(space::XS)
+                .flex_col()
+                .min_w_0()
+                .gap(space::XS)
                 .text_size(text::small())
                 .text_color(t.muted)
-                .child(labeled(("overview.repo.base", index), base).when_some(
-                    base_error,
-                    |d, e| {
-                        d.tooltip(move |w, cx| {
-                            let e = e.clone();
-                            Tooltip::element(move |_, _| e.clone().test_text(e.clone()))
-                                .build(w, cx)
-                        })
-                    },
-                ))
-                .when_some(upstream, |d, label| {
-                    d.child(labeled(("overview.repo.upstream", index), label))
-                })
-                .when_some(mr, |d, mr| d.child(mr))
-                .when_some(mr_error, |d, e| {
-                    d.child(
-                        labeled(("overview.repo.mrError", index), format!("MR: {e}"))
-                            .text_color(t.fail),
-                    )
-                })
-                .when_some(monitor.latest(cx), |d, r| {
-                    if let Some(e) = &r.error {
-                        d.child(
-                            labeled(
-                                ("overview.repo.pipelineError", index),
-                                format!("Pipeline: {e}"),
-                            )
-                            .text_color(t.fail),
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .items_center()
+                        .gap(space::MD)
+                        .child(
+                            div().flex_1().min_w_0().overflow_hidden().child(
+                                labeled(("overview.repo.base", index), base)
+                                    .min_w_0()
+                                    .truncate()
+                                    .tooltip(move |w, cx| {
+                                        let tip = base_tip.clone();
+                                        Tooltip::element(move |_, _| {
+                                            tip.clone().test_text(tip.clone())
+                                        })
+                                        .build(w, cx)
+                                    }),
+                            ),
                         )
-                    } else if let Some(p) = r.value.as_ref().and_then(|list| list.first()) {
-                        let label = format!("Pipeline #{} · {}", p.id, forge::name(&p.status));
-                        d.child(
-                            labeled(("overview.repo.pipeline", index), label)
-                                .text_color(forge::color(&p.status, cx)),
-                        )
-                    } else {
-                        d
-                    }
-                }),
+                        .child(div().flex_1().min_w_0().overflow_hidden().when_some(
+                            upstream,
+                            |d, label| {
+                                let tip = label.clone();
+                                d.child(
+                                    labeled(("overview.repo.upstream", index), label)
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(tip.clone()).build(w, cx)
+                                        }),
+                                )
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .items_center()
+                        .h(segment::height())
+                        .gap(space::MD)
+                        .child(mr_cell)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .children(pipeline),
+                        ),
+                ),
         )
         .into_any_element()
 }

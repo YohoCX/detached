@@ -1158,3 +1158,364 @@ fn session_room_change_rows_share_the_context_menu(cx: &mut TestAppContext) {
     assert!(app.update(|w, cx| detached_app::ui::menu::pick("Show Diff", w, cx)));
     wait_until(app, |app| app.find("doc.diff.src/item.rs").is_some());
 }
+
+#[gpui_kit::test]
+fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut TestAppContext) {
+    use detached_app::ui::theme::room;
+    use gpui_kit::point;
+    use kernel::{inbox, proc};
+
+    let (mut ws, mut session_id) = (String::new(), String::new());
+    let mut paths = Vec::new();
+    let app = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        ws = sb.state.get_settings().workspaces[0].id.clone();
+        let branch = "feature/very-long-session-branch-name-for-narrow-layout-stability-testing";
+        let alpha = worktree(sb, "very-long-platform-backend-service-alpha-repo", branch);
+        let base_sha = sb.git(&alpha, &["rev-parse", "origin/main"]);
+        sb.git(
+            &alpha,
+            &[
+                "update-ref",
+                "refs/remotes/origin/release/very-long-base-branch-name-for-room-header",
+                &base_sha,
+            ],
+        );
+        sb.git(
+            &alpha,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/release/very-long-base-branch-name-for-room-header",
+            ],
+        );
+        let beta = worktree(sb, "very-long-web-frontend-dashboard-beta-repo", branch);
+        sb.commit(
+            &alpha,
+            "feature.txt",
+            "alpha\n",
+            "Implement an extraordinarily long commit subject to verify truncation and peek button bounds",
+        );
+        write(
+            &alpha,
+            [(
+                "docs/architecture/deeply/nested/plan-review-notes-for-layout-stability.md",
+                "# Narrow Preview\n\nLong path chip test.\n",
+            )],
+        );
+        write(&beta, [("beta.txt", "beta changed\n")]);
+        claude(sb, &detached_core::testutil::claude::fake());
+        std::fs::write(
+            sb.path("claude/fake.json"),
+            r#"{"actual_model": "claude-opus-4-6-very-long-routed-enterprise-model-identifier"}"#,
+        )
+        .unwrap();
+        processes::save(
+            &sb.state,
+            &alpha,
+            &Definition {
+                name: "very-long-process-name-for-watch-chip-truncation".into(),
+                command: sleep_command(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        paths = vec![alpha.display().to_string(), beta.display().to_string()];
+        session_id = sessions::adopt(&sb.state, &ws, "Narrow Room", &paths)
+            .unwrap()
+            .id;
+    });
+
+    app.simulate_resize(size(px(1400.), px(820.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    wait_until(app, |cx| {
+        cx.find("room.changes.repo.1").is_some() && cx.find("overview.fullDiff").is_some()
+    });
+
+    let grip = SharedString::from(format!("grip.room.left.{ws}.{session_id}"));
+    let from = app.find(grip.clone()).unwrap().bounds().center();
+    app.update(|w, cx| w.drag(from, point(from.x - px(400.), from.y), cx));
+    settle(app);
+    app.simulate_resize(size(px(880.), px(820.)));
+    settle(app);
+
+    let left_col = app.find("room.leftCol").unwrap().bounds();
+    let right_col = app.find("room.rightCol").unwrap().bounds();
+    assert!(
+        left_col.size.width <= px(340.),
+        "leftCol narrowed for left-column checks: {left_col:?}"
+    );
+
+    let bar = app.find("room.changes.repos").unwrap().bounds();
+    let full = app.find("overview.fullDiff").unwrap().bounds();
+    let repo0 = app.find("room.changes.repo.0").unwrap().bounds();
+    assert!(
+        full.right() <= right_col.right() + px(1.) && repo0.right() <= right_col.right() + px(1.),
+        "changes bar stays inside rightCol: full={full:?} repo0={repo0:?} right={right_col:?}"
+    );
+    assert!(
+        full.top() <= bar.top() + px(12.),
+        "Open full diff stays pinned to first line of bar: full={full:?} bar={bar:?}"
+    );
+
+    wait_until(app, |cx| cx.find(("room.commit.peek", 0usize)).is_some());
+    let commit = app.find(("room.commit", 0usize)).unwrap().bounds();
+    let subject = app.find(("room.commit.subject", 0usize)).unwrap().bounds();
+    let peek = app.find(("room.commit.peek", 0usize)).unwrap().bounds();
+    assert!(
+        subject.size.width >= px(56.)
+            && peek.right() <= left_col.right() + px(1.)
+            && peek.bottom() <= commit.bottom() + px(1.),
+        "commit subject stays readable and Peek inside leftCol: subject={subject:?} peek={peek:?} commit={commit:?} left={left_col:?}"
+    );
+
+    let long_prompt = "write README.md agent-edit for a very long conversation prompt title that must never widen diff note buttons";
+    app.update(|_, cx| chat::ask(paths[0].clone(), long_prompt.into(), cx));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&paths[0], 0, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+        })
+    });
+    app.click("doc.session-overview");
+    wait_until(app, |cx| cx.find(("room.chat.turns", 0usize)).is_some());
+    app.click(("room.chat.turns", 0usize));
+    wait_until(app, |cx| cx.find(("room.turn.snapshot", 0usize)).is_some());
+    let left_col = app.find("room.leftCol").unwrap().bounds();
+    let turn_open = app.find(("room.turn.open", 0usize)).unwrap().bounds();
+    let metrics = app.find(("room.turn.metrics", 0usize)).unwrap().bounds();
+    assert!(
+        turn_open.size.width >= px(36.)
+            && metrics.right() <= left_col.right() + px(1.)
+            && (turn_open.top() - metrics.top()).abs() <= px(8.),
+        "turn header stays bounded on one row: open={turn_open:?} metrics={metrics:?} left={left_col:?}"
+    );
+    let diff_before = app.find(("room.turn.diff", 0usize)).unwrap().bounds();
+    app.click(("room.turn.restore", 0usize));
+    wait_until(app, |cx| cx.find(("room.turn.plan", 0usize)).is_some());
+    let diff_planned = app.find(("room.turn.diff", 0usize)).unwrap().bounds();
+    assert!(
+        (diff_before.left() - diff_planned.left()).abs() <= px(1.),
+        "Turn diff must not shift during Planned: before={diff_before:?} planned={diff_planned:?}"
+    );
+    app.click(("room.turn.confirm", 0usize));
+    wait_until(app, |cx| cx.find(("room.turn.plan", 0usize)).is_none());
+    let diff_done = app.find(("room.turn.diff", 0usize)).unwrap().bounds();
+    assert!(
+        (diff_before.left() - diff_done.left()).abs() <= px(1.),
+        "Turn diff must not shift after Done: before={diff_before:?} done={diff_done:?}"
+    );
+
+    let beta_file = SharedString::from(format!("overview.file.{}/beta.txt", paths[1]));
+    app.click("room.changes.repo.1");
+    wait_until(app, |cx| cx.find(beta_file.clone()).is_some());
+    app.click(beta_file);
+    wait_until(app, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some("beta changed"))
+        })
+    });
+    app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
+    wait_until(app, |cx| cx.find("diff.add").is_some());
+    app.click("diff.add");
+    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    app.input("Check narrow note controls.");
+    app.click("room.notes.save");
+    wait_until(app, |cx| cx.find("room.notes.choose").is_some());
+    let send_before = app.find("room.notes.send").unwrap().bounds();
+    app.click("room.notes.choose");
+    wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
+    app.click(("menu.item", 1usize));
+    settle(app);
+    let choose = app.find("room.notes.choose").unwrap().bounds();
+    let send_after = app.find("room.notes.send").unwrap().bounds();
+    assert!(
+        choose.size.width <= room::notes_choose_max() + px(1.),
+        "notes chooser capped: {choose:?}"
+    );
+    assert!(
+        (send_after.size.width - send_before.size.width).abs() <= px(1.),
+        "notes send button width unaffected by long chat title: before={send_before:?} after={send_after:?}"
+    );
+
+    let conv_id = app.update(|_, cx| {
+        chat::find(&paths[0], 0, cx)
+            .unwrap()
+            .read(cx)
+            .conversation(cx)
+            .unwrap()
+            .to_string()
+    });
+    let proc_name = "very-long-process-name-for-watch-chip-truncation";
+    app.update(|_, cx| proc::start(cx, &paths[0], proc_name, false).detach());
+    wait_until(app, |cx| {
+        cx.update(|_, cx| proc::get(cx, &paths[0], proc_name).is_some_and(|p| p.read(cx).running()))
+    });
+    app.update(|_, cx| {
+        inbox::join(cx, &conv_id, Some("Narrow".into()));
+        inbox::watch(
+            cx,
+            &conv_id,
+            &Identity::owner(),
+            &WatchAct {
+                repo: paths[0].clone(),
+                process: Some(proc_name.into()),
+                pipeline: None,
+            },
+        )
+        .unwrap();
+    });
+    wait_until(app, |cx| cx.find(("room.watch", 0usize)).is_some());
+    let watch = app.find(("room.watch", 0usize)).unwrap().bounds();
+    let left_col = app.find("room.leftCol").unwrap().bounds();
+    assert!(
+        watch.right() <= left_col.right() + px(1.) && watch.size.height <= room::chip() + px(1.),
+        "watch chip bounded: watch={watch:?} left={left_col:?}"
+    );
+    app.update(|_, cx| proc::stop(cx, &paths[0], proc_name, false).detach());
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            proc::get(cx, &paths[0], proc_name).is_some_and(|p| !p.read(cx).running())
+        })
+    });
+
+    app.click("room.lens.preview");
+    wait_until(app, |cx| cx.find(("room.preview.pick", 0usize)).is_some());
+    let pick = app.find(("room.preview.pick", 0usize)).unwrap().bounds();
+    let right_col = app.find("room.rightCol").unwrap().bounds();
+    assert!(
+        pick.right() <= right_col.right() + px(1.) && pick.size.height <= room::chip() + px(1.),
+        "preview chip bounded: pick={pick:?} right={right_col:?}"
+    );
+
+    app.click("room.lens.council");
+    wait_until(app, |cx| cx.find(("overview.repo.base", 0usize)).is_some());
+    let rname = app.find(("overview.repo.name", 0usize)).unwrap().bounds();
+    let rbranch = app.find(("overview.repo.branch", 0usize)).unwrap().bounds();
+    let rbase = app.find(("overview.repo.base", 0usize)).unwrap().bounds();
+    let rupstream = app
+        .find(("overview.repo.upstream", 0usize))
+        .unwrap()
+        .bounds();
+    assert!(
+        (rname.top() - rbranch.top()).abs() <= px(6.)
+            && rbranch.right() <= right_col.right() + px(1.),
+        "repo title stays single line: name={rname:?} branch={rbranch:?} right={right_col:?}"
+    );
+    assert!(
+        (rbase.top() - rupstream.top()).abs() <= px(4.)
+            && rupstream.right() <= right_col.right() + px(1.),
+        "repo base/upstream stay in 2-col grid: base={rbase:?} up={rupstream:?} right={right_col:?}"
+    );
+
+    let from = app.find(grip).unwrap().bounds().center();
+    app.update(|w, cx| w.drag(from, point(from.x + px(230.), from.y), cx));
+    settle(app);
+    let right_col = app.find("room.rightCol").unwrap().bounds();
+    assert!(
+        right_col.size.width <= px(340.),
+        "rightCol narrowed for right-column checks: {right_col:?}"
+    );
+
+    app.click("room.lens.changes");
+    wait_until(app, |cx| cx.find("room.base").is_some());
+    let lenses = app.find("room.lenses").unwrap().bounds();
+    let proc_tab = app.find("room.lens.processes").unwrap().bounds();
+    let base = app.find("room.base").unwrap().bounds();
+    assert!(
+        lenses.right() <= right_col.right() + px(1.)
+            && proc_tab.right() <= right_col.right() + px(1.)
+            && proc_tab.size.width >= px(48.)
+            && base.right() <= right_col.right() + px(1.),
+        "lenses and base stay bounded inside narrow rightCol: lenses={lenses:?} proc={proc_tab:?} base={base:?} right={right_col:?}"
+    );
+    assert!(
+        lenses.size.height <= room::band(),
+        "lenses stay single line: {lenses:?}"
+    );
+
+    app.click("room.lens.processes");
+    wait_until(app, |cx| cx.find("room.processes.manage").is_some());
+    let head = app.find("room.processes.head").unwrap().bounds();
+    let embed = app.find("room.processes.embed").unwrap().bounds();
+    let manage = app.find("room.processes.manage").unwrap().bounds();
+    assert!(
+        head.right() <= right_col.right() + px(1.)
+            && embed.right() <= right_col.right() + px(1.)
+            && manage.right() <= right_col.right() + px(1.),
+        "processes header controls fit inside narrow rightCol: head={head:?} embed={embed:?} manage={manage:?} right={right_col:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn failed_chat_row_truncates_long_title_and_keeps_actions_inside_narrow_room(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::point;
+
+    let (mut ws, mut session_id) = (String::new(), String::new());
+    let app = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        claude(sb, &detached_core::testutil::claude::fake());
+        detached_core::chat_settings::Preset::save(&sb.state, |p| {
+            p.choices("claude").mode = Some("ask".into());
+        })
+        .unwrap();
+        session_id = sessions::adopt(&sb.state, &ws, "Failed Row", &[api.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(820.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    wait_until(app, |cx| cx.find("room.leftCol").is_some());
+
+    let grip = SharedString::from(format!("grip.room.left.{ws}.{session_id}"));
+    let from = app.find(grip).unwrap().bounds().center();
+    app.update(|w, cx| w.drag(from, point(from.x - px(400.), from.y), cx));
+    app.simulate_resize(size(px(880.), px(820.)));
+    settle(app);
+
+    app.click("room.prompt.input");
+    app.input(
+        "die with an extraordinarily long prompt title that would push action buttons off edge",
+    );
+    app.click("room.prompt.send");
+    wait_until(app, |cx| cx.find("chat.restart").is_some());
+    let failed_id = app.update(|_, cx| {
+        let Some(Doc::Chat { repo, n }) = kernel::workspace::Workspace::get(cx).shown() else {
+            panic!("Expected failed chat");
+        };
+        let c = chat::find(repo, *n, cx).unwrap();
+        let c = c.read(cx);
+        assert_eq!(c.state(cx), chat::State::Failed);
+        c.scope().ui_key("needs.failed", &[c.id()])
+    });
+    app.click(SharedString::from(format!("rail.session.{session_id}")));
+    wait_until(app, |cx| {
+        cx.find(SharedString::from(format!("{failed_id}.restart")))
+            .is_some()
+    });
+    let left_col = app.find("room.leftCol").unwrap().bounds();
+    let row_b = app
+        .find(SharedString::from(failed_id.clone()))
+        .unwrap()
+        .bounds();
+    let open_b = app
+        .find(SharedString::from(format!("{failed_id}.open")))
+        .unwrap()
+        .bounds();
+    let restart_b = app
+        .find(SharedString::from(format!("{failed_id}.restart")))
+        .unwrap()
+        .bounds();
+    assert!(
+        open_b.right() <= row_b.right() + px(1.)
+            && restart_b.right() <= row_b.right() + px(1.)
+            && row_b.right() <= left_col.right() + px(1.),
+        "failed row keeps actions inside card: row={row_b:?} open={open_b:?} restart={restart_b:?} left={left_col:?}"
+    );
+}
