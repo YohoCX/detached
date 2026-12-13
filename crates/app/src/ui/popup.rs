@@ -354,6 +354,7 @@ impl DrawnMenu {
                     .bg(t.line)
                     .into_any_element(),
                 Row::Block(e) => div()
+                    .min_w_0()
                     .px(space::MD)
                     .py(space::XS)
                     .child(e)

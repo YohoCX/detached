@@ -6055,3 +6055,312 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
         })
     });
 }
+
+#[gpui_kit::test]
+fn composer_bar_holds_one_row_with_long_model_narrow_split_and_130_text(cx: &mut TestAppContext) {
+    let long_model = "claude-opus-4-6-extended-very-long-custom-model-identifier-20261201";
+    let cx = &mut open_seeded(cx, |sb| {
+        warm(sb);
+        Preset::save(&sb.state, |preset| {
+            let claude = preset.choices("claude");
+            claude.models.push(Model {
+                value: long_model.into(),
+                label: long_model.into(),
+                auto: true,
+                efforts: vec!["low".into(), "high".into()],
+                ..Model::default()
+            });
+            claude.model = Some(long_model.into());
+        })
+        .unwrap();
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(cx, |cx| cx.find("chat.model").is_some());
+    let composer = cx.find("chat.composer").unwrap().bounds();
+    let model = cx.find("chat.model").unwrap().bounds();
+    let mode = cx.find("chat.mode").unwrap().bounds();
+    let more = cx.find("chat.more").unwrap().bounds();
+    let send = cx.find("chat.send").unwrap().bounds();
+    assert!(
+        model.size.width <= detached_app::ui::theme::chat::model_max() + px(1.),
+        "long model name is capped: {model:?}"
+    );
+    for (name, b) in [("model", model), ("mode", mode), ("more", more)] {
+        assert!(
+            (b.top() - send.top()).abs() <= px(1.),
+            "{name} stays on send row: {b:?} vs {send:?}"
+        );
+    }
+    assert!(more.right() <= send.left());
+    assert!(send.right() <= composer.right() + px(1.));
+
+    // Scale text to 130%, open the agent picker, then narrow into a split pane.
+    let rev = cx.update(|_, cx| kernel::core(cx).revision());
+    cx.update(|_, cx| {
+        let state = kernel::core(cx).clone();
+        state.change_text_size(|_| 130).unwrap();
+    });
+    cx.press("secondary-=");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let s = kernel::settings::Settings::global(cx).read(cx);
+            s.revision() > Some(rev) && s.text_size() >= 130
+        })
+    });
+    cx.press("secondary--");
+    wait_until(cx, |cx| cx.settings(|s| s.text_size() == 130));
+    cx.click("chat.provider.pick");
+    wait_until(cx, |cx| cx.find("chat.provider.options").is_some());
+    let menu = cx.find("chat.provider.options").unwrap().bounds();
+    let row0 = cx.find(("chat.agent", 0usize)).unwrap().bounds();
+    assert!(
+        menu.size.width >= detached_app::ui::theme::chat::menu() - px(1.),
+        "agent menu scales with text size: {menu:?}"
+    );
+    assert!(
+        (row0.size.height - detached_app::ui::theme::chat::option()).abs() <= px(1.),
+        "agent row stays single-line at 130%: {row0:?}"
+    );
+    cx.press("escape");
+
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
+    cx.simulate_resize(size(px(740.), px(900.)));
+    wait_until(cx, |cx| {
+        cx.find("chat").unwrap().bounds().size.width < px(380.)
+    });
+    let composer = cx.find("chat.composer").unwrap().bounds();
+    let more = cx.find("chat.more").unwrap().bounds();
+    let send = cx.find("chat.send").unwrap().bounds();
+    assert!(
+        (more.top() - send.top()).abs() <= px(1.),
+        "more and send stay on one row in narrow 130% split: {more:?} vs {send:?}"
+    );
+    assert!(more.right() <= send.left());
+    assert!(send.right() <= composer.right() + px(1.));
+
+    // Unreadable attachment keeps its chip row uniform height inside the narrow composer.
+    cx.click("chat.composer");
+    let dir = tempfile::tempdir().unwrap();
+    paste_files(cx, &[dir.path()]);
+    wait_until(cx, |cx| {
+        label(cx, "chat.attached.0").is_some_and(|l| !l.contains("reading"))
+    });
+    let chip = cx.find("chat.attached.0").unwrap().bounds();
+    let composer = cx.find("chat.composer").unwrap().bounds();
+    assert!(
+        (chip.size.height - detached_app::ui::theme::control::height()).abs() <= px(2.),
+        "chip height not stretched by error text: {chip:?}"
+    );
+    assert!(chip.right() <= composer.right() + px(1.));
+}
+
+#[gpui_kit::test]
+fn active_turn_typing_waiting_and_latest_pill_do_not_shift_composer_or_transcript(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, &format!("say {}last", "line\n".repeat(60)));
+    wait_for_item(cx, "last");
+    idle(cx);
+
+    let send_idle = cx.find("chat.send").unwrap().bounds();
+    let items_idle = cx.find("chat.items").unwrap().bounds();
+    let composer_idle = cx.find("chat.composer").unwrap().bounds();
+
+    cx.update(|w, cx| {
+        w.scroll(
+            "chat.items",
+            ScrollDelta::Pixels(point(px(0.), px(4000.))),
+            cx,
+        );
+    });
+    wait_until(cx, |cx| cx.find("chat.latest").is_some());
+    let latest_idle = cx.find("chat.latest").unwrap().bounds();
+    assert_eq!(label(cx, "chat.latest").as_deref(), Some("↓ Latest"));
+
+    // Start an active turn: transcript bottom, composer top, and latest pill stay still.
+    say(cx, "one; wait g1");
+    wait_for_item(cx, "said one");
+    wait_until(cx, |cx| cx.find("chat.stop").is_some());
+    cx.update(|w, cx| {
+        w.scroll(
+            "chat.items",
+            ScrollDelta::Pixels(point(px(0.), px(4000.))),
+            cx,
+        );
+    });
+    wait_until(cx, |cx| cx.find("chat.latest").is_some());
+    let items_busy = cx.find("chat.items").unwrap().bounds();
+    let composer_busy = cx.find("chat.composer").unwrap().bounds();
+    let latest_busy = cx.find("chat.latest").unwrap().bounds();
+    assert_eq!(items_busy.bottom(), items_idle.bottom());
+    assert_eq!(composer_busy.top(), composer_idle.top());
+    assert_eq!(label(cx, "chat.latest").as_deref(), Some("↓ Streaming…"));
+    assert_eq!(latest_busy.top(), latest_idle.top());
+    assert_eq!(latest_busy.bottom(), latest_idle.bottom());
+    assert_eq!(latest_busy.size.width, latest_idle.size.width);
+
+    // Send stays mounted while busy; typing 1st char moves nothing in the composer bar.
+    let stop_empty = cx.find("chat.stop").unwrap().bounds();
+    let send_empty = cx.find("chat.send").unwrap().bounds();
+    let more_empty = cx.find("chat.more").unwrap().bounds();
+    assert_eq!(cx.find("chat.send").unwrap().disabled(), Some(true));
+    assert_eq!(send_empty.size.width, send_idle.size.width);
+
+    cx.input("a");
+    assert_eq!(label(cx, "chat.send").as_deref(), Some("Steer"));
+    assert_eq!(cx.find("chat.send").unwrap().disabled(), None);
+    assert_eq!(cx.find("chat.stop").unwrap().bounds(), stop_empty);
+    assert_eq!(cx.find("chat.send").unwrap().bounds(), send_empty);
+    assert_eq!(cx.find("chat.more").unwrap().bounds(), more_empty);
+
+    // Submitting a steer switches the next draft to Queue at the same button width.
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("chat.queue.steering").is_some());
+    cx.input("b");
+    assert_eq!(label(cx, "chat.send").as_deref(), Some("Queue"));
+    assert_eq!(
+        cx.find("chat.send").unwrap().bounds().size.width,
+        send_idle.size.width
+    );
+
+    let working_left = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let id = gpui_kit::ElementId::from("chat.working");
+        texts(w)
+            .into_iter()
+            .find(|t| t.path().contains(&id))
+            .unwrap()
+            .bounds()
+            .left()
+    });
+    cx.click("chat.stop");
+    idle(cx);
+    assert_eq!(
+        cx.find("chat.items").unwrap().bounds().bottom(),
+        items_idle.bottom()
+    );
+
+    // Waiting for permission swaps spinner -> Question inside the fixed icon slot.
+    cx.click("chat.composer");
+    cx.press("secondary-a");
+    cx.press("backspace");
+    say(cx, ASK);
+    wait_until(cx, |cx| {
+        label(cx, "chat.working").as_deref() == Some("Waiting for your response")
+    });
+    assert_eq!(
+        cx.find("chat.items").unwrap().bounds().bottom(),
+        items_idle.bottom()
+    );
+    let waiting_left = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let id = gpui_kit::ElementId::from("chat.working");
+        texts(w)
+            .into_iter()
+            .find(|t| t.path().contains(&id))
+            .unwrap()
+            .bounds()
+            .left()
+    });
+    assert_eq!(
+        waiting_left, working_left,
+        "status text stays aligned when spinner swaps to question icon"
+    );
+    cx.click("chat.stop");
+    idle(cx);
+}
+
+#[gpui_kit::test]
+fn more_menu_usage_and_stale_quota_stay_inside_menu_at_130_text(cx: &mut TestAppContext) {
+    let now_ms = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let cx = &mut open_seeded(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let context = json!({
+            "totalTokens": 184200,
+            "maxTokens": 200000,
+            "categories": [
+                {"name": "System prompt and long workspace instructions that must truncate cleanly", "tokens": 184200}
+            ]
+        });
+        fake(sb, json!({"context": context, "rate_limits": null}));
+    });
+    cx.simulate_resize(size(px(900.), px(800.)));
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+
+    let solo = cx.sb.solo().display().to_string();
+    let account = cx.update(|_, cx| {
+        chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .account
+            .clone()
+    });
+    let stale = [
+        detached_core::backend::Limit {
+            name: "5h".into(),
+            used: 92.,
+            resets: Some(now_ms + 3_600_000),
+            read_at: now_ms - 2_100_000,
+        },
+        detached_core::backend::Limit {
+            name: "Week".into(),
+            used: 40.,
+            resets: Some(now_ms + 86_400_000),
+            read_at: now_ms - 2_100_000,
+        },
+    ];
+    detached_core::limits::record(&cx.sb.state, "claude", account.as_ref(), &stale).unwrap();
+    cx.update(|_, cx| {
+        let scope = kernel::workspace::Workspace::get(cx).scope().clone();
+        kernel::session::limits::get(cx, scope).update(cx, |r, cx| r.refresh(cx));
+    });
+
+    cx.click("chat.more");
+    wait_until(cx, |cx| {
+        cx.find("chat.usage").is_some() && cx.find("chat.limit.Week").is_some()
+    });
+    let menu = cx.find("menu").unwrap().bounds();
+    let usage = cx.find("chat.usage").unwrap().bounds();
+    assert!(
+        usage.right() <= menu.right() + px(1.),
+        "usage fits inside menu at 130%: {usage:?} vs {menu:?}"
+    );
+    assert!(
+        usage.size.height <= detached_app::ui::theme::chat::control() + px(1.),
+        "usage header stays single-line: {usage:?}"
+    );
+    for id in [
+        "chat.limit.5h",
+        "chat.limit.Week",
+        "chat.limit.5h.age",
+        "chat.limit.Week.age",
+    ] {
+        let b = cx.find(id).expect(id).bounds();
+        assert!(
+            b.right() <= menu.right() + px(1.),
+            "{id} fits inside menu at 130%: {b:?} vs {menu:?}"
+        );
+    }
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let menu_id = gpui_kit::ElementId::from("menu");
+        for t in texts(w).into_iter().filter(|t| t.path().contains(&menu_id)) {
+            assert!(
+                t.bounds().right() <= menu.right() + px(1.),
+                "menu text {:?} overflows menu right: {:?} vs {menu:?}",
+                t.text(),
+                t.bounds()
+            );
+        }
+    });
+}

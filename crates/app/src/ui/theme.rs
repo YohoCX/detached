@@ -303,6 +303,30 @@ pub mod chat {
         super::scale(px(28.))
     }
 
+    pub fn status() -> Pixels {
+        super::scale(px(24.))
+    }
+
+    pub fn model_max() -> Pixels {
+        super::scale(px(200.))
+    }
+
+    pub fn end_item() -> Pixels {
+        super::scale(px(84.))
+    }
+
+    pub fn send_min() -> Pixels {
+        super::scale(px(84.))
+    }
+
+    pub fn ctx_min() -> Pixels {
+        super::scale(px(152.))
+    }
+
+    pub fn latest_min() -> Pixels {
+        super::scale(px(120.))
+    }
+
     pub const PAD: Pixels = px(8.);
     pub const CONTROL_PAD: Pixels = px(8.);
     pub const GAP: Pixels = px(6.);
