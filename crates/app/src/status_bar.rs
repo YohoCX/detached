@@ -130,8 +130,14 @@ impl Render for StatusBar {
             a.host_ops(scope.id())
                 .map_or((None, &[][..]), |(boot, ops)| (Some(boot), ops))
         };
-        let ops = active.iter().map(|op| {
-            let (id, line) = (op.id, op.line.clone());
+        let primary_op = active.first().map(|op| {
+            let id = op.id;
+            let repo_name = w.name_of(&op.repo).to_string();
+            let tip = SharedString::from(if op.line.is_empty() {
+                format!("{} {repo_name}", op.label)
+            } else {
+                format!("{} {repo_name} — {}", op.label, op.line)
+            });
             let target = boot.map(|boot| (scope.clone(), boot.to_owned()));
             let row = div()
                 .id(("op", id as usize))
@@ -139,19 +145,25 @@ impl Render for StatusBar {
                 .items_center()
                 .gap(space::SM)
                 .min_w_0()
-                .max_w(px(320.))
+                .max_w(theme::status::op_max())
+                .overflow_hidden()
                 .text_color(t.fg)
-                .when(!line.is_empty(), |d| {
-                    d.tooltip(move |window, cx| Tooltip::new(line.clone()).build(window, cx))
-                })
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .child(ui::spinner(t.accent))
                 .child(
                     div()
                         .flex_none()
+                        .whitespace_nowrap()
                         .font_weight(FontWeight::MEDIUM)
                         .child(op.label.clone()),
                 )
-                .child(div().flex_none().child(w.name_of(&op.repo).to_string()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(theme::status::repo_max())
+                        .truncate()
+                        .child(repo_name),
+                )
                 .when(!op.line.is_empty(), |d| {
                     d.child(
                         div()
@@ -192,6 +204,27 @@ impl Render for StatusBar {
                 );
             ui::appear(("op.in", id as usize), row, 3., ui::motion::BASE)
         });
+        let extra_ops = (active.len() > 1).then(|| {
+            let extra = active.len() - 1;
+            let label = format!("+{extra} {}", if extra == 1 { "op" } else { "ops" });
+            let tip = SharedString::from(
+                active[1..]
+                    .iter()
+                    .map(|op| format!("{} {}", op.label, w.name_of(&op.repo)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            div()
+                .id("status.ops.more")
+                .test_support()
+                .aria_label(label.clone())
+                .flex_none()
+                .whitespace_nowrap()
+                .font_family(theme::mono(cx))
+                .text_color(t.muted)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(label)
+        });
         let events = (!a.log.is_empty()).then(|| {
             let unread = a.unread;
             let errors = unread > 0 && a.log.iter().any(|e| e.unread && e.level == Level::Error);
@@ -215,7 +248,12 @@ impl Render for StatusBar {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_hint_click(|_, window, cx| dock::open("events", window, cx))
                 .child(Icon::Bell.size(theme::control::SMALL_ICON))
-                .when(unread > 0, |d| d.child(unread.to_string()))
+                .when(unread > 0, |d| {
+                    d.child(
+                        ui::metric(unread.to_string(), theme::status::unread_min(), cx)
+                            .text_right(),
+                    )
+                })
         });
         let councils = crate::council::live::status(cx);
         let update = update(cx);
@@ -226,6 +264,7 @@ impl Render for StatusBar {
             .flex()
             .flex_none()
             .min_w_0()
+            .overflow_hidden()
             .h(theme::scale(px(24.)))
             .items_center()
             .gap(space::LG)
@@ -246,7 +285,8 @@ impl Render for StatusBar {
             .children(message)
             .child(div().flex_1())
             .children(councils)
-            .children(ops)
+            .children(primary_op)
+            .children(extra_ops)
             .children(update)
             .children(events)
             .into_any_element()
@@ -258,12 +298,14 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
     let u = Update::global(cx).read(cx);
     let v = &u.release.as_ref()?.version;
     let t = theme(cx);
+    let percent = match (&u.install, &u.state) {
+        (Some(Install::Deb), _) | (_, State::Ready) => None,
+        (_, s) => s.percent(),
+    };
     let label = match (&u.install, &u.state) {
         (Some(Install::Deb), _) => format!("Detached {v} is out"),
         (_, State::Ready) => format!("Update to {v} ready"),
-        (_, s) => s
-            .percent()
-            .map_or(format!("Update to {v}"), |p| format!("Updating {p}%")),
+        _ => percent.map_or_else(|| format!("Update to {v}"), |p| format!("Updating {p}%")),
     };
     let busy = matches!(
         u.state,
@@ -280,8 +322,14 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
             .tab_index(0)
             .text_color(t.accent)
             .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
             .when(busy, |d| d.child(ui::spinner(t.accent)))
-            .child(label)
+            .map(|d| match percent {
+                Some(p) => d.child("Updating").child(
+                    ui::metric(format!("{p}%"), theme::status::percent_min(), cx).text_right(),
+                ),
+                None => d.child(label),
+            })
             .on_hint_click(|_, _, cx| settings::open(cx, "updates")),
     )
 }

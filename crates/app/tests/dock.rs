@@ -1104,3 +1104,96 @@ fn split_panes_dim_unfocused_tab_and_tab_context_menu_closes_others_and_copies_p
     assert!(cx.find("doc.file.a.txt").is_some());
     assert!(cx.find("doc.file.b.txt").is_none());
 }
+
+#[gpui_kit::test]
+fn narrow_tab_strip_keeps_close_and_more_visible_and_active_or_dirty_keeps_width(
+    cx: &mut TestAppContext,
+) {
+    let long_a = "very_long_first_tab_filename_that_exceeds_narrow_pane_width.txt";
+    let long_b = "very_long_second_tab_filename_that_exceeds_narrow_pane_width.txt";
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let r = repo(sb, "only");
+        sb.commit(&r, long_a, "alpha\n", "a");
+        sb.commit(&r, long_b, "beta\n", "b");
+    });
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(700.)));
+    let root = cx.sb.root().join("repos/only");
+    for name in [long_a, long_b] {
+        cx.workspace(|w, cx| {
+            let scope = w.scope().id().clone();
+            let session = w.session_id().to_owned();
+            w.show_in_scope(scope, session, file(&root, name), true, cx);
+        });
+        settle(cx);
+    }
+    let tab_a = SharedString::from(format!("doc.file.{long_a}"));
+    let tab_b = SharedString::from(format!("doc.file.{long_b}"));
+    wait_until(cx, |cx| {
+        cx.find(tab_a.clone()).is_some() && cx.find(tab_b.clone()).is_some()
+    });
+
+    // Switching active tab must not widen it, and dirtying it must not shift siblings.
+    let inactive_a = cx.find(tab_a.clone()).unwrap().bounds();
+    let initial_b = cx.find(tab_b.clone()).unwrap().bounds();
+    cx.click(tab_a.clone());
+    settle(cx);
+    let active_a = cx.find(tab_a.clone()).unwrap().bounds();
+    assert_eq!(active_a.size.width, inactive_a.size.width);
+    assert_eq!(
+        cx.find(tab_b.clone()).unwrap().bounds().left(),
+        initial_b.left()
+    );
+
+    cx.update(|_, cx| {
+        files::open(
+            cx,
+            Location {
+                repo: root.display().to_string(),
+                rev: None,
+                path: long_a.into(),
+                line: Some(1),
+                doc: None,
+            },
+        );
+    });
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let code = gpui_kit::ElementId::from("viewer.code");
+            w.find_all("input-state").into_iter().any(|e| {
+                e.path().contains(&code)
+                    && e.value().is_some_and(|v| v.contains("alpha"))
+                    && e.focused() == Some(true)
+            })
+        })
+    });
+    cx.input("X");
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.within(tab_a.clone()).try_find("tab.dirty").is_some()
+        })
+    });
+    let dirty_a = cx.find(tab_a.clone()).unwrap().bounds();
+    assert_eq!(dirty_a.size.width, active_a.size.width);
+    assert_eq!(
+        cx.find(tab_b.clone()).unwrap().bounds().left(),
+        initial_b.left()
+    );
+
+    // Shrink window so only the active tab + `tabs.more` fit; neither `tab.close` nor `more` clips.
+    cx.simulate_resize(gpui_kit::size(px(520.), px(700.)));
+    wait_until(cx, |cx| cx.find("tabs.more").is_some());
+    let (tab_bounds, close_bounds, more_bounds) = cx.update(|w, cx| {
+        w.render_frame(cx);
+        (
+            w.find(tab_a.clone()).bounds(),
+            w.within(tab_a.clone()).find("tab.close").bounds(),
+            w.find("tabs.more").bounds(),
+        )
+    });
+    assert!(close_bounds.right() <= tab_bounds.right() + px(1.));
+    assert!(tab_bounds.right() <= more_bounds.left() + px(1.));
+    assert!(more_bounds.right() <= px(520.));
+}

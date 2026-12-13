@@ -53,3 +53,18 @@ pub(crate) fn agent_resources(
         .text_color(theme::theme(cx).muted)
         .child(label)
 }
+
+/// Fixed 1-line slot so live cards keep their height before the first resource sample arrives.
+pub(crate) fn agent_resources_slot(
+    id: impl Into<ElementId>,
+    usage: Option<Usage>,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .h(theme::rail::resource_line())
+        .flex()
+        .items_center()
+        .min_w_0()
+        .overflow_hidden()
+        .children(usage.map(|u| agent_resources(id, u, cx)))
+}

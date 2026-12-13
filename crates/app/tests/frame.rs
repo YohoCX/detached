@@ -792,3 +792,81 @@ fn events_confirm_clear_all_from_the_keyboard_and_keep_later_arrivals(cx: &mut T
     filter_events(app, 0);
     assert_eq!(event_rows(app), ["new error", "same warning"]);
 }
+
+#[gpui_kit::test]
+fn title_bar_left_rail_footer_and_status_bar_stay_bounded_at_narrow_130_percent(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::point;
+    use kernel::activity::{Level, Op};
+
+    let long_ws = "Very Long Workspace Name That Would Overflow A Narrow Title Bar";
+    let long_repo = "very-long-repository-name-for-status-bar-overflow-testing";
+    let app = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        sb.state.save_workspace(long_ws.into(), Some(ws)).unwrap();
+        repo(sb, long_repo);
+    });
+    app.simulate_resize(size(px(900.), px(700.)));
+    if app.find("sessions").is_none() {
+        app.click("sessions.fold");
+        wait_until(app, |cx| cx.find("sessions").is_some());
+    }
+    let grip = app.find("grip.session.list").unwrap().bounds().center();
+    app.update(|w, cx| w.drag(grip, grip - point(px(120.), px(0.)), cx));
+    settle(app);
+
+    let ws_b = app.find("workspaces").unwrap().bounds();
+    assert!(ws_b.size.width <= px(180. * 1.3 + 2.));
+    let needs_b = app.find("title.needs").unwrap().bounds();
+    let mission_b = app.find("title.newMission").unwrap().bounds();
+    assert!((needs_b.center().y - mission_b.center().y).abs() < px(2.));
+    assert!(mission_b.right() <= px(900.));
+
+    let rail_b = app.find("sessions").unwrap().bounds();
+    let archive_b = app.find("sessions.archive").unwrap().bounds();
+    let settings_b = app.find("rail.settings").unwrap().bounds();
+    assert!((archive_b.center().y - settings_b.center().y).abs() < px(2.));
+    assert!(archive_b.right() <= settings_b.left() + px(1.));
+    assert!(settings_b.right() <= rail_b.right() + px(1.));
+
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.activity(|a, cx| {
+        a.ops.push(Op {
+            id: 101,
+            tag: None,
+            repo: repo_path.clone(),
+            label: "Fetching".into(),
+            line: "Counting objects: 100% (999/999), very long progress line".into(),
+            recent: vec![],
+        });
+        a.ops.push(Op {
+            id: 102,
+            tag: None,
+            repo: repo_path.clone(),
+            label: "Pulling".into(),
+            line: String::new(),
+            recent: vec![],
+        });
+        a.record(Level::Warn, "first warning", cx);
+        cx.notify();
+    });
+    settle(app);
+    assert_eq!(label(app, "status.ops.more").as_deref(), Some("+1 op"));
+    assert!(app.find(("op.cancel", 101usize)).is_some());
+    assert!(app.find(("op.cancel", 102usize)).is_none());
+
+    let bar_b = app.find("status.bar").unwrap().bounds();
+    let ev1 = app.find("status.events").unwrap().bounds();
+    assert!(ev1.right() <= bar_b.right() + px(1.));
+    app.activity(|a, cx| {
+        for i in 0..11 {
+            a.record(Level::Warn, format!("warning {i}"), cx);
+        }
+    });
+    settle(app);
+    let ev12 = app.find("status.events").unwrap().bounds();
+    assert_eq!(ev12.size.width, ev1.size.width);
+    assert!(ev12.right() <= bar_b.right() + px(1.));
+}

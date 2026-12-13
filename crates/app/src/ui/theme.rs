@@ -177,6 +177,18 @@ pub mod control {
     pub fn tag_max() -> Pixels {
         super::scale(px(160.))
     }
+
+    pub fn workspace_max() -> Pixels {
+        super::scale(px(180.))
+    }
+
+    pub fn host_max() -> Pixels {
+        super::scale(px(200.))
+    }
+
+    pub fn tab_min() -> Pixels {
+        super::scale(px(80.))
+    }
 }
 
 pub mod segment {
@@ -232,6 +244,16 @@ pub mod rail {
     pub fn time() -> Pixels {
         super::scale(px(34.))
     }
+    pub fn needs_count() -> Pixels {
+        super::scale(px(28.))
+    }
+    pub fn sub_right_max() -> Pixels {
+        super::scale(px(96.))
+    }
+    pub const SUB_RIGHT_NARROW_MAX: Pixels = px(64.);
+    pub fn resource_line() -> Pixels {
+        super::scale(px(16.))
+    }
     pub const NARROW: Pixels = px(1100.);
     pub const TWO_COL: Pixels = px(640.);
     pub const PAD: Pixels = px(8.);
@@ -272,6 +294,26 @@ pub mod review {
     use gpui_kit::{Pixels, px};
 
     pub const QUEUE: Pixels = px(280.);
+}
+
+pub mod status {
+    use gpui_kit::{Pixels, px};
+
+    pub fn op_max() -> Pixels {
+        super::scale(px(320.))
+    }
+
+    pub fn repo_max() -> Pixels {
+        super::scale(px(120.))
+    }
+
+    pub fn unread_min() -> Pixels {
+        super::scale(px(18.))
+    }
+
+    pub fn percent_min() -> Pixels {
+        super::scale(px(34.))
+    }
 }
 
 pub mod chat {

@@ -402,3 +402,102 @@ fn a_failed_forge_refresh_keeps_the_failed_badge_until_fresh_success(cx: &mut Te
             && label(cx, "pipeline.badge").as_deref() == Some("✓success")
     });
 }
+
+#[gpui_kit::test]
+fn narrow_rail_session_rows_and_keyboard_focus_keep_fixed_height(cx: &mut TestAppContext) {
+    use detached_app::chat;
+    use gpui_kit::{point, px, size};
+
+    let mut s1 = String::new();
+    let mut s2 = String::new();
+    let mut s1_path = String::new();
+    let mut app = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let workspace = sb.state.get_settings().workspaces[0].id.clone();
+        let api = repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        let t1 = sb.path("api-s1");
+        let t2 = sb.path("api-s2");
+        sb.git(
+            &api,
+            &["worktree", "add", "-b", "branch-one", t1.to_str().unwrap()],
+        );
+        sb.git(
+            &api,
+            &["worktree", "add", "-b", "branch-two", t2.to_str().unwrap()],
+        );
+        s1_path = detached_core::os::canonical(&t1)
+            .unwrap()
+            .display()
+            .to_string();
+        let p2 = detached_core::os::canonical(&t2)
+            .unwrap()
+            .display()
+            .to_string();
+        s1 = sessions::adopt(
+            &sb.state,
+            &workspace,
+            "Very Long Session Name That Must Truncate In Narrow Rail",
+            &[s1_path.clone()],
+        )
+        .unwrap()
+        .id;
+        s2 = sessions::adopt(&sb.state, &workspace, "Second Session", &[p2])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(900.), px(700.)));
+    if app.find("sessions").is_none() {
+        app.click("sessions.fold");
+        wait_until(&mut app, |cx| cx.find("sessions").is_some());
+    }
+    let row1 = SharedString::from(format!("sessions.row.{s1}"));
+    let badge1 = SharedString::from(format!("sessions.row.{s1}.state"));
+    app.click(row1.clone());
+    app.update(|_, cx| chat::ask(s1_path.clone(), "hi".into(), cx));
+    wait_until(&mut app, |cx| cx.find(badge1.clone()).is_some());
+
+    let grip = app.find("grip.session.list").unwrap().bounds().center();
+    app.update(|w, cx| w.drag(grip, grip - point(px(120.), px(0.)), cx));
+    settle(&app);
+
+    app.repo(&s1_path, |r, cx| {
+        r.status = Some(Err("index error".into()));
+        cx.notify();
+    });
+    settle(&app);
+
+    let rail = app.find("sessions").unwrap().bounds();
+    let row2 = SharedString::from(format!("sessions.row.{s2}"));
+    let sub_left1 = SharedString::from(format!("sessions.row.{s1}.subLeft"));
+    let summary1 = SharedString::from(format!("sessions.row.{s1}.summary"));
+    let before1 = app.find(row1.clone()).unwrap().bounds();
+    let before2 = app.find(row2.clone()).unwrap().bounds();
+    let sub_b = app.find(sub_left1).unwrap().bounds();
+    let badge_b = app.find(badge1).unwrap().bounds();
+    assert!(before1.right() <= rail.right() + px(1.));
+    assert!(
+        sub_b.size.width >= px(32.),
+        "sub_left crushed at narrow 130%: {sub_b:?}"
+    );
+    assert!(sub_b.right() <= badge_b.left() + px(1.));
+    assert!(badge_b.right() <= before1.right() + px(1.));
+    assert!(app.find(summary1.clone()).is_none());
+
+    let mut visited = Vec::new();
+    while app.find(summary1.clone()).is_none() {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(
+            !visited.contains(&focus),
+            "Tab must reach narrow session row"
+        );
+        visited.push(focus);
+        app.press("tab");
+    }
+    let after1 = app.find(row1).unwrap().bounds();
+    let after2 = app.find(row2).unwrap().bounds();
+    let sum_b = app.find(summary1).unwrap().bounds();
+    assert_eq!(after1.size.height, before1.size.height);
+    assert_eq!(after2.top(), before2.top());
+    assert!(sum_b.bottom() <= rail.bottom() + px(1.));
+}

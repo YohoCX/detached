@@ -35,7 +35,7 @@ use gpui_kit::{
     ease_out_quint, prelude::FluentBuilder, px, relative, transparent_black,
 };
 
-pub(crate) use agent_resources::agent_resources;
+pub(crate) use agent_resources::agent_resources_slot;
 pub(crate) use chat_title::chat_title;
 pub use chip::chip;
 pub use disabled::disabled;

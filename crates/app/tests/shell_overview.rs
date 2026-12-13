@@ -937,3 +937,67 @@ fn slim_rail_scrolls_many_sessions_with_pinned_footer_and_repos_entry(cx: &mut T
     app.click(last);
     assert_eq!(app.workspace(|w, _| w.session_id().to_owned()), last_id);
 }
+
+#[gpui_kit::test]
+fn overview_header_waiting_and_completed_cards_stay_bounded_at_narrow_130_percent(
+    cx: &mut TestAppContext,
+) {
+    let long_ws = "Very Long Workspace Name For Overview Header Truncation Check";
+    let long_repo = "very-long-repository-name-for-overview-waiting-card-meta-truncation";
+    let app = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        sb.state.save_workspace(long_ws.into(), Some(ws)).unwrap();
+        repo(sb, long_repo);
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(900.), px(700.)));
+
+    let page = app.find("overview.page").unwrap().bounds();
+    let finish = app.find("overview.finish").unwrap().bounds();
+    let history = app.find("overview.history").unwrap().bounds();
+    let jump = app.find("overview.jump").unwrap().bounds();
+    assert!((finish.center().y - history.center().y).abs() < px(2.));
+    assert!((history.center().y - jump.center().y).abs() < px(2.));
+    assert!(jump.right() <= page.right() + px(1.));
+
+    let needs_zero = app.find("title.needs").unwrap().bounds();
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    let long_cmd = "cargo test --workspace --all-targets -- very-long-unbroken-command-argument-that-must-truncate-without-pushing-deny-and-allow-buttons-off-the-card-edge-at-130-percent";
+    let long_done = "Completed refactoring every module across the workspace with a very long final status summary line that must truncate inside the completed card instead of overflowing the Dismiss button";
+    let prompt = format!(r#"wait ask-gate; ask Bash {{"command":"{long_cmd}"}}; say {long_done}"#);
+    app.update(|_, cx| chat::ask(repo_path.clone(), prompt, cx));
+    wait_until(app, |cx| cx.find("doc.chat").is_some());
+    std::fs::write(app.sb.path("claude/ask-gate"), "").unwrap();
+    wait_until(app, |cx| {
+        label(cx, "title.needs").as_deref() == Some("Needs you · 1")
+    });
+    let needs_one = app.find("title.needs").unwrap().bounds();
+    assert_eq!(needs_one.size.width, needs_zero.size.width);
+
+    app.click("rail.overview");
+    wait_until(app, |cx| cx.find(("needs.deny", 0usize)).is_some());
+    let page = app.find("overview.page").unwrap().bounds();
+    let preview = app.find(("needs.preview", 0usize)).unwrap().bounds();
+    let deny = app.find(("needs.deny", 0usize)).unwrap().bounds();
+    let allow = app.find(("needs.allow", 0usize)).unwrap().bounds();
+    assert!((deny.center().y - allow.center().y).abs() < px(2.));
+    assert!(preview.right() <= deny.left() + px(1.));
+    assert!(preview.size.height <= px(64.));
+    assert!(allow.right() <= page.right() + px(1.));
+
+    app.click(("needs.allow", 0usize));
+    wait_until(app, |cx| {
+        cx.find(("overview.completed.open", 0usize)).is_some()
+    });
+    let open = app
+        .find(("overview.completed.open", 0usize))
+        .unwrap()
+        .bounds();
+    let dismiss = app
+        .find("overview.completed.dismiss.main")
+        .unwrap()
+        .bounds();
+    assert!(open.right() <= dismiss.left() + px(1.));
+    assert!(dismiss.right() <= page.right() + px(1.));
+}

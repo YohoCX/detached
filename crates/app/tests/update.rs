@@ -371,3 +371,36 @@ fn restart_anyway_asks_about_unsaved_edits_after_the_live_warning(cx: &mut TestA
     cx.simulate_prompt_answer("Save");
     wait_until(cx, |_| std::fs::read_to_string(&file).unwrap() == "Xorig");
 }
+
+#[gpui_kit::test]
+fn downloading_update_percent_keeps_stable_width_at_130_percent(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.simulate_resize(size(px(900.), px(700.)));
+    offer(cx, Install::Windows);
+
+    set(cx, |u| {
+        u.state = State::Downloading {
+            received: 1,
+            total: Some(100),
+        }
+    });
+    let bar = cx.find("status.bar").unwrap().bounds();
+    let at_1 = cx.find("update").unwrap().bounds();
+    assert!(at_1.right() <= bar.right() + px(1.));
+
+    for pct in [42, 100] {
+        set(cx, |u| {
+            u.state = State::Downloading {
+                received: pct,
+                total: Some(100),
+            }
+        });
+        let now = cx.find("update").unwrap().bounds();
+        assert_eq!(now.size.width, at_1.size.width);
+        assert!(now.right() <= bar.right() + px(1.));
+    }
+}

@@ -444,3 +444,73 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
         app.shown_system_notifications().len() > before
     });
 }
+
+#[gpui_kit::test]
+fn long_host_chip_and_link_banner_stay_bounded_at_narrow_130_percent(cx: &mut TestAppContext) {
+    let long_host = "very-long-production-build-host-cluster-node-01.internal.example.com";
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| drop(repo(sb, "home")));
+    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let mut client = open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        repo(sb, "office");
+    });
+    client.simulate_resize(size(px(900.), px(700.)));
+
+    let online = Rc::new(Cell::new(true));
+    let served = Rc::new(RefCell::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded();
+    let _accept = host.update(|cx| {
+        let served = served.clone();
+        cx.spawn(async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                served
+                    .borrow_mut()
+                    .push(cx.update(|cx| calls::serve_local(cx, pipe)));
+            }
+        })
+    });
+    let remote = client.update(|_, cx| {
+        let online = online.clone();
+        let remote = Remote::connect(
+            "long-host".into(),
+            workspace,
+            move || {
+                let pipe = if online.get() {
+                    open_test_pipe(&tx)
+                } else {
+                    Err(Error::Other("Test link is down".into()))
+                };
+                std::future::ready(pipe)
+            },
+            cx,
+        );
+        remote::register_host(long_host.into(), remote.clone(), cx);
+        remote
+    });
+    wait_until(&mut client, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    client.update(|_, cx| remote::switch_to_host(remote, cx));
+    wait_until(&mut client, |cx| cx.find("title.host").is_some());
+
+    let host_b = client.find("title.host").unwrap().bounds();
+    let mission_b = client.find("title.newMission").unwrap().bounds();
+    assert!(host_b.size.width <= px(200. * 1.3 + 2.));
+    assert!((host_b.center().y - mission_b.center().y).abs() < px(2.));
+    assert!(mission_b.right() <= px(900.));
+
+    online.set(false);
+    served.borrow_mut().clear();
+    wait_until(&mut client, |cx| {
+        cx.find("shell.linkBanner.retry").is_some()
+    });
+    let banner = client.find("shell.linkBanner").unwrap();
+    assert!(banner.label().is_some_and(|s| s.contains(long_host)));
+    let banner_b = banner.bounds();
+    let retry_b = client.find("shell.linkBanner.retry").unwrap().bounds();
+    assert!(banner_b.right() <= px(900.) + px(1.));
+    assert!(banner_b.size.height <= px(34. * 1.3 + 2.));
+    assert!(retry_b.right() <= banner_b.right() + px(1.));
+    assert!((retry_b.center().y - banner_b.center().y).abs() < px(2.));
+}

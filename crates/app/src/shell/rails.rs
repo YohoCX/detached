@@ -147,6 +147,32 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .child(add_session);
 
     let expanded = sessions::expanded(cx);
+    let mut focused_summary: Option<(String, Vec<String>)> = None;
+    let main_row = session_row(
+        None,
+        selected_session,
+        selected_chat,
+        &expanded,
+        &d,
+        &mut focused_summary,
+        cx,
+    );
+    let other_rows: Vec<_> = w
+        .sessions()
+        .iter()
+        .filter(|s| s.visible())
+        .map(|set| {
+            session_row(
+                Some(set),
+                selected_session,
+                selected_chat,
+                &expanded,
+                &d,
+                &mut focused_summary,
+                cx,
+            )
+        })
+        .collect();
     let sessions_rows = div()
         .id("sessions.rows")
         .test_support()
@@ -155,14 +181,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(space::XXS)
-        .child(session_row(
-            None,
-            selected_session,
-            selected_chat,
-            &expanded,
-            &d,
-            cx,
-        ))
+        .child(main_row)
         .when_some(provisional, |list, (name, _)| {
             list.child(
                 div()
@@ -171,6 +190,10 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .role(Role::ListItem)
                     .aria_label(name.clone())
                     .aria_selected(true)
+                    .flex()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .px(space::MD)
                     .py(space::SM)
                     .rounded(radius::ITEM)
@@ -178,19 +201,10 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .shadow(vec![ui::marker(cx)])
                     .text_size(text::body())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(name.clone()),
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone())),
             )
         })
-        .children(w.sessions().iter().filter(|s| s.visible()).map(|set| {
-            session_row(
-                Some(set),
-                selected_session,
-                selected_chat,
-                &expanded,
-                &d,
-                cx,
-            )
-        }));
+        .children(other_rows);
 
     let enabled_plugins: Vec<_> = d
         .plugins
@@ -202,6 +216,8 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .test_support()
         .flex()
         .flex_col()
+        .w_full()
+        .min_w_0()
         .gap(space::XXS)
         .child(
             div()
@@ -211,10 +227,11 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         )
         .children(enabled_plugins.into_iter().map(|p| plugin_row(p, cx)))
         .child(
-            ui::pressable("rail.plugins.manage")
+            ui::pressable_shrink("rail.plugins.manage")
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Manage plugins")
+                .w_full()
                 .h(rail::row())
                 .px(space::MD)
                 .gap(space::MD)
@@ -310,13 +327,15 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     } else {
         "Archive".into()
     };
-    let archive_btn = ui::pressable("sessions.archive")
+    let archive_tip = SharedString::from(archive_label.clone());
+    let archive_btn = ui::pressable_shrink("sessions.archive")
         .test_support()
         .role(Role::Button)
         .aria_label("Archive")
         .aria_description(format!("{archive_count} archived"))
         .aria_selected(archived)
         .aria_toggled(archived.into())
+        .tooltip(move |window, cx| Tooltip::new(archive_tip.clone()).build(window, cx))
         .h(segment::height())
         .px(space::MD)
         .rounded(radius::ITEM)
@@ -329,7 +348,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             super::enter_session(w, cx);
             actions::dispatch(w, cx, "session.archive");
         })
-        .child(archive_label);
+        .child(div().min_w_0().truncate().child(archive_label));
 
     let settings_chord = keymap::chord_for("app.settings", cx);
     let settings_btn = ui::pressable("rail.settings")
@@ -342,11 +361,12 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .rounded(radius::ITEM)
         .text_size(text::small())
         .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
         .text_color(t.muted)
         .hover(|s| s.bg(t.hover).text_color(t.fg))
         .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"))
         .child("Settings")
-        .when(!settings_chord.is_empty(), |b| {
+        .when(!d.narrow && !settings_chord.is_empty(), |b| {
             b.child(ui::kbd(settings_chord, cx))
         });
 
@@ -370,14 +390,37 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                 })
         })
         .collect();
+    let keyboard_summary = focused_summary.map(|(id, lines)| {
+        div()
+            .id(SharedString::from(format!("sessions.row.{id}.summary")))
+            .test_support()
+            .aria_label(lines.join("\n"))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(text::label())
+            .text_color(t.muted)
+            .children(
+                lines
+                    .into_iter()
+                    .map(|line| div().w_full().min_w_0().truncate().child(line)),
+            )
+    });
     let footer = div()
         .flex()
         .flex_none()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .justify_between()
         .gap(space::XS)
         .pt(space::SM)
-        .when(!quota.is_empty(), |f| f.border_t_1().border_color(t.line))
+        .when(!quota.is_empty() || keyboard_summary.is_some(), |f| {
+            f.border_t_1().border_color(t.line)
+        })
         .child(archive_btn)
         .child(settings_btn);
 
@@ -391,6 +434,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .pt(space::MD)
         .border_t_1()
         .border_color(t.line)
+        .children(keyboard_summary)
         .children(quota)
         .child(footer);
 
@@ -756,6 +800,7 @@ pub(super) fn right_rail(
                         .w(rail::time())
                         .flex_none()
                         .whitespace_nowrap()
+                        .text_right()
                         .font_family(mono(cx))
                         .text_size(text::label())
                         .text_color(t.muted)
@@ -979,10 +1024,11 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                 .text_color(t.muted)
                 .child(turn.meta.clone()),
         )
-        .children(
-            turn.resources
-                .map(|usage| ui::agent_resources(("right.turn.resources", i), usage, cx)),
-        )
+        .child(ui::agent_resources_slot(
+            ("right.turn.resources", i),
+            turn.resources,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -1107,23 +1153,28 @@ fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
+        .w_full()
+        .min_w_0()
         .gap(space::XXS)
         .child(
             div()
                 .flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .gap(space::SM)
                 .px(space::MD)
                 .text_color(t.muted)
                 .child(Icon::Plugin.size(control::ICON))
-                .child(m.name.clone()),
+                .child(div().flex_1().min_w_0().truncate().child(m.name.clone())),
         )
         .children(m.tabs.iter().map(|tab| {
             let id = format!("plugin.{}.{}", m.id, tab.id);
-            ui::pressable(SharedString::from(format!("rail.{id}")))
+            ui::pressable_shrink(SharedString::from(format!("rail.{id}")))
                 .test_support()
                 .role(Role::Button)
                 .aria_label(tab.title.clone())
+                .w_full()
                 .h(rail::row())
                 .px(space::LG)
                 .rounded(radius::ITEM)
@@ -1131,7 +1182,7 @@ fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
                 .text_color(t.muted)
                 .hover(|s| s.bg(t.hover).text_color(t.fg))
                 .on_hint_click(move |_, w, cx| actions::dispatch(w, cx, &id))
-                .child(tab.title.clone())
+                .child(div().flex_1().min_w_0().truncate().child(tab.title.clone()))
         }))
         .into_any_element()
 }
@@ -1142,6 +1193,7 @@ fn session_row(
     selected_chat: Option<&Doc>,
     expanded_ids: &[String],
     d: &LeftData<'_>,
+    focused_summary: &mut Option<(String, Vec<String>)>,
     cx: &App,
 ) -> AnyElement {
     let w = Workspace::get(cx);
@@ -1349,6 +1401,9 @@ fn session_row(
     .flatten()
     .collect::<Vec<_>>();
     let detail = summary.join("\n");
+    if narrow && keyboard_focused {
+        *focused_summary = Some((label_id.clone(), summary));
+    }
     let row_focus = focus.row.clone();
     let progress = tasks.filter(|_| !narrow).map(|(done, total)| {
         let label = format!("{done}/{total}");
@@ -1372,6 +1427,23 @@ fn session_row(
         _ => t.muted,
     };
 
+    let sub_right_text: SharedString = if narrow {
+        match meta.sub_right.as_str() {
+            "Status unavailable" => "Unavailable".into(),
+            "Ready for review" => "Review".into(),
+            "Loading status…" => "Loading…".into(),
+            "Host offline" => "Offline".into(),
+            _ => meta.sub_right.into(),
+        }
+    } else {
+        meta.sub_right.into()
+    };
+    let sub_right_max = if narrow {
+        rail::SUB_RIGHT_NARROW_MAX
+    } else {
+        rail::sub_right_max()
+    };
+
     let sub_right = if meta.changed > 0 && meta.sub_right_signal.is_none() {
         let s = if meta.changed == 1 { "" } else { "s" };
         div()
@@ -1383,17 +1455,21 @@ fn session_row(
                 "{} changed file{s}",
                 meta.changed
             )))
-            .flex_none()
+            .min_w_0()
+            .max_w(sub_right_max)
+            .truncate()
             .font_family(mono(cx))
             .text_color(sub_right_color)
-            .child(meta.sub_right)
+            .child(sub_right_text)
             .into_any_element()
     } else {
         div()
-            .flex_none()
+            .min_w_0()
+            .max_w(sub_right_max)
+            .truncate()
             .font_family(mono(cx))
             .text_color(sub_right_color)
-            .child(meta.sub_right)
+            .child(sub_right_text)
             .into_any_element()
     };
 
@@ -1535,7 +1611,17 @@ fn session_row(
                         .text_size(text::label())
                         .text_color(t.muted)
                         .font_family(mono(cx))
-                        .child(div().flex_1().min_w_0().truncate().child(meta.sub_left))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "sessions.row.{label_id}.subLeft"
+                                )))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(meta.sub_left),
+                        )
                         .child(ui::hover_slot_tabbable(
                             div()
                                 .flex()
@@ -1559,23 +1645,7 @@ fn session_row(
                             },
                             focus.action_focused,
                         )),
-                )
-                .when(narrow && keyboard_focused, |row| {
-                    row.child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "sessions.row.{label_id}.summary"
-                            )))
-                            .test_support()
-                            .aria_label(summary.join("\n"))
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .text_size(text::label())
-                            .text_color(t.muted)
-                            .children(summary.into_iter().map(|line| div().child(line))),
-                    )
-                }),
+                ),
         )
         .when(expanded && (has_chats || !members.is_empty()), |d| {
             d.child(

@@ -146,7 +146,7 @@ impl OverviewActivity {
                 "Agent running".into(),
                 detail,
                 Signal::Pulse,
-                s.read(cx).resources(cx),
+                Some(s.read(cx).resources(cx)),
                 move |_, cx| chat::show_chat(&entity, cx),
                 cx,
             ));
@@ -162,7 +162,7 @@ impl OverviewActivity {
                 format!("{} worker", run.spec.provider.name),
                 chat::label(&run.spec.repo, cx),
                 Signal::Pulse,
-                run.resources(cx),
+                Some(run.resources(cx)),
                 move |_, cx| chat::foreground_worker(s.clone(), cx),
                 cx,
             ));
@@ -209,7 +209,7 @@ impl OverviewActivity {
                     format!("{name} is running"),
                     detail.clone(),
                     Signal::Pulse,
-                    resources,
+                    Some(resources),
                     move |w, cx| dock::open_doc(doc.clone(), true, w, cx),
                     cx,
                 ));
@@ -234,7 +234,7 @@ impl OverviewActivity {
                     "Fix agent running",
                     f.task.clone(),
                     Signal::Pulse,
-                    s.read(cx).resources(cx),
+                    Some(s.read(cx).resources(cx)),
                     cx,
                 ));
             }
@@ -513,7 +513,7 @@ pub(super) fn waiting_rows(global: bool, cx: &App) -> Vec<AnyElement> {
             let (label, detail, signal) = crate::waiting::label(e, cx);
             let resources = match &e.kind {
                 Kind::Ask { session, .. } if !global => {
-                    session.upgrade().and_then(|s| s.read(cx).resources(cx))
+                    Some(session.upgrade().and_then(|s| s.read(cx).resources(cx)))
                 }
                 _ => None,
             };
@@ -576,7 +576,7 @@ fn finding_row(
     label: &str,
     title: String,
     signal: Signal,
-    resources: Option<Usage>,
+    resources: Option<Option<Usage>>,
     cx: &App,
 ) -> AnyElement {
     let detail = format!("{} · {title}", chat::label(repo, cx));
@@ -598,7 +598,7 @@ fn row(
     label: String,
     detail: String,
     signal: Signal,
-    resources: Option<Usage>,
+    resources: Option<Option<Usage>>,
     open: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
@@ -620,6 +620,7 @@ fn row(
                 .min_w_0()
                 .child(
                     div()
+                        .min_w_0()
                         .truncate()
                         .text_size(text::small())
                         .font_weight(FontWeight::SEMIBOLD)
@@ -628,13 +629,15 @@ fn row(
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .truncate()
                         .text_size(text::label())
                         .text_color(t.muted)
                         .child(detail),
                 )
                 .children(
-                    resources.map(|usage| ui::agent_resources("room.agent.resources", usage, cx)),
+                    resources
+                        .map(|usage| ui::agent_resources_slot("room.agent.resources", usage, cx)),
                 ),
         )
         .child(

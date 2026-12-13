@@ -752,7 +752,8 @@ fn a_long_dirty_filename_keeps_its_dirty_dot_outside_the_truncated_title(cx: &mu
             .is_some_and(|l| l.ends_with('•'))
     );
     assert!(dirty_bounds.size.width > px(0.));
-    assert!(dirty_bounds.right() <= close_bounds.left());
+    assert!(dirty_bounds.left() >= close_bounds.left());
+    assert!(dirty_bounds.right() <= close_bounds.right());
     assert!(dirty_bounds.right() <= tab_bounds.right());
 }
 

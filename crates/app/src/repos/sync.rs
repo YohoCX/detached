@@ -16,7 +16,7 @@ use gpui_kit::{
 use super::State;
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::control;
-use crate::ui::{self, Icon, space, theme};
+use crate::ui::{self, Icon, theme};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{Scope, ScopeId, SyncOp};
 use kernel::repo::{Outcome, Repo};
@@ -411,19 +411,12 @@ impl Render for SyncButtons {
                 None => verb.into(),
             };
             let face = match progress {
-                Some(b) => div()
-                    .flex()
-                    .flex_none()
-                    .gap(space::XS)
-                    .items_center()
-                    .justify_center()
-                    .child(ui::spinner(t.accent))
-                    .child(format!("{}/{}", b.done, b.total))
-                    .into_any_element(),
+                Some(_) => ui::spinner(t.accent).into_any_element(),
                 None => icon.size(control::ICON).into_any_element(),
             };
             ui::icon_button(id, face, cx)
                 .test_support()
+                .w(control::height())
                 .role(Role::Button)
                 .aria_label(label)
                 .aria_description(title.clone())

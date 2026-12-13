@@ -1035,20 +1035,34 @@ impl Shell {
         let needs = ui::pressable("title.needs")
             .test_support()
             .role(Role::Button)
-            .aria_label(needs_label.clone())
+            .aria_label(needs_label)
             .h(segment::height())
             .px(space::MD)
             .gap(space::SM)
             .rounded(radius::ITEM)
             .text_size(text::small())
             .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
             .text_color(if waiting_count > 0 { t.fg } else { t.muted })
             .hover(|s| s.bg(t.hover).text_color(t.fg))
             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
-            .when(waiting_count > 0, |b| {
-                b.child(ui::signal_dot(Signal::Wait, cx))
-            })
-            .child(needs_label)
+            .child("Needs you")
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .gap(space::XS)
+                    .min_w(rail::needs_count())
+                    .when(waiting_count > 0, |d| {
+                        d.child(ui::signal_dot(Signal::Wait, cx)).child(
+                            ui::metric(waiting_count.to_string(), px(0.), cx)
+                                .text_size(text::label())
+                                .text_color(t.fg),
+                        )
+                    }),
+            )
             .when(!jump_chord.is_empty(), |b| b.child(ui::kbd(jump_chord, cx)));
 
         if self.view == ShellView::ChatOnly {
@@ -1111,7 +1125,11 @@ impl Shell {
                 .when(!files_chord.is_empty(), |b| {
                     b.child(ui::kbd(files_chord, cx))
                 });
+            // TitleBar's inner wrapper lacks min_w_0; inset_0 keeps the row from expanding the bar.
             return TitleBar::new()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .h(rail::titlebar())
                 .pl_0()
                 .bg(t.window_bg)
@@ -1119,48 +1137,64 @@ impl Shell {
                 .border_color(t.line)
                 .child(
                     div()
-                        .flex()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .items_center()
-                        .gap(space::SM)
-                        .px(space::LG)
-                        .when(MAC, |b| b.pl(rail::TITLEBAR_MAC_PL))
-                        .child(back)
-                        .child(div().text_color(t.muted).child("·"))
+                        .overflow_hidden()
                         .child(
                             div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::small())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.fg)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .id("title.chat")
-                                .test_support()
-                                .aria_label(SharedString::from(heading.clone()))
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(heading),
-                        )
-                        .children(host)
-                        .child(div().flex_1())
-                        .child(
-                            div()
+                                .absolute()
+                                .inset_0()
                                 .flex()
-                                .flex_none()
+                                .overflow_hidden()
                                 .items_center()
                                 .gap(space::SM)
-                                .children(terminal)
-                                .child(files_btn)
-                                .child(needs),
+                                .px(space::LG)
+                                .when(MAC, |b| b.pl(rail::TITLEBAR_MAC_PL))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .items_center()
+                                        .gap(space::SM)
+                                        .child(back)
+                                        .child(div().flex_none().text_color(t.muted).child("·"))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(text::small())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.fg)
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("title.chat")
+                                                .test_support()
+                                                .aria_label(SharedString::from(heading.clone()))
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(mono(cx))
+                                                .text_size(text::label())
+                                                .text_color(t.muted)
+                                                .child(heading),
+                                        )
+                                        .children(host),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(space::SM)
+                                        .children(terminal)
+                                        .child(files_btn)
+                                        .child(needs),
+                                ),
                         ),
                 );
         }
@@ -1188,11 +1222,11 @@ impl Shell {
             };
             ui::titled_action(
                 ui::icon_button("title.rightRail", Icon::PanelRight.size(rail::ICON), cx),
-                tip,
+                aria,
                 "panel.rightRail",
             )
             .test_support()
-            .aria_label(aria)
+            .relative()
             .aria_toggled(right_open.into())
             .when(right_open, |b| {
                 b.bg(t.active_bg)
@@ -1200,16 +1234,13 @@ impl Shell {
                     .shadow(vec![ui::marker(cx)])
             })
             .when(live_turns > 0, |b| {
-                b.gap(space::XS)
-                    .px(space::SM)
-                    .child(ui::signal_dot(Signal::Pulse, cx))
-                    .child(
-                        div()
-                            .font_family(mono(cx))
-                            .text_size(text::label())
-                            .text_color(t.fg)
-                            .child(live_turns.to_string()),
-                    )
+                b.child(
+                    div()
+                        .absolute()
+                        .top(space::XS)
+                        .right(space::XS)
+                        .child(ui::signal_dot(Signal::Pulse, cx)),
+                )
             })
             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail"))
         });
@@ -1228,7 +1259,11 @@ impl Shell {
                 b.child(kbd_primary(new_chord, cx))
             });
 
+        // TitleBar's inner wrapper lacks min_w_0; inset_0 keeps the row from expanding the bar.
         TitleBar::new()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h(rail::titlebar())
             .pl_0()
             .bg(t.window_bg)
@@ -1236,38 +1271,47 @@ impl Shell {
             .border_color(t.line)
             .child(
                 div()
-                    .flex()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .items_center()
-                    .gap(space::SM)
-                    .px(space::LG)
-                    .when(MAC, |b| b.pl(rail::TITLEBAR_MAC_PL))
+                    .overflow_hidden()
                     .child(
                         div()
+                            .absolute()
+                            .inset_0()
                             .flex()
+                            .overflow_hidden()
                             .items_center()
                             .gap(space::SM)
-                            .min_w_0()
-                            .children(self.workspaces.iter().cloned())
-                            .children(host),
-                    )
-                    .children(self.branches.iter().cloned())
-                    .children(crumb)
-                    .children(self.center.iter().cloned())
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(space::SM)
-                            .children(chat_only_btn)
-                            .child(needs)
-                            .children(self.right.iter().cloned())
-                            .children(right_rail_btn)
-                            .child(new_mission),
+                            .px(space::LG)
+                            .when(MAC, |b| b.pl(rail::TITLEBAR_MAC_PL))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .children(self.workspaces.iter().cloned())
+                                    .children(host)
+                                    .children(self.branches.iter().cloned())
+                                    .children(crumb)
+                                    .children(self.center.iter().cloned()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .children(chat_only_btn)
+                                    .child(needs)
+                                    .children(self.right.iter().cloned())
+                                    .children(right_rail_btn)
+                                    .child(new_mission),
+                            ),
                     ),
             )
     }

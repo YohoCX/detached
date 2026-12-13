@@ -41,7 +41,7 @@ impl Skin {
 #[derive(Default)]
 struct Fit {
     room: RefCell<HashMap<NodeId, Pixels>>,
-    tabs: RefCell<HashMap<PanelId, Pixels>>,
+    tabs: RefCell<HashMap<(PanelId, SharedString, bool), Pixels>>,
     drop: Cell<Option<(NodeId, Option<gpui_kit::base::Placement>)>>,
 }
 
@@ -58,18 +58,16 @@ fn measured<K: Eq + Hash>(
 }
 
 const TAB_GAP: f32 = 4.;
-/// The `more` button and its gap.
-const MORE: f32 = 32.;
 
-/// The tabs of `widths` that fit in `room`, leaving room for the `more` button when some do not;
-/// the active one stays, in the last slot if need be.
-fn fit(widths: &[f32], active: Option<usize>, room: f32) -> Vec<usize> {
+/// The tabs of `widths` that fit in `room`, leaving `more` room for the overflow button when some
+/// do not; the active one stays, in the last slot if need be.
+fn fit(widths: &[f32], active: Option<usize>, room: f32, more: f32) -> Vec<usize> {
     let w = |i: usize| widths[i] + TAB_GAP;
     let all = 0..widths.len();
     if all.clone().map(w).sum::<f32>() <= room {
         return all.collect();
     }
-    let room = room - MORE;
+    let room = room - more;
     let mut used = 0.;
     let mut kept: Vec<usize> = all
         .take_while(|&i| {
@@ -90,17 +88,27 @@ fn fit(widths: &[f32], active: Option<usize>, room: f32) -> Vec<usize> {
 }
 
 /// A tab's width before it was first painted.
-fn estimate(title: &str, closable: bool, unsaved: bool, window: &Window, cx: &App) -> f32 {
+fn estimate(
+    title: &str,
+    closable: bool,
+    unsaved: bool,
+    has_icon: bool,
+    has_badge: bool,
+    window: &Window,
+    cx: &App,
+) -> f32 {
     let title = SharedString::from(title.replace('\n', " "));
     let mut run = window.text_style().to_run(title.len());
     run.font = gpui_kit::font(ui::theme::sans(cx));
     run.font.weight = FontWeight::MEDIUM;
     let text = window
         .text_system()
-        .shape_line(title, text::body(), &[run], None);
+        .shape_line(title, text::small(), &[run], None);
     text.width.min(TAB_TITLE).as_f32()
         + if closable { 34. } else { 20. }
-        + if unsaved { 10. } else { 0. }
+        + if !closable && unsaved { 10. } else { 0. }
+        + if has_icon { 18. } else { 0. }
+        + if has_badge { 16. } else { 0. }
 }
 
 impl DockAreaRenderer for Skin {
@@ -303,32 +311,52 @@ impl TabGroupRenderer for Group {
             .upgrade()
             .is_none_or(|a| panes::is_focused(a.read(cx), node, cx));
         let shown = 0..count;
+        let mut badges: Vec<Option<AnyElement>> = labels
+            .iter()
+            .map(|l| l.doc.as_ref().and_then(|d| d.read(cx).badge(cx)))
+            .collect();
+        let has_icon: Vec<bool> = labels
+            .iter()
+            .map(|l| {
+                l.doc
+                    .as_ref()
+                    .is_some_and(|d| !matches!(d.read(cx).doc, kernel::doc::Doc::NewTab))
+            })
+            .collect();
         let widths: Vec<f32> = shown
             .clone()
-            .map(|ix| match self.1.tabs.borrow().get(&ids[ix]) {
-                Some(w) => w.as_f32(),
-                None => estimate(
-                    &labels[ix].title,
-                    can_close[ix],
-                    labels[ix].unsaved,
-                    window,
-                    cx,
-                ),
+            .map(|ix| {
+                let key = (ids[ix], labels[ix].title.clone(), labels[ix].unsaved);
+                match self.1.tabs.borrow().get(&key) {
+                    Some(w) => w.as_f32(),
+                    None => estimate(
+                        &labels[ix].title,
+                        can_close[ix],
+                        labels[ix].unsaved,
+                        has_icon[ix],
+                        badges[ix].is_some(),
+                        window,
+                        cx,
+                    ),
+                }
             })
             .collect();
         let at = (active < count).then_some(active);
         let room = self.1.room.borrow().get(&node).copied();
+        let more_w = (ui::theme::control::height() + space::XS).as_f32();
         let kept: Vec<usize> = match room {
-            Some(room) => fit(&widths, at, room.as_f32()),
+            Some(room) => fit(&widths, at, room.as_f32(), more_w),
             None => (0..shown.len()).collect(),
         };
         let hidden: Vec<usize> = shown.filter(|ix| !kept.contains(ix)).collect();
+        let sole = kept.len() == 1;
         let tabs: Vec<_> = kept
             .into_iter()
             .map(|ix| {
                 let l = &labels[ix];
                 let (on, id, closable) = (active == ix, ids[ix], can_close[ix]);
                 let preview = l.doc.as_ref().is_some_and(|d| !d.read(cx).keep);
+                let badge = badges[ix].take();
                 let group_ = group.clone();
                 let clicked = group.clone();
                 let select = Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -345,14 +373,39 @@ impl TabGroupRenderer for Group {
                 };
                 let closed = Rc::new(closed);
                 let (title, kept) = (l.title.clone(), l.doc.clone());
-                let close = closable.then(|| {
+                let trailing = closable.then(|| {
                     let closed = closed.clone();
-                    ui::icon_button("tab.close", Icon::Close.size(px(10.)), cx)
+                    let icon = div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(l.unsaved, |d| {
+                            d.invisible().group_hover("tab", |s| s.visible())
+                        })
+                        .child(Icon::Close.size(px(10.)));
+                    ui::icon_button("tab.close", icon, cx)
                         .test_support()
+                        .relative()
                         .size(px(16.))
                         .min_w(px(16.))
                         .px_0()
-                        .when(!on, |b| b.invisible().group_hover("tab", |s| s.visible()))
+                        .when(!on && !l.unsaved, |b| {
+                            b.invisible().group_hover("tab", |s| s.visible())
+                        })
+                        .when(l.unsaved, |b| {
+                            b.child(
+                                div()
+                                    .id("tab.dirty")
+                                    .test_support()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .group_hover("tab", |s| s.invisible())
+                                    .child("•"),
+                            )
+                        })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_hint_click(move |_, window, cx| {
                             cx.stop_propagation();
@@ -362,6 +415,7 @@ impl TabGroupRenderer for Group {
                 let fit = self.1.clone();
                 let drag_fit = fit.clone();
                 let drag_title = title.clone();
+                let cache_key = (id, title.clone(), l.unsaved);
                 let ring = t.selected_ring;
                 let others: Vec<_> = ids
                     .iter()
@@ -402,7 +456,13 @@ impl TabGroupRenderer for Group {
                     .aria_label(l.marked())
                     .group("tab")
                     .flex()
-                    .flex_none()
+                    .map(|d| match sole {
+                        true => d
+                            .flex_shrink(1.)
+                            .min_w(ui::theme::control::tab_min())
+                            .overflow_hidden(),
+                        false => d.flex_none(),
+                    })
                     .items_center()
                     .gap(space::XS)
                     .pl(ui::theme::segment::PAD)
@@ -427,8 +487,7 @@ impl TabGroupRenderer for Group {
                             .shadow(vec![
                                 BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(px(2.)),
                             ])
-                            .text_color(t.fg)
-                            .font_weight(FontWeight::SEMIBOLD),
+                            .text_color(t.fg),
                         (true, false) => d
                             .bg(t.tab_unfocused)
                             .text_color(t.muted)
@@ -502,7 +561,7 @@ impl TabGroupRenderer for Group {
                     .on_drop(move |drag: &panes::Drag, w, cx| {
                         panes::drop_tab(drag, node, Some(ix), None, w, cx)
                     })
-                    .children(l.doc.as_ref().and_then(|d| d.read(cx).badge(cx)))
+                    .children(badge)
                     .when_some(l.doc.as_ref(), |d, tab| {
                         let icon = match &tab.read(cx).doc {
                             kernel::doc::Doc::Chat { .. } => Icon::Chat,
@@ -517,12 +576,22 @@ impl TabGroupRenderer for Group {
                         };
                         d.child(icon.size(px(14.)))
                     })
-                    .child(div().max_w(TAB_TITLE).truncate().child(l.title.clone()))
-                    .when(l.unsaved, |d| {
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(TAB_TITLE)
+                            .truncate()
+                            .child(l.title.clone()),
+                    )
+                    .when(!closable && l.unsaved, |d| {
                         d.child(div().id("tab.dirty").test_support().flex_none().child("•"))
                     })
-                    .children(close)
-                    .on_prepaint(move |b, window, _| measured(&fit.tabs, id, b.size.width, window))
+                    .children(trailing)
+                    .when(!sole, |d| {
+                        d.on_prepaint(move |b, window, _| {
+                            measured(&fit.tabs, cache_key.clone(), b.size.width, window);
+                        })
+                    })
             })
             .collect();
         let more = (!hidden.is_empty()).then(|| {
@@ -573,12 +642,20 @@ impl TabGroupRenderer for Group {
                 div()
                     .id("tabs.end")
                     .flex_1()
+                    .min_w_0()
                     .h(theme::scale(px(24.)))
                     .on_drop(move |drag: &panes::Drag, w, cx| {
                         panes::drop_tab(drag, node, Some(count), None, w, cx)
                     }),
-            )
-            .children(more)
+            );
+        let strip = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(space::XS)
+            .child(area)
+            .children(more.map(|m| m.flex_none()))
             .on_prepaint(move |b, window, _| measured(&fit.room, node, b.size.width, window));
         div()
             .id(("tabs", node.as_u64() as usize))
@@ -586,6 +663,7 @@ impl TabGroupRenderer for Group {
             .flex_none()
             .items_center()
             .gap(space::XS)
+            .overflow_hidden()
             .h(theme::scale(px(32.)))
             .px(space::MD)
             .drag_over::<DragDoc>({
@@ -595,7 +673,7 @@ impl TabGroupRenderer for Group {
             .on_drop(move |d: &DragDoc, window, cx| {
                 super::drop_doc(d.doc.clone(), Some(node), window, cx)
             })
-            .child(area)
+            .child(strip)
             .when(group.is_zoomed(), |d| {
                 let hidden = self
                     .0
@@ -603,6 +681,8 @@ impl TabGroupRenderer for Group {
                     .map_or(0, |a| panes::count(a.read(cx)).saturating_sub(1));
                 d.child(
                     div()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .text_size(text::small())
                         .text_color(t.muted)
                         .child(format!("{hidden} panes hidden")),
@@ -767,13 +847,22 @@ mod tests {
     #[test]
     fn tabs_that_do_not_fit_leave_from_the_end_and_the_active_one_stays() {
         let w = [96.; 5];
-        assert_eq!(fit(&w, Some(4), 500.), [0, 1, 2, 3, 4], "all fit");
-        assert_eq!(fit(&w, Some(0), 400.), [0, 1, 2], "room for the button");
+        assert_eq!(fit(&w, Some(4), 500., 32.), [0, 1, 2, 3, 4], "all fit");
         assert_eq!(
-            fit(&w, Some(4), 400.),
+            fit(&w, Some(0), 400., 32.),
+            [0, 1, 2],
+            "room for the button"
+        );
+        assert_eq!(
+            fit(&w, Some(4), 400., 32.),
             [0, 1, 4],
             "the active one takes the last slot"
         );
-        assert_eq!(fit(&w, Some(4), 50.), [4]);
+        assert_eq!(fit(&w, Some(4), 50., 32.), [4]);
+        assert_eq!(
+            fit(&[180., 180., 180.], Some(0), 404., 40.4),
+            [0],
+            "scaled more button reserves its full width"
+        );
     }
 }

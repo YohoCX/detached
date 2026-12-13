@@ -5,6 +5,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    relative,
 };
 use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Version};
@@ -24,11 +25,12 @@ pub(super) fn host_chip(host: &HostView, cx: &App) -> AnyElement {
     let meta = host.chip_meta();
     let label = format!("{} · {meta}", host.name);
     let tip = SharedString::from(format!("{} — open Settings › Remote", host.name));
-    ui::pressable("title.host")
+    ui::pressable_shrink("title.host")
         .test_support()
         .role(Role::Button)
         .aria_label(label)
         .aria_description(host.state_tag())
+        .max_w(theme::control::host_max())
         .h(segment::height())
         .px(space::MD)
         .gap(space::SM)
@@ -42,6 +44,8 @@ pub(super) fn host_chip(host: &HostView, cx: &App) -> AnyElement {
         .child(ui::signal_dot(host.signal(), cx))
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_size(text::label())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.fg)
@@ -49,6 +53,8 @@ pub(super) fn host_chip(host: &HostView, cx: &App) -> AnyElement {
         )
         .child(
             div()
+                .flex_none()
+                .whitespace_nowrap()
                 .font_family(mono(cx))
                 .text_size(text::label())
                 .text_color(t.muted)
@@ -120,12 +126,13 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
             }
             _ => return None,
         };
-    let summary = format!("{lead} {detail}");
+    let summary = SharedString::from(format!("{lead} {detail}"));
     Some(
         div()
             .id("shell.linkBanner")
             .test_support()
-            .aria_label(summary)
+            .aria_label(summary.clone())
+            .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
             .flex()
             .flex_none()
             .items_center()
@@ -133,6 +140,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
             .gap(space::MD)
             .h(theme::scale(px(34.)))
             .px(space::LG)
+            .overflow_hidden()
             .bg(bg)
             .border_b_1()
             .border_color(t.line)
@@ -154,12 +162,21 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                             .text_size(text::small())
                             .child(
                                 div()
-                                    .flex_none()
+                                    .min_w_0()
+                                    .max_w(relative(0.5))
+                                    .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child(lead),
                             )
-                            .child(div().min_w_0().truncate().text_color(t.muted).child(detail)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(t.muted)
+                                    .child(detail),
+                            ),
                     ),
             )
             .child(

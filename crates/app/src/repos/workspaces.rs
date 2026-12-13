@@ -841,6 +841,7 @@ impl Render for Workspaces {
             self.open.is_some(),
             cx,
         )
+        .max_w(theme::control::workspace_max())
         .on_hint_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
         .child(Icon::Folder.size(px(14.)))
         .child(div().min_w_0().truncate().child(label))

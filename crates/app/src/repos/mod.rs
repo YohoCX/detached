@@ -311,9 +311,10 @@ fn widget(
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
     let t = theme(cx);
-    ui::pressable(id)
+    let label = label.into();
+    let tip = SharedString::from(format!("{label} — {title}"));
+    ui::pressable_shrink(id)
         .test_support()
-        .min_w_0()
         .gap(ui::space::SM)
         .h(ui::theme::control::height())
         .px(ui::space::MD)
@@ -327,7 +328,7 @@ fn widget(
         .when(open, |b| b.bg(t.selected_inactive))
         // The tooltip would cover the open popup.
         .when(!open, |b| {
-            b.tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
+            b.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         })
 }
 
@@ -335,6 +336,7 @@ fn widget(
 fn caret(cx: &App) -> Div {
     div()
         .flex()
+        .flex_none()
         .text_color(theme(cx).muted)
         .child(Icon::Down.size(px(12.)))
 }
