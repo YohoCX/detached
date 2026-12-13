@@ -6364,3 +6364,439 @@ fn more_menu_usage_and_stale_quota_stay_inside_menu_at_130_text(cx: &mut TestApp
         }
     });
 }
+
+#[gpui_kit::test]
+fn narrow_approval_and_expanded_diff_stay_inside_card_and_keep_title_aligned(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_seeded(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.simulate_resize(size(px(420.), px(720.)));
+    let old: String = (1..=40).map(|n| format!("old line {n}\n")).collect();
+    let new: String = (1..=40).map(|n| format!("new line {n}\n")).collect();
+    let input = json!({
+        "file_path": "crates/very/deeply/nested/module/path/src/long_filename_here.rs",
+        "old_string": old,
+        "new_string": new,
+    });
+    say(cx, &format!("ask Edit {input}"));
+    wait_for_item(cx, "waiting");
+    let i = index_of(cx, "waiting");
+
+    let card = cx.find(("chat.item", i)).unwrap().bounds();
+    let place = cx.find(("chat.ask.place", i)).unwrap().bounds();
+    assert!(
+        place.right() <= card.right() + px(1.),
+        "place row truncates inside narrow card: {place:?} vs {card:?}"
+    );
+    for id in [("chat.deny", i), ("chat.allow", i)] {
+        let b = cx.find(id).expect("ask button").bounds();
+        assert!(
+            b.left() >= card.left() - px(1.) && b.right() <= card.right() + px(1.),
+            "{id:?} stays inside narrow card at 130%: {b:?} vs {card:?}"
+        );
+    }
+    if let Some(always) = cx.find(("chat.always", i)) {
+        let b = always.bounds();
+        assert!(
+            b.left() >= card.left() - px(1.) && b.right() <= card.right() + px(1.),
+            "always button stays inside narrow card: {b:?} vs {card:?}"
+        );
+    }
+
+    let title_left_before = cx.find(("chat.ask.title", i)).unwrap().bounds().left();
+
+    cx.click(("chat.ask.more", i));
+    wait_until(cx, |cx| {
+        label(cx, ("chat.ask.more", i)).as_deref() == Some("Show less")
+    });
+    let diff_box = cx.find(("chat.ask.input", i)).unwrap().bounds();
+    assert!(
+        diff_box.size.height <= detached_app::ui::theme::chat::ask_input_max() + px(1.),
+        "expanded diff is height-capped: {diff_box:?}"
+    );
+    let allow = cx.find(("chat.allow", i)).unwrap().bounds();
+    let items_box = cx.find("chat.items").unwrap().bounds();
+    assert!(
+        allow.bottom() <= items_box.bottom() + px(1.),
+        "approval button stays in viewport with expanded diff: {allow:?} vs {items_box:?}"
+    );
+
+    cx.click(("chat.deny", i));
+    wait_until(cx, |cx| items(cx)[i].ends_with("denied"));
+    let title_left_after = cx.find(("chat.ask.title", i)).unwrap().bounds().left();
+    assert_eq!(
+        title_left_before, title_left_after,
+        "answering keeps title aligned without shifting when signal dot hides"
+    );
+    idle(cx);
+}
+
+#[gpui_kit::test]
+fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.simulate_resize(size(px(460.), px(760.)));
+    say(cx, "question two");
+    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+
+    // Give the first question an overly long header so tab capping is exercised too.
+    let solo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            if let Some(Item::Ask { questions, .. }) = s
+                .items
+                .iter_mut()
+                .rev()
+                .find(|it| matches!(it, Item::Ask { .. }))
+            {
+                questions[0].header =
+                    "Very long question tab header that must truncate cleanly inside max width"
+                        .into();
+            }
+            cx.notify();
+        });
+    });
+
+    let tab0_id = SharedString::from(format!("chat.page.{i}.0"));
+    let tab1_id = SharedString::from(format!("chat.page.{i}.1"));
+    let opt = |q: usize, o: usize| SharedString::from(format!("chat.option.{i}.{q}.{o}"));
+    let card = cx.find(("chat.item", i)).unwrap().bounds();
+    let tab0_before = cx.find(tab0_id.clone()).unwrap().bounds();
+    assert!(
+        tab0_before.size.width <= detached_app::ui::theme::chat::page_tab_max() + px(1.),
+        "long question header tab is capped: {tab0_before:?}"
+    );
+    let next_before = cx.find(("chat.next", i)).unwrap().bounds();
+    let skip_before = cx.find(("chat.deny", i)).unwrap().bounds();
+    assert!(
+        skip_before.left() >= card.left() - px(1.) && next_before.right() <= card.right() + px(1.),
+        "buttons fit narrow card at 130%: {skip_before:?}, {next_before:?} vs {card:?}"
+    );
+
+    // Answering question 0 shows check icon in tab0 and hint text; neither should shift layout.
+    cx.click(opt(0, 1));
+    let tab0_after = cx.find(tab0_id.clone()).unwrap().bounds();
+    assert_eq!(
+        tab0_before.size.width, tab0_after.size.width,
+        "check icon uses reserved slot without reflowing tab"
+    );
+    let next_after_hint = cx.find(("chat.next", i)).unwrap().bounds();
+    assert_eq!(
+        next_before.top(),
+        next_after_hint.top(),
+        "hint text uses reserved height without jumping buttons"
+    );
+
+    let tab1_before = cx.find(tab1_id.clone()).unwrap().bounds();
+    assert!(
+        tab1_before.size.width < detached_app::ui::theme::chat::page_tab_max() - px(1.),
+        "short header tab should not saturate page_tab_max: {tab1_before:?}"
+    );
+    // Answering question 1 shows check icon in tab1 and swaps Next -> Send answer without shifting Skip all.
+    cx.click(opt(1, 1));
+    let tab1_after = cx.find(tab1_id).unwrap().bounds();
+    assert_eq!(
+        tab1_before.size.width, tab1_after.size.width,
+        "short tab check icon uses reserved slot without reflowing"
+    );
+    let send_after = cx.find(("chat.allow", i)).unwrap().bounds();
+    let skip_after = cx.find(("chat.deny", i)).unwrap().bounds();
+    assert_eq!(
+        next_before.size.width, send_after.size.width,
+        "Next and Send answer share a stable width"
+    );
+    assert_eq!(
+        skip_before.left(),
+        skip_after.left(),
+        "Skip all does not shift when Next becomes Send answer"
+    );
+
+    cx.click(("chat.deny", i));
+    idle(cx);
+}
+
+#[gpui_kit::test]
+fn transcript_tool_rows_thought_end_attached_and_tab_badge_stay_stable(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+    });
+    cx.simulate_resize(size(px(440.), px(800.)));
+    let solo = cx.sb.solo().display().to_string();
+
+    // Give the chat a stable title first so tab width changes would only come from the badge.
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+
+    // Chat tab keeps its width across Idle -> Working -> Stopped.
+    let tab_width =
+        |cx: &mut VisualTestContext| cx.find("doc.chat").expect("chat tab").bounds().size.width;
+    let tab_idle = tab_width(cx);
+    say(cx, HANG);
+    working(cx);
+    assert_eq!(label(cx, "doc.chat.state").as_deref(), Some("Working"));
+    assert_eq!(
+        tab_width(cx),
+        tab_idle,
+        "chat tab badge slot keeps tab width stable while working"
+    );
+
+    // Inject running MCP tool, streaming thought, long attachment, and turn ends.
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Tool(Tool {
+                id: "mcp-1".into(),
+                kind: Some("Edit".into()),
+                title: Some(format!("{solo}/README.md")),
+                input: Some(json!({"file_path": format!("{solo}/README.md")})),
+                output: Some(json!("ok")),
+                status: None,
+                lines: Some((12, 4)),
+            }));
+            s.items.push(Item::Attached(vec![
+                detached_core::backend::Chip {
+                    name: "very_long_attached_document_name_that_must_truncate_cleanly_in_narrow_view.txt".into(),
+                    kind: detached_core::backend::ChipKind::Link,
+                    saved: Some(PathBuf::from(&solo).join("README.md")),
+                },
+                detached_core::backend::Chip {
+                    name: "second_long_unsaved_attachment_name_that_also_truncates_in_narrow_pane.txt".into(),
+                    kind: detached_core::backend::ChipKind::Text,
+                    saved: None,
+                },
+            ]));
+            s.items.push(Item::Tool(Tool {
+                id: "mcp-long".into(),
+                kind: Some(
+                    "mcp__very_long_server_identifier__very_long_tool_action_name_here".into(),
+                ),
+                title: Some("argument_value_that_is_also_extremely_long_for_a_narrow_pane".into()),
+                input: None,
+                output: Some(json!("done")),
+                status: Some("completed".into()),
+                lines: Some((5, 2)),
+            }));
+            s.items.push(Item::Thought("step one\nstep two".into()));
+            cx.notify();
+        });
+    });
+
+    let edit_i = index_of(cx, "Edit");
+    let edit_row = cx.find(("chat.item", edit_i)).unwrap().bounds();
+    let open_running = cx.find(("chat.tool.open", edit_i)).unwrap().bounds();
+    assert!(
+        open_running.right() <= edit_row.right() + px(1.),
+        "Open button fits inside narrow tool row: {open_running:?} vs {edit_row:?}"
+    );
+    let edit_name_running = cx.find(("chat.tool.name", edit_i)).unwrap().bounds().left();
+
+    let mcp_i = index_of(cx, "mcp__very_long_server_identifier");
+    let mcp_row = cx.find(("chat.item", mcp_i)).unwrap().bounds();
+    let mcp_name = cx.find(("chat.tool.name", mcp_i)).unwrap().bounds();
+    assert!(
+        mcp_name.size.width <= detached_app::ui::theme::chat::tool_name_max() + px(1.),
+        "long MCP tool name is capped: {mcp_name:?}"
+    );
+    assert!(
+        mcp_name.right() <= mcp_row.right() + px(1.),
+        "long MCP tool name stays inside row: {mcp_name:?} vs {mcp_row:?}"
+    );
+
+    let att_i = index_of(cx, "Attached:");
+    let att_row = cx.find(("chat.item", att_i)).unwrap().bounds();
+    let att_link = cx
+        .find("chat.attachment.very_long_attached_document_name_that_must_truncate_cleanly_in_narrow_view.txt")
+        .expect("saved attachment link")
+        .bounds();
+    assert!(
+        att_link.right() <= att_row.right() + px(1.),
+        "long attachment link truncates inside narrow row: {att_link:?} vs {att_row:?}"
+    );
+
+    let thought_i = index_of(cx, "Thinking: step one");
+    let thinking_label = cx.find(("chat.thought.label", thought_i)).unwrap().bounds();
+
+    // Complete the tool (spinner -> check icon) and stop the turn (Thinking… -> Thought).
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            if let Some(Item::Tool(t)) = s
+                .items
+                .iter_mut()
+                .find(|it| matches!(it, Item::Tool(t) if t.id == "mcp-1"))
+            {
+                t.status = Some("completed".into());
+                t.title = Some(format!("{solo}/README.md?more=longer_detail_text"));
+            }
+            cx.notify();
+        });
+    });
+    let edit_name_done = cx.find(("chat.tool.name", edit_i)).unwrap().bounds().left();
+    assert_eq!(
+        edit_name_running, edit_name_done,
+        "ToolState::icon uses fixed slot across Running -> Done"
+    );
+    let open_done = cx.find(("chat.tool.open", edit_i)).unwrap().bounds();
+    assert_eq!(
+        open_running.right(),
+        open_done.right(),
+        "Open button stays pinned as tool detail grows"
+    );
+
+    cx.click("chat.stop");
+    idle(cx);
+    assert_eq!(tab_width(cx), tab_idle);
+    let thought_label = cx.find(("chat.thought.label", thought_i)).unwrap().bounds();
+    assert_eq!(
+        thinking_label.size.width, thought_label.size.width,
+        "Thinking… and Thought keep the same reserved label width"
+    );
+
+    // Turn end holds control height even without a copy button.
+    let end_i = index_of(cx, "Stopped after");
+    let end_bounds = cx.find(("chat.item", end_i)).unwrap().bounds();
+    assert!(
+        end_bounds.size.height >= detached_app::ui::theme::chat::control() - px(1.),
+        "turn end holds control height: {end_bounds:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn changes_back_planned_files_docs_and_trust_stay_stable_in_narrow_pane(cx: &mut TestAppContext) {
+    let many_hooks: Vec<_> = (0..18)
+        .map(|n| json!({"type": "command", "command": format!("echo hook-number-{n}")}))
+        .collect();
+    let settings_json = json!({"hooks": {"Stop": [{"hooks": many_hooks}]}}).to_string();
+    let cx = &mut open_seeded(cx, |sb| {
+        sb.state.change_text_size(|_| 130).unwrap();
+        let solo = sb.solo();
+        write(
+            &solo,
+            [
+                (".claude/settings.json", settings_json.as_str()),
+                (
+                    "docs/INDEX.md",
+                    "- docs/readme.md — README.md — read when greeting.\n",
+                ),
+                (
+                    "docs/readme.md",
+                    "---\ncovers: README.md\n---\n# README\n\n## Flow\nHi.\n",
+                ),
+            ],
+        );
+        sb.git(&solo, &["add", "."]);
+        sb.git(&solo, &["commit", "-qm", "seed"]);
+    });
+    cx.simulate_resize(size(px(420.), px(900.)));
+
+    // Trust card caps long item lists and wraps buttons inside the card.
+    wait_until(cx, |cx| cx.find("chat.trust").is_some());
+    let trust = cx.find("chat.trust").unwrap().bounds();
+    let trust_items = cx.find("chat.trust.items").unwrap().bounds();
+    assert!(
+        trust_items.size.height <= detached_app::ui::theme::chat::TRUST_ITEMS_MAX + px(1.),
+        "trust items list is height-capped: {trust_items:?}"
+    );
+    for id in ["chat.trust.later", "chat.trust.accept"] {
+        let b = cx.find(id).expect(id).bounds();
+        assert!(
+            b.left() >= trust.left() - px(1.) && b.right() <= trust.right() + px(1.),
+            "{id} stays inside narrow trust card: {b:?} vs {trust:?}"
+        );
+    }
+    cx.click("chat.trust.accept");
+    wait_until(cx, |cx| cx.find("chat.trust").is_none());
+
+    // Edit a long nested file + README.md (triggers Docs may need + Changes).
+    let long_file = "nested/folder/path/very_long_file_name_for_narrow_pane_truncation.txt";
+    say(cx, &format!("write README.md agent; write {long_file} hi"));
+    let changes_i = index_of(cx, "2 files changed");
+    let docs_i = index_of(cx, "Docs may need:");
+    idle(cx);
+
+    let panel = cx.find("chat").unwrap().bounds();
+    cx.click(("chat.files", changes_i));
+    let file_id = SharedString::from(format!("chat.file.{changes_i}.1"));
+    wait_until(cx, |cx| cx.find(file_id.clone()).is_some());
+    let file_row = cx.find(file_id).unwrap().bounds();
+    let file_name = cx
+        .find(SharedString::from(format!("chat.file.name.{changes_i}.1")))
+        .unwrap()
+        .bounds();
+    let file_dir = cx
+        .find(SharedString::from(format!("chat.file.dir.{changes_i}.1")))
+        .unwrap()
+        .bounds();
+    assert!(
+        file_row.right() <= panel.right() + px(1.),
+        "expanded changed file row fits narrow pane: {file_row:?} vs {panel:?}"
+    );
+    assert!(
+        file_name.size.width <= file_row.size.width * 0.65 + px(1.),
+        "expanded filename caps at 65% of row width: {file_name:?} vs {file_row:?}"
+    );
+    assert!(
+        file_dir.size.width > px(0.) && file_dir.right() <= file_row.right() + px(1.),
+        "expanded dir stays visible inside row: {file_dir:?} vs {file_row:?}"
+    );
+    cx.click(("chat.files", changes_i));
+
+    // Back::Planned moves confirm buttons into plan below the summary row.
+    cx.click(("chat.back", changes_i));
+    wait_until(cx, |cx| cx.find(("chat.back.plan", changes_i)).is_some());
+    let plan = cx.find(("chat.back.plan", changes_i)).unwrap().bounds();
+    let cancel = cx.find(("chat.back.cancel", changes_i)).unwrap().bounds();
+    let confirm = cx.find(("chat.back.confirm", changes_i)).unwrap().bounds();
+    assert!(
+        cancel.top() >= plan.top() - px(1.) && confirm.bottom() <= plan.bottom() + px(1.),
+        "restore confirm buttons live inside plan below summary: {cancel:?}, {confirm:?} vs {plan:?}"
+    );
+    assert!(
+        confirm.right() <= panel.right() + px(1.),
+        "restore confirm button fits narrow pane: {confirm:?} vs {panel:?}"
+    );
+    cx.click(("chat.back.cancel", changes_i));
+    wait_until(cx, |cx| cx.find(("chat.back.plan", changes_i)).is_none());
+
+    // While busy, Restore… and Docs ask buttons disable rather than unmounting.
+    let docs_idle = cx.find(("chat.item", docs_i)).unwrap().bounds();
+    let back_idle = cx.find(("chat.back", changes_i)).unwrap().bounds();
+    say(cx, HANG);
+    working(cx);
+    let back_busy = cx
+        .find(("chat.back", changes_i))
+        .expect("Restore stays mounted");
+    assert_eq!(back_busy.disabled(), Some(true));
+    assert_eq!(back_busy.bounds().size.height, back_idle.size.height);
+    let docs_ask = cx
+        .find(("chat.docs.ask", docs_i))
+        .expect("Docs ask stays mounted");
+    assert_eq!(docs_ask.disabled(), Some(true));
+    let docs_busy = cx.find(("chat.item", docs_i)).unwrap().bounds();
+    assert_eq!(
+        docs_busy.size.height, docs_idle.size.height,
+        "Docs row keeps height when busy"
+    );
+    cx.click("chat.stop");
+    idle(cx);
+}

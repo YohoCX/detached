@@ -23,7 +23,7 @@ use gpui_kit::{
     EntityId, ExternalPaths, FocusHandle, FontWeight, Global, ImageFormat, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
-    Window, canvas, div, list, prelude::FluentBuilder, px, relative,
+    Window, canvas, div, list, prelude::FluentBuilder, px, relative, transparent_black,
 };
 
 use detached_core::docs::Need;
@@ -1782,7 +1782,12 @@ impl ChatView {
                     }
                     i += 1;
                 }
-                let mut row = div().flex().flex_wrap().items_center().gap(size::GAP);
+                let mut row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .min_w_0()
+                    .gap(size::GAP);
                 let mut separator = false;
                 if let Some((at, item @ Item::End { .. })) =
                     item(i).filter(|(at, _)| at.0 == session)
@@ -1888,7 +1893,9 @@ impl ChatView {
             .role(Role::Button)
             .aria_label(SharedString::from(summary.clone()))
             .aria_description(status.label())
-            .h(theme::scale(px(24.)))
+            .min_w_0()
+            .overflow_hidden()
+            .h(size::status())
             .gap(space::SM)
             .px(space::MD)
             .rounded(radius::WIDGET)
@@ -1909,11 +1916,10 @@ impl ChatView {
                 }
             })
             .child(status.icon(cx))
-            .child(div().min_w_0().truncate().child(summary))
-            .child(match open {
-                true => Icon::Down.size(px(12.)).into_any_element(),
-                false => Icon::Chevron.size(px(12.)).into_any_element(),
-            });
+            .child(div().flex_1().min_w_0().truncate().child(summary))
+            .child(ui::icon_slot(
+                if open { Icon::Down } else { Icon::Chevron }.size(control::SMALL_ICON),
+            ));
         let lines = open.then(|| {
             div()
                 .flex()
@@ -1983,10 +1989,13 @@ impl ChatView {
         };
         let line = |label: String, icon: AnyElement, name: String, detail: String| {
             let detail = SharedString::from(detail);
+            let name = SharedString::from(name);
+            let name_tip = name.clone();
             self.row(i, label)
                 .flex()
                 .items_center()
-                .h(theme::scale(px(24.)))
+                .overflow_hidden()
+                .h(size::status())
                 .gap(space::SM)
                 .px(space::MD)
                 .rounded(radius::WIDGET)
@@ -1995,12 +2004,19 @@ impl ChatView {
                 .child(icon)
                 .child(
                     div()
-                        .flex_none()
+                        .id(("chat.tool.name", i))
+                        .test_support()
+                        .flex_shrink(1.)
+                        .max_w(size::tool_name_max())
+                        .min_w_0()
+                        .truncate()
                         .font_weight(FontWeight::MEDIUM)
+                        .tooltip(move |window, cx| Tooltip::new(name_tip.clone()).build(window, cx))
                         .child(name),
                 )
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .truncate()
                         .font_family(theme::mono(cx))
@@ -2042,7 +2058,9 @@ impl ChatView {
                     .role(Role::Button)
                     .aria_label(if streaming { "Thinking" } else { "Thought" })
                     .aria_expanded(expanded)
-                    .h(theme::scale(px(24.)))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .h(size::status())
                     .gap(space::SM)
                     .px(space::MD)
                     .rounded(radius::WIDGET)
@@ -2059,15 +2077,20 @@ impl ChatView {
                         })
                         .ok();
                     })
-                    .child(if expanded { Icon::Down } else { Icon::Chevron }.size(px(12.)))
+                    .child(ui::icon_slot(
+                        if expanded { Icon::Down } else { Icon::Chevron }.size(control::SMALL_ICON),
+                    ))
                     .child(
                         div()
+                            .id(("chat.thought.label", i))
+                            .test_support()
                             .flex_none()
+                            .min_w(size::thought_label_min())
                             .font_weight(FontWeight::MEDIUM)
                             .child(if streaming { "Thinking…" } else { "Thought" }),
                     )
                     .when(!expanded && !streaming && !preview.is_empty(), |d| {
-                        d.child(div().min_w_0().truncate().italic().child(preview))
+                        d.child(div().flex_1().min_w_0().truncate().italic().child(preview))
                     });
                 let body = if expanded {
                     Some(text.clone())
@@ -2105,7 +2128,7 @@ impl ChatView {
                     .into_any_element()
             }
             Item::Tool(tool) if tool.status.as_deref() == Some("denied") => {
-                let icon = div().child(Icon::Close.size(px(12.))).into_any_element();
+                let icon = ui::icon_slot(Icon::Close.size(control::SMALL_ICON)).into_any_element();
                 let name = kind(tool);
                 let output = output(tool);
                 let reason = output
@@ -2151,22 +2174,25 @@ impl ChatView {
                     .children(stats)
                     .when(!output.is_empty(), |d| {
                         let me = self.me.clone();
-                        d.child(if shown { Icon::Down } else { Icon::Chevron }.size(px(12.)))
-                            .cursor_pointer()
-                            .role(Role::Button)
-                            .hover(|s| s.text_color(t.fg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
+                        d.child(ui::icon_slot(
+                            if shown { Icon::Down } else { Icon::Chevron }
+                                .size(control::SMALL_ICON),
+                        ))
+                        .cursor_pointer()
+                        .role(Role::Button)
+                        .hover(|s| s.text_color(t.fg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_hint_click(move |_, _, cx| {
+                            me.update(cx, |this, cx| {
+                                if !this.outputs.remove(&key) {
+                                    this.outputs.insert(key.clone());
+                                }
+                                cx.notify();
                             })
-                            .on_hint_click(move |_, _, cx| {
-                                me.update(cx, |this, cx| {
-                                    if !this.outputs.remove(&key) {
-                                        this.outputs.insert(key.clone());
-                                    }
-                                    cx.notify();
-                                })
-                                .ok();
-                            })
+                            .ok();
+                        })
                     })
                     .children(open);
                 let out = (shown && !output.is_empty()).then(|| {
@@ -2245,35 +2271,50 @@ impl ChatView {
                         .collect(),
                 );
                 let mut at = 0;
-                let links = chips.iter().enumerate().flat_map(|(j, c)| {
-                    let sep = (j > 0).then(|| ", ".into_any_element());
-                    let name = match c.saved {
-                        None => div().child(c.name.clone()).into_any_element(),
+                let links = chips.iter().enumerate().map(|(j, c)| {
+                    let name = SharedString::from(c.name.clone());
+                    let tip = name.clone();
+                    match c.saved {
+                        None => div()
+                            .id(SharedString::from(format!("chat.attachment.{i}.{j}")))
+                            .min_w_0()
+                            .max_w_full()
+                            .truncate()
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .child(name)
+                            .into_any_element(),
                         Some(_) => {
                             let (k, looks) = (at, looks.clone());
                             at += 1;
-                            ui::pressable(SharedString::from(format!("chat.attachment.{}", c.name)))
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(c.name.clone())
-                                .cursor_pointer()
-                                .text_color(t.accent)
-                                .hover(|s| s.underline())
-                                .child(c.name.clone())
-                                .on_hint_click(move |_, window, cx| {
-                                    open_quick_look(looks.to_vec(), k, None, window, cx)
-                                })
-                                .into_any_element()
+                            ui::pressable_shrink(SharedString::from(format!(
+                                "chat.attachment.{}",
+                                c.name
+                            )))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(name.clone())
+                            .max_w_full()
+                            .cursor_pointer()
+                            .text_color(t.accent)
+                            .hover(|s| s.underline())
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .child(div().min_w_0().truncate().child(name))
+                            .on_hint_click(move |_, window, cx| {
+                                open_quick_look(looks.to_vec(), k, None, window, cx)
+                            })
+                            .into_any_element()
                         }
-                    };
-                    sep.into_iter().chain([name])
+                    }
                 });
                 self.row(i, format!("Attached: {}", names.join(", ")))
                     .flex()
                     .flex_wrap()
+                    .items_center()
+                    .gap_x(space::SM)
+                    .gap_y(space::XXS)
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child("Attached: ")
+                    .child(div().flex_none().child("Attached:"))
                     .children(links.collect::<Vec<_>>())
                     .into_any_element()
             }
@@ -2412,10 +2453,11 @@ impl ChatView {
         {
             details.push(format!("{} tokens", tokens(total)));
         }
-        let label = details.join(" · ");
+        let label = SharedString::from(details.join(" · "));
+        let tip = label.clone();
         let copy = (!answer.is_empty()).then(|| {
             ui::titled(
-                ui::icon_button(("chat.copy", i), Icon::Copy.size(px(12.)), cx),
+                ui::icon_button(("chat.copy", i), Icon::Copy.size(control::SMALL_ICON), cx),
                 "Copy the answer",
             )
             .test_support()
@@ -2428,14 +2470,24 @@ impl ChatView {
         div()
             .id(("chat.item", i))
             .test_support()
-            .aria_label(SharedString::from(label.clone()))
+            .aria_label(label.clone())
             .group(ui::HOVER)
             .flex()
+            .min_w_0()
+            .max_w_full()
+            .min_h(size::control())
             .items_center()
             .gap(space::XS)
             .text_size(text::small())
             .text_color(t.muted)
-            .child(label)
+            .child(
+                div()
+                    .id(("chat.end.label", i))
+                    .min_w_0()
+                    .truncate()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(label),
+            )
             .children(copy)
             .into_any_element()
     }
@@ -2528,6 +2580,8 @@ impl ChatView {
             .id(("chat.ask.place", i))
             .test_support()
             .aria_label(SharedString::from(place.clone()))
+            .min_w_0()
+            .truncate()
             .text_size(text::small())
             .text_color(t.muted)
             .tooltip(move |window, cx| Tooltip::new(place_path.clone()).build(window, cx))
@@ -2601,6 +2655,8 @@ impl ChatView {
                 .id(("chat.ask.input", i))
                 .test_support()
                 .aria_label(SharedString::from(aria))
+                .max_h(size::ask_input_max())
+                .overflow_y_scroll()
                 .px(space::MD)
                 .py(space::SM)
                 .rounded(radius::ITEM)
@@ -2696,16 +2752,22 @@ impl ChatView {
                         false => question.header.clone(),
                     };
                     let id = SharedString::from(format!("chat.page.{i}.{q}"));
-                    ui::quiet_button(id, label.clone(), cx)
+                    ui::pill_capped(id, label.clone(), size::page_tab_max())
+                        .px(space::MD)
+                        .rounded(radius::ITEM)
+                        .border_color(transparent_black())
+                        .text_color(t.muted)
+                        .hover(|s| s.bg(t.hover).text_color(t.fg))
                         .role(Role::Tab)
                         .aria_label(SharedString::from(label))
                         .aria_toggled((q == page).into())
                         .test_support()
-                        .flex()
-                        .items_center()
                         .gap(space::XS)
                         .when(q == page, |b| b.bg(t.active_bg).text_color(t.fg))
-                        .when(answered(q), |b| b.child(Icon::Check.size(px(12.))))
+                        .child(
+                            ui::icon_slot(Icon::Check.size(control::SMALL_ICON))
+                                .when(!answered(q), |d| d.invisible()),
+                        )
                         .on_hint_click(turn(q))
                 }))
         });
@@ -2805,6 +2867,8 @@ impl ChatView {
                     .when(!paged, |d| {
                         d.child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(text::small())
                                 .text_color(t.muted)
                                 .child(question.header.clone()),
@@ -2824,55 +2888,55 @@ impl ChatView {
             });
         let rows: Vec<_> = rows.collect();
         let buttons = interactive.then(|| {
-            let b = div().flex().flex_row_reverse().gap(space::MD);
+            let b = div().flex().flex_wrap().justify_end().gap(space::MD);
             match asking {
                 true if resume_plan => b
+                    .child(button(
+                        "chat.loop.decline",
+                        "Decline",
+                        false,
+                        Answer::Rejected,
+                    ))
                     .child(button(
                         "chat.loop.resume",
                         "Continue plan loop",
                         true,
                         Answer::Once,
-                    ))
+                    )),
+                true if plan => b
                     .child(button(
                         "chat.loop.decline",
                         "Decline",
                         false,
                         Answer::Rejected,
-                    )),
-                true if plan => b
+                    ))
                     .child(button(
                         "chat.loop.start",
                         "Start plan loop",
                         true,
                         Answer::Once,
-                    ))
-                    .child(button(
-                        "chat.loop.decline",
-                        "Decline",
-                        false,
-                        Answer::Rejected,
                     )),
                 true if work => b
-                    .child(button(
-                        "chat.work.start",
-                        "Start worker",
-                        true,
-                        Answer::Once,
-                    ))
                     .child(button(
                         "chat.work.decline",
                         "Decline",
                         false,
                         Answer::Rejected,
+                    ))
+                    .child(button(
+                        "chat.work.start",
+                        "Start worker",
+                        true,
+                        Answer::Once,
                     )),
                 true if assembly => b
-                    .child(button("chat.assemble", "Add worktrees", true, Answer::Once))
                     .child(button(
                         "chat.assemble.decline",
                         "Decline",
                         false,
                         Answer::Rejected,
-                    )),
+                    ))
+                    .child(button("chat.assemble", "Add worktrees", true, Answer::Once)),
                 true if council && blocked => b.child(button(
                     "chat.council.decline",
                     "Decline",
@@ -2881,49 +2945,58 @@ impl ChatView {
                 )),
                 true if council => {
                     let always = button("chat.council.always", "Always", false, Answer::Always);
-                    b.child(button("chat.council.start", "Start", true, Answer::Once))
-                        .child(always)
-                        .child(button(
-                            "chat.council.decline",
-                            "Decline",
-                            false,
-                            Answer::Rejected,
-                        ))
+                    b.child(button(
+                        "chat.council.decline",
+                        "Decline",
+                        false,
+                        Answer::Rejected,
+                    ))
+                    .child(always)
+                    .child(button(
+                        "chat.council.start",
+                        "Start",
+                        true,
+                        Answer::Once,
+                    ))
                 }
                 true => b
-                    .child(button("chat.allow", "Allow once", true, Answer::Once))
+                    .child(button("chat.deny", "Deny", false, Answer::Rejected))
                     .when(always.is_some(), |b| {
                         b.child(button("chat.always", "Always allow", false, Answer::Always))
                     })
-                    .child(button("chat.deny", "Deny", false, Answer::Rejected)),
+                    .child(button("chat.allow", "Allow once", true, Answer::Once)),
                 false if paged && !complete => {
                     let (me, ask_id) = (self.me.clone(), id.to_string());
                     let multi = questions.get(page).is_some_and(|q| q.multi);
-                    b.child(
-                        ui::primary_button(("chat.next", i), "Next", cx)
-                            .role(Role::Button)
-                            .aria_label("Next")
-                            .test_support()
-                            .tab_index(0)
-                            .on_hint_click(move |_, window, cx| {
-                                me.update(cx, |v, cx| {
-                                    if let Some(next) = next {
-                                        v.pages.insert(ask_id.clone(), next);
-                                        v.ask_needs_answer = None;
-                                        cx.notify();
-                                    } else {
-                                        v.ask_needs_answer = Some(ask_id.clone());
-                                        v.edit_other(&ask_id, page, multi, window, cx);
-                                    }
-                                })
-                                .ok();
-                            }),
-                    )
-                    .child(button("chat.deny", skip, false, Answer::Rejected))
+                    b.child(button("chat.deny", skip, false, Answer::Rejected))
+                        .child(
+                            ui::primary_button(("chat.next", i), "Next", cx)
+                                .min_w(size::ask_action_min())
+                                .justify_center()
+                                .role(Role::Button)
+                                .aria_label("Next")
+                                .test_support()
+                                .tab_index(0)
+                                .on_hint_click(move |_, window, cx| {
+                                    me.update(cx, |v, cx| {
+                                        if let Some(next) = next {
+                                            v.pages.insert(ask_id.clone(), next);
+                                            v.ask_needs_answer = None;
+                                            cx.notify();
+                                        } else {
+                                            v.ask_needs_answer = Some(ask_id.clone());
+                                            v.edit_other(&ask_id, page, multi, window, cx);
+                                        }
+                                    })
+                                    .ok();
+                                }),
+                        )
                 }
                 false => {
                     let (me, ask_id) = (self.me.clone(), id.to_string());
                     let submit = ui::primary_button(("chat.allow", i), "Send answer", cx)
+                        .min_w(size::ask_action_min())
+                        .justify_center()
                         .role(Role::Button)
                         .aria_label("Send answer")
                         .when(complete, |b| {
@@ -2935,10 +3008,43 @@ impl ChatView {
                             })
                         })
                         .when(!complete, |b| b.opacity(0.5).cursor_default());
-                    b.child(ui::disabled(submit, !complete).test_support())
-                        .child(button("chat.deny", skip, false, Answer::Rejected))
+                    b.child(button("chat.deny", skip, false, Answer::Rejected))
+                        .child(ui::disabled(submit, !complete).test_support())
                 }
             }
+        });
+        let hint = (paged && interactive).then(|| {
+            let msg = if !answered(page) && self.ask_needs_answer.as_deref() == Some(id) {
+                Some((
+                    t.warning,
+                    SharedString::from("Choose an option or enter an answer to continue."),
+                ))
+            } else if answered_count > 0 {
+                Some((
+                    t.muted,
+                    SharedString::from(format!(
+                        "Skip all discards {answered_count} entered answers."
+                    )),
+                ))
+            } else {
+                None
+            };
+            div()
+                .h(size::ask_hint())
+                .flex()
+                .items_center()
+                .min_w_0()
+                .text_size(text::small())
+                .children(msg.map(|(color, text)| {
+                    let tip = text.clone();
+                    div()
+                        .id(("chat.ask.hint", i))
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color)
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(text)
+                }))
         });
         div()
             .id(("chat.item", i))
@@ -2957,9 +3063,18 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(space::SM)
+                    .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when(open, |d| d.child(ui::signal_dot(ui::Signal::Wait, cx)))
-                    .child(title),
+                    .child(ui::signal_dot(ui::Signal::Wait, cx).when(!open, |d| d.invisible()))
+                    .child(
+                        div()
+                            .id(("chat.ask.title", i))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(title),
+                    ),
             )
             .child(place_row)
             .children(header_detail)
@@ -2978,27 +3093,7 @@ impl ChatView {
                 d.child(div().flex().flex_col().gap(space::LG).children(rows))
             })
             .children(always_note)
-            .when(
-                interactive && !answered(page) && self.ask_needs_answer.as_deref() == Some(id),
-                |d| {
-                    d.child(
-                        div()
-                            .text_size(text::small())
-                            .text_color(t.warning)
-                            .child("Choose an option or enter an answer to continue."),
-                    )
-                },
-            )
-            .when(paged && interactive && answered_count > 0, |d| {
-                d.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(format!(
-                            "Skip all discards {answered_count} entered answers."
-                        )),
-                )
-            })
+            .children(hint)
             .children(buttons)
             .when(!open, |b| {
                 b.child(
@@ -3172,24 +3267,35 @@ impl ChatView {
                 line: None,
                 doc: None,
             };
+            let text = SharedString::from(format!("{} {}", n.doc, n.section));
+            let tip = text.clone();
             div()
                 .id(SharedString::from(format!("chat.docs.{i}.{j}")))
+                .min_w_0()
+                .max_w_full()
+                .truncate()
                 .font_family(theme::mono(cx))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .when(local, |d| {
                     d.cursor_pointer()
                         .hover(|s| s.text_color(t.fg))
                         .on_hint_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
                 })
-                .child(format!("{} {}", n.doc, n.section))
+                .child(text)
         });
         let prompt = kernel::docs::prompt(repo, needs);
         let chat = self.session.clone();
-        let ask = (local && !chat.read(cx).busy(cx)).then(|| {
-            ui::button(("chat.docs.ask", i), "Ask to update them", cx)
-                .test_support()
-                .on_hint_click(move |_, _, cx| {
-                    chat.update(cx, |c, cx| c.send(prompt.clone(), cx));
+        let busy = chat.read(cx).busy(cx);
+        let ask = local.then(|| {
+            let b = ui::button(("chat.docs.ask", i), "Ask to update them", cx)
+                .role(Role::Button)
+                .when(!busy, |b| {
+                    b.on_hint_click(move |_, _, cx| {
+                        chat.update(cx, |c, cx| c.send(prompt.clone(), cx));
+                    })
                 })
+                .when(busy, |b| b.opacity(0.5).cursor_default());
+            ui::disabled(b, busy).test_support()
         });
         self.row(i, label)
             .flex()
@@ -3245,9 +3351,11 @@ impl ChatView {
                     right: Side::Rev { rev: end.into() },
                 });
                 let dir = f.path.rsplit_once('/').map(|(dir, _)| dir.to_string());
+                let path_tip = SharedString::from(f.path.clone());
                 ui::row(SharedString::from(format!("chat.file.{i}.{j}")), false, cx)
                     .test_support()
-                    .aria_label(SharedString::from(f.path.clone()))
+                    .aria_label(path_tip.clone())
+                    .tooltip(move |window, cx| Tooltip::new(path_tip.clone()).build(window, cx))
                     .h(theme::scale(px(24.)))
                     .gap(space::SM)
                     .on_hint_click({
@@ -3269,12 +3377,25 @@ impl ChatView {
                     .child(ui::status(status_of(f), cx))
                     .child(
                         div()
-                            .flex_none()
+                            .id(SharedString::from(format!("chat.file.name.{i}.{j}")))
+                            .test_support()
+                            .flex_shrink(1.)
+                            .when(dir.is_some(), |d| d.max_w(relative(0.65)))
+                            .min_w_0()
+                            .truncate()
                             .font_family(mono.clone())
                             .text_color(t.fg)
                             .child(folder_name(&f.path).to_string()),
                     )
-                    .children(dir.map(|d| div().min_w_0().truncate().child(d)))
+                    .children(dir.map(|d| {
+                        div()
+                            .id(SharedString::from(format!("chat.file.dir.{i}.{j}")))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(d)
+                    }))
             })
         };
         let entry = chat.sessions[at.0].read(cx).entry_id().to_owned();
@@ -3285,11 +3406,10 @@ impl ChatView {
                 "chat.back.cancel" => ui::button((id, i), label, cx),
                 _ => ui::icon_button((id, i), label, cx),
             }
-            .h(theme::scale(px(24.)));
-            button
-                .role(Role::Button)
-                .test_support()
-                .on_hint_click(move |_, _, cx| {
+            .h(size::status())
+            .role(Role::Button)
+            .when(!busy, |b| {
+                b.on_hint_click(move |_, _, cx| {
                     super::command(
                         &session,
                         ChatAction::Restore {
@@ -3300,9 +3420,12 @@ impl ChatView {
                         cx,
                     );
                 })
+            })
+            .when(busy, |b| b.opacity(0.5).cursor_default());
+            ui::disabled(button, busy).test_support()
         };
         let restore = |label: &'static str| {
-            (online && !busy)
+            online
                 .then(|| button("chat.back", label.into(), RestoreAction::Plan).into_any_element())
         };
         let (state, action, detail) = match back {
@@ -3314,7 +3437,7 @@ impl ChatView {
             ),
             Back::Working => (
                 "working",
-                Some(ui::spinner(t.accent).into_any_element()),
+                Some(ui::icon_slot(ui::spinner(t.accent)).into_any_element()),
                 None,
             ),
             Back::Planned { id, plan } => {
@@ -3338,7 +3461,7 @@ impl ChatView {
                     };
                     Some(div().child(format!("{}: {why}", c.path)))
                 });
-                let confirm = (!todo.is_empty() && !busy).then(|| {
+                let confirm = (!todo.is_empty()).then(|| {
                     let label = match todo.len() {
                         1 => "Restore 1 file".to_string(),
                         n => format!("Restore {n} files"),
@@ -3349,17 +3472,21 @@ impl ChatView {
                         RestoreAction::Confirm(id.clone()),
                     )
                 });
-                let ask = div()
-                    .flex()
-                    .items_center()
-                    .gap(size::GAP)
-                    .child(div().pl(space::XS).text_color(t.fg).child("Restore files?"))
-                    .child(button(
-                        "chat.back.cancel",
-                        "Cancel".into(),
-                        RestoreAction::Cancel(id.clone()),
-                    ))
-                    .children(confirm);
+                let ask = online.then(|| {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(size::GAP)
+                        .pt(space::XS)
+                        .child(div().text_color(t.fg).child("Restore files?"))
+                        .child(button(
+                            "chat.back.cancel",
+                            "Cancel".into(),
+                            RestoreAction::Cancel(id.clone()),
+                        ))
+                        .children(confirm)
+                });
                 let plan = div()
                     .id(("chat.back.plan", i))
                     .test_support()
@@ -3370,19 +3497,24 @@ impl ChatView {
                     .gap(space::XXS)
                     .when(!said.is_empty(), |d| d.child(said))
                     .children(kept)
-                    .child("Ignored files and submodules are not covered. You can undo this.");
-                (
-                    "planned",
-                    (online && !busy).then(|| ask.into_any_element()),
-                    Some(plan.into_any_element()),
-                )
+                    .child("Ignored files and submodules are not covered. You can undo this.")
+                    .children(ask);
+                ("planned", None, Some(plan.into_any_element()))
             }
             Back::Done { .. } => ("restored", restore("Undo restore…"), None),
         };
         let me = self.me.clone();
         let count = ui::titled(
-            ui::icon_button(("chat.files", i), title.clone(), cx).h(size::control()),
-            "Edits anyone made in this folder during the turn show here too.",
+            ui::icon_button(
+                ("chat.files", i),
+                div().min_w_0().truncate().child(title.clone()),
+                cx,
+            )
+            .flex_initial()
+            .min_w_0()
+            .overflow_hidden()
+            .h(size::control()),
+            format!("{title} — Edits anyone made in this folder during the turn show here too."),
         )
         .aria_label(SharedString::from(title.clone()))
         .aria_expanded(expanded)
@@ -3403,12 +3535,16 @@ impl ChatView {
                 format!("{title} {state}").trim_end().to_string(),
             ))
             .flex()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .text_size(text::small())
             .text_color(t.muted)
             .child(count)
-            .when(matches!(back, Back::Done { .. }), |d| d.child("· Restored"))
-            .when(action.is_some(), |d| d.child("·"))
+            .when(matches!(back, Back::Done { .. }), |d| {
+                d.child(div().flex_none().child("· Restored"))
+            })
+            .when(action.is_some(), |d| d.child(div().flex_none().child("·")))
             .children(action);
         let below = (expanded || detail.is_some()).then(|| {
             div()
@@ -3467,33 +3603,57 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(space::SM)
+                    .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(ui::signal_dot(ui::Signal::Wait, cx))
-                    .child("This repo's agent settings would run"),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child("This repo's agent settings would run"),
+                    ),
             )
-            .children(p.items.iter().map(|i| {
-                div().text_size(text::small()).font_family(theme::mono(cx)).child(i.clone())
-            }))
+            .when(!p.items.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("chat.trust.items")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XXS)
+                        .max_h(size::TRUST_ITEMS_MAX)
+                        .overflow_y_scroll()
+                        .children(p.items.iter().map(|i| {
+                            div()
+                                .text_size(text::small())
+                                .font_family(theme::mono(cx))
+                                .child(i.clone())
+                        })),
+                )
+            })
             .child(small(&until))
             .child(small(
                 "Trusting covers these files as they are; a change asks again. It also trusts future versions of the scripts they run.",
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row_reverse()
-                    .gap(space::MD)
-                    .when(super::connected(chat, cx), |buttons| buttons.child(
-                        ui::primary_button("chat.trust.accept", "Trust these settings", cx)
-                            .test_support()
-                            .on_hint_click(review(true)),
-                    )
-                    .child(
-                        ui::button("chat.trust.later", "Not now", cx)
-                            .test_support()
-                            .on_hint_click(review(false)),
-                    )),
-            );
+            .when(super::connected(chat, cx), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(space::MD)
+                        .child(
+                            ui::button("chat.trust.later", "Not now", cx)
+                                .test_support()
+                                .on_hint_click(review(false)),
+                        )
+                        .child(
+                            ui::primary_button("chat.trust.accept", "Trust these settings", cx)
+                                .test_support()
+                                .on_hint_click(review(true)),
+                        ),
+                )
+            });
         Some(card.into_any_element())
     }
 
@@ -4315,12 +4475,14 @@ impl ToolState {
             Self::Done => (t.success, Icon::Check),
             Self::Unknown => (t.muted, Icon::Minus),
             Self::Failed => (t.error, Icon::Close),
-            Self::Running => return ui::spinner(t.accent).into_any_element(),
+            Self::Running => return ui::icon_slot(ui::spinner(t.accent)).into_any_element(),
         };
-        div()
-            .text_color(color)
-            .child(icon.size(theme::control::SMALL_ICON))
-            .into_any_element()
+        ui::icon_slot(
+            div()
+                .text_color(color)
+                .child(icon.size(control::SMALL_ICON)),
+        )
+        .into_any_element()
     }
 }
 

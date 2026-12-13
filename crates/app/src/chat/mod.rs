@@ -14,7 +14,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
     ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    SystemNotification, Task, Window, div, px,
+    SystemNotification, Task, Window, div,
 };
 
 pub(crate) use kernel::chat::provider_config;
@@ -1851,17 +1851,19 @@ pub fn name_of(id: &str, cx: &App) -> String {
 pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
     let t = theme(cx);
     let (icon, color) = match state {
-        State::Working => return ui::spinner(t.accent).into_any_element(),
+        State::Working => return ui::icon_slot(ui::spinner(t.accent)).into_any_element(),
         State::Waiting => (Icon::Question, t.warning),
         State::Done => (Icon::Check, t.success),
         State::Stopped => (Icon::Stop, t.muted),
         State::Failed => (Icon::Error, t.error),
         State::Idle => (Icon::Chat, t.muted),
     };
-    div()
-        .text_color(color)
-        .child(icon.size(px(12.)))
-        .into_any_element()
+    ui::icon_slot(
+        div()
+            .text_color(color)
+            .child(icon.size(ui::theme::control::SMALL_ICON)),
+    )
+    .into_any_element()
 }
 
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
@@ -1946,19 +1948,23 @@ impl DocKind for ChatDocs {
         })
     }
 
-    /// While it works or waits for you.
+    /// While it works or waits for you; reserves a fixed slot so tabs keep their width.
     fn badge(&self, doc: &Doc, cx: &App) -> Option<AnyElement> {
         let Doc::Chat { repo, n } = doc else {
             unreachable!()
         };
-        let state = find(repo, *n, cx)?.read(cx).state(cx);
-        matches!(state, State::Working | State::Waiting).then(|| {
-            div()
+        let active = find(repo, *n, cx)
+            .map(|c| c.read(cx).state(cx))
+            .filter(|s| matches!(s, State::Working | State::Waiting));
+        Some(match active {
+            Some(state) => div()
                 .id(SharedString::from(format!("{}.state", self.id(doc))))
                 .test_support()
+                .flex_none()
                 .aria_label(SharedString::from(format!("{state:?}")))
                 .child(state_icon(state, cx))
-                .into_any_element()
+                .into_any_element(),
+            None => ui::icon_slot(div()).into_any_element(),
         })
     }
 

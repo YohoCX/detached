@@ -327,6 +327,32 @@ pub mod chat {
         super::scale(px(120.))
     }
 
+    pub const TRUST_ITEMS_MAX: Pixels = px(160.);
+
+    pub fn ask_input_max() -> Pixels {
+        super::scale(px(320.))
+    }
+
+    pub fn page_tab_max() -> Pixels {
+        super::scale(px(160.))
+    }
+
+    pub fn ask_action_min() -> Pixels {
+        super::scale(px(108.))
+    }
+
+    pub fn ask_hint() -> Pixels {
+        super::scale(px(18.))
+    }
+
+    pub fn tool_name_max() -> Pixels {
+        super::scale(px(180.))
+    }
+
+    pub fn thought_label_min() -> Pixels {
+        super::scale(px(68.))
+    }
+
     pub const PAD: Pixels = px(8.);
     pub const CONTROL_PAD: Pixels = px(8.);
     pub const GAP: Pixels = px(6.);
