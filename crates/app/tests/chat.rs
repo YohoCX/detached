@@ -1383,11 +1383,13 @@ fn the_chats_plus_offers_the_current_repo_then_each_folder_above_it(cx: &mut Tes
     cx.workspace(|w, cx| w.set_current(Some(api), cx));
     cx.click("tab.chats");
     cx.click("chats.new");
-    let labels: Vec<_> = (0..8usize)
+    let labels: Vec<_> = (0..12usize)
         .filter_map(|n| label(cx, ("menu.item", n)))
         .collect();
-    assert_eq!(labels.len(), 3, "{labels:?}");
-    assert_eq!(labels[1..], ["group/", "ws/"]);
+    assert_eq!(labels.first().map(String::as_str), Some("group/api"));
+    assert!(labels.iter().any(|l| l == "group/web"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "solo"), "{labels:?}");
+    assert_eq!(&labels[labels.len() - 2..], ["group/", "ws/"], "{labels:?}");
     cx.press("escape");
     pick(cx, "chats.new", "group/");
     let repo = cx.sb.ws().join("group").display().to_string();
@@ -7090,5 +7092,257 @@ fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
         (btn.size.height - theme::control::height()).abs() <= px(1.)
             && btn.right() <= row.right() + px(1.),
         "worker action button stays single-line inside card: {btn:?} vs {row:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn multi_repo_session_chat_attachments_mentions_and_relative_links_cover_sibling_repos(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::sessions;
+
+    let mut session_id = String::new();
+    let mut api_wt = PathBuf::new();
+    let mut web_wt = PathBuf::new();
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let api = repo(sb, "api");
+        let web = repo(sb, "web");
+        let a_tree = sb.root().join("api-wt");
+        let w_tree = sb.root().join("web-wt");
+        sb.git(
+            &api,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                &a_tree.display().to_string(),
+            ],
+        );
+        sb.git(
+            &web,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                &w_tree.display().to_string(),
+            ],
+        );
+        api_wt = detached_core::os::canonical(&a_tree).unwrap();
+        web_wt = detached_core::os::canonical(&w_tree).unwrap();
+        std::fs::write(api_wt.join("shared.txt"), "api shared\n").unwrap();
+        std::fs::write(web_wt.join("web-only.txt"), "hello from web\nline two\n").unwrap();
+        std::fs::write(web_wt.join("shared.txt"), "web shared\n").unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        session_id = sessions::adopt(&sb.state, &ws, "Multi", &[api_wt.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    let web_str = web_wt.display().to_string();
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "agent.chat"));
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+
+    // Add `web` to the session while the chat is already open before turn 1.
+    let add = app.update(|_, cx| {
+        kernel::workspace::Workspace::get(cx).scope().edit_session(
+            cx,
+            kernel::calls::EditSession::AddExisting {
+                id: session_id.clone(),
+                path: web_str.clone(),
+            },
+        )
+    });
+    app.foreground_executor().block_test(add).unwrap();
+    wait_until(app, |cx| {
+        cx.workspace(|w, _| w.session_repos().iter().any(|r| r.path == web_str))
+    });
+
+    // Item 8: attaching a sibling `web` file before turn 1 is not marked outside the repo.
+    let web_file = web_wt.join("web-only.txt");
+    paste_files(app, &[&web_file]);
+    wait_until(app, |cx| {
+        label(cx, "chat.attached.0")
+            .is_some_and(|l| !l.contains("reading") && l.contains("web-only.txt"))
+    });
+    let tip = description(app, "chat.attached.0").expect("attachment tooltip");
+    assert!(
+        tip.contains("Sent with its contents") && !tip.contains("outside the repo"),
+        "sibling repo attachment must not be marked outside: {tip:?}"
+    );
+    app.click("chat.attached.0.remove");
+    wait_until(app, |cx| cx.find("chat.attached.0").is_none());
+
+    // Item 9: `@` mentions query live session repos and prefix with `<repo-name>/`.
+    app.click("chat.input");
+    app.input("@web-only");
+    wait_until(app, |cx| {
+        label(cx, ("chat.suggest", 0usize)).as_deref() == Some("web/web-only.txt")
+    });
+    app.press("tab");
+    assert_eq!(composer(app).value(), Some("@web/web-only.txt "));
+
+    // Clear input and send turns whose answers link relatively to `web` files (Item 10).
+    for _ in 0..25 {
+        app.press("backspace");
+    }
+    say(app, "say [Bare web](web-only.txt#L2)");
+    idle(app);
+
+    click_agent_link(app, "Bare web");
+    wait_until(app, |cx| cx.find("doc.file.web-only.txt").is_some());
+    assert!(app.workspace(|w, _| matches!(
+        w.shown(),
+        Some(Doc::File(loc)) if loc.repo == web_str && loc.path == "web-only.txt" && loc.line == Some(2)
+    )));
+
+    // Switch back to the chat and click a `<repo-name>/<path>` link to disambiguate `shared.txt`.
+    app.click("doc.chat");
+    app.click("chat.input");
+    say(app, "say [Prefixed web](web/shared.txt)");
+    idle(app);
+    let link_bounds = |cx: &mut VisualTestContext, text: &str| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .into_iter()
+                .find(|t| t.visible() && t.text() == text)
+                .map(|t| t.bounds())
+        })
+    };
+    wait_until(app, |cx| link_bounds(cx, "Prefixed web").is_some());
+    let b = link_bounds(app, "Prefixed web").unwrap();
+    app.update(|w, cx| {
+        let origin = w.find("chat.items").bounds().origin;
+        let at = point(b.left() + px(3.), b.center().y) - origin;
+        w.click_at("chat.items", at, cx);
+    });
+    wait_until(app, |cx| cx.find("doc.file.shared.txt").is_some());
+    assert!(app.workspace(|w, _| matches!(
+        w.shown(),
+        Some(Doc::File(loc)) if loc.repo == web_str && loc.path == "shared.txt"
+    )));
+}
+
+#[gpui_kit::test]
+fn single_repo_chat_and_removed_session_repo_mark_sibling_attachments_outside(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::sessions;
+
+    let mut api_dir = PathBuf::new();
+    let mut web_dir = PathBuf::new();
+    let mut session_id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        api_dir = repo(sb, "api");
+        web_dir = repo(sb, "web");
+        std::fs::write(web_dir.join("sibling.txt"), "from web\n").unwrap();
+        let a_tree = sb.root().join("api-wt");
+        let w_tree = sb.root().join("web-wt");
+        sb.git(
+            &api_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                &a_tree.display().to_string(),
+            ],
+        );
+        sb.git(
+            &web_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                &w_tree.display().to_string(),
+            ],
+        );
+        std::fs::write(w_tree.join("drop-me.txt"), "from web wt\n").unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        session_id = sessions::adopt(
+            &sb.state,
+            &ws,
+            "DropTest",
+            &[a_tree.display().to_string(), w_tree.display().to_string()],
+        )
+        .unwrap()
+        .id;
+    });
+    let api_str = api_dir.display().to_string();
+    let web_file = web_dir.join("sibling.txt");
+    let is_outside = |app: &mut VisualTestContext| {
+        description(app, "chat.attached.0").is_some_and(|t| t.contains("outside the repo"))
+    };
+
+    // Single-repo chat on `api`: attaching a `web` file is marked outside before and after turn 1.
+    app.workspace(|w, cx| w.set_current(Some(api_str.clone()), cx));
+    settle(app);
+    app.update(|_, cx| detached_app::chat::show(api_str.clone(), cx));
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+    paste_files(app, &[&web_file]);
+    wait_until(app, |cx| {
+        label(cx, "chat.attached.0")
+            .is_some_and(|l| !l.contains("reading") && l.contains("sibling.txt"))
+    });
+    assert!(
+        is_outside(app),
+        "single-repo chat must mark sibling repo attachment outside before turn 1"
+    );
+    app.click("chat.attached.0.remove");
+    wait_until(app, |cx| cx.find("chat.attached.0").is_none());
+
+    app.click("chat.input");
+    say(app, "say hi");
+    idle(app);
+    paste_files(app, &[&web_file]);
+    wait_until(app, |cx| {
+        label(cx, "chat.attached.0")
+            .is_some_and(|l| !l.contains("reading") && l.contains("sibling.txt"))
+    });
+    assert!(
+        is_outside(app),
+        "single-repo chat must mark sibling repo attachment outside after turn 1"
+    );
+
+    // Named session chat before turn 1: dropping `web` stops stale `checkouts` from matching it.
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "agent.chat"));
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+    let web_wt = app.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .find(|r| r.name == "web")
+            .unwrap()
+            .path
+            .clone()
+    });
+    let web_repo = web_dir.display().to_string();
+    let drop_job = app.update(|_, cx| {
+        kernel::workspace::Workspace::get(cx).scope().edit_session(
+            cx,
+            kernel::calls::EditSession::Drop {
+                id: session_id.clone(),
+                repo: web_repo.clone(),
+            },
+        )
+    });
+    app.foreground_executor().block_test(drop_job).unwrap();
+    wait_until(app, |cx| {
+        cx.workspace(|w, _| w.session_repos().iter().all(|r| r.path != web_wt))
+    });
+    let dropped_file = PathBuf::from(&web_wt).join("drop-me.txt");
+    paste_files(app, &[&dropped_file]);
+    wait_until(app, |cx| {
+        label(cx, "chat.attached.0")
+            .is_some_and(|l| !l.contains("reading") && l.contains("drop-me.txt"))
+    });
+    assert!(
+        is_outside(app),
+        "dropped session repo file must be marked outside even before turn 1"
     );
 }

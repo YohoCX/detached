@@ -220,10 +220,10 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     let api_file = SharedString::from(format!("overview.file.{}/README.md", paths[0]));
     let web_file = SharedString::from(format!("overview.file.{}/web.txt", paths[1]));
     wait_until(app, |cx| {
-        label(cx, "room.changes.repo.0").as_deref() == Some("api · 1 file")
-            && label(cx, "room.changes.repo.1").as_deref() == Some("web · 1 file")
+        label(cx, "room.changes.repo").as_deref() == Some("api")
+            && label(cx, "room.changes.meta").as_deref() == Some("1 file")
+            && cx.find(api_file.clone()).is_some()
     });
-    app.click("room.changes.repo.0");
     app.click(api_file);
     let has_line = |app: &mut VisualTestContext, source: &str| {
         app.update(|w, cx| {
@@ -248,7 +248,12 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     assert!(label(app, "room.notes.place").is_some_and(|place| place.contains("/README.md")));
 
     app.update(|w, cx| w.within("diff.mode").click(1usize, cx));
-    app.click("room.changes.repo.1");
+    app.click("room.changes.repo");
+    let web_item = (0usize..6)
+        .find(|&i| label(app, ("menu.item", i)).as_deref() == Some("web"))
+        .expect("web repo menu item");
+    app.click(("menu.item", web_item));
+    wait_until(app, |cx| cx.find(web_file.clone()).is_some());
     app.click(web_file);
     wait_until(app, |cx| has_line(cx, "web added"));
     app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
@@ -610,19 +615,19 @@ fn session_room_switches_all_four_lenses_in_the_right_column(cx: &mut TestAppCon
     assert_eq!(app.find("room.lens.changes").unwrap().checked(), Some(true));
     assert!(app.find("room.pane.changes").is_some_and(|e| e.visible()));
     wait_until(app, |cx| {
-        cx.find("room.changes.repo.1").is_some()
-            && cx.find("room.changes.repo.0").unwrap().selected() == Some(true)
+        label(cx, "room.changes.repo").as_deref() == Some("api")
+            && label(cx, "room.changes.meta").as_deref() == Some("1 file")
     });
-    assert_eq!(
-        label(app, "room.changes.repo.0").as_deref(),
-        Some("api · 1 file")
-    );
     assert!(app.find("room.changes.diff").is_some_and(|e| e.visible()));
-    app.click("room.changes.repo.1");
-    assert_eq!(
-        app.find("room.changes.repo.1").unwrap().selected(),
-        Some(true)
-    );
+    app.click("room.changes.repo");
+    let web_item = (0usize..6)
+        .find(|&i| label(app, ("menu.item", i)).as_deref() == Some("web"))
+        .expect("web repo menu item");
+    app.click(("menu.item", web_item));
+    wait_until(app, |cx| {
+        label(cx, "room.changes.repo").as_deref() == Some("web")
+            && label(cx, "room.changes.meta").as_deref() == Some("1 file")
+    });
 
     app.click("room.lens.preview");
     assert_eq!(app.find("room.lens.preview").unwrap().checked(), Some(true));
@@ -1229,7 +1234,7 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     app.simulate_resize(size(px(1400.), px(820.)));
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
     wait_until(app, |cx| {
-        cx.find("room.changes.repo.1").is_some() && cx.find("overview.fullDiff").is_some()
+        cx.find("room.changes.repo").is_some() && cx.find("overview.fullDiff").is_some()
     });
 
     let grip = SharedString::from(format!("grip.room.left.{ws}.{session_id}"));
@@ -1248,7 +1253,7 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
 
     let bar = app.find("room.changes.repos").unwrap().bounds();
     let full = app.find("overview.fullDiff").unwrap().bounds();
-    let repo0 = app.find("room.changes.repo.0").unwrap().bounds();
+    let repo0 = app.find("room.changes.repo").unwrap().bounds();
     assert!(
         full.right() <= right_col.right() + px(1.) && repo0.right() <= right_col.right() + px(1.),
         "changes bar stays inside rightCol: full={full:?} repo0={repo0:?} right={right_col:?}"
@@ -1306,7 +1311,15 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     );
 
     let beta_file = SharedString::from(format!("overview.file.{}/beta.txt", paths[1]));
-    app.click("room.changes.repo.1");
+    app.click("room.changes.repo");
+    let beta_item = (0usize..6)
+        .find(|&i| {
+            label(app, ("menu.item", i))
+                .as_deref()
+                .is_some_and(|l| l.contains("beta-repo"))
+        })
+        .expect("beta repo menu item");
+    app.click(("menu.item", beta_item));
     wait_until(app, |cx| cx.find(beta_file.clone()).is_some());
     app.click(beta_file);
     wait_until(app, |cx| {
@@ -1696,6 +1709,130 @@ fn session_room_create_mr_targets_row_repo_without_changing_current(cx: &mut Tes
         "{:?}",
         forge.writes()
     );
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}
+
+#[gpui_kit::test]
+fn session_room_changes_base_and_processes_lens_follow_repo_picker(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let mut api = String::new();
+    let mut web = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api_wt = worktree(sb, "api", "topic");
+        std::fs::write(api_wt.join("api.txt"), "api edit\n").unwrap();
+        processes::save(
+            &sb.state,
+            &api_wt,
+            &Definition {
+                name: "api-proc".into(),
+                command: "echo api".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let web_main = repo(sb, "web");
+        sb.git(&web_main, &["switch", "-qc", "release"]);
+        sb.commit(&web_main, "rel.txt", "release\n", "release base");
+        let rel_sha = sb.git(&web_main, &["rev-parse", "HEAD"]);
+        sb.git(
+            &web_main,
+            &["update-ref", "refs/remotes/origin/release", &rel_sha],
+        );
+        let store = detached_core::store::RepoStore::open(&sb.state, &web_main).unwrap();
+        let files: detached_core::store::Files =
+            [(PathBuf::new(), b"base = \"release\"\n".to_vec())].into();
+        store
+            .write(
+                &sb.state,
+                detached_core::store::Kind::Recipes,
+                detached_core::git::worktree::RECIPE,
+                &files,
+            )
+            .unwrap();
+        let web_tree = sb.path("web-topic");
+        sb.git(
+            &web_main,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                &web_tree.display().to_string(),
+            ],
+        );
+        let web_wt = detached_core::os::canonical(&web_tree).unwrap();
+        std::fs::write(web_wt.join("web.txt"), "web edit\n").unwrap();
+        processes::save(
+            &sb.state,
+            &web_wt,
+            &Definition {
+                name: "web-proc".into(),
+                command: "echo web".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        api = api_wt.display().to_string();
+        web = web_wt.display().to_string();
+        session_id = sessions::adopt(&sb.state, &ws, "Multi", &[api.clone(), web.clone()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    settle(app);
+
+    let pick_repo = |app: &mut VisualTestContext, trigger: &str, name: &str| {
+        app.click(trigger.to_string());
+        let item = (0usize..6)
+            .find(|&i| label(app, ("menu.item", i)).as_deref() == Some(name))
+            .expect("repo menu item");
+        app.click(("menu.item", item));
+    };
+
+    wait_until(app, |cx| {
+        cx.find("room.changes.repo").is_some()
+            && label(cx, "room.base").as_deref() == Some("origin/HEAD → worktree")
+    });
+    pick_repo(app, "room.changes.repo", "web");
+    let web_file = SharedString::from(format!("overview.file.{web}/web.txt"));
+    wait_until(app, |cx| {
+        cx.find(web_file.clone()).is_some()
+            && label(cx, "room.base").is_some_and(|b| b.contains("release"))
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    app.click("room.lens.processes");
+    wait_until(app, |cx| cx.find("room.processes.repo").is_some());
+    app.click("room.processes.embed");
+    wait_until(app, |cx| cx.find("processes.row.api-proc").is_some());
+    app.workspace(|w, cx| w.set_current(Some(web.clone()), cx));
+    wait_until(app, |cx| {
+        cx.find("processes.row.web-proc").is_some() && cx.find("processes.row.api-proc").is_none()
+    });
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    wait_until(app, |cx| cx.find("processes.row.api-proc").is_some());
+    pick_repo(app, "room.processes.repo", "web");
+    wait_until(app, |cx| cx.find("processes.row.web-proc").is_some());
+    assert!(app.find("processes.row.api-proc").is_none());
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    app.click("room.processes.manage");
+    let web_tab = SharedString::from(format!("doc.process.{web}"));
+    wait_until(app, |cx| cx.find(web_tab.clone()).is_some());
     assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),
         Some(api)

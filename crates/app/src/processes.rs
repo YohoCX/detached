@@ -45,7 +45,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             action: Some("panel.processes"),
             view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
             shown: None,
-            repo: None,
+            repo: Some(|v, cx| {
+                v.clone()
+                    .downcast::<Processes>()
+                    .ok()?
+                    .read(cx)
+                    .repo
+                    .clone()
+            }),
         },
     );
     dock::register_doc(cx, "process", ProcessDoc);
@@ -89,8 +96,11 @@ impl DocKind for ProcessDoc {
         cx.new(|cx| Processes::new(w, repo, cx)).into()
     }
 
-    fn id(&self, _: &Doc) -> SharedString {
-        "doc.process".into()
+    fn id(&self, doc: &Doc) -> SharedString {
+        match doc.repo() {
+            Some(repo) => format!("doc.process.{repo}").into(),
+            None => "doc.process".into(),
+        }
     }
 
     fn title(&self, doc: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
@@ -172,6 +182,7 @@ struct Form {
 
 struct Processes {
     fixed: Option<String>,
+    repo_scope: ui::RepoScope,
     scope: Scope,
     repo: Option<String>,
     defs: Option<Interest<Vec<Entry>>>,
@@ -194,6 +205,7 @@ impl Processes {
     fn new(_: &mut Window, fixed: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut this = Processes {
             fixed,
+            repo_scope: ui::RepoScope::Follow,
             scope: Workspace::get(cx).scope().clone(),
             repo: None,
             defs: None,
@@ -215,6 +227,13 @@ impl Processes {
         this
     }
 
+    fn set_repo_scope(&mut self, scope: ui::RepoScope, cx: &mut Context<Self>) {
+        if self.fixed.is_none() && self.repo_scope != scope {
+            self.repo_scope = scope;
+            self.follow(cx);
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
         let workspace = Workspace::get(cx);
         let scope = if self.fixed.is_some() {
@@ -222,11 +241,14 @@ impl Processes {
         } else {
             workspace.scope()
         };
+        let switched = self.scope.id() != scope.id();
+        if switched && self.fixed.is_none() {
+            self.repo_scope = ui::RepoScope::Follow;
+        }
         let repo = self
             .fixed
             .clone()
-            .or_else(|| workspace.current().map(String::from));
-        let switched = self.scope.id() != scope.id();
+            .or_else(|| self.repo_scope.resolve(workspace).map(String::from));
         self.scope = scope.clone();
         if self.repo != repo || switched {
             self.defs = repo
@@ -1110,7 +1132,7 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
 }
 
 impl Render for Processes {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.entries(cx);
         let mut seen = HashSet::new();
         if let Some(repo) = &self.repo {
@@ -1175,6 +1197,23 @@ impl Render for Processes {
             }
             (None, None) => None,
         };
+        let picker = self
+            .fixed
+            .is_none()
+            .then(|| {
+                let entity = cx.entity();
+                ui::repo_picker(
+                    "processes.repo",
+                    &self.repo_scope,
+                    false,
+                    move |next, _, cx| {
+                        entity.update(cx, |this, cx| this.set_repo_scope(next, cx));
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .flatten();
         let bar = div()
             .id("processes.bar")
             .test_support()
@@ -1195,6 +1234,7 @@ impl Render for Processes {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Processes"),
             )
+            .children(picker)
             .when(missing && shown.is_some() && self.form.is_none(), |b| {
                 b.child(button(
                     "processes.check.show",

@@ -1268,3 +1268,143 @@ fn chat_list_keeps_controls_confirm_state_and_menu_stable_in_188px_rail_at_130_p
         "warning uses full row width instead of being crushed: {ask:?} vs {confirm:?}"
     );
 }
+
+#[gpui_kit::test]
+fn chats_plus_menu_lists_all_session_repos_and_routes_worktree_through_chooser(
+    cx: &mut TestAppContext,
+) {
+    let mut session_id = String::new();
+    let mut api_wt = String::new();
+    let mut web_wt = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        use detached_core::plugins::{self, Scope};
+
+        claude(sb, &detached_core::testutil::claude::fake());
+        let plugin = sb.path("wt-plugin");
+        std::fs::create_dir(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.toml"),
+            "detached = 1\nid = \"wt-plugin\"\nname = \"WT\"\n\n[worktree]\nprofile = \"dev\"\ninstall = [\"true\"]\nteardown = [\"true\"]\n",
+        )
+        .unwrap();
+        let p = plugins::install(&sb.state, &plugin, &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+        let api = repo(sb, "api");
+        let web = repo(sb, "web");
+        let a_tree = sb.root().join("api-wt");
+        let w_tree = sb.root().join("web-wt");
+        sb.git(
+            &api,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                &a_tree.display().to_string(),
+            ],
+        );
+        sb.git(
+            &web,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                &w_tree.display().to_string(),
+            ],
+        );
+        api_wt = detached_core::os::canonical(&a_tree)
+            .unwrap()
+            .display()
+            .to_string();
+        web_wt = detached_core::os::canonical(&w_tree)
+            .unwrap()
+            .display()
+            .to_string();
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session_id = sessions::adopt(&sb.state, ws, "Pair", &[api_wt.clone(), web_wt.clone()])
+            .unwrap()
+            .id;
+    });
+    let api = app.sb.path("repos/api").display().to_string();
+    let web = app.sb.path("repos/web").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    app.update(|w, cx| dock::open("chats", w, cx));
+    wait_until(app, |app| app.find("chats.new").is_some());
+
+    let menu_items = |app: &mut VisualTestContext| -> Vec<(usize, String)> {
+        (0usize..12)
+            .filter_map(|i| {
+                app.find(("menu.item", i))
+                    .and_then(|e| e.label().map(|l| (i, l.to_owned())))
+            })
+            .collect()
+    };
+
+    // MAIN: `+` lists every repo and picking `web` opens a chat on `web` without changing current.
+    app.click("chats.new");
+    wait_until(app, |app| app.find("menu").is_some());
+    let items = menu_items(app);
+    assert!(items.iter().any(|(_, l)| l == "api"), "{items:?}");
+    assert!(items.iter().any(|(_, l)| l == "web"), "{items:?}");
+    assert!(
+        items.iter().any(|(_, l)| l == "In a new worktree…"),
+        "{items:?}"
+    );
+    let web_idx = items.iter().find(|(_, l)| l == "web").unwrap().0;
+    app.click(("menu.item", web_idx));
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            w.shown()
+                == Some(&Doc::Chat {
+                    repo: web.clone(),
+                    n: 0,
+                })
+        })
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // `"In a new worktree…"` opens the checkout chooser when 2+ repos exist.
+    app.update(|w, cx| dock::open("chats", w, cx));
+    app.click("chats.new");
+    wait_until(app, |app| app.find("menu").is_some());
+    let items = menu_items(app);
+    let wt_idx = items
+        .iter()
+        .find(|(_, l)| l == "In a new worktree…")
+        .unwrap()
+        .0;
+    app.click(("menu.item", wt_idx));
+    wait_until(app, |app| app.find("palette").is_some_and(|e| e.visible()));
+    app.press("escape");
+
+    // Named session: `+` lists all session repos even when current is `api_wt`.
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.workspace(|w, cx| w.set_current(Some(api_wt.clone()), cx));
+    app.update(|w, cx| dock::open("chats", w, cx));
+    app.click("chats.new");
+    wait_until(app, |app| app.find("menu").is_some());
+    let items = menu_items(app);
+    assert!(items.iter().any(|(_, l)| l == "This session"), "{items:?}");
+    assert!(items.iter().any(|(_, l)| l == "api"), "{items:?}");
+    assert!(items.iter().any(|(_, l)| l == "web"), "{items:?}");
+    let web_idx = items.iter().find(|(_, l)| l == "web").unwrap().0;
+    app.click(("menu.item", web_idx));
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            w.shown()
+                == Some(&Doc::Chat {
+                    repo: web_wt.clone(),
+                    n: 0,
+                })
+        })
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api_wt)
+    );
+}

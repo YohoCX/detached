@@ -443,6 +443,11 @@ impl Chat {
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
         if Some(&s) == self.current() {
             let run = s.read(cx);
+            if let Some(repos) = run.who.repos.as_ref()
+                && self.checkouts != *repos
+            {
+                self.checkouts = repos.clone();
+            }
             if (run.wake_requested() || run.restart_due(cx)) && !self.terminal {
                 self.reopen(cx);
                 return;

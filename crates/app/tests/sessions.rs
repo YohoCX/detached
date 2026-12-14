@@ -207,10 +207,17 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     std::fs::write(other_path.join("added.txt"), "Fresh file\nWith two lines\n").unwrap();
     std::fs::remove_file(other_path.join("web-topic.txt")).unwrap();
     refresh(app, &web.path);
+    let pick_repo = |app: &mut VisualTestContext, name: &str| {
+        app.click("room.changes.repo");
+        let item = (0usize..6)
+            .find(|&i| label(app, ("menu.item", i)).as_deref() == Some(name))
+            .expect("repo menu item");
+        app.click(("menu.item", item));
+    };
+    pick_repo(app, "web");
     wait_until(app, |app| {
-        label(app, "room.changes.repo.1").as_deref() == Some("web · 3 files")
+        label(app, "room.changes.meta").as_deref() == Some("3 files")
     });
-    app.click("room.changes.repo.1");
     let deleted_stats = SharedString::from(format!("overview.lines.{}/web-topic.txt", web.path));
     wait_until(app, |app| {
         label(app, deleted_stats.clone()).as_deref() == Some("0 additions, 1 deletion")
@@ -227,7 +234,7 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     app.sb.git(path, &["mv", "api-topic.txt", "renamed.txt"]);
     refresh(app, &api.path);
     let renamed = row(&api.path, "renamed.txt");
-    app.click("room.changes.repo.0");
+    pick_repo(app, "api");
     wait_until(app, |app| app.find(renamed.clone()).is_some());
     assert!(app.find(api_file).is_none());
     app.click(renamed.clone());
@@ -240,7 +247,8 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     app.click("overview.fullDiff");
     wait_until(app, |app| app.find("doc.diff.renamed.txt").is_some());
     app.click("doc.session-overview");
-    app.click("room.changes.repo.1");
+    pick_repo(app, "web");
+    wait_until(app, |app| app.find(row(&web.path, "badge.bin")).is_some());
     app.click(row(&web.path, "badge.bin"));
     app.update(|window, cx| {
         window.click_with_modifiers(

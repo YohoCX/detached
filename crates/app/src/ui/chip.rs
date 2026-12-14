@@ -60,7 +60,7 @@ pub fn chip(
                         .child(label.clone().test_text(label)),
                 )
                 .when_some(tip, |b, tip| {
-                    b.tooltip(move |window, cx| {
+                    b.aria_description(tip.clone()).tooltip(move |window, cx| {
                         let tip = tip.clone();
                         Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
                             .build(window, cx)

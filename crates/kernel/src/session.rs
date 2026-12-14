@@ -1595,6 +1595,7 @@ impl Session {
                 crate::invalidate::status_in(cx, &self.workspace, &path).detach();
             }
         }
+        cx.notify();
     }
 
     /// The config option's current value: `model`, `mode`, `effort`.

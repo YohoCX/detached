@@ -4423,3 +4423,40 @@ fn stop_loop_frees_the_checkout_of_a_paused_plan(cx: &mut TestAppContext) {
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
     assert!(!cx.read(|cx| plan_loop::busy(cx, &checkout)));
 }
+
+#[gpui::test]
+fn chat_checkouts_sync_when_session_scope_updates(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let api = RepoInfo {
+        path: f.repo.clone(),
+        name: "api".into(),
+        folder: f.dir.path().display().to_string(),
+        worktree_of: None,
+    };
+    let web = RepoInfo {
+        path: f.dir.path().join("web").display().to_string(),
+        name: "web".into(),
+        folder: f.dir.path().display().to_string(),
+        worktree_of: None,
+    };
+    let chat = cx.update(|cx| {
+        crate::chat::local(
+            ws,
+            detached_core::sessions::MAIN.into(),
+            f.repo.clone(),
+            0,
+            vec![api.clone()],
+            cx,
+        )
+    });
+    let session = open_spec(f.spec(Kind::Chat), None, cx);
+    chat.update(cx, |c, cx| c.attach_worker(session.clone(), cx));
+    session.update(cx, |s, cx| s.scope(vec![api.clone(), web.clone()], cx));
+    cx.run_until_parked();
+    assert_eq!(
+        chat.read_with(cx, |c, _| c.checkouts.clone()),
+        vec![api, web]
+    );
+}

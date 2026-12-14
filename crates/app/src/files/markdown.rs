@@ -1056,10 +1056,85 @@ fn agent_path(url: &str) -> Option<(PathBuf, Option<u32>)> {
     Some((local_path(url)?, line.or(suffix)))
 }
 
+fn resolve_in_repos(path: &Path, repos: &[(Option<String>, String)]) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return None;
+    }
+    let clean: PathBuf = path
+        .components()
+        .skip_while(|c| matches!(c, Component::CurDir))
+        .collect();
+    let try_repo = |repo: &str, rel: &Path| -> Option<PathBuf> {
+        if network_path(repo.as_bytes()) {
+            return None;
+        }
+        let root = Path::new(repo);
+        #[cfg(windows)]
+        if unsafe_windows_path(root) {
+            return None;
+        }
+        let root = os::canonical(root).ok()?;
+        let candidate = root.join(rel);
+        if network_path(candidate.as_os_str().as_encoded_bytes()) {
+            return None;
+        }
+        #[cfg(windows)]
+        if unsafe_windows_path(&candidate) {
+            return None;
+        }
+        let real = os::canonical(&candidate).ok()?;
+        (!network_path(real.as_os_str().as_encoded_bytes())
+            && real.is_file()
+            && real.starts_with(&root))
+        .then_some(real)
+    };
+    for (name, repo) in repos {
+        if let Some(rest) = name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .and_then(|n| clean.strip_prefix(n).ok())
+            .filter(|r| !r.as_os_str().is_empty())
+            && let Some(real) = try_repo(repo, rest)
+        {
+            return Some(real);
+        }
+    }
+    let mut parts = clean.components();
+    if let Some(Component::Normal(first)) = parts.next() {
+        let rest = parts.as_path();
+        if !rest.as_os_str().is_empty() {
+            for (_, repo) in repos {
+                if Path::new(repo).file_name() == Some(first)
+                    && let Some(real) = try_repo(repo, rest)
+                {
+                    return Some(real);
+                }
+            }
+        }
+    }
+    for (_, repo) in repos {
+        if let Some(real) = try_repo(repo, &clean) {
+            return Some(real);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
 fn agent_file(
     url: &str,
     folder: &Path,
     repos: &[String],
+    review: Option<(&AppState, &str)>,
+) -> CoreResult<Option<AgentFile>> {
+    let named: Vec<_> = repos.iter().map(|r| (None, r.clone())).collect();
+    agent_file_in(url, folder, &named, review)
+}
+
+fn agent_file_in(
+    url: &str,
+    folder: &Path,
+    repos: &[(Option<String>, String)],
     review: Option<(&AppState, &str)>,
 ) -> CoreResult<Option<AgentFile>> {
     let Some((path, line)) = agent_path(url) else {
@@ -1099,25 +1174,30 @@ fn agent_file(
         )));
     }
 
-    let path = folder.join(path);
-    if network_path(path.as_os_str().as_encoded_bytes()) {
+    let direct = folder.join(&path);
+    if network_path(direct.as_os_str().as_encoded_bytes()) {
         return Ok(None);
     }
     #[cfg(windows)]
-    if unsafe_windows_path(&path) {
+    if unsafe_windows_path(&direct) {
         return Ok(None);
     }
-    let real =
-        os::canonical(&path).map_err(|e| Error::Other(format!("{}: {e}", path.display())))?;
+    let real = match os::canonical(&direct) {
+        Ok(real) => real,
+        Err(e) => match resolve_in_repos(&path, repos) {
+            Some(real) => real,
+            None => return Err(Error::Other(format!("{}: {e}", direct.display()))),
+        },
+    };
     if network_path(real.as_os_str().as_encoded_bytes()) {
         return Ok(None);
     }
     if !real.is_file() {
-        return Err(Error::Other(format!("Not a file: {}", path.display())));
+        return Err(Error::Other(format!("Not a file: {}", direct.display())));
     }
     let repo = repos
         .iter()
-        .filter_map(|repo| {
+        .filter_map(|(_, repo)| {
             if network_path(repo.as_bytes()) {
                 return None;
             }
@@ -1162,12 +1242,12 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
         .session_repos()
         .iter()
         .chain(workspace.repos())
-        .map(|r| r.path.clone())
+        .map(|r| (Some(r.name.clone()), r.path.clone()))
         .collect();
     let (url, folder) = (url.to_owned(), folder.to_owned());
     let core = kernel::core(cx).clone();
     let job = blocking::run(cx, move || {
-        agent_file(
+        agent_file_in(
             &url,
             &folder,
             &repos,
@@ -1483,6 +1563,31 @@ mod tests {
             assert_eq!(loc.path, format!("docs/{path}"));
             assert_eq!(loc.line, Some(line));
         }
+    }
+
+    #[test]
+    fn agent_file_links_match_multi_segment_repo_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = dir.path().join("group/api");
+        let web = dir.path().join("group/web");
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(api.join("shared.txt"), "api").unwrap();
+        std::fs::write(web.join("shared.txt"), "web").unwrap();
+        let api_str = os::canonical(&api).unwrap().to_str().unwrap().to_owned();
+        let web_str = os::canonical(&web).unwrap().to_str().unwrap().to_owned();
+        let repos = vec![
+            (Some("group/api".into()), api_str.clone()),
+            (Some("group/web".into()), web_str.clone()),
+        ];
+        let Some(AgentFile::Repo(loc)) =
+            agent_file_in("group/web/shared.txt#L2", dir.path(), &repos, None).unwrap()
+        else {
+            panic!("multi-segment prefixed link should resolve to group/web");
+        };
+        assert_eq!(loc.repo, web_str);
+        assert_eq!(loc.path, "shared.txt");
+        assert_eq!(loc.line, Some(2));
     }
 
     #[test]

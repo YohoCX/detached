@@ -40,7 +40,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             action: Some("panel.council"),
             view: |_, cx| cx.new(List::new).into(),
             shown: None,
-            repo: None,
+            repo: Some(|v, cx| v.clone().downcast::<List>().ok()?.read(cx).repo.clone()),
         },
     );
     dock::register_doc(cx, "council", round::CouncilDocs);
@@ -51,6 +51,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 
 struct List {
     scope: Option<ScopeId>,
+    repo_scope: ui::RepoScope,
     repo: Option<String>,
     rounds: Option<Interest<Rounds>>,
     form: Option<(Entity<live::Form>, Subscription)>,
@@ -61,6 +62,7 @@ impl List {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut list = Self {
             scope: None,
+            repo_scope: ui::RepoScope::Follow,
             repo: None,
             rounds: None,
             form: None,
@@ -73,10 +75,21 @@ impl List {
         list
     }
 
+    fn set_repo_scope(&mut self, scope: ui::RepoScope, cx: &mut Context<Self>) {
+        if self.repo_scope != scope {
+            self.repo_scope = scope;
+            self.follow(cx);
+            cx.notify();
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
         let workspace = Workspace::get(cx);
-        let repo = workspace.current().map(String::from);
         let scope = workspace.scope().id().clone();
+        if self.scope.as_ref() != Some(&scope) {
+            self.repo_scope = ui::RepoScope::Follow;
+        }
+        let repo = self.repo_scope.resolve(workspace).map(String::from);
         if self.scope.as_ref() == Some(&scope) && self.repo == repo {
             return;
         }
@@ -111,7 +124,7 @@ impl List {
 }
 
 impl Render for List {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mut rows = vec![];
         let mut error = None;
@@ -143,7 +156,11 @@ impl Render for List {
                 });
                 let now = crate::util::now();
                 let shown = match Workspace::get(cx).shown() {
-                    Some(Doc::CouncilTask { task, .. } | Doc::Council { task, .. }) => Some(task),
+                    Some(Doc::CouncilTask { repo, task } | Doc::Council { repo, task, .. })
+                        if self.repo.as_deref() == Some(repo.as_str()) =>
+                    {
+                        Some(task)
+                    }
                     _ => None,
                 };
                 let mut shown_day = "";
@@ -233,6 +250,19 @@ impl Render for List {
                 }));
             }
         }
+        let picker = ui::repo_picker(
+            "council.repo",
+            &self.repo_scope,
+            false,
+            {
+                let entity = cx.entity();
+                move |next, _, cx| {
+                    entity.update(cx, |this, cx| this.set_repo_scope(next, cx));
+                }
+            },
+            window,
+            cx,
+        );
         div()
             .id("council.list")
             .test_support()
@@ -261,6 +291,7 @@ impl Render for List {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Council"),
                     )
+                    .children(picker)
                     .child(
                         ui::titled(
                             ui::icon_button("council.new", ui::Icon::Plus, cx),

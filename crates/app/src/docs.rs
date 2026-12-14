@@ -32,7 +32,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.docs"),
         view: |_, cx| cx.new(DocsApp::new).into(),
         shown: None,
-        repo: None,
+        repo: Some(|v, cx| v.clone().downcast::<DocsApp>().ok()?.read(cx).repo.clone()),
     };
     dock::register_app(cx, docs);
     vec![]
@@ -125,6 +125,8 @@ fn preview_index(
 }
 
 struct DocsApp {
+    scope: Option<ScopeId>,
+    repo_scope: ui::RepoScope,
     repo: Option<String>,
     docs: Option<Interest<Docs>>,
     /// The docs whose sections show.
@@ -135,6 +137,8 @@ struct DocsApp {
 impl DocsApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut app = DocsApp {
+            scope: None,
+            repo_scope: ui::RepoScope::Follow,
             repo: None,
             docs: None,
             open: HashSet::new(),
@@ -147,11 +151,26 @@ impl DocsApp {
         app
     }
 
+    fn set_repo_scope(&mut self, scope: ui::RepoScope, cx: &mut Context<Self>) {
+        if self.repo_scope != scope {
+            self.repo_scope = scope;
+            self.follow(cx);
+            cx.notify();
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let repo = Workspace::get(cx).current().map(String::from);
-        if self.repo != repo {
-            self.docs = (repo.as_ref()).map(|r| Interest::view(kernel::docs::get(cx, r), cx));
-            (self.repo, self.open) = (repo, HashSet::new());
+        let workspace = Workspace::get(cx);
+        let scope = workspace.scope().id().clone();
+        if self.scope.as_ref() != Some(&scope) {
+            self.repo_scope = ui::RepoScope::Follow;
+        }
+        let repo = self.repo_scope.resolve(workspace).map(String::from);
+        if self.scope.as_ref() != Some(&scope) || self.repo != repo {
+            self.docs = repo
+                .as_ref()
+                .map(|r| Interest::view(kernel::docs::get(cx, r), cx));
+            (self.scope, self.repo, self.open) = (Some(scope), repo, HashSet::new());
         }
     }
 
@@ -355,7 +374,7 @@ fn at(repo: &str, path: &str, line: Option<u32>) -> Location {
 }
 
 impl Render for DocsApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mut rows: Vec<AnyElement> = vec![];
         let mut message = None;
@@ -475,6 +494,19 @@ impl Render for DocsApp {
             }
             _ => message = Some("Select a repository".into()),
         }
+        let picker = ui::repo_picker(
+            "docs.repo",
+            &self.repo_scope,
+            false,
+            {
+                let entity = cx.entity();
+                move |next, _, cx| {
+                    entity.update(cx, |this, cx| this.set_repo_scope(next, cx));
+                }
+            },
+            window,
+            cx,
+        );
         div()
             .id("docs.app")
             .test_support()
@@ -485,14 +517,18 @@ impl Render for DocsApp {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(space::XS)
                     .p(GAP)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Docs"),
                     )
+                    .children(picker)
                     .child(
                         ui::titled(
                             ui::icon_button("docs.refresh", Icon::Refresh, cx),

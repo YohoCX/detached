@@ -14,7 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Task,
-    div, prelude::FluentBuilder, relative,
+    Window, div, prelude::FluentBuilder, relative,
 };
 use kernel::calls::{FileData, FileSource, PreviewDocs};
 use kernel::council::live;
@@ -1440,11 +1440,26 @@ pub(super) fn council_ci_lens(
 pub(super) fn processes_files_lens(
     repos: &[RepoInfo],
     procs_list: &[RoomProcess],
+    proc_repo: &ui::RepoScope,
     embedded_proc: Option<&AnyView>,
-    cx: &Context<Overview>,
+    window: &mut Window,
+    cx: &mut Context<Overview>,
 ) -> AnyElement {
     let t = theme(cx);
-    let manage_repo = repos.first().map(|r| r.path.clone());
+    let manage_repo = proc_repo.resolve(Workspace::get(cx)).map(String::from);
+    let picker = ui::repo_picker(
+        "room.processes.repo",
+        proc_repo,
+        false,
+        {
+            let entity = cx.entity();
+            move |next, window, cx| {
+                entity.update(cx, |this, cx| this.set_proc_repo(next, window, cx));
+            }
+        },
+        window,
+        cx,
+    );
     let procs_section = div()
         .id("room.processes")
         .test_support()
@@ -1471,6 +1486,7 @@ pub(super) fn processes_files_lens(
                         .min_w_0()
                         .items_center()
                         .gap(space::XS)
+                        .children(picker)
                         .when(manage_repo.is_some(), |d| {
                             let label = if embedded_proc.is_some() {
                                 "Hide manager"

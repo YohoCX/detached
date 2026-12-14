@@ -93,6 +93,7 @@ pub(super) struct Form {
     busy: bool,
     /// Bumped by each check and edit; a preview lands only if it is still the latest.
     generation: u32,
+    synced_branch: Option<String>,
     typing: Option<Task<()>>,
     pub done: bool,
     _settings: Subscription,
@@ -124,8 +125,14 @@ impl Form {
         let _inputs = [&branch, &base, &item]
             .into_iter()
             .map(|i| {
-                cx.subscribe(i, |f: &mut Form, _, e: &InputEvent, cx| {
+                cx.subscribe(i, |f: &mut Form, input, e: &InputEvent, cx| {
                     if matches!(e, InputEvent::Change) {
+                        if input == f.branch
+                            && f.synced_branch.take().as_deref()
+                                == Some(input.read(cx).value().as_str())
+                        {
+                            return;
+                        }
                         f.edited(cx)
                     }
                 })
@@ -147,6 +154,7 @@ impl Form {
             preview: None,
             busy: false,
             generation: 0,
+            synced_branch: None,
             typing: None,
             done: false,
             _settings: cx.observe(&Settings::global(cx), |this: &mut Form, _, cx| {
@@ -259,13 +267,45 @@ impl Form {
         self.rounds.read(cx).value.as_ref()?.estimate(self.mode)
     }
 
+    fn switch_repo(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.repo == repo {
+            return;
+        }
+        self.repo = repo;
+        self.rounds = Interest::view(kernel::council::rounds(cx, &self.repo), cx);
+        let branch = kernel::repo::Repo::get_in(cx, self.scope.id(), &self.repo)
+            .and_then(|r| r.status())
+            .and_then(|s| s.branch.clone())
+            .unwrap_or_default();
+        if self.branch.read(cx).value().as_str() != branch {
+            self.synced_branch = Some(branch.clone());
+            self.branch
+                .update(cx, |i, cx| i.set_value(branch, window, cx));
+        }
+        self.check(cx);
+    }
+
     /// Step 1: the subject, and what it is of.
-    fn subject(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn subject(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kinds: Vec<(usize, &str)> = SUBJECTS.iter().map(|s| s.0).enumerate().collect();
         let me = cx.entity().downgrade();
+        let form = cx.entity();
+        let repo_picker = ui::repo_picker(
+            "council.form.repo",
+            &ui::RepoScope::Pinned(self.repo.clone()),
+            false,
+            move |next, window, cx| {
+                if let ui::RepoScope::Pinned(repo) = next {
+                    form.update(cx, |f, cx| f.switch_repo(repo, window, cx));
+                }
+            },
+            window,
+            cx,
+        );
         let field =
             |input: &Entity<InputState>| div().flex_1().min_w_0().child(ui::input(input, cx));
         ui::step("council.form.step.1", 1, "What to review", cx)
+            .children(repo_picker)
             .child(
                 ui::segmented(
                     "council.form.subject",
@@ -670,7 +710,7 @@ fn act(run: &Entity<Council>, action: CouncilAction, cx: &mut App) {
 }
 
 impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("council.form")
             .test_support()
@@ -694,7 +734,7 @@ impl Render for Form {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.subject(cx).into_any_element())
+                    .child(self.subject(window, cx).into_any_element())
                     .child(self.modes(cx).into_any_element())
                     .child(self.who(cx).into_any_element())
                     .child(self.access(cx).into_any_element()),
@@ -748,17 +788,22 @@ fn rail(p: &Council) -> String {
         .join(" · ")
 }
 
-fn status_summary(p: &Council) -> String {
+fn status_summary(p: &Council, cx: &App) -> String {
     let stage = p.state.stage.map_or("preparing".into(), |s| {
         let (done, all) = p.state.reported(s);
         format!("{} {done}/{all}", format!("{s:?}").to_lowercase())
     });
-    format!("{}: {stage}", p.title())
+    let w = Workspace::get(cx);
+    if w.session_repos().len() >= 2 || w.repos().len() >= 2 {
+        format!("{} · {}: {stage}", w.name_of(&p.repo), p.title())
+    } else {
+        format!("{}: {stage}", p.title())
+    }
 }
 
 /// "Review `feature/x`: verify 3/7, 2.1 M".
 pub fn line(p: &Council, cx: &App) -> String {
-    format!("{}, {}", status_summary(p), tokens(p.tokens(cx)))
+    format!("{}, {}", status_summary(p, cx), tokens(p.tokens(cx)))
 }
 
 /// A live run's stage rail with Cancel, its limits, and Resume or how it ended.
@@ -1132,7 +1177,7 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                 task: p.task.clone(),
                 round: p.run.clone(),
             };
-            let summary = status_summary(p);
+            let summary = status_summary(p, cx);
             let count = tokens(p.tokens(cx));
             let label = SharedString::from(format!("{summary}, {count}"));
             let tip = label.clone();

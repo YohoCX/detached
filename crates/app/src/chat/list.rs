@@ -183,20 +183,27 @@ fn folders(cx: &App) -> Vec<String> {
         .collect()
 }
 
-/// Where a new chat can go: the current repo, then each folder above it in the Repositories tree
-/// up to its top-level folder.
+/// Where a new chat can go: every repo in the session (current first), plus parent folders in MAIN.
 fn places(cx: &App) -> Vec<String> {
     let w = Workspace::get(cx);
-    let Some(repo) = w.current() else {
+    let session = w.session_repos();
+    if session.is_empty() {
         return vec![];
-    };
+    }
+    let current = w.session_current();
+    let mut out: Vec<String> = current
+        .filter(|c| session.iter().any(|r| r.path == *c))
+        .map(str::to_owned)
+        .into_iter()
+        .chain(
+            session
+                .iter()
+                .filter(|r| Some(r.path.as_str()) != current)
+                .map(|r| r.path.clone()),
+        )
+        .collect();
     if w.session_id() != MAIN {
-        return w
-            .session_repos()
-            .iter()
-            .filter(|r| r.path == repo)
-            .map(|r| r.path.clone())
-            .collect();
+        return out;
     }
     let repos: Vec<&str> = w.repos().iter().map(|r| r.path.as_str()).collect();
     // The tree folds a folder that holds one subfolder and no repo into that subfolder's row.
@@ -208,28 +215,32 @@ fn places(cx: &App) -> Vec<String> {
         let firsts: HashSet<&str> = rels.iter().filter_map(|r| r.split(sep).next()).collect();
         firsts.len() > 1 || rels.iter().any(|r| !r.contains(sep))
     };
-    let mut out = vec![repo.to_string()];
-    for top in folders(cx) {
-        let top = top.trim_end_matches(['/', '\\']);
-        if top == repo || !in_folder(repo, top) {
-            continue;
-        }
-        let mut dir = Path::new(repo).parent().and_then(Path::to_str);
-        while let Some(d) = dir.filter(|d| d.len() >= top.len()) {
-            if (d == top || shown(d)) && !out.iter().any(|o| o == d) {
-                out.push(d.to_string());
+    let tops = folders(cx);
+    let repo_paths = out.clone();
+    for repo in &repo_paths {
+        for top in &tops {
+            let top = top.trim_end_matches(['/', '\\']);
+            if top == repo || !in_folder(repo, top) {
+                continue;
             }
-            dir = Path::new(d).parent().and_then(Path::to_str);
+            let mut dir = Path::new(repo).parent().and_then(Path::to_str);
+            while let Some(d) = dir.filter(|d| d.len() >= top.len()) {
+                if (d == top || shown(d)) && !out.iter().any(|o| o == d) {
+                    out.push(d.to_string());
+                }
+                dir = Path::new(d).parent().and_then(Path::to_str);
+            }
         }
     }
     out
 }
 
-/// The `+`'s menu: a new chat in the current repo or a folder above it.
+/// The `+`'s menu: a new chat in any session repo or (in MAIN) a folder above it.
 fn new_chat_menu(cx: &App) -> DrawnMenu {
+    let w = Workspace::get(cx);
     let places = places(cx);
     let mut menu = DrawnMenu::default().section("New chat in");
-    if Workspace::get(cx).session_id() != MAIN {
+    if w.session_id() != MAIN {
         menu = menu.item("This session", |_, cx| super::new_session_chat(cx));
         if places.is_empty() {
             return menu;
@@ -238,34 +249,40 @@ fn new_chat_menu(cx: &App) -> DrawnMenu {
     if places.is_empty() {
         return menu.item_if(false, "No repository selected", |_, _| {});
     }
-    let repos = Workspace::get(cx).repos();
-    let menu = places
-        .into_iter()
-        .enumerate()
-        .fold(menu, |menu, (i, path)| {
-            let hint = match i {
-                0 => (Repo::get(cx, &path).and_then(Repo::status))
-                    .and_then(|s| s.branch.clone())
-                    .unwrap_or_default(),
-                _ => match repos.iter().filter(|r| in_folder(&r.path, &path)).count() {
-                    1 => "1 repository".into(),
-                    n => format!("{n} repositories"),
-                },
-            };
-            let name = label(&path, cx);
-            let menu = menu.item(name, move |_, cx| super::new_chat(path.clone(), cx));
-            if hint.is_empty() {
-                menu
-            } else {
-                menu.hint_text(hint)
+    let session = w.session_repos();
+    let repos = w.repos();
+    let menu = places.into_iter().fold(menu, |menu, path| {
+        let is_repo = session.iter().any(|r| r.path == path);
+        let hint = if is_repo {
+            Repo::get(cx, &path)
+                .and_then(Repo::status)
+                .and_then(|s| s.branch.clone())
+                .unwrap_or_default()
+        } else {
+            match repos.iter().filter(|r| in_folder(&r.path, &path)).count() {
+                1 => "1 repository".into(),
+                n => format!("{n} repositories"),
             }
-        });
-    if let Some(path) = Workspace::get(cx).session_current()
-        && super::worktree_repo(path, cx).is_some()
+        };
+        let name = label(&path, cx);
+        let menu = menu.item(name, move |_, cx| super::new_chat(path.clone(), cx));
+        if hint.is_empty() {
+            menu
+        } else {
+            menu.hint_text(hint)
+        }
+    });
+    if session
+        .iter()
+        .any(|r| super::worktree_repo(&r.path, cx).is_some())
     {
-        let path = path.to_owned();
-        menu.item("In a new worktree…", move |w, cx| {
-            super::new_worktree_chat(path.clone(), w, cx)
+        menu.item("In a new worktree…", |w, cx| {
+            crate::search::choose_checkout(
+                "Choose repository for worktree chat",
+                super::new_worktree_chat,
+                w,
+                cx,
+            );
         })
     } else {
         menu

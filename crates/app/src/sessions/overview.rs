@@ -134,6 +134,7 @@ struct NamedOverview {
     quick_prompt: Option<(String, String, Task<()>)>,
     _prompt_sub: Subscription,
     changes: Entity<WorkingChanges>,
+    _changes_sub: Subscription,
     tasks: Entity<tasks::TaskList>,
     activity: OverviewActivity,
     overlaps: Option<Interest<Vec<Overlap>>>,
@@ -141,8 +142,9 @@ struct NamedOverview {
     overlap_files: HashSet<(String, String)>,
     preview: PreviewPane,
     pipelines: Option<Entity<forge::Pipelines>>,
+    proc_repo: ui::RepoScope,
     proc_defs: HashMap<String, Interest<Vec<ProcEntry>>>,
-    proc_embed: Option<AnyView>,
+    proc_embed: Option<(Option<String>, AnyView)>,
 }
 
 impl NamedOverview {
@@ -153,6 +155,8 @@ impl NamedOverview {
                 this.send_quick_prompt(w, cx);
             }
         });
+        let changes = cx.new(WorkingChanges::new);
+        let _changes_sub = cx.observe(&changes, |_, _, cx| cx.notify());
         let ws = Workspace::get(cx);
         Self {
             scope: ws.scope().id().clone(),
@@ -165,11 +169,13 @@ impl NamedOverview {
             prompt,
             quick_prompt: None,
             _prompt_sub,
-            changes: cx.new(WorkingChanges::new),
+            changes,
+            _changes_sub,
             tasks: cx.new(|cx| tasks::TaskList::new(window, cx)),
             activity: OverviewActivity::new(cx),
             preview: PreviewPane::default(),
             pipelines: None,
+            proc_repo: ui::RepoScope::Follow,
             proc_defs: HashMap::new(),
             proc_embed: None,
             overlaps: None,
@@ -222,14 +228,33 @@ impl Overview {
         }
     }
 
+    pub(super) fn set_proc_repo(
+        &mut self,
+        scope: ui::RepoScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = scope.resolve(Workspace::get(cx)).map(String::from);
+        if let Some(named) = self.named.as_mut()
+            && named.proc_repo != scope
+        {
+            named.proc_repo = scope;
+            if named.proc_embed.as_ref().is_some_and(|(r, _)| *r != repo) {
+                named.proc_embed = Some((repo.clone(), processes::embedded(repo, window, cx)));
+            }
+            cx.notify();
+        }
+    }
+
     pub(super) fn toggle_inline_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let first_repo = Workspace::get(cx)
-            .session_repos()
-            .first()
-            .map(|r| r.path.clone());
+        let repo = self
+            .named
+            .as_ref()
+            .and_then(|n| n.proc_repo.resolve(Workspace::get(cx)))
+            .map(String::from);
         if let Some(named) = self.named.as_mut() {
             if named.proc_embed.take().is_none() {
-                named.proc_embed = Some(processes::embedded(first_repo, window, cx));
+                named.proc_embed = Some((repo.clone(), processes::embedded(repo, window, cx)));
             }
             cx.notify();
         }
@@ -348,7 +373,21 @@ impl Overview {
                 }
             }
             if named.lens == Lens::Processes {
-                let scope = Workspace::get(cx).scope().clone();
+                let ws = Workspace::get(cx);
+                let scope = ws.scope().clone();
+                let resolved = named.proc_repo.resolve(ws).map(String::from);
+                if named
+                    .proc_embed
+                    .as_ref()
+                    .is_some_and(|(r, _)| *r != resolved)
+                {
+                    named.proc_embed = resolved.clone().map(|repo| {
+                        (
+                            Some(repo.clone()),
+                            processes::embedded(Some(repo), window, cx),
+                        )
+                    });
+                }
                 let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
                 named.proc_defs.retain(|p, _| active.contains(p.as_str()));
                 for r in &repos {
@@ -396,13 +435,29 @@ impl Overview {
             } else {
                 vec![]
             };
-            let base_label = repos
-                .first()
-                .and_then(|r| named.activity.monitors().get(&r.path))
-                .and_then(|m| m.base(cx))
-                .and_then(|r| r.value.as_ref())
-                .filter(|b| b.comparison.is_ok())
-                .map(|b| format!("{} → worktree", b.reference));
+            let base_of = |path: &str| {
+                named
+                    .activity
+                    .monitors()
+                    .get(path)
+                    .and_then(|m| m.base(cx))
+                    .and_then(|r| r.value.as_ref())
+                    .filter(|b| b.comparison.is_ok())
+                    .map(|b| b.reference.as_str())
+            };
+            let base_label = if let Some(path) = named.changes.read(cx).shown_repo(cx) {
+                base_of(&path).map(|r| format!("{r} → worktree"))
+            } else {
+                let mut refs = vec![];
+                for r in &repos {
+                    if let Some(b) = base_of(&r.path)
+                        && !refs.contains(&b)
+                    {
+                        refs.push(b);
+                    }
+                }
+                (!refs.is_empty()).then(|| format!("{} → worktree", refs.join(", ")))
+            };
             (commits, findings, proc_rows, base_label)
         };
 
@@ -617,6 +672,7 @@ impl Overview {
                 div()
                     .id("room.base")
                     .test_support()
+                    .aria_label(b.clone())
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -663,6 +719,8 @@ impl Overview {
             .child(lens_control)
             .children(right_trailing);
 
+        let proc_repo = named.proc_repo.clone();
+        let proc_embed = named.proc_embed.as_ref().map(|(_, view)| view.clone());
         let right_body: AnyElement = match lens {
             Lens::Changes => {
                 let changes = named.changes.clone();
@@ -692,9 +750,14 @@ impl Overview {
             Lens::Council => {
                 room::council_ci_lens(&repos, &findings, statuses, named.pipelines.as_ref(), cx)
             }
-            Lens::Processes => {
-                room::processes_files_lens(&repos, &proc_rows, named.proc_embed.as_ref(), cx)
-            }
+            Lens::Processes => room::processes_files_lens(
+                &repos,
+                &proc_rows,
+                &proc_repo,
+                proc_embed.as_ref(),
+                window,
+                cx,
+            ),
         };
 
         let right_this = cx.weak_entity();

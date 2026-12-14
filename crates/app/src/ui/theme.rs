@@ -323,10 +323,6 @@ pub mod room {
         super::scale(px(108.))
     }
 
-    pub fn repo_chip_max() -> Pixels {
-        super::scale(px(160.))
-    }
-
     pub fn checkout_actions() -> Pixels {
         super::scale(px(96.))
     }

@@ -2845,3 +2845,99 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
     assert_eq!(toggle_after.size.width, toggle_before.size.width);
     assert_eq!(toggle_after.origin.x, toggle_before.origin.x);
 }
+
+#[gpui_kit::test]
+fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut TestAppContext) {
+    use kernel::council::live::{self, Phase};
+
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let api = repo(sb, "api");
+        let web = repo(sb, "web");
+        sb.git(&api, &["switch", "-qc", "feat-api"]);
+        sb.commit(&api, "api.txt", "api\n", "api change");
+        sb.git(&web, &["switch", "-qc", "feat-web"]);
+        sb.commit(&web, "web.txt", "web\n", "web change");
+        copy_round(&api, "agent-host-plan");
+        copy_round(&web, "foundation-8-watcher");
+    });
+    let api = app.sb.path("repos/api").display().to_string();
+    let web = app.sb.path("repos/web").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    open_tab(&mut app, "tab.council");
+
+    wait_until(&mut app, |cx| {
+        cx.find("council.task.agent-host-plan").is_some()
+            && label(cx, "council.repo").as_deref() == Some("api")
+    });
+
+    let pick_repo = |app: &mut VisualTestContext, trigger: &str, name: &str| {
+        app.click(trigger.to_string());
+        let item = (0usize..8)
+            .find(|&i| label(app, ("menu.item", i)).as_deref() == Some(name))
+            .expect("repo menu item");
+        app.click(("menu.item", item));
+    };
+
+    pick_repo(&mut app, "council.repo", "web");
+    wait_until(&mut app, |cx| {
+        cx.find("council.task.foundation-8-watcher").is_some()
+    });
+    assert!(app.find("council.task.agent-host-plan").is_none());
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+    assert_eq!(
+        app.update(|_, cx| detached_app::dock::active_repo(cx)),
+        Some(web.clone())
+    );
+
+    app.click("council.list.stats");
+    wait_until(&mut app, |cx| {
+        cx.workspace(|w, _| w.shown() == Some(&Doc::CouncilStats { repo: web.clone() }))
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some()
+            && label(cx, "council.form.repo").as_deref() == Some("web")
+    });
+    pick_repo(&mut app, "council.form.repo", "api");
+    wait_until(&mut app, |cx| {
+        label(cx, "council.form.repo").as_deref() == Some("api")
+            && cx.find("council.form.trust").is_some()
+    });
+    pick_repo(&mut app, "council.form.repo", "web");
+    wait_until(&mut app, |cx| {
+        label(cx, "council.form.repo").as_deref() == Some("web")
+            && cx.find("council.form.trust").is_some()
+    });
+
+    app.click("council.form.start");
+    wait_until(&mut app, |cx| cx.find("council.live").is_some());
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+    let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
+    assert_eq!(app.update(|_, cx| council.read(cx).repo.clone()), web);
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.phase = Phase::Running;
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    wait_until(&mut app, |cx| cx.find(("status.council", 0usize)).is_some());
+    assert!(
+        label(&mut app, ("status.council", 0usize)).is_some_and(|s| s.starts_with("web · ")),
+        "expected repo prefix in status bar: {:?}",
+        label(&mut app, ("status.council", 0usize))
+    );
+}

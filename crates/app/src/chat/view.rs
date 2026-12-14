@@ -530,10 +530,7 @@ impl ChatView {
         } else {
             None
         };
-        let repos = match chat.current() {
-            Some(s) => s.read(cx).repos(cx),
-            None => vec![chat.repo.clone()],
-        };
+        let repos = chat_scoped_repos(chat, cx);
         let chips: Vec<_> = paths.iter().map(|p| Attached::reading(p)).collect();
         let ids: Vec<_> = chips.iter().map(|a| a.id).collect();
         self.attached.extend(chips);
@@ -779,17 +776,28 @@ impl ChatView {
             let Some(scope) = super::route(chat.scope(), cx) else {
                 return;
             };
-            let repos = if chat.checkouts.is_empty() {
-                vec![chat.repo.clone()]
+            let repos = chat_scoped_repos(chat, cx);
+            let names: HashMap<String, String> = if repos.len() >= 2 {
+                let w = Workspace::get(cx);
+                repos
+                    .iter()
+                    .map(|r| (r.clone(), w.name_of(r).to_owned()))
+                    .collect()
             } else {
-                chat.checkouts.iter().map(|r| r.path.clone()).collect()
+                HashMap::new()
             };
             let found = scope.quick_open(cx, repos, None, q.to_string(), SUGGESTIONS);
             self._files = Some(cx.spawn(async move |this, cx| {
                 let found = found.await.unwrap_or_default();
                 let items = found
                     .into_iter()
-                    .map(|m| (m.path.clone(), format!("@{} ", m.path)))
+                    .map(|m| {
+                        let shown = match names.get(&m.repo) {
+                            Some(name) => format!("{name}/{}", m.path),
+                            None => m.path,
+                        };
+                        (shown.clone(), format!("@{shown} "))
+                    })
                     .collect();
                 this.update(cx, |this, cx| this.show(at, word, items, cx))
                     .ok();
@@ -2458,21 +2466,7 @@ impl ChatView {
         if raw.is_empty() {
             return None;
         }
-        let mut repos: Vec<String> = chat.checkouts.iter().map(|r| r.path.clone()).collect();
-        if let Some(s) = chat.current() {
-            repos.extend(s.read(cx).repos(cx));
-        }
-        let w = Workspace::get(cx);
-        if w.scope().id() == chat.scope()
-            && chat
-                .owner()
-                .is_none_or(|(ws, id)| w.id() == Some(ws) && w.session_id() == id)
-        {
-            repos.extend(w.session_repos().iter().map(|r| r.path.clone()));
-        }
-        if !repos.iter().any(|r| r == &chat.repo) {
-            repos.push(chat.repo.clone());
-        }
+        let repos = chat_repos(chat, cx);
         resolve_file(&repos, &chat.repo, raw, allow_relative)
     }
 
@@ -4389,6 +4383,97 @@ fn thought_tail(text: &str, max_lines: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].join("\n")
+}
+
+fn chat_repos(chat: &Chat, cx: &App) -> Vec<String> {
+    let mut repos = Vec::new();
+    let mut push = |p: String| {
+        if !repos.iter().any(|r| r == &p) {
+            repos.push(p);
+        }
+    };
+    for r in &chat.checkouts {
+        push(r.path.clone());
+    }
+    if let Some(s) = chat.current() {
+        for r in s.read(cx).repos(cx) {
+            push(r);
+        }
+    }
+    let w = Workspace::get(cx);
+    if w.scope().id() == chat.scope()
+        && chat
+            .owner()
+            .is_none_or(|(ws, id)| w.id() == Some(ws) && w.session_id() == id)
+    {
+        for r in w.session_repos() {
+            push(r.path.clone());
+        }
+    }
+    push(chat.repo.clone());
+    repos
+}
+
+fn chat_scoped_repos(chat: &Chat, cx: &App) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut push = |p: String| {
+        if !all.iter().any(|r| r == &p) {
+            all.push(p);
+        }
+    };
+    let w = Workspace::get(cx);
+    let live = w.scope().id() == chat.scope()
+        && chat
+            .owner()
+            .is_none_or(|(ws, id)| w.id() == Some(ws) && w.session_id() == id);
+    if live {
+        for r in w.session_repos() {
+            push(r.path.clone());
+        }
+    } else if let Some(s) = chat.current() {
+        let repos = s.read(cx).repos(cx);
+        return if repos.is_empty() {
+            vec![chat.repo.clone()]
+        } else {
+            repos
+        };
+    } else {
+        for r in &chat.checkouts {
+            push(r.path.clone());
+        }
+    }
+    drop(push);
+    let session_chat = chat.current().map_or_else(
+        || {
+            chat.owner().is_some_and(|(ws, id)| {
+                id != detached_core::sessions::MAIN
+                    && (detached_core::sessions::chat_owner(kernel::core(cx), &chat.repo)
+                        == Some((ws, id))
+                        || (chat.is_mirror() && !all.iter().any(|r| r == &chat.repo)))
+            })
+        },
+        |s| s.read(cx).spec.session_chat,
+    );
+    if session_chat {
+        return if all.is_empty() {
+            vec![chat.repo.clone()]
+        } else {
+            all
+        };
+    }
+    if all.iter().any(|r| r == &chat.repo) {
+        return vec![chat.repo.clone()];
+    }
+    let folder = Path::new(&chat.repo);
+    let inside: Vec<String> = all
+        .into_iter()
+        .filter(|r| Path::new(r).starts_with(folder))
+        .collect();
+    if inside.is_empty() {
+        vec![chat.repo.clone()]
+    } else {
+        inside
+    }
 }
 
 fn resolve_file(

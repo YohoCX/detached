@@ -155,3 +155,78 @@ fn a_repo_with_no_index_offers_a_chat_that_writes_one(cx: &mut gpui_kit::TestApp
     });
     assert!(cx.update(|_, cx| chat::find(&repo, 0, cx).is_some()));
 }
+
+#[gpui_kit::test]
+fn docs_repo_picker_switches_docs_and_create_index_without_changing_current(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, Path::new("/nowhere/claude"));
+        let api = repo(sb, "api");
+        write(
+            &api,
+            [
+                (
+                    "docs/INDEX.md",
+                    "- docs/api.md — api — read when changing api.\n",
+                ),
+                ("docs/api.md", "# api\n\n## Purpose\nAPI.\n"),
+            ],
+        );
+        sb.git(&api, &["add", "."]);
+        sb.git(&api, &["commit", "-qm", "api docs"]);
+        let web = repo(sb, "web");
+        write(&web, [("docs/plans/W.md", "# Plan W\n")]);
+        sb.git(&web, &["add", "."]);
+        sb.git(&web, &["commit", "-qm", "web plan"]);
+    });
+    let api = cx.sb.path("repos/api");
+    let web = cx.sb.path("repos/web");
+    let api_path = api.display().to_string();
+    let web_path = web.display().to_string();
+    show_docs(cx, &api);
+    wait_until(cx, |cx| {
+        cx.find("docs.doc.docs/api.md").is_some()
+            && cx
+                .find("docs.repo")
+                .is_some_and(|e| e.label() == Some("api"))
+    });
+
+    cx.click("docs.repo");
+    let item = (0usize..6)
+        .find(|&i| {
+            cx.find(("menu.item", i))
+                .and_then(|e| e.label().map(String::from))
+                .as_deref()
+                == Some("web")
+        })
+        .expect("web menu item");
+    cx.click(("menu.item", item));
+    wait_until(cx, |cx| {
+        cx.find("docs.doc.docs/plans/W.md").is_some() && cx.find("docs.write-index").is_some()
+    });
+    assert!(cx.find("docs.doc.docs/api.md").is_none());
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api_path.clone())
+    );
+    assert_eq!(
+        cx.update(|_, cx| detached_app::dock::active_repo(cx)),
+        Some(web_path.clone())
+    );
+
+    cx.click("docs.write-index");
+    wait_until(cx, |cx| cx.find("docs.index-preview.send").is_some());
+    cx.click("docs.index-preview.send");
+    wait_until(cx, |cx| {
+        shown(cx)
+            == Some(Doc::Chat {
+                repo: web_path.clone(),
+                n: 0,
+            })
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api_path)
+    );
+}

@@ -605,3 +605,99 @@ fn long_process_names_and_errors_stay_bounded_at_narrow_130_percent(cx: &mut Tes
         "New button clipped on error: {new_after:?} in {bar_after:?}"
     );
 }
+
+#[gpui_kit::test]
+fn processes_repo_picker_doc_ids_and_sharing_link_keep_current_repo(cx: &mut TestAppContext) {
+    use detached_core::store::{Kind, RepoStore, Scope};
+    use gpui_kit::SharedString;
+    use std::fs;
+
+    let mut app = open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        let web = repo(sb, "web");
+        processes::save(
+            &sb.state,
+            &api,
+            &Definition {
+                name: "api-srv".into(),
+                command: "echo api".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        processes::save(
+            &sb.state,
+            &web,
+            &Definition {
+                name: "web-srv".into(),
+                command: "echo web".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        RepoStore::open(&sb.state, &web)
+            .unwrap()
+            .set_default(&sb.state, Kind::Processes, Scope::Shared)
+            .unwrap();
+        let untrusted = web.join(".detached/processes/shared-web.toml");
+        fs::create_dir_all(untrusted.parent().unwrap()).unwrap();
+        fs::write(
+            untrusted,
+            "name = \"shared-web\"\ncommand = \"echo untrusted\"\n",
+        )
+        .unwrap();
+    });
+    let api = app.sb.path("repos/api").display().to_string();
+    let web = app.sb.path("repos/web").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    open_tab(&mut app, "bottom.Processes");
+
+    wait_until(&mut app, |cx| {
+        cx.find("processes.row.api-srv").is_some() && label(cx, "processes.repo") == "api"
+    });
+    app.click("processes.repo");
+    let item = (0usize..6)
+        .find(|&i| {
+            app.find(("menu.item", i))
+                .and_then(|e| e.label().map(String::from))
+                .as_deref()
+                == Some("web")
+        })
+        .expect("web menu item");
+    app.click(("menu.item", item));
+    wait_until(&mut app, |cx| cx.find("processes.row.web-srv").is_some());
+    assert!(app.find("processes.row.api-srv").is_none());
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+    assert_eq!(
+        app.update(|_, cx| detached_app::dock::active_repo(cx)),
+        Some(web.clone())
+    );
+
+    // Distinct ProcessDoc tabs for api and web keep separate element ids.
+    app.workspace(|w, cx| {
+        w.show(Doc::Process { repo: api.clone() }, cx);
+        w.show(Doc::Process { repo: web.clone() }, cx);
+    });
+    let api_tab = SharedString::from(format!("doc.process.{api}"));
+    let web_tab = SharedString::from(format!("doc.process.{web}"));
+    wait_until(&mut app, |cx| {
+        cx.find(api_tab.clone()).is_some() && cx.find(web_tab.clone()).is_some()
+    });
+
+    // Open Sharing targets web without changing Workspace::current().
+    wait_until(&mut app, |cx| cx.find("processes.row.shared-web").is_some());
+    app.click("processes.row.shared-web");
+    wait_until(&mut app, |cx| cx.find("processes.sharing").is_some());
+    app.click("processes.sharing");
+    wait_until(&mut app, |cx| {
+        cx.find("sharing.processes.shared-web.toml.Shared.accept")
+            .is_some()
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}

@@ -214,11 +214,57 @@ impl WorkingChanges {
         }
     }
 
-    /// The repo whose files are listed: the chosen one, else the selected file's.
-    fn shown_repo(&self) -> Option<&str> {
-        self.repo_filter
-            .as_deref()
-            .or(self.selected.as_ref().map(|d| d.repo.as_str()))
+    /// The repo whose changes are shown: the chosen one, else the selected file's or first active group.
+    pub(super) fn shown_repo(&self, cx: &App) -> Option<String> {
+        if let Some(repo) = self
+            .repo_filter
+            .as_ref()
+            .or(self.selected.as_ref().map(|d| &d.repo))
+        {
+            return Some(repo.clone());
+        }
+        if !self.active {
+            return None;
+        }
+        let work = Workspace::get(cx);
+        let shared = self.shared_branch(work);
+        work.session_repos().iter().find_map(|repo| {
+            let status = CheckoutStatus::read(&repo.path, cx).value()?;
+            let branch = Self::repo_branch(status, shared);
+            let files = self.files(&repo.path, cx);
+            Self::has_activity(status, &branch, &files).then(|| repo.path.clone())
+        })
+    }
+
+    fn shared_branch<'a>(&self, work: &'a Workspace) -> Option<&'a str> {
+        work.sessions()
+            .iter()
+            .find(|set| set.id == self.session)
+            .and_then(super::super::shared_branch)
+    }
+
+    fn repo_branch(status: &RepoStatus, shared: Option<&str>) -> Option<String> {
+        match &status.branch {
+            Some(branch) if Some(branch.as_str()) != shared => Some(branch.clone()),
+            None => status
+                .head
+                .as_deref()
+                .map(|sha| format!("Detached at {}", sha.get(..8).unwrap_or(sha))),
+            _ => None,
+        }
+    }
+
+    fn has_activity(
+        status: &RepoStatus,
+        branch: &Option<String>,
+        files: &[(DiffDoc, FileChange)],
+    ) -> bool {
+        !files.is_empty()
+            || status.ahead != 0
+            || status.behind != 0
+            || status.upstream_gone
+            || status.in_progress.is_some()
+            || branch.is_some()
     }
 
     fn files(&self, repo: &str, cx: &App) -> Vec<(DiffDoc, FileChange)> {
@@ -344,7 +390,7 @@ impl WorkingChanges {
         if m.control || m.alt || m.platform {
             return;
         }
-        let Some(repo) = self.shown_repo().map(str::to_owned) else {
+        let Some(repo) = self.shown_repo(cx) else {
             return;
         };
         let name = Workspace::get(cx).name_of(&repo).to_string();
@@ -396,18 +442,14 @@ impl WorkingChanges {
         }
     }
 
-    fn body(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let mut pending = false;
         let mut unavailable = false;
         let mut checked = 0;
         let work = Workspace::get(cx);
         let offline = !work.scope().is_connected();
-        let shared = work
-            .sessions()
-            .iter()
-            .find(|set| set.id == self.session)
-            .and_then(super::super::shared_branch);
+        let shared = self.shared_branch(work);
         let mut groups = vec![];
         for repo in work.session_repos().iter().filter(|_| self.active) {
             let read = CheckoutStatus::read(&repo.path, cx);
@@ -423,71 +465,65 @@ impl WorkingChanges {
             unavailable |= failed;
             pending |= !complete && !failed;
             if let Some(status) = read.value() {
-                let branch = match &status.branch {
-                    Some(branch) if Some(branch.as_str()) != shared => Some(branch.clone()),
-                    None => status
-                        .head
-                        .as_deref()
-                        .map(|sha| format!("Detached at {}", sha.get(..8).unwrap_or(sha))),
-                    _ => None,
-                };
+                let branch = Self::repo_branch(status, shared);
                 let files = self.files(&repo.path, cx);
-                if files.is_empty()
-                    && status.ahead == 0
-                    && status.behind == 0
-                    && !status.upstream_gone
-                    && status.in_progress.is_none()
-                    && branch.is_none()
-                {
+                if !Self::has_activity(status, &branch, &files) {
                     continue;
                 }
                 groups.push((repo, status, branch, files));
             }
         }
         let total: usize = groups.iter().map(|g| g.3.len()).sum();
-        let shown = self
-            .shown_repo()
-            .and_then(|p| groups.iter().position(|g| g.0.path == p))
-            .unwrap_or(0);
-        let chips = groups.iter().enumerate().map(|(i, (repo, _, _, files))| {
-            let on = i == shown;
+        let shown = match &self.repo_filter {
+            Some(p) => groups.iter().position(|g| g.0.path == *p),
+            None => self
+                .selected
+                .as_ref()
+                .and_then(|d| groups.iter().position(|g| g.0.path == d.repo))
+                .or_else(|| (!groups.is_empty()).then_some(0)),
+        };
+        let active_repo = self
+            .repo_filter
+            .as_deref()
+            .or_else(|| shown.map(|i| groups[i].0.path.as_str()));
+        let picker_scope = active_repo
+            .map(|p| ui::RepoScope::Pinned(p.to_owned()))
+            .unwrap_or(ui::RepoScope::Follow);
+        let session_len = work.session_repos().len();
+        let group = shown.and_then(|i| groups.get(i));
+        let meta = group.map(|(repo, _, _, files)| {
             let (added, deleted) = files
                 .iter()
                 .filter_map(|(doc, _)| self.line_counts(doc, cx).flatten())
                 .fold((0, 0), |(a, d), (x, y)| (a + x, d + y));
-            let count_text = format!("· {} {}", files.len(), plural(files.len(), "file", "files"));
-            let label = format!("{} {count_text}", repo.name);
-            let tip = label.clone();
-            let path = repo.path.clone();
-            ui::pressable_shrink(SharedString::from(format!("room.changes.repo.{i}")))
+            let count = format!("{} {}", files.len(), plural(files.len(), "file", "files"));
+            let label = if session_len < 2 {
+                format!("{} · {count}", repo.name)
+            } else {
+                count.clone()
+            };
+            div()
+                .id("room.changes.meta")
                 .test_support()
-                .role(Role::Button)
                 .aria_label(label)
-                .aria_selected(on)
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                .max_w_full()
-                .h(room::chip())
+                .flex()
+                .flex_none()
+                .items_center()
                 .gap(space::XS)
-                .px(space::MD)
-                .rounded(radius::ITEM)
                 .text_size(text::label())
-                .font_weight(if on {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
+                .text_color(t.muted)
+                .when(session_len < 2, |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.fg)
+                            .child(repo.name.clone()),
+                    )
+                    .child(div().flex_none().child("·"))
                 })
-                .text_color(if on { t.fg } else { t.muted })
-                .bg(if on { t.active_bg } else { t.card })
-                .when(on, |d| d.shadow(vec![ui::marker(cx)]))
-                .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(room::repo_chip_max())
-                        .truncate()
-                        .child(repo.name.clone()),
-                )
-                .child(div().flex_none().whitespace_nowrap().child(count_text))
+                .child(div().flex_none().whitespace_nowrap().child(count))
                 .when(added + deleted > 0, |d| {
                     d.child(
                         div()
@@ -500,10 +536,6 @@ impl WorkingChanges {
                             .child(div().text_color(t.deleted).child(format!("−{deleted}"))),
                     )
                 })
-                .on_hint_click(cx.listener(move |this, _, _, cx| {
-                    this.repo_filter = Some(path.clone());
-                    this.sync(cx);
-                }))
         });
         let full = self.selected.clone().map(|doc| {
             ui::titled(
@@ -521,11 +553,80 @@ impl WorkingChanges {
                 }
             })
         });
-        let keys = ["diff.next", "diff.prev"]
+        let keys: Vec<_> = ["diff.next", "diff.prev"]
             .map(|id| keymap::chord_for(id, cx))
             .into_iter()
             .filter(|c| !c.is_empty() && self.selected.is_some())
-            .map(|c| ui::kbd(c, cx));
+            .map(|c| ui::kbd(c, cx))
+            .collect();
+        let note = if offline {
+            Some(("overview.changeUnavailable", "Host offline"))
+        } else if unavailable {
+            let text = if pending {
+                "Some changes are unavailable · Loading remaining changes…"
+            } else {
+                "Some changes are unavailable"
+            };
+            Some(("overview.changeUnavailable", text))
+        } else if pending {
+            Some(("overview.changePending", "Loading changes…"))
+        } else if (total == 0 && checked > 0 && checked == session_len)
+            || (self.repo_filter.is_some() && group.is_none())
+        {
+            Some(("overview.changeNote", "No changes"))
+        } else {
+            None
+        };
+        let notes = note.map(|(id, note)| {
+            let note: SharedString = if checked > 0 && checked < session_len {
+                format!("{note} · {checked}/{session_len} checked").into()
+            } else {
+                note.into()
+            };
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(note.clone())
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child(note)
+        });
+        let state = shown
+            .zip(group)
+            .and_then(|(i, (_, status, branch, _))| self.state_line(i, status, branch, cx));
+        if std::mem::take(&mut self.reveal)
+            && let Some(i) = group.and_then(|g| {
+                g.3.iter()
+                    .position(|(d, _)| Some(d) == self.selected.as_ref())
+            })
+        {
+            self.scroll
+                .scroll_to_item(usize::from(notes.is_some()) + usize::from(state.is_some()) + i);
+        }
+        let rows = group.map(|(_, _, _, files)| {
+            files
+                .iter()
+                .map(|(doc, c)| self.file(doc.clone(), c, cx))
+                .collect::<Vec<_>>()
+        });
+        let has_groups = !groups.is_empty();
+        drop(groups);
+        let entity = cx.entity();
+        let picker = ui::repo_picker(
+            "room.changes.repo",
+            &picker_scope,
+            false,
+            move |next, _, cx| {
+                if let ui::RepoScope::Pinned(path) = next {
+                    entity.update(cx, |this, cx| {
+                        this.repo_filter = Some(path);
+                        this.sync(cx);
+                    });
+                }
+            },
+            window,
+            cx,
+        );
         let bar = div()
             .id("room.changes.repos")
             .test_support()
@@ -547,7 +648,8 @@ impl WorkingChanges {
                     .flex_wrap()
                     .items_center()
                     .gap(space::SM)
-                    .children(chips),
+                    .children(picker)
+                    .children(meta),
             )
             .when(full.is_some(), |d| {
                 d.child(
@@ -560,55 +662,6 @@ impl WorkingChanges {
                         .children(full),
                 )
             });
-        let note = if offline {
-            Some(("overview.changeUnavailable", "Host offline"))
-        } else if unavailable {
-            let text = if pending {
-                "Some changes are unavailable · Loading remaining changes…"
-            } else {
-                "Some changes are unavailable"
-            };
-            Some(("overview.changeUnavailable", text))
-        } else if pending {
-            Some(("overview.changePending", "Loading changes…"))
-        } else if total == 0 && checked > 0 && checked == work.session_repos().len() {
-            Some(("overview.changeNote", "No changes"))
-        } else {
-            None
-        };
-        let notes = note.map(|(id, note)| {
-            let repos = work.session_repos().len();
-            let note: SharedString = if checked > 0 && checked < repos {
-                format!("{note} · {checked}/{repos} checked").into()
-            } else {
-                note.into()
-            };
-            div()
-                .id(id)
-                .test_support()
-                .aria_label(note.clone())
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(note)
-        });
-        let group = groups.get(shown);
-        let state =
-            group.and_then(|(_, status, branch, _)| self.state_line(shown, status, branch, cx));
-        if std::mem::take(&mut self.reveal)
-            && let Some(i) = group.and_then(|g| {
-                g.3.iter()
-                    .position(|(d, _)| Some(d) == self.selected.as_ref())
-            })
-        {
-            self.scroll
-                .scroll_to_item(usize::from(notes.is_some()) + usize::from(state.is_some()) + i);
-        }
-        let rows = group.map(|(_, _, _, files)| {
-            files
-                .iter()
-                .map(|(doc, c)| self.file(doc.clone(), c, cx))
-                .collect::<Vec<_>>()
-        });
         let diff = self.diff.clone().filter(|_| self.selected.is_some());
         let list = div()
             .id("room.changes.focus")
@@ -649,7 +702,7 @@ impl WorkingChanges {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .when(!groups.is_empty(), |d| d.child(bar))
+            .when(has_groups, |d| d.child(bar))
             .child(list)
             .children(diff.map(|view| {
                 div()
@@ -716,7 +769,7 @@ impl Render for WorkingChanges {
             .min_w_0()
             .min_h_0()
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.raise(cx)))
-            .child(self.body(cx))
+            .child(self.body(window, cx))
             .children(self.review_footer(window, cx))
     }
 }
