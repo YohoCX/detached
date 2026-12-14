@@ -348,7 +348,7 @@ fn the_overview_opens_branches_for_its_repository_beside_a_status_message(cx: &m
     let api = cx.sb.repo("group/api").display().to_string();
     let solo = cx.sb.solo().display().to_string();
     let name = cx.workspace(|w, cx| {
-        w.set_current(Some(solo), cx);
+        w.set_current(Some(solo.clone()), cx);
         w.name_of(&api).to_string()
     });
     let (ix, _) = (0usize..)
@@ -378,8 +378,12 @@ fn the_overview_opens_branches_for_its_repository_beside_a_status_message(cx: &m
     cx.click(("overview.switch", ix));
     assert!(cx.find("branches.popup").is_some());
     assert_eq!(
+        cx.find("branches.repo").unwrap().label(),
+        Some(name.as_str())
+    );
+    assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
-        Some(api)
+        Some(solo)
     );
 }
 
@@ -395,7 +399,10 @@ fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestA
     app.click("sessions.row.main");
     let target = app.sb.repo("group/api").display().to_string();
     let solo = app.sb.solo().display().to_string();
-    app.workspace(|w, cx| w.set_current(Some(solo), cx));
+    let name = app.workspace(|w, cx| {
+        w.set_current(Some(solo.clone()), cx);
+        w.name_of(&target).to_string()
+    });
     let ix = app.workspace(|w, _| {
         w.session_repos()
             .iter()
@@ -440,8 +447,12 @@ fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestA
     choose(app, "overview.switch", "Switch branch");
     wait_until(app, |app| app.find("branches.query").is_some());
     assert_eq!(
+        app.find("branches.repo").unwrap().label(),
+        Some(name.as_str())
+    );
+    assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),
-        Some(target)
+        Some(solo)
     );
 }
 

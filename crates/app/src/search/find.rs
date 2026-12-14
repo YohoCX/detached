@@ -7,20 +7,19 @@ use std::time::Duration;
 
 use detached_core::types::FindQuery;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, BoxShadow, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollStrategy,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, px, relative, uniform_list,
+    IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
+    ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use super::Search;
 use crate::actions::{self, Group, Registration};
 use crate::files;
-use crate::ui::key_hints::{HintChange, HintClick};
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::{base_name, dir_name};
 use kernel::blocking::QueryId;
@@ -63,7 +62,6 @@ pub struct Find {
     input: Entity<InputState>,
     glob: Entity<InputState>,
     toggles: [bool; 3],
-    all: bool,
     /// The search running or waiting for the debounce.
     asked: Option<Ask>,
     seq: u64,
@@ -119,7 +117,6 @@ impl Find {
             input,
             glob,
             toggles: [false; 3],
-            all: true,
             asked: None,
             seq: 0,
             wait: None,
@@ -144,6 +141,9 @@ impl Find {
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = cx.global::<Search>().find;
         if open == self.open {
+            if open {
+                self.changed(cx);
+            }
             return;
         }
         (self.open, self.asked, self.wait) = (open, None, None);
@@ -158,7 +158,7 @@ impl Find {
         }
     }
 
-    /// The current repo at its tree ref, or every repo's working tree.
+    /// The chosen repo at its tree ref, or every session repo's working tree.
     fn ask(&self, cx: &App) -> Ask {
         let w = Workspace::get(cx);
         let [case_sensitive, whole_word, regex] = self.toggles;
@@ -170,7 +170,7 @@ impl Find {
             regex,
             glob: (!glob.is_empty()).then_some(glob),
         };
-        let (repos, rev) = super::source(self.all, cx);
+        let (repos, rev) = super::source(&cx.global::<Search>().scope, cx);
         (q, (w.scope().id().clone(), repos, rev))
     }
 
@@ -319,8 +319,10 @@ impl Find {
                 let file = &self.files[f];
                 let (name, path) = (base_name(&file.path).to_string(), file.path.clone());
                 let hits = file.hits.len().to_string();
-                let repo = self
-                    .all
+                let repo = cx
+                    .global::<Search>()
+                    .scope
+                    .is_all()
                     .then(|| Workspace::get(cx).name_of(&file.repo).to_string());
                 let count = match &repo {
                     Some(repo) => format!("{repo} {hits}"),
@@ -475,7 +477,8 @@ impl Render for Find {
             return div();
         }
         let t = theme(cx);
-        let (repos, revision) = super::source(self.all, cx);
+        let repo_scope = cx.global::<Search>().scope.clone();
+        let (repos, revision) = super::source(&repo_scope, cx);
         let scope = super::source_label(&repos, revision.as_deref(), cx);
         let n = |k: usize, one, many| format!("{k} {}", if k == 1 { one } else { many });
         let status = match self.running {
@@ -487,6 +490,21 @@ impl Render for Find {
                 n(self.files.len(), "file", "files")
             ),
         };
+        let entity = cx.entity();
+        let picker = ui::repo_picker(
+            "find.repo",
+            &repo_scope,
+            true,
+            move |next, window, cx| {
+                cx.global_mut::<Search>().scope = next;
+                entity.update(cx, |this, cx| {
+                    this.input.update(cx, |s, cx| s.focus(window, cx));
+                    this.changed(cx);
+                });
+            },
+            window,
+            cx,
+        );
         let head = div()
             .flex()
             .items_center()
@@ -510,20 +528,7 @@ impl Render for Find {
                     .text_color(t.muted)
                     .child(status),
             )
-            .child(
-                Checkbox::new("find.all")
-                    .checked(self.all)
-                    .label("All repositories")
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .on_hint_change(
-                        true,
-                        cx.listener(|this, on: &bool, _, cx| {
-                            this.all = *on;
-                            this.changed(cx);
-                        }),
-                    ),
-            );
+            .children(picker);
         let line = || {
             div()
                 .flex()
@@ -631,6 +636,13 @@ impl Render for Find {
                 show(false, cx);
                 cx.stop_propagation();
             }))
+            .on_key_down(|e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    show(false, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
             .capture_action(cx.listener(|this, _: &Enter, _, cx| {
                 if let Some(i) = this.sel {
                     this.choose(i, cx);

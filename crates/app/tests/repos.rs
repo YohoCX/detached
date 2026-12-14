@@ -392,13 +392,14 @@ fn the_hover_x_excludes_a_nested_repo_and_removes_a_solo_folder(cx: &mut TestApp
     });
     wait_until(cx, |cx| !paths(cx).contains(&solo));
 
+    let current_before = cx.workspace(|w, _| w.current().map(String::from));
     let api = path(cx.sb.repo("group/api"));
     let id = row(cx, &api).id;
     cx.update(|w, cx| w.right_click(id, cx));
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
-        Some(api),
-        "right click selects"
+        current_before,
+        "right click leaves Workspace::current() unchanged"
     );
 }
 
@@ -1955,4 +1956,112 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     assert!(connect.bottom() <= px(520.));
     let row0 = cx.find(("workspaces.row", 0usize)).unwrap().bounds();
     assert!(row0.right() <= ws_popup.right() + px(1.));
+}
+
+#[gpui_kit::test]
+fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        sb.git(&api, &["branch", "api-feat"]);
+        let web = repo(sb, "web");
+        sb.git(&web, &["branch", "web-feat"]);
+    });
+    let api = path(cx.sb.path("repos/api"));
+    let web = path(cx.sb.path("repos/web"));
+    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    wait_until(cx, |cx| {
+        cx.find("branches")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("api · main")
+    });
+
+    // Open `branches.repo`: Escape closes only the dropdown, second Escape closes the popup.
+    cx.click("branches");
+    wait_until(cx, |cx| cx.find("branches.repo").is_some());
+    assert_eq!(cx.find("branches.repo").unwrap().label(), Some("api"));
+    cx.click("branches.repo");
+    settle(cx);
+    assert!(cx.find(("menu.item", 0usize)).is_some());
+    cx.press("escape");
+    settle(cx);
+    assert!(cx.find(("menu.item", 0usize)).is_none());
+    assert!(cx.find("branches.popup").is_some());
+    cx.press("escape");
+    settle(cx);
+    assert!(cx.find("branches.popup").is_none());
+
+    // Keyboard navigation in `branches.repo` picks `web`, and re-picking `web` refocuses the query.
+    cx.click("branches");
+    wait_until(cx, |cx| cx.find("branches.repo").is_some());
+    cx.click("branches.repo");
+    settle(cx);
+    cx.press("down");
+    cx.press("down");
+    cx.press("enter");
+    settle(cx);
+    assert_eq!(cx.find("branches.repo").unwrap().label(), Some("web"));
+    wait_until(cx, |cx| {
+        labels(cx, "branches.row").contains(&"web-feat".to_string())
+    });
+    pick_repo(cx, "branches.repo", "web");
+    search(cx, "web-feat", "web-feat");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| Repo::get(cx, &web)?.status()?.branch.clone())
+            .as_deref()
+            == Some("web-feat")
+    });
+    assert_eq!(
+        cx.sb
+            .git(&cx.sb.path("repos/web"), &["branch", "--show-current"]),
+        "web-feat"
+    );
+    assert_eq!(
+        cx.sb
+            .git(&cx.sb.path("repos/api"), &["branch", "--show-current"]),
+        "main"
+    );
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // Right-clicking `web` in Repositories and opening Branches… targets `web` without switching `current()`.
+    open_repositories(cx);
+    let id = row(cx, &web).id;
+    cx.update(|w, cx| w.right_click(id, cx));
+    settle(cx);
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+    cx.update(|w, cx| assert!(menu::pick("Branches…", w, cx)));
+    wait_until(cx, |cx| cx.find("branches.repo").is_some());
+    assert_eq!(cx.find("branches.repo").unwrap().label(), Some("web"));
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+    wait_until(cx, |cx| {
+        labels(cx, "branches.row").contains(&"main".to_string())
+    });
+    search(cx, "main", "main");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| Repo::get(cx, &web)?.status()?.branch.clone())
+            .as_deref()
+            == Some("main")
+    });
+    assert_eq!(
+        cx.sb
+            .git(&cx.sb.path("repos/web"), &["branch", "--show-current"]),
+        "main"
+    );
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
 }

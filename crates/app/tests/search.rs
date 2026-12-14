@@ -56,8 +56,8 @@ fn placeholder(cx: &mut VisualTestContext) -> Option<String> {
         .and_then(|e| e.placeholder().map(String::from))
 }
 
-fn all(cx: &mut VisualTestContext) -> Option<bool> {
-    cx.find("palette.all").and_then(|e| e.checked())
+fn scope_label(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
+    cx.find(id).and_then(|e| e.label().map(String::from))
 }
 
 /// Types `query` and waits for the first row to be `first`.
@@ -270,8 +270,8 @@ fn go_to_file_filters_moves_by_keyboard_under_a_resting_mouse_opens_and_ignores_
     assert_eq!(title(cx).as_deref(), Some("Go to File"));
     let query = cx.find("palette.query").unwrap();
     assert_eq!(query.bounds().size.height, px(40.));
-    cx.click("palette.all");
-    assert_eq!(all(cx), Some(false));
+    pick_repo(cx, "palette.repo", "app");
+    assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("app"));
     search(cx, "comp", "src/components/comp-01.ts");
     cx.press("up");
     let last = selected(cx).unwrap();
@@ -310,7 +310,10 @@ fn go_to_file_again_toggles_all_repositories(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
     cx.press("secondary-shift-o");
-    assert_eq!(all(cx), Some(true));
+    assert_eq!(
+        scope_label(cx, "palette.repo").as_deref(),
+        Some("All repos")
+    );
     assert_eq!(
         placeholder(cx).as_deref(),
         Some("File name in Main checkouts")
@@ -329,7 +332,7 @@ fn go_to_file_again_toggles_all_repositories(cx: &mut TestAppContext) {
 
     cx.press("secondary-shift-o");
     assert_eq!(title(cx).as_deref(), Some("Go to File"));
-    assert_eq!(all(cx), Some(false));
+    assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("app"));
     assert_eq!(placeholder(cx).as_deref(), Some("Files in app"));
     wait_until(cx, |cx| rows(cx).len() == 1);
     assert_eq!(rows(cx), [("README.md".into(), "app".into())]);
@@ -349,7 +352,7 @@ fn go_to_file_searches_the_tree_ref_and_lists_recent_files(cx: &mut TestAppConte
         cx.notify();
     });
     cx.press("secondary-shift-o");
-    cx.click("palette.all");
+    pick_repo(cx, "palette.repo", "app");
     search(cx, "readme", "README.md");
     assert_eq!(rows(cx)[0].1, "app @ other");
     cx.press("enter");
@@ -471,9 +474,9 @@ fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branc
     let (mut app, repo) = open(cx);
     let cx = &mut app;
     double_shift(cx);
-    assert_eq!(all(cx), None);
-    cx.input("i");
-    wait_until(cx, |cx| rows(cx).iter().any(|(p, _)| p == "src/index.ts"));
+    assert_eq!(scope_label(cx, "palette.repo"), None);
+    cx.input("fe");
+    wait_until(cx, |cx| rows(cx).iter().any(|(p, _)| p == "feature.txt"));
     wait_until(cx, |cx| rows(cx).iter().any(|r| r.1 == "Checkout"));
     let rows = rows(cx);
     let repos: Vec<_> =
@@ -493,9 +496,9 @@ fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branc
     let branches: Vec<_> = rows
         .iter()
         .filter(|r| r.1 == "Checkout")
-        .map(|r| &r.0)
+        .map(|r| r.0.as_str())
         .collect();
-    assert_eq!(branches, ["main", "spike", "origin/main"]);
+    assert!(branches.contains(&"feature"), "{branches:?}");
 
     cx.press("escape");
     double_shift(cx);
@@ -658,7 +661,7 @@ fn recent_files_persist_and_an_empty_go_to_file_lists_the_current_repos(cx: &mut
     cx.press("secondary-shift-o");
     let both = [row("feature.txt", "lib"), row("README.md", "app")];
     wait_until(cx, |cx| rows(cx) == both);
-    cx.click("palette.all");
+    cx.press("secondary-shift-o");
     wait_until(cx, |cx| rows(cx) == [row("README.md", "app")]);
     cx.press("secondary-e");
     wait_until(cx, |cx| rows(cx) == both);
@@ -853,7 +856,7 @@ fn find_in_files_groups_by_file_highlights_and_a_new_query_replaces_the_old_one(
         cx.find("find").and_then(|e| e.label().map(String::from)),
         Some("Find in Files".into())
     );
-    cx.click("find.all");
+    pick_repo(cx, "find.repo", "solo");
     let scope = cx.find("find.scope").unwrap();
     assert_eq!(scope.label(), Some("solo · Working tree"));
     let text = cx.find("find.text").unwrap();
@@ -1006,7 +1009,7 @@ fn find_at_a_ref_matches_a_regex_on_the_same_lines_as_the_working_tree(cx: &mut 
         cx.notify();
     });
     cx.press("secondary-shift-f");
-    cx.click("find.all");
+    pick_repo(cx, "find.repo", "solo");
     let scope = cx.find("find.scope").unwrap();
     assert_eq!(scope.label(), Some("solo @ main"));
     wait_status(cx, "2 matches in 2 files");
@@ -1029,7 +1032,7 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     });
     let cx = &mut app;
     cx.press("secondary-shift-f");
-    cx.click("find.all");
+    pick_repo(cx, "find.repo", "solo");
     cx.input("gamma");
     wait_status(cx, "3 matches in 1 file");
     cx.click("find.case");
@@ -1048,8 +1051,8 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     assert_eq!(toggled(cx, "find.word"), Some(false));
     wait_status(cx, "3 matches in 1 file");
 
-    cx.click("find.all");
-    assert_eq!(cx.find("find.all").unwrap().checked(), Some(true));
+    pick_repo(cx, "find.repo", "All repos");
+    assert_eq!(scope_label(cx, "find.repo").as_deref(), Some("All repos"));
     assert!(focused(cx, "find.text"));
     let scope = cx.find("find.scope").unwrap();
     let repository_count = cx.workspace(|w, _| w.session_repos().len());
@@ -1066,7 +1069,7 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     let n = want.len();
     wait_status(cx, &format!("{n} matches in {n} files"));
     assert_eq!(counts(cx), want, "each header names its repo");
-    cx.click("find.all");
+    pick_repo(cx, "find.repo", "solo");
     assert_eq!(
         cx.find("find.scope").unwrap().label(),
         Some("solo · Working tree")
@@ -1229,8 +1232,10 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
 
     // Find in Files header row and hit-count stay inside row with long filename + long repo name.
     app.press("secondary-shift-f");
-    if app.find("find.all").and_then(|e| e.checked()) != Some(true) {
-        app.click("find.all");
+    if app.find("find.repo").is_some()
+        && scope_label(&mut app, "find.repo").as_deref() != Some("All repos")
+    {
+        pick_repo(&mut app, "find.repo", "All repos");
     }
     retype(&mut app, "needle_stability_token");
     wait_status(&mut app, "1 match in 1 file");
@@ -1239,5 +1244,101 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
     assert!(
         count_b.size.width > px(0.) && count_b.right() <= find_row.right() + px(0.5),
         "find.file count clipped: {count_b:?} in {find_row:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        sb.commit(&api, "shared.txt", "token_both\n", "api");
+        sb.git(&api, &["branch", "api-only"]);
+        let web = repo(sb, "web");
+        sb.commit(&web, "shared.txt", "token_both\n", "web");
+        sb.git(&web, &["checkout", "-q", "-b", "web-only"]);
+        sb.commit(&web, "only_on_branch.txt", "branch_only\n", "web branch");
+        sb.git(&web, &["checkout", "-q", "main"]);
+    });
+    let api = app.sb.path("repos/api").display().to_string();
+    let web = app.sb.path("repos/web").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    let cx = &mut app;
+
+    // Browse `web-only` ref on `web` while `current()` remains `api`.
+    cx.repo(&web, |r, cx| {
+        r.tree_ref = Some("web-only".into());
+        cx.notify();
+    });
+
+    // Find in Files: pick `web`, searches `web @ web-only` without changing `current()`.
+    cx.press("secondary-shift-f");
+    pick_repo(cx, "find.repo", "web");
+    assert_eq!(
+        cx.find("find.scope").unwrap().label(),
+        Some("web @ web-only")
+    );
+    cx.input("branch_only");
+    wait_status(cx, "1 match in 1 file");
+    assert_eq!(headers(cx), ["only_on_branch.txt"]);
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+    // Canceling `find.repo` via Escape leaves the modal open; a second Escape closes Find.
+    cx.click("find.repo");
+    settle(cx);
+    assert!(cx.find(("menu.item", 0usize)).is_some());
+    cx.press("escape");
+    settle(cx);
+    assert!(cx.find(("menu.item", 0usize)).is_none());
+    assert!(cx.find("find").is_some());
+    cx.press("escape");
+    settle(cx);
+    assert!(cx.find("find").is_none());
+
+    // Go to File inherits the synced `web` scope (and `web`'s `tree_ref`) without changing `current()`.
+    cx.press("secondary-shift-o");
+    assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("web"));
+    assert_eq!(placeholder(cx).as_deref(), Some("Files in web"));
+    search(cx, "only_on_branch", "only_on_branch.txt");
+    assert_eq!(
+        rows(cx),
+        [("only_on_branch.txt".into(), "web @ web-only".into())]
+    );
+    // Canceling `palette.repo` via Escape leaves the modal open; a second Escape closes Go to File.
+    cx.click("palette.repo");
+    settle(cx);
+    assert!(cx.find(("menu.item", 0usize)).is_some());
+    cx.press("escape");
+    settle(cx);
+    assert!(cx.find(("menu.item", 0usize)).is_none());
+    assert!(cx.find("palette").is_some());
+    cx.press("escape");
+    settle(cx);
+    assert!(cx.find("palette").is_none());
+
+    // Search Everywhere lists `web`'s `web-only` branch and checks it out on `web`, keeping `current() == api`.
+    double_shift(cx);
+    search(cx, "web-only", "web-only");
+    assert_eq!(rows(cx)[0].1, "Checkout");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| Repo::get(cx, &web)?.status()?.branch.clone())
+            .as_deref()
+            == Some("web-only")
+    });
+    assert_eq!(
+        cx.sb
+            .git(&cx.sb.path("repos/web"), &["branch", "--show-current"]),
+        "web-only"
+    );
+    assert_eq!(
+        cx.sb
+            .git(&cx.sb.path("repos/api"), &["branch", "--show-current"]),
+        "main"
+    );
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
     );
 }

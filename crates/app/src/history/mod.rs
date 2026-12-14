@@ -31,7 +31,11 @@ pub(crate) fn open_commit(repo: &str, sha: &str, window: &mut Window, cx: &mut A
 }
 
 pub(crate) fn open_file_history(repo: String, path: String, window: &mut Window, cx: &mut App) {
-    log::open_file_history(repo, path, window, cx);
+    if let Some(log) = dock::open_doc_view(Doc::Log { repo }, window, cx)
+        .and_then(|view| view.downcast::<Log>().ok())
+    {
+        log.update(cx, |log, cx| log.select_path(path, window, cx));
+    }
 }
 
 pub(crate) fn open_line_history(
@@ -56,7 +60,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.log"),
         view: |w, cx| cx.new(|cx| Log::new(w, cx)).into(),
         shown: None,
-        repo: None,
+        repo: Some(|v, cx| v.clone().downcast::<Log>().ok()?.read(cx).picked_repo()),
     };
     dock::register_app(cx, log);
     dock::register_doc(cx, "log", LogDoc);
@@ -93,12 +97,16 @@ impl DocKind for LogDoc {
         "doc.log".into()
     }
 
-    fn title(&self, doc: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
-        format!(
-            "Log · {}",
-            Workspace::get(cx).name_of(doc.repo().unwrap_or_default())
-        )
-        .into()
+    fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
+        let repo = view
+            .and_then(|v| v.clone().downcast::<Log>().ok())
+            .and_then(|log| log.read(cx).picked_repo());
+        let path = repo.as_deref().or(doc.repo()).unwrap_or_default();
+        format!("Log · {}", Workspace::get(cx).name_of(path)).into()
+    }
+
+    fn repo(&self, view: &AnyView, cx: &App) -> Option<String> {
+        view.clone().downcast::<Log>().ok()?.read(cx).picked_repo()
     }
 }
 

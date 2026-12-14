@@ -26,7 +26,7 @@ use crate::shell::{self, Side as Column};
 use crate::ui::key_hints::HintClick;
 use crate::ui::suggest::{Commit, Focused};
 use crate::ui::theme::control::ICON;
-use crate::ui::{self, Icon, Suggest, segmented, space, text, theme};
+use crate::ui::{self, Icon, RepoScope, Suggest, segmented, space, text, theme};
 use crate::util::{Status, base_name, dir_name, letter, status_of};
 use crate::{actions, chat};
 use kernel::blocking;
@@ -170,6 +170,7 @@ enum TreeRowKind {
         name: String,
         detail: String,
         show_detail: bool,
+        pinned_ref: bool,
         open: bool,
         available: bool,
     },
@@ -266,6 +267,7 @@ impl TreeRow {
 pub struct Tree {
     live: bool,
     browse: bool,
+    repo_scope: RepoScope,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     field: Entity<Suggest>,
@@ -281,12 +283,13 @@ pub struct Tree {
 impl Tree {
     pub fn new(live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
+        let this = cx.weak_entity();
         let field = cx.new(|cx| {
             let field = Suggest::new(
-                |cx| {
-                    Workspace::get(cx)
-                        .session_current()
-                        .and_then(|repo| Repo::get(cx, repo))
+                move |cx| {
+                    this.upgrade()
+                        .and_then(|t| t.read(cx).ref_repo(cx))
+                        .and_then(|repo| Repo::get(cx, &repo))
                         .and_then(|r| r.branch_names.as_ref())
                         .into_iter()
                         .flatten()
@@ -310,9 +313,16 @@ impl Tree {
             }),
             cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
             chat::observe_open(cx),
-            cx.subscribe(&field, |_, _, Commit(value), cx| set_ref(value, cx)),
-            cx.subscribe(&field, |_, _, _: &Focused, cx| {
-                if let Some(repo) = Workspace::get(cx).session_current().map(String::from) {
+            cx.subscribe(&field, |this, _, Commit(value), cx| {
+                if let Some(repo) = this.ref_repo(cx) {
+                    set_ref(&repo, value, cx);
+                    if !value.trim().is_empty() {
+                        this.expand(&repo, "", true, cx);
+                    }
+                }
+            }),
+            cx.subscribe(&field, |this, _, _: &Focused, cx| {
+                if let Some(repo) = this.ref_repo(cx) {
                     Repo::update(cx, &repo, |r, cx| r.load_branch_names(cx));
                 }
             }),
@@ -320,6 +330,7 @@ impl Tree {
         let mut this = Tree {
             live,
             browse: false,
+            repo_scope: RepoScope::Follow,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             field,
@@ -335,6 +346,12 @@ impl Tree {
         this
     }
 
+    fn ref_repo(&self, cx: &App) -> Option<String> {
+        self.repo_scope
+            .resolve(Workspace::get(cx))
+            .map(String::from)
+    }
+
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
         if w.scope().id() != &self.scope {
@@ -346,9 +363,10 @@ impl Tree {
             self.key = None;
         }
         let revision = |path: &str| Repo::get(cx, path).and_then(|r| r.tree_ref.clone());
-        let key = w
-            .session_current()
-            .map(|path| (path.to_string(), revision(path)));
+        let key = self.ref_repo(cx).map(|path| {
+            let rev = revision(&path);
+            (path, rev)
+        });
         self.sync_roots(cx);
         if key != self.key {
             self.key = key;
@@ -492,12 +510,14 @@ impl Tree {
         }
         let shared = set.and_then(crate::sessions::shared_branch);
         for (index, (repo, name, available, detail)) in roots.into_iter().enumerate() {
+            let pinned_ref =
+                !changes && available && Repo::get(cx, &repo).is_some_and(|r| r.tree_ref.is_some());
             let show_detail = !detail.is_empty()
                 && (!self.live
                     || changes
                     || !available
                     || Some(detail.as_str()) != shared
-                    || Repo::get(cx, &repo).is_some_and(|r| r.tree_ref.is_some()));
+                    || pinned_ref);
             let open = available && root_open(&repo, current, cx);
             rows.push(TreeRow {
                 repo: repo.clone(),
@@ -506,6 +526,7 @@ impl Tree {
                     name,
                     detail,
                     show_detail,
+                    pinned_ref,
                     open,
                     available,
                 },
@@ -582,12 +603,10 @@ impl Tree {
         self.sel = Some((repo.into(), path.into()));
         if path.is_empty() {
             if let Some(open) = expand {
-                Workspace::global(cx).update(cx, |w, cx| w.set_current(Some(repo.into()), cx));
                 self.expand(repo, path, !open, cx);
             }
         } else if let Some(listing) = self.roots.get(repo) {
             let rev = listing.rev.clone();
-            Workspace::global(cx).update(cx, |w, cx| w.set_current(Some(repo.into()), cx));
             if let Some(open) = expand {
                 self.expand(repo, path, !open, cx);
             } else {
@@ -771,10 +790,20 @@ impl Tree {
             .is_some_and(|(r, p)| r == repo && p == path)
     }
 
-    fn header(&self, current: ExplorerMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn header(
+        &self,
+        current: ExplorerMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         use ExplorerMode::{Changes, Files};
         let t = theme(cx);
         let at = self.key.as_ref().is_some_and(|k| k.1.is_some());
+        let any_at = at
+            || Workspace::get(cx)
+                .session_repos()
+                .iter()
+                .any(|r| Repo::get(cx, &r.path).is_some_and(|r| r.tree_ref.is_some()));
         let nest = ui_state::get("tree.nesting", cx).unwrap_or(true);
         let tip = |tip: &'static str| {
             move |window: &mut Window, cx: &mut App| Tooltip::new(tip).build(window, cx)
@@ -825,7 +854,7 @@ impl Tree {
                     ui::icon_button("tree.browse", Icon::Branch.size(ICON), cx),
                     "Browse a branch, tag or commit",
                 )
-                .when(at && can_browse, |d| d.text_color(t.accent))
+                .when(any_at && can_browse, |d| d.text_color(t.accent))
                 .when(!can_browse, |d| d.opacity(0.4))
                 .when(can_browse, |d| {
                     d.on_hint_click(cx.listener(|this, _, _, cx| {
@@ -879,72 +908,134 @@ impl Tree {
                     )),
             )
             .child(tools);
+        let entity = cx.entity();
+        let repo_picker = ui::repo_picker(
+            "tree.repo",
+            &self.repo_scope,
+            false,
+            move |next, window, cx| {
+                entity.update(cx, |this, cx| {
+                    if this.repo_scope != next {
+                        this.repo_scope = next;
+                        this.sync(window, cx);
+                        cx.notify();
+                    }
+                });
+            },
+            window,
+            cx,
+        );
         let back = ui::icon_button("tree.back", Icon::Close.size(px(12.)), cx)
             .test_support()
             .aria_label("Back to the working tree")
             .tooltip(tip("Back to the working tree"))
-            .on_hint_click(|_, _, cx| set_ref("", cx));
-        let ref_bar = ui::band(div(), cx)
+            .on_hint_click(cx.listener(|this, _, _, cx| {
+                if let Some(repo) = this.ref_repo(cx) {
+                    set_ref(&repo, "", cx);
+                }
+            }));
+        let ref_input = div()
+            .id("tree.ref")
+            .test_support()
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::SM)
-            .h(theme::scale(px(36.)))
-            .px(space::LG)
-            .when(!self.live, |d| {
-                d.child(
+            .gap(space::XS)
+            .when(self.live, |d| d.min_w_0().flex_1())
+            .when(!self.live, |d| d.w(px(120.)))
+            .tooltip(tip("Browse a branch, tag or commit"))
+            .child(
+                div()
+                    .flex()
+                    .text_color(if at { t.accent } else { t.muted })
+                    .child(Icon::Branch.size(px(12.))),
+            )
+            .child(div().flex_1().min_w_0().child(self.field.clone()));
+        let nesting = ui::icon_button("tree.nesting", Icon::Tree.size(px(14.)), cx)
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Nest related files")
+            .aria_toggled(nest.into())
+            .when(nest, |b| b.text_color(t.accent))
+            .tooltip(tip("Nest related files"))
+            .on_hint_click(cx.listener(move |_, _, _, cx| {
+                ui_state::set("tree.nesting", !nest, cx);
+                cx.notify();
+            }));
+        let editing = self.live && self.browse && current == Files && self.key.is_some();
+        let ref_bar = if self.live {
+            let done = ui::quiet_button("tree.browse.done", "Done", cx)
+                .test_support()
+                .on_hint_click(cx.listener(|this, _, w, cx| {
+                    this.browse = false;
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }));
+            let bar = ui::band(div(), cx)
+                .flex()
+                .flex_col()
+                .flex_none()
+                .min_w_0()
+                .overflow_hidden()
+                .gap(space::XS)
+                .px(space::MD)
+                .py(space::XS);
+            if let Some(picker) = repo_picker {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .min_w_0()
+                        .child(picker)
+                        .child(div().flex_1())
+                        .child(nesting)
+                        .child(done),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .min_w_0()
+                        .child(ref_input)
+                        .when(at, |d| d.child(back)),
+                )
+            } else {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .min_w_0()
+                        .child(ref_input)
+                        .when(at, |d| d.child(back))
+                        .child(nesting)
+                        .child(done),
+                )
+            }
+        } else {
+            ui::band(div(), cx)
+                .flex()
+                .flex_none()
+                .min_w_0()
+                .overflow_hidden()
+                .items_center()
+                .gap(space::SM)
+                .h(theme::scale(px(36.)))
+                .px(space::LG)
+                .child(
                     div()
                         .flex_1()
                         .text_size(text::title())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Browse"),
                 )
-            })
-            .child(
-                div()
-                    .id("tree.ref")
-                    .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::XS)
-                    .when(self.live, |d| d.min_w_0().flex_1())
-                    .when(!self.live, |d| d.w(px(120.)))
-                    .tooltip(tip("Browse a branch, tag or commit"))
-                    .child(
-                        div()
-                            .flex()
-                            .text_color(if at { t.accent } else { t.muted })
-                            .child(Icon::Branch.size(px(12.))),
-                    )
-                    .child(div().flex_1().min_w_0().child(self.field.clone())),
-            )
-            .when(at, |d| d.child(back))
-            .child(
-                ui::icon_button("tree.nesting", Icon::Tree.size(px(14.)), cx)
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label("Nest related files")
-                    .aria_toggled(nest.into())
-                    .when(nest, |b| b.text_color(t.accent))
-                    .tooltip(tip("Nest related files"))
-                    .on_hint_click(cx.listener(move |_, _, _, cx| {
-                        ui_state::set("tree.nesting", !nest, cx);
-                        cx.notify();
-                    })),
-            );
-        let editing = self.live && self.browse && current == Files && self.key.is_some();
-        let ref_bar = ref_bar.when(self.live, |d| {
-            d.child(
-                ui::quiet_button("tree.browse.done", "Done", cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(|this, _, w, cx| {
-                        this.browse = false;
-                        w.focus(&this.focus, cx);
-                        cx.notify();
-                    })),
-            )
-        });
+                .children(repo_picker)
+                .child(ref_input)
+                .when(at, |d| d.child(back))
+                .child(nesting)
+        };
         div()
             .flex()
             .flex_col()
@@ -1018,10 +1109,12 @@ impl Tree {
                 name,
                 detail,
                 show_detail,
+                pinned_ref,
                 open,
                 available,
             } => {
                 let (repo, open, available) = (entry.repo.clone(), *open, *available);
+                let reset_repo = entry.repo.clone();
                 let tip = if detail.is_empty() {
                     name.clone()
                 } else {
@@ -1069,8 +1162,34 @@ impl Tree {
                                 .truncate()
                                 .font_family(ui::theme::mono(cx))
                                 .text_size(text::label())
-                                .text_color(if available { t.muted } else { t.warning })
+                                .text_color(if !available {
+                                    t.warning
+                                } else if *pinned_ref {
+                                    t.accent
+                                } else {
+                                    t.muted
+                                })
                                 .child(detail.clone()),
+                        )
+                    })
+                    .when(*pinned_ref, |d| {
+                        d.child(
+                            ui::titled(
+                                ui::icon_button(
+                                    ("tree.root.reset", i),
+                                    Icon::Close.size(theme::control::CHEVRON),
+                                    cx,
+                                ),
+                                "Back to the working tree",
+                            )
+                            .test_support()
+                            .h(theme::scale(px(18.)))
+                            .min_w(theme::scale(px(18.)))
+                            .px(space::XXS)
+                            .on_hint_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                set_ref(&reset_repo, "", cx);
+                            }),
                         )
                     })
                     .into_any_element();
@@ -1236,7 +1355,7 @@ impl Render for Tree {
             .flex_col()
             .size_full()
             .pb(ui::GAP / 2.)
-            .child(self.header(mode, cx));
+            .child(self.header(mode, window, cx));
         let rows = Rc::new(self.rows(cx));
         for (repo, listing) in &mut self.roots {
             let visible = rows.iter().filter_map(|entry| match &entry.kind {
@@ -1295,13 +1414,10 @@ impl Render for Tree {
     }
 }
 
-/// Browses `value`, trimmed, in the current repo's tree; empty goes back to the working tree.
-fn set_ref(value: &str, cx: &mut App) {
-    let Some(repo) = Workspace::get(cx).session_current().map(String::from) else {
-        return;
-    };
+/// Browses `value`, trimmed, in `repo`'s tree; empty goes back to the working tree.
+fn set_ref(repo: &str, value: &str, cx: &mut App) {
     let v = value.trim();
-    Repo::update(cx, &repo, |r, cx| {
+    Repo::update(cx, repo, |r, cx| {
         r.tree_ref = (!v.is_empty()).then(|| v.into());
         cx.notify();
     });

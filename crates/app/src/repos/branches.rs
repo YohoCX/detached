@@ -22,7 +22,7 @@ use gpui_kit::{
 use super::api::{branch_before, checkout_in, finish_checkout};
 use super::{CheckoutTarget, State, caret, say, sync, widget};
 use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, Icon, radius, text, theme, theme::mono};
+use crate::ui::{self, Icon, RepoScope, radius, text, theme, theme::mono};
 use crate::util::fuzzy;
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
@@ -41,7 +41,15 @@ pub enum Intent {
 /// None closes it.
 pub fn open(intent: Option<Intent>, cx: &mut App) {
     State::global(cx).update(cx, |s, cx| {
-        s.branches = intent;
+        s.branches = intent.map(|i| (i, None));
+        cx.notify();
+    });
+}
+
+/// Opens the popup pinned to `repo` (or following `session_current()` when `None`).
+pub fn open_for(intent: Intent, repo: Option<String>, cx: &mut App) {
+    State::global(cx).update(cx, |s, cx| {
+        s.branches = Some((intent, repo));
         cx.notify();
     });
 }
@@ -52,7 +60,7 @@ pub fn branches(window: &mut Window, cx: &mut App) -> AnyView {
         let state = State::global(cx);
         let _subscriptions = vec![
             Workspace::observe(cx, |this: &mut Widget, cx| {
-                if this.open.as_ref().is_some_and(|(_, popup)| {
+                if this.open.as_ref().is_some_and(|(_, _, popup)| {
                     popup.read(cx).scope.id() != Workspace::get(cx).scope().id()
                 }) {
                     open(None, cx);
@@ -72,16 +80,20 @@ pub fn branches(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Widget {
-    open: Option<(Intent, Entity<Popup>)>,
+    open: Option<(Intent, Option<String>, Entity<Popup>)>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Widget {
-    /// Mounts a fresh popup when the intent changed.
+    /// Mounts a fresh popup when the intent or target repo changed.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let intent = State::global(cx).read(cx).branches;
-        if self.open.as_ref().map(|o| o.0) != intent {
-            self.open = intent.map(|i| (i, cx.new(|cx| Popup::new(i, window, cx))));
+        let target = State::global(cx).read(cx).branches.clone();
+        let shown = self.open.as_ref().map(|(i, r, _)| (*i, r.clone()));
+        if shown != target {
+            self.open = target.map(|(i, r)| {
+                let popup = cx.new(|cx| Popup::new(i, r.clone(), window, cx));
+                (i, r, popup)
+            });
             cx.notify();
         }
     }
@@ -90,8 +102,14 @@ impl Widget {
 impl Render for Widget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let current = Workspace::get(cx).current().is_some();
-        let st = Repo::current(cx).and_then(Repo::status);
+        let w = Workspace::get(cx);
+        let current = w.session_current();
+        let st = current
+            .and_then(|p| Repo::get(cx, p))
+            .and_then(Repo::status);
+        let repo_name = (w.session_repos().len() > 1)
+            .then(|| current.map(|p| w.name_of(p).to_owned()))
+            .flatten();
         let label = st.map_or("—".to_string(), |st| {
             let head = st.head.as_deref().map_or("?", |h| h.get(..8).unwrap_or(h));
             st.branch.clone().unwrap_or(format!("{head} (detached)"))
@@ -103,14 +121,18 @@ impl Render for Widget {
                 .map(|(a, n)| format!("{a}{n}"))
                 .collect()
         });
+        let display = match &repo_name {
+            Some(name) => format!("{name} · {label}"),
+            None => label.clone(),
+        };
         let aria = if counts.is_empty() {
-            label.clone()
+            display
         } else {
-            format!("{label} {}", counts.join(" "))
+            format!("{display} {}", counts.join(" "))
         };
         let trigger = widget("branches", "Branches", aria, self.open.is_some(), cx)
             .max_w(theme::control::branch_max())
-            .map(|b| match current {
+            .map(|b| match current.is_some() {
                 false => b.opacity(0.5),
                 true => b.on_hint_click(cx.listener(|this, _, window, cx| {
                     let shown = State::global(cx).read(cx).branches.is_some();
@@ -125,6 +147,17 @@ impl Render for Widget {
                     .text_color(t.accent)
                     .child(Icon::Branch.size(theme::control::ICON)),
             )
+            .when_some(repo_name, |b, name| {
+                b.child(
+                    div()
+                        .flex_initial()
+                        .min_w_0()
+                        .max_w(theme::control::repo_chip_max())
+                        .truncate()
+                        .text_color(t.muted)
+                        .child(name),
+                )
+            })
             .child(div().min_w_0().truncate().child(label))
             .children(counts.into_iter().map(|c| {
                 div()
@@ -135,7 +168,7 @@ impl Render for Widget {
                     .child(c)
             }))
             .child(caret(cx));
-        let content = self.open.as_ref().map(|o| o.1.clone().into_any_element());
+        let content = self.open.as_ref().map(|o| o.2.clone().into_any_element());
         ui::popup(
             "branches",
             trigger,
@@ -241,9 +274,11 @@ enum Next {
 
 struct Popup {
     scope: Scope,
+    repo_scope: RepoScope,
     repo: Option<String>,
     intent: Intent,
     head: String,
+    load_seq: u64,
     focus: FocusHandle,
     cancel: FocusHandle,
     confirm: FocusHandle,
@@ -268,12 +303,26 @@ struct Popup {
     _subscriptions: Vec<Subscription>,
 }
 
+fn head_branch(scope: &Scope, repo: Option<&str>, cx: &App) -> String {
+    repo.and_then(|r| Repo::get_in(cx, scope.id(), r)?.status()?.branch.clone())
+        .unwrap_or_else(|| "HEAD".into())
+}
+
 impl Popup {
-    fn new(intent: Intent, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let scope = Workspace::get(cx).scope().clone();
-        let repo = Workspace::get(cx).current().map(String::from);
-        let head = Repo::current(cx).and_then(|r| r.status()?.branch.clone());
-        let head = head.unwrap_or("HEAD".into());
+    fn new(
+        intent: Intent,
+        repo: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let w = Workspace::get(cx);
+        let scope = w.scope().clone();
+        let repo_scope = match repo {
+            Some(path) => RepoScope::Pinned(path),
+            None => RepoScope::Follow,
+        };
+        let repo = repo_scope.resolve(w).map(String::from);
+        let head = head_branch(&scope, repo.as_deref(), cx);
         let placeholder = match intent {
             Intent::Delete => "Delete branch…",
             _ => "Search branches",
@@ -298,9 +347,11 @@ impl Popup {
         ];
         let mut this = Popup {
             scope,
+            repo_scope,
             repo,
             intent,
             head: head.clone(),
+            load_seq: 0,
             focus: cx.focus_handle(),
             cancel: cx.focus_handle().tab_index(0).tab_stop(true),
             confirm: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -332,14 +383,62 @@ impl Popup {
         this
     }
 
+    fn focus_current(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.sub {
+            _ if self.repo.is_none() => window.focus(&self.focus, cx),
+            Sub::List => self.query.update(cx, |s, cx| s.focus(window, cx)),
+            Sub::New { .. } | Sub::Track(_) => self.text.update(cx, |s, cx| s.focus(window, cx)),
+            Sub::NotMerged { .. } | Sub::DeleteRemote(..) => window.focus(&self.cancel, cx),
+            Sub::Menu(_) => window.focus(&self.focus, cx),
+        }
+    }
+
+    fn switch_repo(&mut self, next: RepoScope, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            self.focus_current(window, cx);
+            return;
+        }
+        let prev = self.repo.clone();
+        self.repo_scope = next;
+        let repo = self
+            .repo_scope
+            .resolve(Workspace::get(cx))
+            .map(String::from);
+        if repo == prev {
+            self.focus_current(window, cx);
+            return;
+        }
+        self.repo = repo;
+        self.head = head_branch(&self.scope, self.repo.as_deref(), cx);
+        self.branches = None;
+        self.error = None;
+        self.items = Rc::default();
+        self.sel = 0;
+        self.pending = None;
+        let sub = match self.intent {
+            Intent::New => Sub::New {
+                start: "HEAD".into(),
+                label: self.head.clone(),
+            },
+            _ => Sub::List,
+        };
+        self.go(sub, window, cx);
+        self.load(window, cx);
+    }
+
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        self.load_seq += 1;
+        let seq = self.load_seq;
         let done = self.scope.branches(cx, repo);
         cx.spawn_in(window, async move |this, cx| {
             let loaded = done.await;
             this.update_in(cx, |this, window, cx| {
+                if this.load_seq != seq {
+                    return;
+                }
                 match loaded {
                     Ok(b) => {
                         let local = b.local.into_iter().map(Branch::Local).collect();
@@ -1199,7 +1298,35 @@ impl Popup {
 }
 
 impl Render for Popup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let header = ui::repo_picker(
+            "branches.repo",
+            &self.repo_scope,
+            false,
+            move |next, window, cx| {
+                entity.update(cx, |this, cx| this.switch_repo(next, window, cx));
+            },
+            window,
+            cx,
+        )
+        .map(|picker| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui::space::SM)
+                .px(ui::space::MD)
+                .pb(ui::space::SM)
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme(cx).muted)
+                        .child("Repository"),
+                )
+                .child(picker)
+        });
         let body = match &self.sub {
             _ if self.repo.is_none() => pad("Select a repository first.", cx).into_any_element(),
             Sub::List => self.list(cx),
@@ -1209,32 +1336,10 @@ impl Render for Popup {
             Sub::NotMerged { name, commits } => self.not_merged_view(name, commits, cx),
             Sub::DeleteRemote(b, full) => self.delete_remote_view(b, full, cx),
         };
-        let focus = std::mem::take(&mut self.focus_on_mount);
-        let this = cx.weak_entity();
-        div()
-            .id("branches.popup")
-            .test_support()
-            .when(focus, |d| {
-                d.on_prepaint(move |_, w, cx| {
-                    let this = this.clone();
-                    w.defer(cx, move |w, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            let input = if matches!(this.sub, Sub::New { .. }) {
-                                &this.text
-                            } else {
-                                &this.query
-                            };
-                            input.update(cx, |s, cx| s.focus(w, cx));
-                        });
-                    });
-                })
-            })
-            .track_focus(&self.focus)
-            .role(Role::Dialog)
-            .aria_label("Branches")
+        let body = div()
             .flex()
             .flex_col()
-            .w(px(440.))
+            .track_focus(&self.focus)
             // The text fields bind these keys; the rest reach the key down handler.
             .capture_action(on::<MoveUp>("up", cx))
             .capture_action(on::<MoveDown>("down", cx))
@@ -1248,6 +1353,32 @@ impl Render for Popup {
                     cx.stop_propagation();
                 }
             }))
+            .child(body);
+        let focus = std::mem::take(&mut self.focus_on_mount);
+        let this = cx.weak_entity();
+        div()
+            .id("branches.popup")
+            .test_support()
+            .when(focus, |d| {
+                d.on_prepaint(move |_, w, cx| {
+                    let this = this.clone();
+                    w.defer(cx, move |w, cx| {
+                        let _ = this.update(cx, |this, cx| this.focus_current(w, cx));
+                    });
+                })
+            })
+            .role(Role::Dialog)
+            .aria_label("Branches")
+            .flex()
+            .flex_col()
+            .w(px(440.))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && this.key("escape", window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            .children(header)
             .child(body)
     }
 }

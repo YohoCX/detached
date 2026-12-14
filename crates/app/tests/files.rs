@@ -1286,7 +1286,7 @@ fn local_changes_wait_for_each_checkout_and_keep_the_list_during_refresh(cx: &mu
     app.workspace(|w, cx| w.set_current(None, cx));
     assert_eq!(
         label(&mut app, "changes.empty").as_deref(),
-        Some("No repository")
+        Some("No local changes")
     );
 }
 
@@ -2955,4 +2955,165 @@ fn nesting_settings_inputs_and_primary_button_stay_stable_across_states(cx: &mut
     settle(cx);
     let save2 = cx.find("files.nesting.save").unwrap().bounds();
     assert_eq!(save2.size.width, save0.size.width);
+}
+
+#[gpui_kit::test]
+fn changes_repo_picker_all_repos_and_open_compare_for_keep_current_repo(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        write(&api, [("api.txt", "api change\n")]);
+        let web = repo(sb, "web");
+        sb.git(&web, &["checkout", "-q", "-b", "feature"]);
+        sb.commit(&web, "branch.txt", "branch change\n", "web branch commit");
+        write(&web, [("web.txt", "web change\n")]);
+    });
+    let api = app.sb.path("repos/api").display().to_string();
+    let web = app.sb.path("repos/web").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    open_changes(&mut app);
+    wait_until(&mut app, |app| {
+        changes(app).iter().any(|r| r == "api.txt untracked")
+    });
+
+    // Switch Changes picker to `web`: shows `web.txt`, opens diff for `web`, keeps current `api`.
+    pick_repo(&mut app, "changes.repo", "web");
+    assert_eq!(app.find("changes.repo").unwrap().label(), Some("web"));
+    wait_until(&mut app, |app| {
+        changes(app).iter().any(|r| r == "web.txt untracked")
+            && !changes(app).iter().any(|r| r == "api.txt untracked")
+    });
+    app.click(("changes.row", 1usize));
+    settle(&app);
+    assert_eq!(
+        app.workspace(|w, _| match w.shown() {
+            Some(Doc::Diff(d)) => Some((d.repo.clone(), d.path.clone())),
+            _ => None,
+        }),
+        Some((web.clone(), "web.txt".into()))
+    );
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // Switch Changes picker to "All repos": shows both repos' files, acts on clicked row's repo.
+    pick_repo(&mut app, "changes.repo", "All repos");
+    assert_eq!(app.find("changes.repo").unwrap().label(), Some("All repos"));
+    wait_until(&mut app, |app| {
+        let rows = changes(app);
+        rows.iter().any(|r| r == "api.txt untracked")
+            && rows.iter().any(|r| r == "web.txt untracked")
+    });
+    let row_of = |app: &mut VisualTestContext, name: &str| {
+        (0usize..10)
+            .find(|&i| {
+                app.find(("changes.row", i))
+                    .is_some_and(|e| e.label() == Some(name))
+            })
+            .unwrap_or_else(|| panic!("{name} row"))
+    };
+    let api_row = row_of(&mut app, "api.txt");
+    app.click(("changes.row", api_row));
+    settle(&app);
+    assert_eq!(
+        app.workspace(|w, _| match w.shown() {
+            Some(Doc::Diff(d)) => Some((d.repo.clone(), d.path.clone())),
+            _ => None,
+        }),
+        Some((api.clone(), "api.txt".into()))
+    );
+    let web_row = row_of(&mut app, "web.txt");
+    app.click(("changes.row", web_row));
+    settle(&app);
+    assert_eq!(
+        app.workspace(|w, _| match w.shown() {
+            Some(Doc::Diff(d)) => Some((d.repo.clone(), d.path.clone())),
+            _ => None,
+        }),
+        Some((web.clone(), "web.txt".into()))
+    );
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // `files::open_compare_for` pins Changes to `web` in Compare mode without changing `current()`.
+    app.update(|w, cx| detached_app::files::open_compare_for(web.clone(), w, cx));
+    wait_until(&mut app, |app| {
+        changes(app).iter().any(|r| r == "branch.txt added")
+    });
+    assert_eq!(app.find("changes.repo").unwrap().label(), Some("web"));
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}
+
+#[gpui_kit::test]
+fn explorer_ref_picker_inline_reset_and_clicks_keep_current_repo(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        sb.commit(&api, "api.txt", "api\n", "api");
+        let web = repo(sb, "web");
+        sb.commit(&web, "base.txt", "base\n", "base");
+        sb.git(&web, &["checkout", "-q", "-b", "web-feat"]);
+        sb.commit(&web, "extra.txt", "extra\n", "extra");
+    });
+    let api = cx.sb.path("repos/api").display().to_string();
+    let web = cx.sb.path("repos/web").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    if cx.find("tree.files").is_none() {
+        cx.click("sessions.row.main");
+    }
+    cx.click("tree.files");
+    wait_until(cx, |cx| !tree(cx).is_empty());
+
+    // Clicking `web` root and a file inside `web` must not change `Workspace::current()`.
+    let web_root = (0usize..4)
+        .find(|&i| {
+            cx.find(("tree.root", i))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .expect("web root");
+    cx.click(("tree.root", web_root));
+    wait_until(cx, |cx| tree(cx).contains(&"extra.txt".to_string()));
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+    click_row(cx, "extra.txt");
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // Pick `web` in Explorer ref bar and browse `main`: only `web` moves to `main`, `current()` stays `api`.
+    cx.update(|w, _| w.activate_window());
+    cx.click("tree.browse");
+    wait_until(cx, |cx| cx.find("tree.repo").is_some());
+    pick_repo(cx, "tree.repo", "web");
+    assert_eq!(cx.find("tree.repo").unwrap().label(), Some("web"));
+    cx.click("tree.ref");
+    cx.input("main");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.repo(&web, |r, _| r.tree_ref.as_deref() == Some("main"))
+    });
+    wait_until(cx, |cx| !tree(cx).contains(&"extra.txt".to_string()));
+    assert!(cx.repo(&api, |r, _| r.tree_ref.is_none()));
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // Close ref bar and clear `web`'s ref via the inline `×` reset chip on its root row.
+    cx.click("tree.browse.done");
+    wait_until(cx, |cx| cx.find(("tree.root.reset", web_root)).is_some());
+    cx.click(("tree.root.reset", web_root));
+    wait_until(cx, |cx| cx.repo(&web, |r, _| r.tree_ref.is_none()));
+    wait_until(cx, |cx| tree(cx).contains(&"extra.txt".to_string()));
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
 }

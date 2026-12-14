@@ -18,7 +18,7 @@ use super::api::{DiffDoc, Location, Side, show_companion_diff};
 use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::ui::key_hints::HintClick;
 use crate::ui::suggest::Commit;
-use crate::ui::{self, Icon, Suggest, space, text, theme};
+use crate::ui::{self, Icon, RepoScope, Suggest, space, text, theme};
 use crate::util::{base_name, status_of};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -44,13 +44,17 @@ enum Row {
         count: usize,
         open: bool,
     },
-    File(FileChange),
+    File {
+        repo: String,
+        change: FileChange,
+    },
 }
 
 pub struct Changes {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     base: Entity<Suggest>,
+    repo_scope: RepoScope,
     /// Group titles collapsed.
     collapsed: HashSet<String>,
     /// In Compare, the current repo and its base.
@@ -60,10 +64,31 @@ pub struct Changes {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Opens Changes in Compare mode pinned to `repo` without changing `Workspace::current()`.
+pub fn open_compare_for(repo: String, window: &mut Window, cx: &mut App) {
+    Repo::update(cx, &repo, |r, cx| {
+        r.compare.get_or_insert_default();
+        cx.notify();
+    });
+    if let Some(view) = crate::dock::open_view::<Changes>("changes", window, cx) {
+        view.update(cx, |changes, cx| changes.pin_repo(repo, window, cx));
+    }
+}
+
 impl Changes {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
-        let base = cx.new(|cx| Suggest::new(branch_names, window, cx));
+        let this = cx.weak_entity();
+        let base = cx.new(|cx| {
+            Suggest::new(
+                move |cx| {
+                    let repo = this.upgrade().and_then(|c| c.read(cx).picked_repo(cx));
+                    branch_names(repo.as_deref(), cx)
+                },
+                window,
+                cx,
+            )
+        });
         let subscriptions = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.sync(window, cx);
@@ -74,8 +99,8 @@ impl Changes {
                 cx.notify();
             }),
             // Only in Compare: the field also commits when Local hides it.
-            cx.subscribe(&base, |_, _, Commit(base), cx| {
-                let Some(repo) = Workspace::get(cx).current().map(String::from) else {
+            cx.subscribe(&base, |this, _, Commit(base), cx| {
+                let Some(repo) = this.picked_repo(cx) else {
                     return;
                 };
                 Repo::update(cx, &repo, |r, cx| {
@@ -90,6 +115,7 @@ impl Changes {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             base,
+            repo_scope: RepoScope::Follow,
             collapsed: HashSet::new(),
             key: None,
             compare: None,
@@ -99,10 +125,34 @@ impl Changes {
         this
     }
 
-    /// Starts a compare when the current repo or its base changed.
+    pub fn picked_repo(&self, cx: &App) -> Option<String> {
+        let w = Workspace::get(cx);
+        match &self.repo_scope {
+            RepoScope::All => match w.session_repos() {
+                [only] => Some(only.path.clone()),
+                _ => None,
+            },
+            scope => scope.resolve(w).map(String::from),
+        }
+    }
+
+    fn is_all(&self, cx: &App) -> bool {
+        self.repo_scope.is_all() && Workspace::get(cx).session_repos().len() >= 2
+    }
+
+    pub(crate) fn pin_repo(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.repo_scope = RepoScope::Pinned(repo);
+        self.sync(window, cx);
+        cx.notify();
+    }
+
+    /// Starts a compare when the picked repo or its base changed.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().id().clone();
-        let key = Repo::current(cx).and_then(|r| Some((scope, r.path.clone(), r.compare.clone()?)));
+        let key = self.picked_repo(cx).and_then(|path| {
+            let r = Repo::get(cx, &path)?;
+            Some((scope, r.path.clone(), r.compare.clone()?))
+        });
         if key == self.key {
             return;
         }
@@ -145,15 +195,41 @@ impl Changes {
     }
 
     fn rows(&self, cx: &App) -> Vec<Row> {
-        let groups = match (&self.key, Repo::current(cx)) {
-            (Some(_), _) => self.done(cx).map_or(vec![], |(info, changes)| {
-                vec![(format!("Changes since {}", info.base), changes.clone())]
+        let groups = match (&self.key, self.is_all(cx), self.picked_repo(cx)) {
+            (Some((_, repo, _)), _, _) => self.done(cx).map_or(vec![], |(info, changes)| {
+                let items = changes
+                    .iter()
+                    .map(|c| (repo.clone(), c.clone()))
+                    .collect::<Vec<_>>();
+                vec![(format!("Changes since {}", info.base), items)]
             }),
-            (None, Some(repo)) => repo
-                .status()
-                .map(|s| group_changes(&s.changes))
+            (None, true, _) => {
+                let items = Workspace::get(cx)
+                    .session_repos()
+                    .iter()
+                    .flat_map(|r| {
+                        Repo::get(cx, &r.path)
+                            .and_then(Repo::status)
+                            .into_iter()
+                            .flat_map(move |s| {
+                                s.changes.iter().map(move |c| (r.path.clone(), c.clone()))
+                            })
+                    })
+                    .collect();
+                group_changes(items)
+            }
+            (None, false, Some(path)) => Repo::get(cx, &path)
+                .and_then(Repo::status)
+                .map(|s| {
+                    group_changes(
+                        s.changes
+                            .iter()
+                            .map(|c| (path.clone(), c.clone()))
+                            .collect(),
+                    )
+                })
                 .unwrap_or_default(),
-            (None, None) => vec![],
+            (None, false, None) => vec![],
         };
         let groups = groups.into_iter().filter(|g| !g.1.is_empty());
         groups
@@ -161,16 +237,17 @@ impl Changes {
                 let open = !self.collapsed.contains(&title);
                 let count = items.len();
                 let files = open.then_some(items).into_iter().flatten();
-                std::iter::once(Row::Group { title, count, open }).chain(files.map(Row::File))
+                std::iter::once(Row::Group { title, count, open })
+                    .chain(files.map(|(repo, change)| Row::File { repo, change }))
             })
             .collect()
     }
 
     fn status_note(&self, cx: &App) -> Option<(String, bool)> {
         let w = Workspace::get(cx);
-        let Some(path) = w.current() else {
+        if w.session_repos().is_empty() {
             return Some((listing_note(cx).unwrap_or("No repository").into(), false));
-        };
+        }
         let offline = |empty: Option<bool>| {
             let text = match empty {
                 Some(true) => "Host offline · No changes at last check",
@@ -179,60 +256,101 @@ impl Changes {
             };
             Some((text.into(), empty.is_none()))
         };
-        if let Some((compare, _)) = &self.compare {
-            let done = self.done(cx);
-            if !w.scope().is_connected() {
-                return offline(done.map(|(_, files)| files.is_empty()));
-            }
-            if compare.read(cx).loading() {
-                let base = self
-                    .key
-                    .as_ref()
-                    .map(|(_, _, base)| base.as_str())
-                    .filter(|base| !base.is_empty())
-                    .unwrap_or("default branch");
-                return Some((format!("Comparing with {base}…"), false));
-            }
-            if let Some(error) = &compare.read(cx).error {
-                return Some((error.clone(), true));
-            }
-            return match done {
-                Some((base, files)) if files.is_empty() => {
-                    Some((format!("No changes since {}", base.base), false))
+        if !self.is_all(cx) {
+            let Some(path) = self.picked_repo(cx) else {
+                return Some((listing_note(cx).unwrap_or("No repository").into(), false));
+            };
+            if let Some((compare, _)) = &self.compare {
+                let done = self.done(cx);
+                if !w.scope().is_connected() {
+                    return offline(done.map(|(_, files)| files.is_empty()));
                 }
-                Some(_) => None,
-                None => Some(("Comparing…".into(), false)),
+                if compare.read(cx).loading() {
+                    let base = self
+                        .key
+                        .as_ref()
+                        .map(|(_, _, base)| base.as_str())
+                        .filter(|base| !base.is_empty())
+                        .unwrap_or("default branch");
+                    return Some((format!("Comparing with {base}…"), false));
+                }
+                if let Some(error) = &compare.read(cx).error {
+                    return Some((error.clone(), true));
+                }
+                return match done {
+                    Some((base, files)) if files.is_empty() => {
+                        Some((format!("No changes since {}", base.base), false))
+                    }
+                    Some(_) => None,
+                    None => Some(("Comparing…".into(), false)),
+                };
+            }
+            return match CheckoutStatus::read(&path, cx) {
+                CheckoutStatus::Loading => Some(("Loading status…".into(), false)),
+                CheckoutStatus::Failed(e) => Some((format!("Status unavailable · {e}"), true)),
+                CheckoutStatus::Offline(s) => offline(s.map(|s| s.changes.is_empty())),
+                CheckoutStatus::Checked(s) if s.changes.is_empty() => {
+                    Some(("No local changes".into(), false))
+                }
+                CheckoutStatus::Checked(_) => None,
             };
         }
-        match CheckoutStatus::read(path, cx) {
-            CheckoutStatus::Loading => Some(("Loading status…".into(), false)),
-            CheckoutStatus::Failed(e) => Some((format!("Status unavailable · {e}"), true)),
-            CheckoutStatus::Offline(s) => offline(s.map(|s| s.changes.is_empty())),
-            CheckoutStatus::Checked(s) if s.changes.is_empty() => {
-                Some(("No local changes".into(), false))
+        let (mut loading, mut failed, mut any_known, mut any_changes) = (false, None, false, false);
+        for r in w.session_repos() {
+            match CheckoutStatus::read(&r.path, cx) {
+                CheckoutStatus::Checked(s) => {
+                    any_known = true;
+                    any_changes |= !s.changes.is_empty();
+                }
+                CheckoutStatus::Offline(Some(s)) => {
+                    any_known = true;
+                    any_changes |= !s.changes.is_empty();
+                }
+                CheckoutStatus::Offline(None) => {}
+                CheckoutStatus::Loading => loading = true,
+                CheckoutStatus::Failed(e) => {
+                    failed.get_or_insert(e);
+                }
             }
-            CheckoutStatus::Checked(_) => None,
+        }
+        if !w.scope().is_connected() {
+            return offline(any_known.then_some(!any_changes));
+        }
+        if any_changes {
+            None
+        } else if loading {
+            Some(("Loading status…".into(), false))
+        } else if let Some(e) = failed {
+            Some((format!("Status unavailable · {e}"), true))
+        } else {
+            Some(("No local changes".into(), false))
         }
     }
 
-    /// The shown diff's file when it is of the current repo, else the one last selected here.
-    fn selected(&self, cx: &App) -> Option<String> {
+    /// The shown diff's file when it is in this view's scope, else the one last selected here.
+    fn selected(&self, cx: &App) -> Option<(String, String)> {
         let w = Workspace::get(cx);
-        let current = w.current()?;
+        let active = self.repo_scope.repos(w);
         if let Some(Doc::Diff(d)) = w.shown()
-            && d.repo == current
+            && active.contains(&d.repo.as_str())
         {
-            return Some(d.path.clone());
+            return Some((d.repo.clone(), d.path.clone()));
         }
         let (repo, change) = cx.try_global::<Selected>()?.0.get(w.scope().id())?;
-        (repo == current).then(|| change.path.clone())
+        active
+            .contains(&repo.as_str())
+            .then(|| (repo.clone(), change.path.clone()))
     }
 
     /// Selects `c` and shows its diff against HEAD, or the merge base in Compare.
-    fn select(&mut self, c: FileChange, focus: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = Workspace::get(cx).current().map(String::from) else {
-            return;
-        };
+    fn select(
+        &mut self,
+        repo: String,
+        c: FileChange,
+        focus: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let compared = self.done(cx);
         if self.key.is_some() && compared.is_none() {
             return;
@@ -257,27 +375,25 @@ impl Changes {
 
     fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
-        let files: Vec<(usize, &FileChange)> = rows
+        let files: Vec<(usize, &str, &FileChange)> = rows
             .iter()
             .enumerate()
             .filter_map(|(i, r)| match r {
-                Row::File(c) => Some((i, c)),
+                Row::File { repo, change } => Some((i, repo.as_str(), change)),
                 Row::Group { .. } => None,
             })
             .collect();
         let selected = self.selected(cx);
-        let at = files
-            .iter()
-            .position(|f| Some(&f.1.path) == selected.as_ref());
+        let at = files.iter().position(|&(_, repo, c)| {
+            selected
+                .as_ref()
+                .is_some_and(|(sr, sp)| sr == repo && sp == &c.path)
+        });
         let k = &e.keystroke;
         match k.key.as_str() {
             "space" if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
                 let Some(i) = at else { return };
                 let ws = Workspace::get(cx);
-                let Some(repo) = ws.current().map(String::from) else {
-                    return;
-                };
-                let repo_name = ws.name_of(&repo).to_string();
                 let compared = self.done(cx);
                 if self.key.is_some() && compared.is_none() {
                     return;
@@ -287,25 +403,27 @@ impl Changes {
                 });
                 let items: Vec<_> = files
                     .iter()
-                    .map(|(_, c)| crate::shell::popups::QuickLookItem::Diff {
+                    .map(|&(_, repo, c)| crate::shell::popups::QuickLookItem::Diff {
                         doc: DiffDoc {
-                            repo: repo.clone(),
+                            repo: repo.to_string(),
                             path: c.path.clone(),
                             orig_path: c.orig_path.clone(),
                             left: left.clone(),
                             right: Side::Worktree,
                         },
-                        repo_name: repo_name.clone(),
+                        repo_name: ws.name_of(repo).to_string(),
                         status: Some(status_of(c)),
                     })
                     .collect();
-                let targets: Vec<(usize, FileChange)> =
-                    files.iter().map(|&(row, c)| (row, c.clone())).collect();
+                let targets: Vec<(usize, String, FileChange)> = files
+                    .iter()
+                    .map(|&(row, repo, c)| (row, repo.to_string(), c.clone()))
+                    .collect();
                 let weak = cx.weak_entity();
                 let on_select: crate::shell::popups::OnSelect = Rc::new(move |next, w, cx| {
-                    if let Some((row, change)) = targets.get(next).cloned() {
+                    if let Some((row, repo, change)) = targets.get(next).cloned() {
                         weak.update(cx, |this, cx| {
-                            this.select(change, false, w, cx);
+                            this.select(repo, change, false, w, cx);
                             this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
                         })
                         .ok();
@@ -314,12 +432,11 @@ impl Changes {
                 crate::shell::popups::open_quick_look(items, i, Some(on_select), w, cx);
             }
             "down" if k.modifiers.secondary(cx) => {
-                let repo = Workspace::get(cx).current().map(String::from);
-                if let (Some(repo), Some(i)) = (repo, at) {
+                if let Some(i) = at {
                     let loc = Location {
-                        repo,
+                        repo: files[i].1.to_string(),
                         rev: None,
-                        path: files[i].1.path.clone(),
+                        path: files[i].2.path.clone(),
                         line: None,
                         doc: None,
                     };
@@ -330,12 +447,12 @@ impl Changes {
             "down" | "up" if !files.is_empty() => {
                 let step = if k.key == "down" { 1 } else { -1 };
                 let next = at.map_or(0, |i| i as isize + step);
-                let (row, c) = files[next.clamp(0, files.len() as isize - 1) as usize];
-                self.select(c.clone(), false, w, cx);
+                let (row, repo, c) = files[next.clamp(0, files.len() as isize - 1) as usize];
+                self.select(repo.to_string(), c.clone(), false, w, cx);
                 self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             }
             "enter" => match at {
-                Some(i) => self.select(files[i].1.clone(), true, w, cx),
+                Some(i) => self.select(files[i].1.to_string(), files[i].2.clone(), true, w, cx),
                 None => return,
             },
             _ => return,
@@ -343,9 +460,25 @@ impl Changes {
         cx.stop_propagation();
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let repo = Workspace::get(cx).current().map(String::from);
-        let mode = repo.map(|repo| {
+    fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let entity = cx.entity();
+        let picker = ui::repo_picker(
+            "changes.repo",
+            &self.repo_scope,
+            true,
+            move |next, window, cx| {
+                entity.update(cx, |this, cx| {
+                    if this.repo_scope != next {
+                        this.repo_scope = next;
+                        this.sync(window, cx);
+                        cx.notify();
+                    }
+                });
+            },
+            window,
+            cx,
+        );
+        let mode = self.picked_repo(cx).map(|repo| {
             let options = [
                 (false, "Local", None),
                 (
@@ -367,8 +500,14 @@ impl Changes {
                 compare.refresh(cx);
             } else {
                 let w = Workspace::get(cx);
-                if let Some(repo) = w.current().map(String::from) {
-                    let scope = w.scope().id().clone();
+                let scope = w.scope().id().clone();
+                let repos: Vec<String> = this
+                    .repo_scope
+                    .repos(w)
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                for repo in repos {
                     invalidate::status_in(cx, &scope, &repo).detach();
                 }
             }
@@ -383,10 +522,13 @@ impl Changes {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Changes"),
             )
+            .children(picker)
             .children(mode)
             .child(
                 ui::icon_button("changes.refresh", Icon::Refresh, cx)
@@ -497,6 +639,7 @@ impl Changes {
     fn file_row(
         &self,
         i: usize,
+        repo: &str,
         c: &FileChange,
         on: bool,
         focused: bool,
@@ -505,19 +648,20 @@ impl Changes {
         let st = status_of(c);
         let name = base_name(&c.path).to_string();
         let tip = ui::change_tip(&c.path, c.orig_path.as_deref());
-        let menu_doc = Workspace::get(cx).current().map(|repo| {
-            let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
-                rev: info.merge_base.clone(),
-            });
-            DiffDoc {
-                repo: repo.to_owned(),
-                path: c.path.clone(),
-                orig_path: c.orig_path.clone(),
-                left,
-                right: Side::Worktree,
-            }
+        let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+            rev: info.merge_base.clone(),
         });
-        let change = c.clone();
+        let menu_doc = DiffDoc {
+            repo: repo.to_owned(),
+            path: c.path.clone(),
+            orig_path: c.orig_path.clone(),
+            left,
+            right: Side::Worktree,
+        };
+        let chip = self
+            .is_all(cx)
+            .then(|| Workspace::get(cx).name_of(repo).to_owned());
+        let (row_repo, change) = (repo.to_owned(), c.clone());
         ui::list_row(("changes.row", i), on, focused, cx)
             .test_support()
             .role(Role::ListItem)
@@ -531,17 +675,16 @@ impl Changes {
             .whitespace_nowrap()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_aux_click(move |e, w, cx| {
-                if e.is_secondary()
-                    && let Some(doc) = &menu_doc
-                {
-                    ui::menu::change_menu(doc.clone(), st).show(e.position(), w, cx);
+                if e.is_secondary() {
+                    ui::menu::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
                 }
             })
             .on_hint_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                this.select(change.clone(), e.click_count() > 1, w, cx);
+                this.select(row_repo.clone(), change.clone(), e.click_count() > 1, w, cx);
             }))
             .child(ui::status(st, cx))
             .child(ui::change_label(&c.path, c.orig_path.as_deref(), st, cx))
+            .children(chip.map(|r| ui::repo_chip(r, cx)))
             .into_any_element()
     }
 }
@@ -579,9 +722,11 @@ impl Render for Changes {
                         Row::Group { title, count, open } => {
                             this.group_row(i, title, *count, *open, cx)
                         }
-                        Row::File(c) => {
-                            let on = selected.as_ref() == Some(&c.path);
-                            this.file_row(i, c, on, focused, cx)
+                        Row::File { repo, change } => {
+                            let on = selected
+                                .as_ref()
+                                .is_some_and(|(sr, sp)| sr == repo && sp == &change.path);
+                            this.file_row(i, repo, change, on, focused, cx)
                         }
                     };
                     range.map(|i| row(i, cx)).collect::<Vec<_>>()
@@ -606,16 +751,18 @@ impl Render for Changes {
             .flex_col()
             .size_full()
             .pb(space::SM)
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .when(self.key.is_some(), |d| d.child(self.base_row(cx)))
             .children(note)
             .children(body)
     }
 }
 
-/// The current repo's branch names loaded so far, for a ref field's suggestions.
-pub(super) fn branch_names(cx: &App) -> Vec<SharedString> {
-    let names = Repo::current(cx).and_then(|r| r.branch_names.as_ref());
+/// The target repo's branch names loaded so far, for a ref field's suggestions.
+fn branch_names(repo: Option<&str>, cx: &App) -> Vec<SharedString> {
+    let names = repo
+        .and_then(|path| Repo::get(cx, path))
+        .and_then(|r| r.branch_names.as_ref());
     names
         .into_iter()
         .flatten()
@@ -659,16 +806,18 @@ pub(crate) fn compared(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<
 }
 
 /// Case-insensitive first, as localeCompare orders paths.
-fn sort(changes: &mut [FileChange]) {
-    changes.sort_by_cached_key(|c| (c.path.to_lowercase(), c.path.clone()));
+fn sort(changes: &mut [(String, FileChange)]) {
+    changes.sort_by_cached_key(|(repo, c)| (c.path.to_lowercase(), c.path.clone(), repo.clone()));
 }
 
 /// Conflicts, then the other changes, then untracked files, each sorted; empty groups dropped.
-fn group_changes(changes: &[FileChange]) -> Vec<(String, Vec<FileChange>)> {
-    let mut sorted = changes.to_vec();
-    sort(&mut sorted);
-    let (conflicts, rest): (Vec<_>, Vec<_>) = sorted.into_iter().partition(|c| c.conflicted);
-    let (untracked, changed): (Vec<_>, Vec<_>) = rest.into_iter().partition(|c| c.index == '?');
+fn group_changes(
+    mut changes: Vec<(String, FileChange)>,
+) -> Vec<(String, Vec<(String, FileChange)>)> {
+    sort(&mut changes);
+    let (conflicts, rest): (Vec<_>, Vec<_>) = changes.into_iter().partition(|(_, c)| c.conflicted);
+    let (untracked, changed): (Vec<_>, Vec<_>) =
+        rest.into_iter().partition(|(_, c)| c.index == '?');
     let groups = [
         ("Conflicts", conflicts),
         ("Changes", changed),
@@ -685,19 +834,22 @@ fn group_changes(changes: &[FileChange]) -> Vec<(String, Vec<FileChange>)> {
 mod tests {
     use super::*;
 
-    fn change(path: &str, index: char, worktree: char, conflicted: bool) -> FileChange {
-        FileChange {
-            path: path.into(),
-            orig_path: None,
-            index,
-            worktree,
-            conflicted,
-        }
+    fn change(path: &str, index: char, worktree: char, conflicted: bool) -> (String, FileChange) {
+        (
+            "repo".into(),
+            FileChange {
+                path: path.into(),
+                orig_path: None,
+                index,
+                worktree,
+                conflicted,
+            },
+        )
     }
 
     #[test]
     fn groups_conflicts_changes_and_unversioned_files() {
-        let g = group_changes(&[
+        let g = group_changes(vec![
             change("b", '.', 'M', false),
             change("u", '?', '?', false),
             change("c", 'U', 'U', true),
@@ -705,7 +857,12 @@ mod tests {
         ]);
         let g: Vec<_> = g
             .iter()
-            .map(|(t, items)| (t.as_str(), items.iter().map(|c| c.path.as_str()).collect()))
+            .map(|(t, items)| {
+                (
+                    t.as_str(),
+                    items.iter().map(|(_, c)| c.path.as_str()).collect(),
+                )
+            })
             .collect();
         let want: Vec<(&str, Vec<&str>)> = vec![
             ("Conflicts", vec!["c"]),
@@ -720,7 +877,7 @@ mod tests {
         let mut cs =
             ["src/b", "README.md", "notes.txt", "Src/a"].map(|p| change(p, 'M', '.', false));
         sort(&mut cs);
-        let paths: Vec<_> = cs.iter().map(|c| c.path.as_str()).collect();
+        let paths: Vec<_> = cs.iter().map(|(_, c)| c.path.as_str()).collect();
         assert_eq!(paths, ["notes.txt", "README.md", "Src/a", "src/b"]);
     }
 }

@@ -372,7 +372,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
             .map_while(|i| label(cx, ("tree.row", i)))
             .any(|name| name == "web-main.txt")
     });
-    assert_eq!(expanded(cx, 0), Some(false));
+    assert_eq!(expanded(cx, 0), Some(true));
     assert_eq!(expanded(cx, 1), Some(true));
 
     cx.click(SharedString::from(format!("sessions.row.{id}")));

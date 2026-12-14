@@ -24,10 +24,9 @@ use gpui_kit::{
 use super::graph::{self, LANE, ROW};
 use super::{Chip, CommitDetails, Pick, chip, lanes, message, pick};
 use crate::actions::{self, Group, Registration};
-use crate::dock;
 use crate::repos::{self, CheckoutTarget};
 use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, Edge, Icon, radius, space, text, theme};
+use crate::ui::{self, Edge, Icon, RepoScope, radius, space, text, theme};
 use crate::util::{ago, now, when};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking::QueryId;
@@ -89,21 +88,7 @@ fn file_history(window: &mut Window, cx: &mut App) {
             });
         }
     };
-    open_file_history(repo, path, window, cx);
-}
-
-pub(super) fn open_file_history(repo: String, path: String, window: &mut Window, cx: &mut App) {
-    let workspace = Workspace::global(cx);
-    let scope = workspace.read(cx).scope().id().clone();
-    let f = cx
-        .default_global::<LogFilters>()
-        .0
-        .entry(scope)
-        .or_default();
-    f.repo = Some(repo.clone());
-    f.fields[PATH] = path;
-    workspace.update(cx, |w, cx| w.set_current(Some(repo), cx));
-    dock::open("log", window, cx);
+    super::open_file_history(repo, path, window, cx);
 }
 
 #[derive(Clone)]
@@ -171,6 +156,7 @@ pub struct Log {
     width: Pixels,
     filters: Filters,
     own: Option<Filters>,
+    repo_scope: RepoScope,
     refs: Entity<SelectState<Vec<Refs>>>,
     names: Vec<String>,
     inputs: [Entity<InputState>; 3],
@@ -243,6 +229,10 @@ impl Log {
             });
             subscriptions.push(typed);
         }
+        let repo_scope = match &repo {
+            Some(r) => RepoScope::Pinned(r.clone()),
+            None => RepoScope::Follow,
+        };
         let mut log = Log {
             scope: workspace.read(cx).scope().clone(),
             rows: vec![],
@@ -262,6 +252,7 @@ impl Log {
                 repo: Some(repo),
                 ..Filters::default()
             }),
+            repo_scope,
             refs,
             names: vec![],
             inputs,
@@ -278,6 +269,10 @@ impl Log {
         };
         log.sync(window, cx);
         log
+    }
+
+    pub(super) fn picked_repo(&self) -> Option<String> {
+        self.filters.repo.clone()
     }
 
     fn edit_filters<'a>(&'a mut self, cx: &'a mut App) -> &'a mut Filters {
@@ -298,11 +293,13 @@ impl Log {
             self.scope = active.clone();
             self.timers = Default::default();
         }
-        let repo = self
-            .own
-            .as_ref()
-            .and_then(|f| f.repo.clone())
-            .or_else(|| Workspace::get(cx).current().map(String::from));
+        let repo = match &self.own {
+            Some(own) => own.repo.clone(),
+            None => self
+                .repo_scope
+                .resolve(Workspace::get(cx))
+                .map(String::from),
+        };
         let names = repo
             .as_ref()
             .and_then(|r| Repo::get_in(cx, self.scope.id(), r)?.branch_names.as_ref());
@@ -446,6 +443,21 @@ impl Log {
 
     fn index(&self, sha: &str) -> Option<usize> {
         self.rows.iter().position(|r| r.sha == sha)
+    }
+
+    pub(super) fn select_path(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.timers = Default::default();
+        let filters = self.edit_filters(cx);
+        if matches!(filters.refs, LogRefs::Lines { .. }) {
+            filters.refs = LogRefs::All;
+        }
+        filters.fields[PATH] = path;
+        self.sync(window, cx);
     }
 
     pub(super) fn select_lines(
@@ -989,7 +1001,7 @@ fn thousands(n: usize) -> String {
 }
 
 impl Render for Log {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         if self.filters.repo.is_none() {
             return message("log.message", "No repository", t.muted).into_any_element();
@@ -998,6 +1010,30 @@ impl Render for Log {
             true => "Loading…".to_string(),
             false => format!("{} commits", thousands(self.rows.len())),
         };
+        let repo_picker = self
+            .own
+            .is_none()
+            .then(|| {
+                let entity = cx.entity();
+                ui::repo_picker(
+                    "log.repo",
+                    &self.repo_scope,
+                    false,
+                    move |next, window, cx| {
+                        entity.update(cx, |this, cx| {
+                            if this.repo_scope != next {
+                                this.repo_scope = next;
+                                this.timers = Default::default();
+                                this.sync(window, cx);
+                                cx.notify();
+                            }
+                        });
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .flatten();
         let refs = ui::key_hints::hint_select(
             field(Select::new(&self.refs).id("log.refs"), cx),
             &self.refs,
@@ -1025,6 +1061,7 @@ impl Render for Log {
             .h(theme::scale(px(44.)))
             .px(space::LG)
             .text_size(text::small())
+            .children(repo_picker)
             .child(
                 div()
                     .flex_1()

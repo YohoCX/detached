@@ -576,6 +576,19 @@ pub fn settle(cx: &TestAppContext) {
     cx.run_until_parked();
 }
 
+/// Opens a `ui::repo_picker` dropdown by id and clicks the item matching `label`.
+pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) {
+    cx.click(picker);
+    let item = (0usize..16)
+        .find(|&i| {
+            cx.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some(label))
+        })
+        .unwrap_or_else(|| panic!("repo picker {picker} missing item {label:?}"));
+    cx.click(("menu.item", item));
+    settle(cx);
+}
+
 /// Runs the app and lets core's threads work until `done` holds; panics after 30 s of waiting, more
 /// on a loaded machine, whose load average shows a burst only a minute late.
 #[track_caller]

@@ -1,7 +1,7 @@
 //! Sidebar, workspaces, repo switcher, branches, sync, settings and accounts.
 
 mod api;
-mod branches;
+pub(crate) mod branches;
 mod folders;
 mod pages;
 mod sidebar;
@@ -44,7 +44,7 @@ struct State {
     recent: HashMap<(ScopeId, String), Vec<String>>,
     hosts: HashMap<ScopeId, Entity<Remote>>,
     selection: Option<Subscription>,
-    branches: Option<Intent>,
+    branches: Option<(Intent, Option<String>)>,
     workspaces_toggle: u64,
     _actions: Vec<Registration>,
 }

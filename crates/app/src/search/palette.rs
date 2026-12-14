@@ -6,7 +6,6 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
@@ -21,8 +20,8 @@ use super::{Mode, Search, close, open, open_tabs};
 use crate::actions::{self, Action, Group, Registration};
 use crate::dock::{self, RecentTab};
 use crate::repos::{self, CheckoutTarget};
-use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, Icon, radius, space, text, theme};
+use crate::ui::key_hints::HintClick;
+use crate::ui::{self, Icon, RepoScope, radius, space, text, theme};
 use crate::util::fuzzy;
 use crate::{files, keymap};
 use kernel::activity::Activity;
@@ -36,6 +35,7 @@ use kernel::workspace::{Event, Workspace};
 enum Item {
     File(Location),
     Branch {
+        repo: String,
         label: String,
         target: CheckoutTarget,
     },
@@ -126,12 +126,12 @@ pub struct Palette {
     asked: Ask,
     seq: u64,
     file_load: Option<Task<()>>,
-    /// Recent files, of the current repo in Go to File unless "All repositories".
+    /// Recent files, filtered by the chosen repo in Go to File unless "All repos".
     recent: Vec<Item>,
     recent_load: Option<Task<()>>,
-    /// Search Everywhere's branches of the current repo, read once per open by `load`.
+    /// Search Everywhere's branches across all session repos, read once per open by `load`.
     branches: Vec<Item>,
-    branch_repo: Option<String>,
+    branch_repos: Vec<String>,
     load: Option<Task<()>>,
     mr: Option<MrSearch>,
     scroll: UniformListScrollHandle,
@@ -207,7 +207,7 @@ impl Palette {
             recent: vec![],
             recent_load: None,
             branches: vec![],
-            branch_repo: None,
+            branch_repos: vec![],
             load: None,
             mr: None,
             scroll: UniformListScrollHandle::new(),
@@ -240,7 +240,7 @@ impl Palette {
             {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();
-                self.branch_repo = None;
+                self.branch_repos.clear();
                 self.load = None;
                 self.scroll = UniformListScrollHandle::new();
             }
@@ -260,10 +260,10 @@ impl Palette {
         self.sync(window, cx);
     }
 
-    /// Follows the mode, `all`, the query and the current repo with the placeholder, quick open,
-    /// the recent files and the branches.
+    /// Follows the mode, repo scope, query and workspace with the placeholder, quick open,
+    /// recent files and branches.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let all = cx.global::<Search>().all;
+        let repo_scope = cx.global::<Search>().scope.clone();
         self.recent.clear();
         self.recent_load = None;
         let w = Workspace::get(cx);
@@ -278,21 +278,22 @@ impl Palette {
             self.seq += 1;
             self.files.clear();
             self.file_load = None;
-            self.branch_repo = None;
+            self.branch_repos.clear();
             self.branches.clear();
             self.load = None;
             self.mr = None;
             self.sel = 0;
         }
         if matches!(self.mode, Some(Mode::File | Mode::Recent)) {
-            let repo = Workspace::get(cx).session_current().map(String::from);
-            let restrict = !all && self.mode == Some(Mode::File);
+            let repo = (self.mode == Some(Mode::File))
+                .then(|| repo_scope.resolve(Workspace::get(cx)).map(String::from))
+                .flatten();
             let recent = nav::recent(cx);
             self.recent_load = Some(cx.spawn(async move |this, cx| {
                 let recent = recent
                     .await
                     .into_iter()
-                    .filter(|l| !restrict || repo.as_ref() == Some(&l.repo))
+                    .filter(|l| repo.as_ref().is_none_or(|r| r == &l.repo))
                     .map(Item::File)
                     .collect();
                 _ = this.update(cx, |this, cx| {
@@ -302,14 +303,14 @@ impl Palette {
             }));
         }
         let w = Workspace::get(cx);
-        let placeholder = match (self.mode, all, w.session_current()) {
-            (Some(Mode::File), false, Some(repo)) => format!("Files in {}", w.name_of(repo)),
-            (Some(Mode::File), _, _) => format!("File name in {}", w.session_name()),
-            (Some(Mode::Everywhere), _, _) => format!("Search in {}", w.session_name()),
-            (Some(Mode::Session), _, _) if history_session(cx).is_some() => "Search chats".into(),
-            (Some(Mode::Session), _, _) => "Search sessions, chats, tabs, or !123".into(),
-            (Some(Mode::Tabs), _, _) => "Switch to a tab in this pane".into(),
-            (Some(Mode::Checkout(_)), _, _) => "Search checkouts".into(),
+        let placeholder = match (self.mode, repo_scope.resolve(w)) {
+            (Some(Mode::File), Some(repo)) => format!("Files in {}", w.name_of(repo)),
+            (Some(Mode::File), None) => format!("File name in {}", w.session_name()),
+            (Some(Mode::Everywhere), _) => format!("Search in {}", w.session_name()),
+            (Some(Mode::Session), _) if history_session(cx).is_some() => "Search chats".into(),
+            (Some(Mode::Session), _) => "Search sessions, chats, tabs, or !123".into(),
+            (Some(Mode::Tabs), _) => "Switch to a tab in this pane".into(),
+            (Some(Mode::Checkout(_)), _) => "Search checkouts".into(),
             _ => "Type to search".into(),
         };
         if *self.input.read(cx).presentation().placeholder() != placeholder {
@@ -323,9 +324,13 @@ impl Palette {
     }
 
     fn ask(&self, cx: &App) -> Ask {
-        let all = self.mode == Some(Mode::Everywhere) || cx.global::<Search>().all;
+        let scope = if self.mode == Some(Mode::Everywhere) {
+            RepoScope::All
+        } else {
+            cx.global::<Search>().scope.clone()
+        };
         let query = self.input.read(cx).value().to_string();
-        let (repos, rev) = super::source(all, cx);
+        let (repos, rev) = super::source(&scope, cx);
         let limit = match self.mode {
             Some(Mode::File) => 50,
             Some(Mode::Everywhere) => 10,
@@ -386,37 +391,51 @@ impl Palette {
     }
 
     fn load_branches(&mut self, cx: &mut Context<Self>) {
-        let repo = Workspace::get(cx)
-            .session_current()
-            .filter(|_| self.mode == Some(Mode::Everywhere))
-            .map(String::from);
-        if repo == self.branch_repo {
+        let repos: Vec<String> = if self.mode == Some(Mode::Everywhere) {
+            Workspace::get(cx)
+                .session_repos()
+                .iter()
+                .map(|r| r.path.clone())
+                .collect()
+        } else {
+            vec![]
+        };
+        if repos == self.branch_repos {
             return;
         }
-        self.branch_repo = repo.clone();
+        self.branch_repos = repos.clone();
         self.branches.clear();
         self.load = None;
-        let Some(repo) = repo else {
+        if repos.is_empty() {
             return;
-        };
-        let scope = self.scope.clone();
-        let found = Workspace::get(cx).scope().branches(cx, repo.clone());
+        }
+        let scope_id = self.scope.clone();
+        let scope = Workspace::get(cx).scope().clone();
+        let tasks: Vec<_> = repos
+            .iter()
+            .map(|repo| (repo.clone(), scope.branches(cx, repo.clone())))
+            .collect();
         self.load = Some(cx.spawn(async move |this, cx| {
-            let Ok(b) = found.await else { return };
-            let local = b.local.into_iter().map(|l| Item::Branch {
-                label: l.name.clone(),
-                target: CheckoutTarget::Local { name: l.name },
-            });
-            let remote = b.remote.into_iter().map(|r| Item::Branch {
-                label: format!("{}/{}", r.remote, r.name),
-                target: CheckoutTarget::Remote {
-                    remote: r.remote,
-                    name: r.name,
-                },
-            });
-            let branches = local.chain(remote).collect();
+            let mut branches = Vec::new();
+            for (repo, task) in tasks {
+                let Ok(b) = task.await else { continue };
+                let local = b.local.into_iter().map(|l| Item::Branch {
+                    repo: repo.clone(),
+                    label: l.name.clone(),
+                    target: CheckoutTarget::Local { name: l.name },
+                });
+                let remote = b.remote.into_iter().map(|r| Item::Branch {
+                    repo: repo.clone(),
+                    label: format!("{}/{}", r.remote, r.name),
+                    target: CheckoutTarget::Remote {
+                        remote: r.remote,
+                        name: r.name,
+                    },
+                });
+                branches.extend(local.chain(remote));
+            }
             this.update(cx, |this, cx| {
-                if this.scope == scope && this.branch_repo.as_ref() == Some(&repo) {
+                if this.scope == scope_id && this.branch_repos == repos {
                     this.branches = branches;
                     cx.notify();
                 }
@@ -770,10 +789,8 @@ impl Palette {
                 }
                 crate::waiting::open(&entry, cx);
             }
-            Item::Branch { target, .. } => {
-                if let Some(repo) = Workspace::get(cx).session_current().map(String::from) {
-                    repos::checkout(cx, &repo, target).detach();
-                }
+            Item::Branch { repo, target, .. } => {
+                repos::checkout(cx, &repo, target).detach();
             }
         }
     }
@@ -960,8 +977,15 @@ impl Palette {
             | Item::Tab(..)
             | Item::Chat(..)
             | Item::Recent(_)
-            | Item::NewSession { .. } => base
-                .child(icon(match &row.item {
+            | Item::NewSession { .. } => {
+                let branch_chip = match &row.item {
+                    Item::Branch { repo, .. } => {
+                        let w = Workspace::get(cx);
+                        (w.session_repos().len() > 1).then(|| w.name_of(repo).to_owned())
+                    }
+                    _ => None,
+                };
+                base.child(icon(match &row.item {
                     Item::Session(id, _) if id == detached_core::sessions::MAIN => Icon::Home,
                     Item::Session(..) => Icon::Folder,
                     Item::Archived(..) => Icon::Archive,
@@ -978,6 +1002,7 @@ impl Palette {
                 } else {
                     name(&label, &row.indices).flex_1().min_w_0().truncate()
                 })
+                .children(branch_chip.map(|r| ui::repo_chip(r, cx)))
                 .child(small.child(detail))
                 .children(jump)
                 .when(scoped, |d| {
@@ -1004,7 +1029,8 @@ impl Palette {
                             },
                         )),
                     )
-                }),
+                })
+            }
             Item::Waiting(_, entry) => base
                 .child(ui::signal_dot(crate::waiting::label(entry, cx).2, cx))
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
@@ -1189,7 +1215,7 @@ impl Render for Palette {
             return div();
         };
         let t = theme(cx);
-        let all = cx.global::<Search>().all;
+        let repo_scope = cx.global::<Search>().scope.clone();
         let rows = self.rows(window, cx);
         let scoped = self.in_chat_history(cx);
         if scoped {
@@ -1201,7 +1227,12 @@ impl Render for Palette {
             }
         }
         let source = matches!(mode, Mode::File | Mode::Everywhere).then(|| {
-            let (repos, revision) = super::source(all || mode == Mode::Everywhere, cx);
+            let active = if mode == Mode::Everywhere {
+                RepoScope::All
+            } else {
+                repo_scope.clone()
+            };
+            let (repos, revision) = super::source(&active, cx);
             super::source_label(&repos, revision.as_deref(), cx)
         });
         let n = rows.len();
@@ -1211,6 +1242,24 @@ impl Render for Palette {
             }
             _ => mode.title().to_owned(),
         };
+        let picker = (mode == Mode::File)
+            .then(|| {
+                let entity = cx.entity();
+                ui::repo_picker(
+                    "palette.repo",
+                    &repo_scope,
+                    true,
+                    move |next, window, cx| {
+                        cx.global_mut::<Search>().scope = next;
+                        entity.update(cx, |this, cx| {
+                            this.input.update(cx, |s, cx| s.focus(window, cx));
+                        });
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .flatten();
         let head = div()
             .flex()
             .items_center()
@@ -1228,16 +1277,7 @@ impl Render for Palette {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.clone()),
             )
-            .when(mode == Mode::File, |d| {
-                d.child(
-                    Checkbox::new("palette.all")
-                        .checked(all)
-                        .label("All repositories")
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .on_hint_change(true, |on, _, cx| cx.global_mut::<Search>().all = *on),
-                )
-            });
+            .children(picker);
         // `Input::h` sizes only multi-line inputs.
         let query = Styled::h(Input::new(&self.input).id("palette.query"), px(40.))
             .px(space::LG)
@@ -1356,6 +1396,13 @@ impl Render for Palette {
                 close(cx);
                 cx.stop_propagation();
             }))
+            .on_key_down(|e: &gpui_kit::KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    close(cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
                 this.choose(this.sel, window, cx);
                 cx.stop_propagation();

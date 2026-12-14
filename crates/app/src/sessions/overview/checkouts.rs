@@ -16,7 +16,7 @@ use super::{Overview, file_row, heading, sync_line};
 use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, GAP, Icon, radius, text, theme};
-use crate::{actions, dock, repos};
+use crate::{dock, repos};
 
 struct Checkout<'a> {
     index: usize,
@@ -292,11 +292,12 @@ impl Overview {
             .when(enabled, |d| {
                 d.child(
                     action("overview.switch", Icon::Branch, "Switch branch").on_hint_click(
-                        move |_, w, cx| {
-                            Workspace::global(cx).update(cx, |ws, cx| {
-                                ws.set_current(Some(switch_path.clone()), cx);
-                            });
-                            actions::dispatch(w, cx, "vcs.checkout");
+                        move |_, _, cx| {
+                            crate::repos::branches::open_for(
+                                crate::repos::branches::Intent::Checkout,
+                                Some(switch_path.clone()),
+                                cx,
+                            );
                         },
                     ),
                 )

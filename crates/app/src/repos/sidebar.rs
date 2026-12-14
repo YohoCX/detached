@@ -21,7 +21,6 @@ use gpui_kit::{
 use super::branches::{self, Intent};
 use super::sync::{Kind, preview_batch, sync_one_in};
 use super::{State, add_folders, say, workspace_then};
-use crate::dock;
 use crate::ui::key_hints::HintClick;
 use crate::ui::menu::copy_path;
 use crate::ui::tree::{chevron, nest, slot};
@@ -513,7 +512,6 @@ impl Sidebar {
             .on_hint_click(move |_, _, cx| select_repo(&select, cx))
             .on_aux_click(move |e, window, cx| {
                 if e.is_secondary() {
-                    select_repo(&path, cx);
                     repo_menu(scope.clone(), &path, solo).show(e.position(), window, cx);
                 }
             })
@@ -780,13 +778,7 @@ fn remove_repo(scope: Scope, repo: &str, solo: bool) -> impl Fn(&mut Window, &mu
 fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
     let r = repo.to_string();
     let compare = move |window: &mut Window, cx: &mut App| {
-        let r = r.clone();
-        Repo::update(cx, &r, |r, cx| {
-            r.compare.get_or_insert_default();
-            cx.notify();
-        });
-        Workspace::global(cx).update(cx, |w, cx| w.set_current(Some(r), cx));
-        dock::open("changes", window, cx);
+        crate::files::open_compare_for(r.clone(), window, cx);
     };
     let one = |kind| {
         let r = repo.to_string();
@@ -798,8 +790,7 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
         let scope = scope.id().clone();
         move |_: &mut Window, cx: &mut App| {
             if Workspace::get(cx).scope().id() == &scope {
-                select_repo(&r, cx);
-                branches::open(Some(intent), cx);
+                branches::open_for(intent, Some(r.clone()), cx);
             }
         }
     };

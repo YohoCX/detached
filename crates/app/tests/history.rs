@@ -499,7 +499,7 @@ fn file_history_opens_the_log_on_the_shown_files_path(cx: &mut TestAppContext) {
         doc: None,
     };
     file_history(cx, Doc::File(file));
-    assert!(on_screen(cx, "bottom.Log"));
+    assert!(cx.find("doc.log").is_some_and(|e| e.visible()));
     wait_for_rows(cx, &["upstream change"]);
     assert_eq!(value(cx, "log.path").as_deref(), Some("CHANGELOG.md"));
 }
@@ -550,16 +550,11 @@ fn line_history_from_the_editor_omits_changes_to_other_lines(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn file_history_of_a_diff_moves_to_its_repo_and_keeps_refs_text_and_author(
+fn file_history_of_a_diff_opens_repo_bound_log_without_changing_current_repo(
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open_app_with(cx, layout);
-    toggle_log(cx);
-    wait_for_status(cx, "3 commits");
-    pick(cx, "HEAD");
-    filter(cx, "log.text", "t");
-    filter(cx, "log.author", "Test");
-    wait_for_rows(cx, &["data", "upstream change", "initial"]);
+    let solo = cx.sb.solo().display().to_string();
     let app = cx.sb.repo("app").display().to_string();
     let diff = DiffDoc {
         repo: app.clone(),
@@ -571,13 +566,12 @@ fn file_history_of_a_diff_moves_to_its_repo_and_keeps_refs_text_and_author(
     file_history(cx, Doc::Diff(diff));
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
-        Some(app)
+        Some(solo)
     );
-    wait_for_rows(cx, &["initial"]);
+    assert!(cx.find("doc.log").is_some_and(|e| e.visible()));
+    wait_for_rows(cx, &["other readme", "initial"]);
     assert_eq!(value(cx, "log.path").as_deref(), Some("README.md"));
-    assert_eq!(value(cx, "log.refs").as_deref(), Some("HEAD"));
-    assert_eq!(value(cx, "log.text").as_deref(), Some("t"));
-    assert_eq!(value(cx, "log.author").as_deref(), Some("Test"));
+    assert_eq!(value(cx, "log.refs").as_deref(), Some("All branches"));
 }
 
 #[gpui_kit::test]
@@ -1577,4 +1571,50 @@ fn log_toolbar_and_new_branch_bar_stay_bounded_when_narrow_at_130_percent(cx: &m
     assert!((create.center().y - cancel.center().y).abs() < px(2.));
     assert!(create.right() <= new_bar.right() + px(1.));
     assert!(cancel.right() <= new_bar.right() + px(1.));
+}
+
+#[gpui_kit::test]
+fn log_repo_picker_and_file_history_keep_current_repo(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        sb.commit(&api, "api.txt", "api\n", "api commit");
+        let web = repo(sb, "web");
+        sb.commit(&web, "web.txt", "web\n", "web commit");
+    });
+    let api = cx.sb.path("repos/api").display().to_string();
+    let web = cx.sb.path("repos/web").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    toggle_log(cx);
+    wait_for_rows(cx, &["api commit", "initial"]);
+
+    // Switch Log picker to `web` without changing `Workspace::current()`.
+    pick_repo(cx, "log.repo", "web");
+    assert_eq!(cx.find("log.repo").unwrap().label(), Some("web"));
+    wait_for_rows(cx, &["web commit", "initial"]);
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+    assert_eq!(
+        cx.update(|_, cx| detached_app::dock::active_repo(cx)),
+        Some(web.clone())
+    );
+
+    // Open File History for a `web` file: opens `Doc::Log { repo: web }` with PATH filter, keeps `current() == api`.
+    let loc = Location {
+        repo: web.clone(),
+        rev: None,
+        path: "web.txt".into(),
+        line: None,
+        doc: None,
+    };
+    file_history(cx, Doc::File(loc));
+    assert!(cx.find("doc.log").is_some_and(|e| e.visible()));
+    assert!(cx.find("log.repo").is_none());
+    wait_for_rows(cx, &["web commit"]);
+    assert_eq!(value(cx, "log.path").as_deref(), Some("web.txt"));
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
 }

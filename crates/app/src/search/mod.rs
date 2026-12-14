@@ -9,6 +9,7 @@ use gpui_kit::{AnyView, App, AppContext, Global, Window};
 
 use crate::actions::Registration;
 use crate::shell;
+use crate::ui::RepoScope;
 use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +44,7 @@ type CheckoutAction = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 
 struct Search {
     mode: Option<Mode>,
-    all: bool,
+    scope: RepoScope,
     find: bool,
     tab_step: Cell<isize>,
     checkout: Option<CheckoutAction>,
@@ -54,7 +55,7 @@ impl Default for Search {
     fn default() -> Self {
         Self {
             mode: None,
-            all: true,
+            scope: RepoScope::All,
             find: false,
             tab_step: Cell::new(0),
             checkout: None,
@@ -65,13 +66,17 @@ impl Default for Search {
 
 impl Global for Search {}
 
-/// Go to File while it is open toggles "All repositories".
+/// Go to File while it is open toggles between All repos and the current repo.
 fn open(mode: Mode, cx: &mut App) {
     let s = cx.global_mut::<Search>();
     s.checkout = None;
     s.chat_session = None;
     if s.mode == Some(mode) && mode == Mode::File {
-        s.all = !s.all;
+        s.scope = if s.scope.is_all() {
+            RepoScope::Follow
+        } else {
+            RepoScope::All
+        };
     } else if s.mode == Some(mode) && mode == Mode::Session {
         s.mode = None;
     } else {
@@ -152,13 +157,9 @@ fn find(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 /// The checkouts quick search reads, and the historical tree when it reads a single checkout.
-fn source(all: bool, cx: &gpui_kit::App) -> (Vec<String>, Option<String>) {
+fn source(scope: &RepoScope, cx: &gpui_kit::App) -> (Vec<String>, Option<String>) {
     let w = kernel::workspace::Workspace::get(cx);
-    let repos: Vec<_> = if all {
-        w.session_repos().iter().map(|r| r.path.clone()).collect()
-    } else {
-        w.session_current().into_iter().map(String::from).collect()
-    };
+    let repos: Vec<_> = scope.repos(w).into_iter().map(String::from).collect();
     let revision = match repos.as_slice() {
         [repo] => kernel::repo::Repo::get(cx, repo).and_then(|r| r.tree_ref.clone()),
         _ => None,

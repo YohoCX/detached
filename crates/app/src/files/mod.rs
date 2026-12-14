@@ -24,6 +24,7 @@ use gpui_kit::{AnyView, App, AppContext, Window};
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
 use changes::Changes;
+pub use changes::open_compare_for;
 pub(crate) use changes::{Compared, compared};
 pub(crate) use code::language_for;
 pub(crate) use content::format as image_format;
@@ -52,7 +53,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.compare"),
         view: |w, cx| cx.new(|cx| Changes::new(w, cx)).into(),
         shown: None,
-        repo: None,
+        repo: Some(|v, cx| {
+            v.clone()
+                .downcast::<Changes>()
+                .ok()?
+                .read(cx)
+                .picked_repo(cx)
+        }),
     };
     let project = AppSpec {
         name: "project",
@@ -60,7 +67,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         title: "Project",
         action: Some("panel.projectTab"),
         view: |w, cx| cx.new(|cx| Tree::new(false, w, cx)).into(),
-        ..changes
+        shown: None,
+        repo: None,
     };
     dock::register_app(cx, changes);
     dock::register_app(cx, project);
