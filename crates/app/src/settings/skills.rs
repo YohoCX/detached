@@ -96,7 +96,7 @@ impl Render for Page {
         let about = "What the agents can load in this repository, and where it comes from.";
         let mut page = layout("settings.skills", "Skills", about, Some(refresh), cx);
         if let Machine::Host(host) = &self.scope.id().machine {
-            page = page.child(tag(host.clone(), cx));
+            page = page.child(tag("settings.skills.host", host.clone(), cx));
         }
         let Some(data) = &self.data else {
             return page;
@@ -161,7 +161,7 @@ impl Render for Page {
                         .font_weight(FontWeight::MEDIUM)
                         .child(s.name.clone()),
                 )
-                .child(tag(source(s.source), cx));
+                .child(tag("source", source(s.source), cx));
             let first = description.lines().next().unwrap_or_default().to_string();
             let row = item(
                 name,

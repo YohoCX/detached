@@ -496,6 +496,7 @@ pub fn sheet_body(body: impl IntoElement, footer: impl Into<Option<AnyElement>>,
         .child(
             div()
                 .id("overlay.sheet.body")
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -930,10 +931,15 @@ mod tests {
             overlay.update(cx, |o, cx| o.open(layer, w, cx));
             w.render_frame(cx);
             let panel = w.find("overlay.panel").bounds();
+            let body = w.find("overlay.sheet.body").bounds();
             let footer = w.find("sheet.footer").bounds();
             assert!(
                 panel.size.height <= px(360.),
                 "sheet clamped to viewport height: {panel:?}"
+            );
+            assert!(
+                body.size.height > px(100.),
+                "scroll body retains non-zero height: {body:?}"
             );
             assert!(
                 footer.bottom() <= panel.bottom() + px(1.),

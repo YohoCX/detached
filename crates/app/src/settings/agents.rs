@@ -333,7 +333,7 @@ impl Render for Page {
         let about = "Each provider's own CLI, and the adapter an ACP provider runs through.";
         let mut page = layout("settings.agents", "Agents", about, None, cx);
         if let Machine::Host(host) = &self.scope.id().machine {
-            page = page.child(ui::page::tag(host.clone(), cx));
+            page = page.child(ui::page::tag("settings.agents.host", host.clone(), cx));
         }
         let config: Config = Settings::in_scope(cx, self.scope.id())
             .and_then(|s| s.block(adapters::BLOCK))

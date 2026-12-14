@@ -638,11 +638,15 @@ impl Render for RemotePage {
             let meta = host.chip_meta();
             let chip_text = format!("{} · {meta}", host.name);
             Some(
-                ui::signal_pill(host.signal(), chip_text.clone(), cx)
-                    .id("settings.remote.scopeChip")
-                    .test_support()
-                    .aria_label(chip_text)
-                    .into_any_element(),
+                ui::signal_pill(
+                    "settings.remote.scopeChip",
+                    host.signal(),
+                    chip_text.clone(),
+                    cx,
+                )
+                .test_support()
+                .aria_label(chip_text)
+                .into_any_element(),
             )
         } else {
             Some(
@@ -718,10 +722,14 @@ impl Render for RemotePage {
                             .child(format!("Remote access on {}", self.host_name)),
                     )
                     .child(
-                        ui::signal_pill(access_signal, access_label, cx)
-                            .id("settings.remote.status")
-                            .test_support()
-                            .aria_label(access_label),
+                        ui::signal_pill(
+                            "settings.remote.status",
+                            access_signal,
+                            access_label,
+                            cx,
+                        )
+                        .test_support()
+                        .aria_label(access_label),
                     ),
                 Some(
                     if cfg!(target_os = "linux") {
@@ -1217,7 +1225,12 @@ impl Render for RemotePage {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(knock.name.clone()),
                             )
-                            .child(ui::signal_pill(Signal::Wait, "Knocking", cx)),
+                            .child(ui::signal_pill(
+                                ("settings.remote.pending.status", i),
+                                Signal::Wait,
+                                "Knocking",
+                                cx,
+                            )),
                         Some(format!("{fp} · awaiting approval").into()),
                         cx,
                     )
@@ -1289,10 +1302,14 @@ impl Render for RemotePage {
                     )
                     .when(is_self, |d| {
                         d.child(
-                            ui::signal_pill(Signal::Neutral, "This device", cx)
-                                .id(("settings.remote.device.thisDevice", i))
-                                .test_support()
-                                .aria_label("This device"),
+                            ui::signal_pill(
+                                ("settings.remote.device.thisDevice", i),
+                                Signal::Neutral,
+                                "This device",
+                                cx,
+                            )
+                            .test_support()
+                            .aria_label("This device"),
                         )
                     });
                 let revoke_btn = if is_self {
@@ -1456,7 +1473,12 @@ impl Render for RemotePage {
                     .gap(space::SM)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Update host"))
                     .when_some(offer.clone(), |d, v| {
-                        d.child(ui::signal_pill(Signal::Ready, format!("{v} available"), cx))
+                        d.child(ui::signal_pill(
+                            "settings.remote.update.pill",
+                            Signal::Ready,
+                            format!("{v} available"),
+                            cx,
+                        ))
                     }),
                 Some(update_detail.clone().into()),
                 cx,

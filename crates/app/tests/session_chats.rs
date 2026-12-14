@@ -1197,7 +1197,7 @@ fn chat_list_keeps_controls_confirm_state_and_menu_stable_in_188px_rail_at_130_p
     app.click("chats.new");
     wait_until(app, |app| app.find("menu").is_some());
     let menu = app.find("menu").unwrap().bounds();
-    let hint = app.find(("menu.hint", 2usize)).unwrap().bounds();
+    let hint = app.find(("menu.hint", 1usize)).unwrap().bounds();
     assert!(
         hint.size.width <= theme::control::menu_hint_max() + px(1.),
         "branch hint capped at menu_hint_max: {hint:?}"

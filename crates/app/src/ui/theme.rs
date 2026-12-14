@@ -624,6 +624,22 @@ pub mod chat {
         super::scale(px(152.))
     }
 
+    pub fn bar_base() -> Pixels {
+        super::scale(px(490.))
+    }
+
+    pub fn effort_min() -> Pixels {
+        super::scale(px(110.))
+    }
+
+    pub fn limit_week() -> Pixels {
+        super::scale(px(110.))
+    }
+
+    pub fn limit_5h() -> Pixels {
+        super::scale(px(94.))
+    }
+
     pub fn latest_min() -> Pixels {
         super::scale(px(120.))
     }

@@ -6109,8 +6109,21 @@ fn composer_bar_holds_one_row_with_long_model_narrow_split_and_130_text(cx: &mut
     });
     cx.press("secondary--");
     wait_until(cx, |cx| cx.settings(|s| s.text_size() == 130));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::agents::Agents::global(cx).read(cx).loaded())
+    });
+    cx.update(|_, cx| {
+        kernel::agents::Agents::global(cx).update(cx, |a, cx| {
+            if let Some(cli) = a.rows.first_mut().and_then(|r| r.cli.as_mut()) {
+                cli.login = detached_core::adapters::LoginStatus::Unknown;
+            }
+            cx.notify();
+        });
+    });
     cx.click("chat.provider.pick");
-    wait_until(cx, |cx| cx.find("chat.provider.options").is_some());
+    wait_until(cx, |cx| {
+        description(cx, ("chat.agent", 0usize)).as_deref() == Some("Login status unknown")
+    });
     let menu = cx.find("chat.provider.options").unwrap().bounds();
     let row0 = cx.find(("chat.agent", 0usize)).unwrap().bounds();
     assert!(
@@ -6121,6 +6134,21 @@ fn composer_bar_holds_one_row_with_long_model_narrow_split_and_130_text(cx: &mut
         (row0.size.height - detached_app::ui::theme::chat::option()).abs() <= px(1.),
         "agent row stays single-line at 130%: {row0:?}"
     );
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let menu_id = gpui_kit::ElementId::from("chat.provider.options");
+        let status = texts(w)
+            .into_iter()
+            .find(|t| t.path().contains(&menu_id) && t.text() == "Login status unknown")
+            .expect("unknown login status text rendered inside provider menu");
+        assert!(
+            status.bounds().top() >= row0.top() - px(1.)
+                && status.bounds().right() <= row0.right() + px(1.)
+                && status.bounds().bottom() <= row0.bottom() + px(1.),
+            "status text clipped or wrapped in row 0: {:?} vs {row0:?}",
+            status.bounds()
+        );
+    });
     cx.press("escape");
 
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
@@ -6138,20 +6166,150 @@ fn composer_bar_holds_one_row_with_long_model_narrow_split_and_130_text(cx: &mut
     assert!(more.right() <= send.left());
     assert!(send.right() <= composer.right() + px(1.));
 
-    // Unreadable attachment keeps its chip row uniform height inside the narrow composer.
+    // Unreadable attachment keeps chips aligned on one row and truncates long errors below.
+    cx.simulate_resize(size(px(1050.), px(900.)));
+    wait_until(cx, |cx| {
+        let w = cx.find("chat.composer").unwrap().bounds().size.width;
+        w > px(420.) && w < px(540.)
+    });
     cx.click("chat.composer");
     let dir = tempfile::tempdir().unwrap();
-    paste_files(cx, &[dir.path()]);
+    let missing = dir.path().join("a");
+    let valid = dir.path().join("b");
+    std::fs::write(&valid, "hi").unwrap();
+    let long_missing = dir
+        .path()
+        .join("very-long-missing-attachment-name-that-must-truncate-inside-narrow-composer.txt");
+    paste_files(cx, &[missing.as_path(), valid.as_path()]);
     wait_until(cx, |cx| {
-        label(cx, "chat.attached.0").is_some_and(|l| !l.contains("reading"))
+        cx.find(("chat.attached.error", 0usize)).is_some()
+            && label(cx, "chat.attached.1").is_some_and(|l| !l.contains("reading"))
     });
-    let chip = cx.find("chat.attached.0").unwrap().bounds();
+    let chip0 = cx.find("chat.attached.0").unwrap().bounds();
+    let chip1 = cx.find("chat.attached.1").unwrap().bounds();
+    let err0 = cx.find(("chat.attached.error", 0usize)).unwrap().bounds();
     let composer = cx.find("chat.composer").unwrap().bounds();
-    assert!(
-        (chip.size.height - detached_app::ui::theme::control::height()).abs() <= px(2.),
-        "chip height not stretched by error text: {chip:?}"
+    assert_eq!(
+        chip0.top(),
+        chip1.top(),
+        "bad and valid chips stay aligned on one row: {chip0:?} vs {chip1:?}"
     );
-    assert!(chip.right() <= composer.right() + px(1.));
+    assert!(
+        (chip0.size.height - chip1.size.height).abs() <= px(1.),
+        "chip heights match: {chip0:?} vs {chip1:?}"
+    );
+    assert!(
+        err0.top() >= chip0.bottom(),
+        "error row sits below chips: {err0:?} vs {chip0:?}"
+    );
+    assert!(chip1.right() <= composer.right() + px(1.));
+
+    paste_files(cx, &[long_missing.as_path()]);
+    wait_until(cx, |cx| cx.find(("chat.attached.error", 1usize)).is_some());
+    let composer = cx.find("chat.composer").unwrap().bounds();
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        for i in [0usize, 1usize] {
+            let err_id = gpui_kit::ElementId::from(("chat.attached.error", i));
+            let runs: Vec<_> = texts(w)
+                .into_iter()
+                .filter(|t| t.path().contains(&err_id))
+                .collect();
+            assert!(!runs.is_empty(), "error {i} rendered text");
+            for run in runs {
+                assert!(
+                    run.bounds().right() <= composer.right() + px(1.),
+                    "error {i} overflows narrow composer: {:?} vs {composer:?}",
+                    run.bounds()
+                );
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn composer_bar_keeps_model_and_mode_unclipped_with_ctx_limits_and_stop(cx: &mut TestAppContext) {
+    let long_model = "claude-opus-4-6-extended-very-long-custom-model-identifier-20261201";
+    let cx = &mut open_seeded(cx, |sb| {
+        warm(sb);
+        Preset::save(&sb.state, |preset| {
+            let claude = preset.choices("claude");
+            claude.models.push(Model {
+                value: long_model.into(),
+                label: long_model.into(),
+                auto: true,
+                efforts: vec!["low".into(), "high".into()],
+                ..Model::default()
+            });
+            claude.model = Some(long_model.into());
+        })
+        .unwrap();
+        let context = json!({
+            "totalTokens": 170000,
+            "maxTokens": 200000,
+            "categories": [{"name": "Messages", "tokens": 170000}]
+        });
+        let limits = json!({
+            "five_hour": {"utilization": 34, "resets_at": "2099-01-01T00:00:00Z"},
+            "seven_day": {"utilization": 17, "resets_at": "2099-01-03T00:00:00Z"},
+        });
+        fake(sb, json!({"context": context, "rate_limits": limits}));
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    wait_until(cx, |cx| cx.find("chat.ctx").is_some());
+
+    let assert_bar = |cx: &mut VisualTestContext, phase: &str| {
+        let composer = cx.find("chat.composer").unwrap().bounds();
+        let model = cx.find("chat.model").expect(phase).bounds();
+        let mode = cx.find("chat.mode").expect(phase).bounds();
+        let more = cx.find("chat.more").expect(phase).bounds();
+        let send = cx.find("chat.send").expect(phase).bounds();
+        assert!(
+            model.size.width >= px(80.),
+            "{phase}: chat.model collapsed: {model:?}"
+        );
+        assert!(
+            mode.right() <= more.left() + px(1.),
+            "{phase}: chat.mode clipped past more: {mode:?} vs {more:?}"
+        );
+        assert!(
+            more.right() <= send.left() + px(1.),
+            "{phase}: more overlaps send: {more:?} vs {send:?}"
+        );
+        assert!(
+            send.right() <= composer.right() + px(1.),
+            "{phase}: send outside composer: {send:?} vs {composer:?}"
+        );
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let mode_id = gpui_kit::ElementId::from("chat.mode");
+            let mode_texts: Vec<_> = texts(w)
+                .into_iter()
+                .filter(|t| t.path().contains(&mode_id))
+                .collect();
+            assert!(!mode_texts.is_empty(), "{phase}: chat.mode rendered text");
+            for t in mode_texts {
+                assert!(
+                    t.bounds().right() <= more.left() + px(1.),
+                    "{phase}: chat.mode text {:?} clipped: {:?} vs {more:?}",
+                    t.text(),
+                    t.bounds()
+                );
+            }
+        });
+    };
+
+    assert_bar(cx, "idle with ctx and limits");
+
+    say(cx, "one; wait g1");
+    wait_for_item(cx, "said one");
+    wait_until(cx, |cx| cx.find("chat.stop").is_some());
+    assert_bar(cx, "busy with ctx, limits and stop");
+    cx.click("chat.stop");
+    idle(cx);
 }
 
 #[gpui_kit::test]
@@ -6354,7 +6512,18 @@ fn more_menu_usage_and_stale_quota_stay_inside_menu_at_130_text(cx: &mut TestApp
     cx.update(|w, cx| {
         w.render_frame(cx);
         let menu_id = gpui_kit::ElementId::from("menu");
-        for t in texts(w).into_iter().filter(|t| t.path().contains(&menu_id)) {
+        let part_id = gpui_kit::ElementId::from(("chat.usage.part", 0usize));
+        let drawn = texts(w);
+        let count = drawn
+            .iter()
+            .find(|t| t.path().contains(&part_id) && t.text() == "184.2k")
+            .expect("usage category token count stays untruncated");
+        assert!(
+            count.bounds().right() <= menu.right() + px(1.),
+            "usage token count overflows menu right: {:?} vs {menu:?}",
+            count.bounds()
+        );
+        for t in drawn.into_iter().filter(|t| t.path().contains(&menu_id)) {
             assert!(
                 t.bounds().right() <= menu.right() + px(1.),
                 "menu text {:?} overflows menu right: {:?} vs {menu:?}",

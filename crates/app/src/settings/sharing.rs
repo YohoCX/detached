@@ -799,8 +799,12 @@ impl Render for Page {
                         .font_weight(FontWeight::MEDIUM)
                         .child(entry.name.clone()),
                 )
-                .child(tag(scope, cx))
-                .children(entry.overridden.then(|| tag("overridden", cx)));
+                .child(tag("scope", scope, cx))
+                .children(
+                    entry
+                        .overridden
+                        .then(|| tag("overridden", "overridden", cx)),
+                );
             let tip = SharedString::from(entry.path.display().to_string());
             let mut line = item(name, Some(entry.kind.title().into()), cx)
                 .id(SharedString::from(id.clone()))

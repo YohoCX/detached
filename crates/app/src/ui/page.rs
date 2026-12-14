@@ -354,9 +354,12 @@ pub fn state(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
 }
 
 /// A scope or a name, such as `shared` or a branch, in an outlined tag.
-pub fn tag(label: impl Into<SharedString>, cx: &App) -> Div {
+pub fn tag(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
+    let label = label.into();
+    let tip = label.clone();
     div()
+        .id(id)
         .flex_none()
         .min_w_0()
         .max_w(control::tag_max())
@@ -367,7 +370,8 @@ pub fn tag(label: impl Into<SharedString>, cx: &App) -> Div {
         .rounded(radius::BADGE)
         .text_size(text::label())
         .text_color(t.muted)
-        .child(label.into())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(label)
 }
 
 /// A path with its full text in the tooltip and a separate copy control.

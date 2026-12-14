@@ -136,7 +136,7 @@ impl DrawnMenu {
     pub fn hint_text(self, hint: impl Into<SharedString>) -> Self {
         let hint = hint.into();
         let tip = hint.clone();
-        let index = self.rows.len();
+        let index = self.rows.len().saturating_sub(1);
         self.hint(
             div()
                 .id(("menu.hint", index))
@@ -508,7 +508,7 @@ mod tests {
                 w.find("menu").bounds(),
                 w.find(("menu.item", 0usize)).bounds(),
                 w.find(("menu.item", 1usize)).bounds(),
-                w.find(("menu.hint", 1usize)).bounds(),
+                w.find(("menu.hint", 0usize)).bounds(),
                 w.find("raw.hint").bounds(),
             )
         });

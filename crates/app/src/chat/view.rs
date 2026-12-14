@@ -21,9 +21,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, Entity,
     EntityId, ExternalPaths, FocusHandle, FontWeight, Global, ImageFormat, InteractiveElement,
-    IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
-    Window, canvas, div, list, prelude::FluentBuilder, px, relative, transparent_black,
+    IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement, Pixels,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task,
+    WeakEntity, Window, canvas, div, list, prelude::FluentBuilder, px, relative, transparent_black,
 };
 
 use detached_core::docs::Need;
@@ -200,8 +200,8 @@ pub struct ChatView {
     provider_focus: FocusHandle,
     /// The agent's row the keys are on while its menu is open.
     menu: Option<usize>,
-    /// How many of `size::inline()`, `size::week()` and `size::five_hour()` the composer is as wide as.
-    room: usize,
+    /// Measured width of the composer card; decides which bar controls fit inline.
+    bar_width: Pixels,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
     /// Whether the transcript follows the bottom.
@@ -387,7 +387,7 @@ impl ChatView {
             composer_focus,
             provider_focus: cx.focus_handle(),
             menu: None,
-            room: 0,
+            bar_width: px(0.),
             list,
             stick: true,
             suggest: None,
@@ -737,14 +737,19 @@ impl ChatView {
                 .max_w_full()
                 .gap(space::XXS)
                 .child(row)
-                .children(errors.into_iter().map(|err| {
+                .children(errors.into_iter().enumerate().map(|(i, err)| {
+                    let tip = SharedString::from(err.clone());
                     div()
+                        .id(("chat.attached.error", i))
+                        .test_support()
+                        .aria_label(tip.clone())
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .min_w_0()
                         .w_full()
                         .truncate()
                         .text_size(text::label())
                         .text_color(theme(cx).error)
-                        .child(err)
+                        .child(err.clone().test_text(err))
                 }))
         })
     }
@@ -1073,9 +1078,62 @@ impl ChatView {
                     .checked(effort == Some(e.as_str()))
             })
         };
+        let online = super::connected(chat, cx);
+        let usage_vals = s.and_then(|s| s.usage.filter(|(_, max)| *max > 0));
+        let limits = self
+            .quota
+            .as_ref()
+            .and_then(|quota| quota.read(cx).value.as_ref())
+            .map_or(&[][..], |snapshot| match opened {
+                Some(s) if s.supports_limits() => snapshot.windows(p.id, s.account.as_ref()),
+                Some(_) => &[],
+                None if kernel::session::limits::supported(p, chat.scope(), cx) => {
+                    snapshot.current(p.id)
+                }
+                None => &[],
+            });
+        let has_week = limits.iter().any(|l| l.name == "Week");
+        let has_5h = limits.iter().any(|l| l.name == "5h");
+        let end_extra = size::end_item()
+            * (usize::from(chat.can_stop(cx) && online)
+                + usize::from(online && chat.can_restart(cx))
+                + usize::from(terminal)) as f32;
+        let w = (self.bar_width - end_extra).max(px(0.));
+        let show_inline = w >= size::inline();
+        let mut used = size::bar_base()
+            + if efforts.is_empty() {
+                px(0.)
+            } else {
+                size::effort_min()
+            };
+        let high_ctx = usage_vals.is_some_and(|(used, max)| used * 100 >= max * 85);
+        let ctx_w = size::ctx_min() + size::GAP;
+        let mut take = |ok: bool, need: Pixels| {
+            if ok && used + need <= w {
+                used += need;
+                true
+            } else {
+                false
+            }
+        };
+        let mut show_ctx = take(show_inline && high_ctx && w >= size::week(), ctx_w);
+        let show_week = take(
+            show_inline && has_week && w >= size::week(),
+            size::limit_week(),
+        );
+        let show_5h = take(
+            show_inline && has_5h && (!has_week || show_week) && w >= size::five_hour(),
+            size::limit_5h(),
+        );
+        if !show_ctx {
+            show_ctx = take(
+                show_inline && usage_vals.is_some() && w >= size::week(),
+                ctx_w,
+            );
+        }
         let mut more = DrawnMenu::default();
         let mut inline = vec![];
-        if self.room == 0 {
+        if !show_inline {
             more = add_models(more.section("Model"));
             if !efforts.is_empty() {
                 more = add_efforts(more.section("Effort"));
@@ -1096,9 +1154,7 @@ impl ChatView {
             Some(mode.about),
             Some(modes),
         );
-        let usage_vals = s.and_then(|s| s.usage.filter(|(_, max)| *max > 0));
-        let high_ctx = usage_vals.is_some_and(|(used, max)| used * 100 >= max * 85);
-        let ctx = usage_vals.filter(|_| self.room >= 2).map(|(used, max)| {
+        let ctx = usage_vals.filter(|_| show_ctx).map(|(used, max)| {
             let pct = (used * 100 / max) as f32;
             let label = format!("{} / {} ({pct:.0}%)", tokens(used), tokens(max));
             ui::metric(label.clone(), size::ctx_min(), cx)
@@ -1115,14 +1171,14 @@ impl ChatView {
             let (used, max) = s.usage.filter(|(_, max)| *max > 0)?;
             let pct = (used * 100 / max) as f32;
             let label = format!("Context {pct:.0}%");
-            let parts: Vec<_> = (s.parts.iter())
+            let parts_desc: Vec<_> = (s.parts.iter())
                 .map(|p| format!("{} {}", p.name, tokens(p.tokens)))
                 .collect();
             let row = div()
                 .id("chat.usage")
                 .test_support()
                 .aria_label(label)
-                .aria_description(SharedString::from(parts.join(", ")))
+                .aria_description(SharedString::from(parts_desc.join(", ")))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1150,6 +1206,34 @@ impl ChatView {
                 .text_size(text::label())
                 .font_family(theme::mono(cx))
                 .child(format!("{} of {}", tokens(used), tokens(max)));
+            let parts = s.parts.iter().enumerate().map(|(i, p)| {
+                let count = tokens(p.tokens);
+                let tip = SharedString::from(format!("{} {count}", p.name));
+                div()
+                    .id(("chat.usage.part", i))
+                    .test_support()
+                    .aria_label(tip.clone())
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SM)
+                    .min_w_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(p.name.clone().test_text(p.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(theme::mono(cx))
+                            .whitespace_nowrap()
+                            .child(count.clone().test_text(count)),
+                    )
+            });
             Some(
                 div()
                     .flex()
@@ -1159,28 +1243,12 @@ impl ChatView {
                     .gap(space::XXS)
                     .child(row)
                     .child(counts)
-                    .children(
-                        parts
-                            .into_iter()
-                            .map(|p| div().min_w_0().w_full().truncate().child(p)),
-                    ),
+                    .children(parts),
             )
         });
-        let limits = self
-            .quota
-            .as_ref()
-            .and_then(|quota| quota.read(cx).value.as_ref())
-            .map_or(&[][..], |snapshot| match opened {
-                Some(s) if s.supports_limits() => snapshot.windows(p.id, s.account.as_ref()),
-                Some(_) => &[],
-                None if kernel::session::limits::supported(p, chat.scope(), cx) => {
-                    snapshot.current(p.id)
-                }
-                None => &[],
-            });
         let in_bar = |l: &&detached_core::backend::Limit| match l.name.as_str() {
-            "Week" => self.room >= 2,
-            "5h" => self.room == 3,
+            "Week" => show_week,
+            "5h" => show_5h,
             _ => false,
         };
         let windows = limits
@@ -1191,7 +1259,7 @@ impl ChatView {
         let hidden_limit_warn = limits
             .iter()
             .any(|l| !in_bar(&l) && l.used.clamp(0., 100.) >= 90.);
-        let more_warn = (high_ctx && self.room < 2) || hidden_limit_warn;
+        let more_warn = (high_ctx && !show_ctx) || hidden_limit_warn;
         let limits = limits.iter().filter_map(|l| {
             let shown_inline = in_bar(&l);
             (!shown_inline || l.resets.is_some())
@@ -1224,7 +1292,6 @@ impl ChatView {
             });
         }
         let empty = self.composer_empty(cx);
-        let online = super::connected(chat, cx);
         let stop = (chat.can_stop(cx) && online).then(|| {
             ui::titled_action(ui::button("chat.stop", "Stop", cx), "Stop", "chat.stop")
                 .test_support()
@@ -1486,7 +1553,12 @@ impl ChatView {
                 )
                 .child(div().min_w_0().truncate().child(label))
                 .child(div().flex_1())
-                .child(div().flex_none().text_color(t.muted).child(status));
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(t.muted)
+                        .child(status.test_text(status)),
+                );
             ui::key_hints::hint_button(
                 button,
                 label,
@@ -4660,25 +4732,13 @@ impl Render for ChatView {
             self.menu = None;
         }
         let bar = self.bar(window, cx);
-        let end_extra = {
-            let chat = self.session.read(cx);
-            let online = super::connected(chat, cx);
-            let extra = usize::from(chat.can_stop(cx) && online)
-                + usize::from(online && chat.can_restart(cx))
-                + usize::from(chat.terminal);
-            size::end_item() * extra as f32
-        };
         let me = self.me.clone();
         let measure = canvas(
             move |bounds, _, cx| {
-                let w = (bounds.size.width - end_extra).max(px(0.));
-                let room = [size::inline(), size::week(), size::five_hour()]
-                    .iter()
-                    .filter(|&&t| w >= t)
-                    .count();
+                let w = bounds.size.width;
                 me.update(cx, |this, cx| {
-                    if this.room != room {
-                        this.room = room;
+                    if (this.bar_width - w).abs() > px(0.5) {
+                        this.bar_width = w;
                         cx.notify();
                     }
                 })
@@ -4818,7 +4878,13 @@ fn picker(
                 .overflow_hidden()
                 .max_w(size::model_max())
         })
-        .child(div().min_w_0().truncate().text_color(t.fg).child(value))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(t.fg)
+                .child(value.clone().test_text(value)),
+        )
         .children(menu.is_some().then(|| Icon::Down.size(size::CHEVRON)));
     match menu {
         Some(menu) => (menu.button(

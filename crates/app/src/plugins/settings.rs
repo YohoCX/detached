@@ -405,7 +405,7 @@ impl gpui_kit::Render for Page {
             cx,
         );
         if let Machine::Host(host) = &self.scope.id().machine {
-            page = page.child(tag(host.clone(), cx));
+            page = page.child(tag("settings.plugins.host", host.clone(), cx));
         }
         page.children(self.source.as_ref().map(|_| {
             item(

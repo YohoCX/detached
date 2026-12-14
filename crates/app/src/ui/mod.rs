@@ -149,7 +149,12 @@ pub fn signal_dot(signal: Signal, cx: &App) -> Div {
 }
 
 /// A compact pill with a leading signal dot and label.
-pub fn signal_pill(signal: Signal, label: impl Into<SharedString>, cx: &App) -> Div {
+pub fn signal_pill(
+    id: impl Into<ElementId>,
+    signal: Signal,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
     let t = theme(cx);
     let label = label.into();
     let tip = label.clone();
@@ -160,6 +165,7 @@ pub fn signal_pill(signal: Signal, label: impl Into<SharedString>, cx: &App) -> 
         Signal::Neutral | Signal::Pulse => (t.hover, t.muted),
     };
     div()
+        .id(id)
         .flex()
         .flex_none()
         .min_w_0()
@@ -175,15 +181,9 @@ pub fn signal_pill(signal: Signal, label: impl Into<SharedString>, cx: &App) -> 
         .text_size(text::label())
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(signal_dot(signal, cx))
-        .child(
-            div()
-                .id(SharedString::from(format!("signal.label.{label}")))
-                .min_w_0()
-                .truncate()
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(label),
-        )
+        .child(div().min_w_0().truncate().child(label))
 }
 
 /// A selected row's thin ring all round, painted inside so it takes no width.
@@ -871,11 +871,39 @@ mod tests {
                     label: format!("Long sentence option: {long}"),
                     description: String::new(),
                 };
+                let now = crate::util::now();
                 let limit = Limit {
-                    name: "Week".into(),
+                    name: "Weekly quota window".into(),
                     used: 85.,
-                    resets: Some((crate::util::now() + 7200) as u64 * 1000),
-                    read_at: (crate::util::now() - 3600) as u64 * 1000,
+                    resets: Some((now + 3 * 86400 + 7200) as u64 * 1000),
+                    read_at: (now - 3 * 86400 - 3600) as u64 * 1000,
+                };
+                let inline_limit = Limit {
+                    name: "5h".into(),
+                    used: if self.spinning { 91. } else { 0. },
+                    resets: None,
+                    read_at: now as u64 * 1000,
+                };
+                let machine_entry = kernel::waiting::Entry {
+                    repo: String::new(),
+                    kind: kernel::waiting::Kind::Fix {
+                        task: String::new(),
+                        round: String::new(),
+                        finding: String::new(),
+                        title: String::new(),
+                        review: kernel::waiting::FixReview {
+                            branch: String::new(),
+                            head: String::new(),
+                            mergeable: true,
+                            oldest: None,
+                            file: None,
+                        },
+                    },
+                    scope: Some(kernel::calls::ScopeId {
+                        machine: kernel::calls::Machine::Host(long.into()),
+                        workspace: String::new(),
+                    }),
+                    worksets: Vec::new(),
                 };
                 div()
                     .flex()
@@ -914,11 +942,12 @@ mod tests {
                                 cx,
                             )),
                     )
-                    .child(
-                        signal_pill(Signal::Wait, long, cx)
-                            .id("pill.signal")
-                            .test_support(),
-                    )
+                    .child(signal_pill("pill.signal", Signal::Wait, long, cx).test_support())
+                    .child(crate::waiting::machine_pill(
+                        "pill.machine",
+                        &machine_entry,
+                        cx,
+                    ))
                     .child(pill_capped("pill.capped", long, px(140.)).test_support())
                     .child(
                         div()
@@ -969,7 +998,7 @@ mod tests {
                             )
                             .child(div().id("metric.next").test_support().child("after")),
                     )
-                    .child(page::tag(long, cx).id("page.tag").test_support())
+                    .child(page::tag("page.tag", long, cx).test_support())
                     .child(
                         div()
                             .id("page.box")
@@ -992,9 +1021,10 @@ mod tests {
                     )
                     .child(
                         div()
-                            .id("quota.box")
+                            .id("quota.menu.box")
                             .test_support()
-                            .w(px(220.))
+                            .w(px(170.))
+                            .text_size(text::small())
                             .flex()
                             .flex_col()
                             .child(quota_meter(
@@ -1003,15 +1033,31 @@ mod tests {
                                     shown_inline: false,
                                 },
                                 cx,
-                            ))
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("quota.rail.box")
+                            .test_support()
+                            .w(px(110.))
+                            .flex()
+                            .flex_col()
                             .child(quota_meter(&limit, QuotaLayout::Rail(&CLAUDE), cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::XS)
+                            .child(quota_meter(&inline_limit, QuotaLayout::Inline, cx))
+                            .child(div().id("inline.next").test_support().child("after")),
                     )
             }
         }
 
         cx.update(gpui_kit::init);
         let options = cx.update(|cx| WindowOptions {
-            window_bounds: Some(WindowBounds::centered(win_size(px(400.), px(600.)), cx)),
+            window_bounds: Some(WindowBounds::centered(win_size(px(400.), px(800.)), cx)),
             ..WindowOptions::default()
         });
         let (window, view) = cx
@@ -1020,59 +1066,45 @@ mod tests {
             })
             .unwrap();
         let cx = &mut VisualTestContext::from_window(window, cx);
-        let snap = |cx: &mut VisualTestContext| {
+        let bounds = |cx: &mut VisualTestContext, id: &'static str| {
             cx.update(|w, cx| {
                 w.render_frame(cx);
-                (
-                    w.find("chip.box").bounds(),
-                    w.find("chip.long").bounds(),
-                    w.find("chip.long.remove").bounds(),
-                    w.find("chip.short").bounds(),
-                    w.find("pill.signal").bounds(),
-                    w.find("pill.capped").bounds(),
-                    w.find("option.box").bounds(),
-                    w.find("option.long").bounds(),
-                    w.find("seg.box").bounds(),
-                    w.find("seg.fill").bounds(),
-                    w.within("seg.fill").find(0usize).bounds(),
-                    w.within("seg.fill").find(2usize).bounds(),
-                    w.find("slot.box").bounds(),
-                    w.find("slot.next").bounds(),
-                    w.find("metric.val").bounds(),
-                    w.find("metric.next").bounds(),
-                    w.find("page.tag").bounds(),
-                    w.find("page.box").bounds(),
-                    w.find("page.act").bounds(),
-                    w.find("quota.box").bounds(),
-                    w.find("chat.limit.Week").bounds(),
-                    w.find("rail.limit.claude.Week").bounds(),
-                )
+                w.find(id).bounds()
             })
         };
-        let (
-            chip_box,
-            chip_long,
-            chip_remove,
-            chip_short,
-            sig_pill,
-            capped,
-            opt_box,
-            opt_long,
-            seg_box,
-            seg_fill,
-            seg0,
-            seg2,
-            slot_a,
-            slot_next_a,
-            metric_a,
-            metric_next_a,
-            tag_b,
-            page_box,
-            page_act,
-            quota_box,
-            quota_menu,
-            quota_rail,
-        ) = snap(cx);
+
+        let chip_box = bounds(cx, "chip.box");
+        let chip_long = bounds(cx, "chip.long");
+        let chip_remove = bounds(cx, "chip.long.remove");
+        let chip_short = bounds(cx, "chip.short");
+        let sig_pill = bounds(cx, "pill.signal");
+        let machine_pill = bounds(cx, "pill.machine");
+        let capped = bounds(cx, "pill.capped");
+        let opt_box = bounds(cx, "option.box");
+        let opt_long = bounds(cx, "option.long");
+        let seg_box = bounds(cx, "seg.box");
+        let seg_fill = bounds(cx, "seg.fill");
+        let (seg0, seg2) = cx.update(|w, _| {
+            (
+                w.within("seg.fill").find(0usize).bounds(),
+                w.within("seg.fill").find(2usize).bounds(),
+            )
+        });
+        let slot_a = bounds(cx, "slot.box");
+        let slot_next_a = bounds(cx, "slot.next");
+        let metric_a = bounds(cx, "metric.val");
+        let metric_next_a = bounds(cx, "metric.next");
+        let tag_b = bounds(cx, "page.tag");
+        let page_box = bounds(cx, "page.box");
+        let page_act = bounds(cx, "page.act");
+        let quota_menu_box = bounds(cx, "quota.menu.box");
+        let quota_menu = bounds(cx, "chat.limit.Weekly quota window");
+        let quota_menu_age = bounds(cx, "chat.limit.Weekly quota window.age");
+        let quota_rail_box = bounds(cx, "quota.rail.box");
+        let quota_rail = bounds(cx, "rail.limit.claude.Weekly quota window");
+        let quota_rail_age = bounds(cx, "rail.limit.claude.Weekly quota window.age");
+        let inline_a = bounds(cx, "chat.limit.5h");
+        let inline_next_a = bounds(cx, "inline.next");
 
         assert!(
             chip_remove.right() <= chip_box.right() + px(1.),
@@ -1090,6 +1122,10 @@ mod tests {
         assert!(
             sig_pill.size.width <= control::signal_pill_max() + px(1.),
             "signal_pill must cap at signal_pill_max: {sig_pill:?}"
+        );
+        assert!(
+            machine_pill.size.width <= control::machine_pill_max() + px(1.),
+            "machine_pill must cap at machine_pill_max: {machine_pill:?}"
         );
         assert!(
             capped.size.width <= px(141.),
@@ -1117,12 +1153,24 @@ mod tests {
             "page::layout action must not crush title: {page_act:?} vs {page_box:?}"
         );
         assert!(
-            quota_menu.right() <= quota_box.right() + px(1.),
-            "quota Menu fits narrow box: {quota_menu:?} vs {quota_box:?}"
+            quota_menu.right() <= quota_menu_box.right() + px(1.),
+            "quota Menu fits narrow box: {quota_menu:?} vs {quota_menu_box:?}"
         );
         assert!(
-            quota_rail.right() <= quota_box.right() + px(1.),
-            "quota Rail fits narrow box: {quota_rail:?} vs {quota_box:?}"
+            quota_menu_age.right() <= quota_menu_box.right() + px(1.),
+            "quota Menu data_age truncates inside box: {quota_menu_age:?} vs {quota_menu_box:?}"
+        );
+        assert!(
+            quota_menu.size.height <= quota_menu_age.size.height * 2.5 + space::XXS,
+            "quota Menu stays 2 rows without ragged wrapping: {quota_menu:?} vs age {quota_menu_age:?}"
+        );
+        assert!(
+            quota_rail.right() <= quota_rail_box.right() + px(1.),
+            "quota Rail fits narrow box: {quota_rail:?} vs {quota_rail_box:?}"
+        );
+        assert!(
+            quota_rail_age.right() <= quota_rail_box.right() + px(1.),
+            "quota Rail data_age truncates inside box: {quota_rail_age:?} vs {quota_rail_box:?}"
         );
 
         // Swap spinner -> icon and "9% left" -> "100% left": neighbors must not move.
@@ -1132,7 +1180,12 @@ mod tests {
                 cx.notify();
             });
         });
-        let (.., slot_b, slot_next_b, metric_b, metric_next_b, _, _, _, _, _, _) = snap(cx);
+        let slot_b = bounds(cx, "slot.box");
+        let slot_next_b = bounds(cx, "slot.next");
+        let metric_b = bounds(cx, "metric.val");
+        let metric_next_b = bounds(cx, "metric.next");
+        let inline_b = bounds(cx, "chat.limit.5h");
+        let inline_next_b = bounds(cx, "inline.next");
         assert_eq!(slot_a.size, slot_b.size, "icon_slot keeps stable size");
         assert_eq!(
             slot_next_a.left(),
@@ -1147,6 +1200,15 @@ mod tests {
             metric_next_a.left(),
             metric_next_b.left(),
             "metric prevents neighbor shift"
+        );
+        assert_eq!(
+            inline_a.size.width, inline_b.size.width,
+            "QuotaLayout::Inline holds width across digit counts"
+        );
+        assert_eq!(
+            inline_next_a.left(),
+            inline_next_b.left(),
+            "QuotaLayout::Inline prevents neighbor shift"
         );
     }
 

@@ -41,11 +41,12 @@ pub(crate) fn agent_resources(
         (true, false) => "Shared adapter process tree · 100% CPU equals one core",
         (false, false) => "Agent process tree · 100% CPU equals one core",
     };
+    let tip = format!("{label}\n{tip}");
     div()
         .id(id)
         .test_support()
         .aria_label(label.clone())
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .min_w_0()
         .truncate()
         .font_family(theme::mono(cx))

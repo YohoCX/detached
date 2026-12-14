@@ -1127,6 +1127,7 @@ impl Render for SetupSheet {
                                             }),
                                     )
                                     .child(ui::signal_pill(
+                                        "remote.setup.relay.pill",
                                         Signal::Neutral,
                                         if all_off { "Direct only" } else { "Configured" },
                                         cx,
@@ -1871,6 +1872,7 @@ impl Render for SetupSheet {
                                     .justify_between()
                                     .gap(space::MD)
                                     .child(ui::signal_pill(
+                                        "remote.setup.access.pill",
                                         access_signal,
                                         format!("{} · {access_label}", self.host_name),
                                         cx,

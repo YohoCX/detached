@@ -267,7 +267,9 @@ impl Render for Page {
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
-                    .when(!branch.is_empty(), |d| d.child(tag(branch, cx)));
+                    .when(!branch.is_empty(), |d| {
+                        d.child(tag(id("branch"), branch, cx))
+                    });
                 let mut line = item(label, detail, cx).child(path(id("path"), path_.clone(), cx));
                 if self.confirm.as_ref() == Some(&path_) {
                     let p = path_.clone();

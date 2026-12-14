@@ -91,7 +91,11 @@ impl Render for Page {
         self.model.update(cx, |m, cx| {
             let mut page = div().track_focus(&m.focus).flex().flex_col();
             if let Machine::Host(host) = &m.scope.id().machine {
-                page = page.child(div().pb(ui::space::SM).child(tag(host.clone(), cx)));
+                page = page.child(div().pb(ui::space::SM).child(tag(
+                    "settings.repos.host",
+                    host.clone(),
+                    cx,
+                )));
             }
             match kind {
                 Kind::Accounts => page.child(m.accounts_view(cx)),
@@ -765,7 +769,7 @@ impl Model {
                     .id(("settings.excluded", i))
                     .test_support()
                     .aria_label(path_)
-                    .when(several, |r| r.child(tag(ws, cx)))
+                    .when(several, |r| r.child(tag("workspace", ws, cx)))
                     .child(button("restore", "Restore", true, cx, move |_, _, cx| {
                         let edit = WorkspaceEdit::IncludeRepo {
                             workspace: w.clone(),

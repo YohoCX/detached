@@ -171,6 +171,7 @@ impl MissionPeek {
                                     .child(peek.card.title.clone()),
                             )
                             .child(ui::signal_pill(
+                                "mission.peek.signal",
                                 peek.card.pill_signal,
                                 peek.card.pill_label.clone(),
                                 cx,

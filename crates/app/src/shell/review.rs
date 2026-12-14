@@ -1534,21 +1534,24 @@ impl Render for Review {
                             .gap(space::XS)
                             .child(
                                 ui::signal_pill(
+                                    ("review.status", i),
                                     meta.sub_right_signal.unwrap_or(Signal::Neutral),
                                     status.clone(),
                                     cx,
                                 )
-                                .id(("review.status", i))
                                 .test_support()
                                 .aria_label(status),
                             )
                             .when_some(overlap, |d, overlap| {
                                 d.child(
-                                    div()
-                                        .id(("review.overlap", i))
-                                        .test_support()
-                                        .aria_label(SharedString::from(overlap.clone()))
-                                        .child(ui::signal_pill(Signal::Wait, overlap, cx)),
+                                    ui::signal_pill(
+                                        ("review.overlap", i),
+                                        Signal::Wait,
+                                        overlap.clone(),
+                                        cx,
+                                    )
+                                    .test_support()
+                                    .aria_label(SharedString::from(overlap)),
                                 )
                             }),
                     )

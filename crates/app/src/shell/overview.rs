@@ -899,6 +899,7 @@ fn mission_card(
                         .child(card.title.clone()),
                 )
                 .child(ui::signal_pill(
+                    "overview.pill",
                     card.pill_signal,
                     card.pill_label.clone(),
                     cx,

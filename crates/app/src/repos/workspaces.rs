@@ -474,6 +474,7 @@ impl Workspaces {
         let trailing: Option<AnyElement> = match &host.state {
             LinkState::Online if asks > 0 => Some(
                 ui::signal_pill(
+                    ("workspaces.host.signal", i),
                     Signal::Wait,
                     format!("{asks} ask{}", if asks == 1 { "" } else { "s" }),
                     cx,
@@ -488,16 +489,22 @@ impl Workspaces {
                     .into_any_element()
             }),
             LinkState::Connecting => None,
-            LinkState::Reconnecting => {
-                Some(ui::signal_pill(Signal::Wait, "retry", cx).into_any_element())
-            }
-            LinkState::Down => Some(ui::signal_pill(Signal::Fail, "down", cx).into_any_element()),
-            LinkState::Refused(Access::Revoked) => {
-                Some(ui::signal_pill(Signal::Fail, "revoked", cx).into_any_element())
-            }
-            LinkState::Refused(_) | LinkState::Incompatible { .. } => {
-                Some(ui::signal_pill(Signal::Fail, "offline", cx).into_any_element())
-            }
+            LinkState::Reconnecting => Some(
+                ui::signal_pill(("workspaces.host.signal", i), Signal::Wait, "retry", cx)
+                    .into_any_element(),
+            ),
+            LinkState::Down => Some(
+                ui::signal_pill(("workspaces.host.signal", i), Signal::Fail, "down", cx)
+                    .into_any_element(),
+            ),
+            LinkState::Refused(Access::Revoked) => Some(
+                ui::signal_pill(("workspaces.host.signal", i), Signal::Fail, "revoked", cx)
+                    .into_any_element(),
+            ),
+            LinkState::Refused(_) | LinkState::Incompatible { .. } => Some(
+                ui::signal_pill(("workspaces.host.signal", i), Signal::Fail, "offline", cx)
+                    .into_any_element(),
+            ),
         };
         let remote = host.remote.clone();
         let host_id = host.id.clone();
