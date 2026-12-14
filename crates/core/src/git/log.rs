@@ -278,6 +278,48 @@ pub fn commit_details(env: &Env, repo: &Path, sha: &str) -> Result<CommitDetails
     })
 }
 
+/// First-line subjects for whichever `shas` exist in `repo`.
+pub fn commit_subjects(env: &Env, repo: &Path, shas: &[String]) -> Result<Vec<(String, String)>> {
+    let valid: Vec<&str> = shas
+        .iter()
+        .map(String::as_str)
+        .filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect();
+    if valid.is_empty() {
+        return Ok(vec![]);
+    }
+    let parse = |text: &str| {
+        text.lines()
+            .filter_map(|line| {
+                let (sha, subject) = line.split_once('\0')?;
+                Some((sha.into(), subject.into()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut args = vec![
+        "rev-list",
+        "--no-walk",
+        "--ignore-missing",
+        "--format=%H%x00%s",
+    ];
+    args.extend(&valid);
+    if let Ok(text) = out(env, repo, &args, Kind::Read) {
+        return Ok(parse(&text));
+    }
+    let mut found = Vec::new();
+    for sha in valid {
+        if let Ok(text) = out(
+            env,
+            repo,
+            &["log", "-1", "--format=%H%x00%s", sha, "--"],
+            Kind::Read,
+        ) {
+            found.extend(parse(&text));
+        }
+    }
+    Ok(found)
+}
+
 /// `git branch -a --contains`, without the detached HEAD entry and symbolic refs like `origin/HEAD`.
 pub fn branches_containing(env: &Env, repo: &Path, sha: &str) -> Result<Vec<String>> {
     let args = [
@@ -628,6 +670,13 @@ mod tests {
         want.sort();
         assert_eq!(range.iter().map(|c| &c.sha).collect::<Vec<_>>(), want);
         assert_eq!(range_log(&env, &r.path, &r.c, &r.m).unwrap().len(), 2);
+        let subjects = commit_subjects(
+            &env,
+            &r.path,
+            &[r.m.clone(), "0".repeat(40), "not-a-sha".into()],
+        )
+        .unwrap();
+        assert_eq!(subjects, vec![(r.m.clone(), "merge feature".into())]);
     }
 
     #[test]

@@ -1289,7 +1289,7 @@ pub(super) fn council_ci_lens(
     repos: &[RepoInfo],
     findings: &[RoomFinding],
     statuses: Vec<AnyElement>,
-    pipelines: Option<&(String, Entity<forge::Pipelines>)>,
+    pipelines: Option<&Entity<forge::Pipelines>>,
     cx: &Context<Overview>,
 ) -> AnyElement {
     let t = theme(cx);
@@ -1403,37 +1403,6 @@ pub(super) fn council_ci_lens(
             )
         });
 
-    let ci_picker = (repos.len() > 1).then(|| {
-        let current = pipelines.map(|(r, _)| r.as_str());
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(space::XS)
-            .children(repos.iter().enumerate().map(|(i, r)| {
-                let on = current == Some(r.path.as_str());
-                let path = r.path.clone();
-                let tip = r.name.clone();
-                ui::pressable_shrink(("room.ci.repo", i))
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_selected(on)
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                    .h(room::chip())
-                    .max_w_full()
-                    .px(space::MD)
-                    .rounded(radius::ITEM)
-                    .text_size(text::label())
-                    .text_color(if on { t.fg } else { t.muted })
-                    .bg(if on { t.active_bg } else { t.card })
-                    .when(on, |d| d.shadow(vec![ui::marker(cx)]))
-                    .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
-                    .on_hint_click(cx.listener(move |this, _, w, cx| {
-                        this.pick_ci_repo(path.clone(), w, cx);
-                    }))
-                    .child(div().min_w_0().truncate().child(r.name.clone()))
-            }))
-    });
-
     div()
         .id("room.pane.council")
         .test_support()
@@ -1448,7 +1417,7 @@ pub(super) fn council_ci_lens(
         .when(!statuses.is_empty(), |d| {
             d.child(super::status::block(statuses, cx))
         })
-        .when_some(pipelines, |d, (_, view)| {
+        .when_some(pipelines, |d, view| {
             d.child(
                 div()
                     .id("room.ci.pipelines")
@@ -1457,7 +1426,6 @@ pub(super) fn council_ci_lens(
                     .flex_col()
                     .gap(space::SM)
                     .child(section_label("room.ci.head", "Pipelines", cx))
-                    .children(ci_picker)
                     .child(
                         ui::card(div(), cx)
                             .min_h(room::PROC_MIN)

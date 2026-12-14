@@ -1519,3 +1519,104 @@ fn failed_chat_row_truncates_long_title_and_keeps_actions_inside_narrow_room(
         "failed row keeps actions inside card: row={row_b:?} open={open_b:?} restart={restart_b:?} left={left_col:?}"
     );
 }
+
+#[gpui_kit::test]
+fn session_room_ci_uses_shared_repo_picker_and_does_not_steal_pipeline_run(
+    cx: &mut TestAppContext,
+) {
+    let mut session_id = String::new();
+    let mut wts = Vec::new();
+    let (mut app, _forge, _seed) = open_forge_setup(cx, |sb, _, _| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        for (dir, wt_name) in [("forge/gitlab", "api-wt"), ("forge/github", "web-wt")] {
+            let repo = sb.path(dir);
+            sb.git(&repo, &["switch", "-q", "--detach", "HEAD"]);
+            let wt = sb.path(wt_name);
+            sb.git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    &wt.display().to_string(),
+                    "feature",
+                ],
+            );
+            wts.push(
+                detached_core::os::canonical(&wt)
+                    .unwrap()
+                    .display()
+                    .to_string(),
+            );
+        }
+        session_id = sessions::adopt(&sb.state, &ws, "CI Room", &wts).unwrap().id;
+    });
+    let app = &mut app;
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    wait_until(app, |cx| cx.find("room.lens.council").is_some());
+    let (api, web_name) = app.workspace(|w, _| {
+        let api = wts[0].clone();
+        let web_name = w
+            .session_repos()
+            .iter()
+            .find(|r| r.path == wts[1])
+            .unwrap()
+            .name
+            .clone();
+        (api, web_name)
+    });
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    settle(app);
+
+    app.click("room.lens.council");
+    wait_until(app, |cx| {
+        cx.find("room.ci.pipelines").is_some() && cx.find("pipelines.repo").is_some()
+    });
+    assert!(
+        app.find(("room.ci.repo", 0usize)).is_none(),
+        "bespoke room.ci.repo strip is gone"
+    );
+    wait_until(app, |cx| cx.find(("pipeline", 100u64)).is_some());
+
+    // Switch embedded CI picker to web without changing Workspace::current().
+    app.click("pipelines.repo");
+    let web_item = (0usize..10)
+        .map(|n| ("menu.item", n))
+        .find(|&id| label(app, id).as_deref() == Some(web_name.as_str()))
+        .expect("web in shared repo picker");
+    app.click(web_item);
+    wait_until(app, |cx| {
+        cx.find(("pipeline", 200u64)).is_some() && cx.find(("pipeline", 100u64)).is_none()
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // Switch embedded CI picker to "All repos": shows both pipelines.
+    app.click("pipelines.repo");
+    let all_item = (0usize..10)
+        .map(|n| ("menu.item", n))
+        .find(|&id| label(app, id).as_deref() == Some("All repos"))
+        .expect("All repos in shared repo picker");
+    app.click(all_item);
+    wait_until(app, |cx| {
+        cx.find(("pipeline", 100u64)).is_some() && cx.find(("pipeline", 200u64)).is_some()
+    });
+
+    // Dispatching `pipeline.run` while Session Room CI is mounted opens the dock Pipelines tab
+    // with the run form (not stolen by the embedded Session Room instance).
+    assert!(app.update(|w, cx| detached_app::actions::run(w, cx, "pipeline.run")));
+    settle(app);
+    assert!(on_screen(app, "bottom.Pipelines"));
+    wait_until(app, |cx| {
+        cx.find("run.branch")
+            .and_then(|e| e.value().map(String::from))
+            .as_deref()
+            == Some("feature")
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}

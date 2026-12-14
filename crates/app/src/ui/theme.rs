@@ -441,6 +441,26 @@ pub mod forge {
     pub fn cancel_min() -> Pixels {
         super::scale(px(124.))
     }
+
+    pub fn projects_col() -> Pixels {
+        super::scale(px(196.))
+    }
+
+    pub fn act_button() -> Pixels {
+        super::scale(px(22.))
+    }
+
+    pub fn branch_max() -> Pixels {
+        super::scale(px(160.))
+    }
+
+    pub fn branch_menu_max() -> Pixels {
+        super::scale(px(220.))
+    }
+
+    pub fn run_project_max() -> Pixels {
+        super::scale(px(160.))
+    }
 }
 
 pub mod history {

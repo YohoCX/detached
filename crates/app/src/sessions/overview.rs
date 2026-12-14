@@ -140,7 +140,7 @@ struct NamedOverview {
     overlaps_open: bool,
     overlap_files: HashSet<(String, String)>,
     preview: PreviewPane,
-    pipelines: Option<(String, Entity<forge::Pipelines>)>,
+    pipelines: Option<Entity<forge::Pipelines>>,
     proc_defs: HashMap<String, Interest<Vec<ProcEntry>>>,
     proc_embed: Option<AnyView>,
 }
@@ -218,22 +218,6 @@ impl Overview {
             if !named.expanded_turns.remove(&key) {
                 named.expanded_turns.insert(key);
             }
-            cx.notify();
-        }
-    }
-
-    pub(super) fn pick_ci_repo(
-        &mut self,
-        repo: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(named) = self.named.as_mut() {
-            let scope = Workspace::get(cx).scope().clone();
-            let view = cx.new(|cx| {
-                forge::Pipelines::new(Some((scope, repo.clone())), None, false, window, cx)
-            });
-            named.pipelines = Some((repo, view));
             cx.notify();
         }
     }
@@ -355,19 +339,12 @@ impl Overview {
                 named.preview.sync(&repos, cx);
             }
             if named.lens == Lens::Council {
-                let first = repos.first().map(|r| r.path.clone());
-                let keep = named
-                    .pipelines
-                    .as_ref()
-                    .is_some_and(|(p, _)| repos.iter().any(|r| r.path == *p));
-                if !keep {
-                    named.pipelines = first.map(|r| {
-                        let v = cx.new(|cx| {
-                            let scope = Workspace::get(cx).scope().clone();
-                            forge::Pipelines::new(Some((scope, r.clone())), None, false, window, cx)
-                        });
-                        (r, v)
-                    });
+                if has_repos {
+                    named
+                        .pipelines
+                        .get_or_insert_with(|| cx.new(|cx| forge::Pipelines::embedded(window, cx)));
+                } else {
+                    named.pipelines = None;
                 }
             }
             if named.lens == Lens::Processes {

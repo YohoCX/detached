@@ -132,6 +132,15 @@ impl Tab {
     pub fn new(app: AppSpec, cx: &mut App) -> Entity<Tab> {
         cx.new(|_| Tab { app, view: None })
     }
+
+    fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+        if let Some(view) = &self.view {
+            return view.clone();
+        }
+        let view = (self.app.view)(window, cx);
+        self.view = Some(view.clone());
+        view
+    }
 }
 
 struct ToolDocs;
@@ -265,15 +274,8 @@ impl Render for ToolStub {
 
 impl Render for Tab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.view.is_none() {
-            self.view = Some((self.app.view)(window, cx));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .children(self.view.clone())
+        let view = self.mount(window, cx);
+        div().flex().flex_col().size_full().min_h_0().child(view)
     }
 }
 
@@ -619,6 +621,16 @@ pub fn open(name: &str, window: &mut Window, cx: &mut App) {
     } else if let Some(doc) = tool_doc(name, cx) {
         open_doc(doc, true, window, cx);
     }
+}
+
+/// Opens a dock app and returns its mounted view entity.
+pub fn open_view<V: 'static>(name: &str, window: &mut Window, cx: &mut App) -> Option<Entity<V>> {
+    let doc = tool_doc(name, cx)?;
+    let app_tab = open_doc_view(doc, window, cx)?.downcast::<Tab>().ok()?;
+    app_tab
+        .update(cx, |tab, cx| tab.mount(window, cx))
+        .downcast::<V>()
+        .ok()
 }
 
 pub fn is_shown(name: &str, cx: &App) -> bool {

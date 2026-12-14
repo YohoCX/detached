@@ -86,6 +86,10 @@ pub enum Call {
         shas: Vec<String>,
         comparison: CommitComparison,
     },
+    CommitSubjects {
+        repo: String,
+        shas: Vec<String>,
+    },
     BranchesContaining {
         repo: String,
         sha: String,
@@ -341,6 +345,7 @@ impl Call {
             | Self::WorkingLineCounts { .. }
             | Self::Log { .. }
             | Self::CommitDetails { .. }
+            | Self::CommitSubjects { .. }
             | Self::BranchesContaining { .. }
             | Self::CommitUrl { .. }
             | Self::Find { .. }
@@ -1381,6 +1386,7 @@ pub(crate) enum Reply {
         truncated: bool,
     },
     CommitDetails(Box<CommitView>),
+    CommitSubjects(Vec<(String, String)>),
     BranchesContaining(Vec<String>),
     CommitUrl(Option<String>),
     QuickOpen(Vec<FileMatch>),
@@ -1943,6 +1949,9 @@ fn dispatch(
                     shas,
                     comparison,
                 } => history::details(&core, &repo, &shas, comparison),
+                Call::CommitSubjects { repo, shas } => {
+                    api::commit_subjects(&core, &repo, &shas).map(Reply::CommitSubjects)
+                }
                 Call::BranchesContaining { repo, sha } => {
                     api::branches_containing(&core, &repo, &sha).map(Reply::BranchesContaining)
                 }

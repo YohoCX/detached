@@ -6,7 +6,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 
-use super::{color, glyph, name, pipelines::Session};
+use super::{Pipelines, color, glyph, name};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::ui::key_hints::HintClick;
@@ -34,8 +34,10 @@ impl PipelineBadge {
             "Run Pipeline…",
             Group::Vcs,
             |window, cx| {
-                cx.default_global::<Session>().run = true;
-                dock::open("pipelines", window, cx);
+                let target = dock::active_repo(cx);
+                if let Some(view) = dock::open_view::<Pipelines>("pipelines", window, cx) {
+                    view.update(cx, |p, cx| p.open_run_for(target, window, cx));
+                }
             },
         );
         let subscriptions = vec![Workspace::observe(cx, |this, cx| {

@@ -64,6 +64,22 @@ impl Scope {
         )
     }
 
+    pub fn commit_subjects(
+        &self,
+        cx: &App,
+        repo: String,
+        shas: Vec<String>,
+    ) -> Task<Result<Vec<(String, String)>>> {
+        self.query(
+            cx,
+            Call::CommitSubjects { repo, shas },
+            |reply| match reply {
+                Reply::CommitSubjects(subjects) => Ok(subjects),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
     pub fn branches_containing(
         &self,
         cx: &App,

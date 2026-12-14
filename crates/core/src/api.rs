@@ -378,6 +378,10 @@ pub fn commit_details(s: &AppState, repo: &str, sha: &str) -> Result<CommitDetai
     logs::commit_details(&s.env(), Path::new(repo), sha)
 }
 
+pub fn commit_subjects(s: &AppState, repo: &str, shas: &[String]) -> Result<Vec<(String, String)>> {
+    logs::commit_subjects(&s.env(), Path::new(repo), shas)
+}
+
 pub fn branches_containing(s: &AppState, repo: &str, sha: &str) -> Result<Vec<String>> {
     logs::branches_containing(&s.env(), Path::new(repo), sha)
 }

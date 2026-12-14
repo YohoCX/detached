@@ -55,7 +55,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.pipelines"),
         view: |w, cx| cx.new(|cx| Pipelines::new(None, None, false, w, cx)).into(),
         shown: None,
-        repo: None,
+        repo: Some(|v, cx| {
+            v.clone()
+                .downcast::<Pipelines>()
+                .ok()?
+                .read(cx)
+                .picked_repo(cx)
+        }),
     };
     dock::register_app(cx, mrs);
     dock::register_app(cx, pipelines);
@@ -249,6 +255,16 @@ fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> AnyElem
 
 /// Why a repo's forge view is empty, and the way to Settings.
 fn setup_note(id: &'static str, button: &'static str, text: String, cx: &App) -> AnyElement {
+    setup_note_for(id, button, text, None, cx)
+}
+
+fn setup_note_for(
+    id: &'static str,
+    button: &'static str,
+    text: String,
+    repo: Option<String>,
+    cx: &App,
+) -> AnyElement {
     labelled(id, text.clone())
         .flex()
         .flex_col()
@@ -260,7 +276,10 @@ fn setup_note(id: &'static str, button: &'static str, text: String, cx: &App) ->
         .child(
             ui::button(button, "Open Settings", cx)
                 .test_support()
-                .on_hint_click(|_, _, cx| settings::open(cx, "repository")),
+                .on_hint_click(move |_, _, cx| match &repo {
+                    Some(repo) => settings::open_repo(cx, "repository", repo.clone()),
+                    None => settings::open(cx, "repository"),
+                }),
         )
         .into_any_element()
 }
