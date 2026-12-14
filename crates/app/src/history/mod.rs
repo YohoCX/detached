@@ -56,6 +56,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.log"),
         view: |w, cx| cx.new(|cx| Log::new(w, cx)).into(),
         shown: None,
+        repo: None,
     };
     dock::register_app(cx, log);
     dock::register_doc(cx, "log", LogDoc);

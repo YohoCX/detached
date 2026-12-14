@@ -36,24 +36,31 @@ fn event(cx: &mut VisualTestContext, text: &str) -> Option<usize> {
 #[gpui_kit::test]
 fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAppContext) {
     let mut host = cx.new_app();
-    let (mut home, forge, mut seed) = open_forge(&mut host);
-    let repo = home.sb.forge_dir().join("gitlab");
-    seed.projects[0].pipelines = vec![Pipeline {
-        id: 4812,
-        r#ref: "feature".into(),
-        sha: home.sb.git(&repo, &["rev-parse", "origin/feature"]),
-        status: Status::Failed,
-        jobs: vec![Job {
-            id: 4813,
-            name: "test".into(),
-            stage: "test".into(),
+    let (mut home, forge, _seed) = open_forge_setup(&mut host, |sb, _, seed| {
+        let repo = sb.forge_dir().join("gitlab");
+        seed.projects[0].pipelines = vec![Pipeline {
+            id: 4812,
+            r#ref: "feature".into(),
+            sha: sb.git(&repo, &["rev-parse", "origin/feature"]),
             status: Status::Failed,
-            log: "FAILED home::check\ntest result: FAILED.\n".into(),
-        }],
-        source: None,
-    }];
-    forge.reset(seed);
-    let repo = repo.canonicalize().unwrap().display().to_string();
+            jobs: vec![Job {
+                id: 4813,
+                name: "test".into(),
+                stage: "test".into(),
+                status: Status::Failed,
+                log: "FAILED home::check\ntest result: FAILED.\n".into(),
+            }],
+            source: None,
+        }];
+    });
+    let repo = home
+        .sb
+        .forge_dir()
+        .join("gitlab")
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string();
     home.workspace(|w, cx| w.set_current(Some(repo.clone()), cx));
     home.update(|_, cx| kernel::invalidate::status(cx, &repo).detach());
 

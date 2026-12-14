@@ -81,6 +81,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.repositories"),
         view: sidebar,
         shown: None,
+        repo: None,
     };
     dock::register_app(cx, repos);
     shell::top_bar(cx, TopBar::Workspace, 0, workspaces);

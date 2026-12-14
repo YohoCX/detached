@@ -1,8 +1,11 @@
 //! What features call to add a Settings page and to open Settings at one.
 
-use gpui_kit::{AnyView, App, Window};
+use std::rc::Rc;
 
-use super::{Close, GlobalOpener, Open, OpenTarget, Page, Pages};
+use gpui_kit::{AnyView, App, Context, EntityId, Subscription, Window};
+use kernel::workspace::Workspace;
+
+use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages, RepoTarget};
 
 /// Where a page is listed, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,6 +73,70 @@ pub fn open(cx: &mut App, id: &'static str) {
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone()
             .update(cx, |_, cx| cx.emit(Open(id, window, None)));
+    }
+}
+
+/// Opens Settings at page `id` targeting `repo` without changing `Workspace::current()`.
+pub fn open_repo(cx: &mut App, id: &'static str, repo: String) {
+    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    if let Some(o) = cx.try_global::<GlobalOpener>() {
+        o.0.clone().update(cx, |_, cx| {
+            cx.emit(Open(id, window, Some(OpenTarget::Repo(repo))));
+        });
+    }
+}
+
+/// Switches pages inside an open Settings dialog without changing its pinned repo.
+pub(super) fn switch_page(cx: &mut App, id: &'static str) {
+    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    if let Some(o) = cx.try_global::<GlobalOpener>() {
+        o.0.clone().update(cx, |_, cx| {
+            cx.emit(Open(id, window, Some(OpenTarget::KeepRepo)))
+        });
+    }
+}
+
+/// The explicit repo target when opened via `open_repo` / `open_sharing_check`.
+pub(crate) fn pinned_repo(cx: &App) -> Option<String> {
+    match &cx.try_global::<GlobalPinnedRepo>()?.0.read(cx).target {
+        RepoTarget::Pinned(repo) => Some(repo.clone()),
+        RepoTarget::Closed | RepoTarget::Unpinned => None,
+    }
+}
+
+/// The repo Settings pages act on: explicit target if set, else `Workspace::current()`.
+pub(crate) fn target_repo(cx: &App) -> Option<String> {
+    pinned_repo(cx).or_else(|| Workspace::get(cx).current().map(String::from))
+}
+
+fn is_active_page(id: EntityId, cx: &App) -> bool {
+    cx.try_global::<GlobalPinnedRepo>().is_some_and(|p| {
+        let state = p.0.read(cx);
+        state.target != RepoTarget::Closed && state.active_pages.contains(&id)
+    })
+}
+
+pub(crate) fn observe_repo<V: 'static>(
+    cx: &mut Context<V>,
+    f: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> Subscription {
+    let f = Rc::new(f);
+    let g = f.clone();
+    let workspace = Workspace::observe(cx, move |v, cx| {
+        if is_active_page(cx.entity_id(), cx) {
+            f(v, cx);
+        }
+    });
+    match cx.try_global::<GlobalPinnedRepo>().map(|p| p.0.clone()) {
+        Some(pinned) => Subscription::join(
+            workspace,
+            cx.observe(&pinned, move |v, _, cx| {
+                if is_active_page(cx.entity_id(), cx) {
+                    g(v, cx);
+                }
+            }),
+        ),
+        None => workspace,
     }
 }
 

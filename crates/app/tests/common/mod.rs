@@ -285,6 +285,22 @@ pub fn open_forge_with(
     (app, forge, seed)
 }
 
+#[track_caller]
+pub fn open_forge_setup(
+    cx: &mut TestAppContext,
+    setup: impl FnOnce(&Sandbox, &Forge, &mut Seed),
+) -> (TestApp, Forge, Seed) {
+    let mut out = None;
+    let app = open_app_with(cx, |sb| {
+        let (forge, mut seed) = make_forge(sb);
+        setup(sb, &forge, &mut seed);
+        forge.reset(seed.clone());
+        out = Some((forge, seed));
+    });
+    let (forge, seed) = out.unwrap();
+    (app, forge, seed)
+}
+
 fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
     let user = "tester".to_string();
     // Started first, since the repos' origin holds its port.

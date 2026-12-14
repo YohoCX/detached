@@ -92,6 +92,10 @@ pub trait DocKind {
     }
     /// Takes `doc` from the app it was dragged out of, as it is dropped on the dock.
     fn adopt(&self, _: &Doc, _: &mut App) {}
+    /// The single repo the mounted view targets, if it picks its own.
+    fn repo(&self, _: &AnyView, _: &App) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -227,6 +231,10 @@ impl DocTab {
 
     pub(super) fn running(&self, cx: &App) -> Option<String> {
         self.kind.running(&self.doc, self.view.as_ref(), cx)
+    }
+
+    pub(super) fn repo(&self, cx: &App) -> Option<String> {
+        self.view.as_ref().and_then(|v| self.kind.repo(v, cx))
     }
 
     pub fn id(&self) -> SharedString {

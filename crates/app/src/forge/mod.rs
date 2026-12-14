@@ -46,6 +46,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.mergeRequests"),
         view: |w, cx| cx.new(|cx| MrList::new(w, cx)).into(),
         shown: None,
+        repo: None,
     };
     let pipelines = AppSpec {
         name: "pipelines",
@@ -54,6 +55,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.pipelines"),
         view: |w, cx| cx.new(|cx| Pipelines::new(None, None, false, w, cx)).into(),
         shown: None,
+        repo: None,
     };
     dock::register_app(cx, mrs);
     dock::register_app(cx, pipelines);

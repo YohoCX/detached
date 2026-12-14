@@ -166,6 +166,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: None,
         view: |w, cx| cx.new(|cx| list::ChatList::new(w, cx)).into(),
         shown: None,
+        repo: None,
     };
     dock::register_app(cx, chats);
     dock::register_doc(cx, "chat", ChatDocs);

@@ -462,10 +462,7 @@ impl Sheet {
                                     Kind::Quiet,
                                     !self.busy,
                                     move |_, cx| {
-                                        Workspace::global(cx).update(cx, |w, cx| {
-                                            w.set_current(Some(repo.clone()), cx)
-                                        });
-                                        crate::settings::open(cx, "sharing");
+                                        crate::settings::open_repo(cx, "sharing", repo.clone());
                                     },
                                     cx,
                                 ))

@@ -272,13 +272,26 @@ fn review_explains_both_blockers_in_overview_and_keeps_a_from_merging(cx: &mut T
         assert_availability(app, 0),
         "0/2 repos can merge · Accept the check in Settings → Sharing"
     );
+    let before_current = app.workspace(|w, _| w.current().map(String::from));
     let checkout = app.workspace(|w, _| w.sessions()[0].members[0].path.clone());
+    let expected_local = detached_core::store::RepoStore::open(&app.sb.state, Path::new(&checkout))
+        .unwrap()
+        .local
+        .display()
+        .to_string();
     app.click(("review.sharing", 0usize));
     wait_until(app, |app| {
         app.find("sharing.processes.check.toml.Local.accept")
             .is_some()
     });
-    assert!(app.workspace(|w, _| w.current() == Some(checkout.as_str())));
+    assert_eq!(
+        label(app, "sharing.local").as_deref(),
+        Some(expected_local.as_str())
+    );
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        before_current
+    );
     app.click("sharing.backToReview");
     wait_until(app, |app| app.find(("review.sharing", 0usize)).is_some());
     assert!(app.find("sharing.backToReview").is_none());

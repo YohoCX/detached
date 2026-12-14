@@ -157,7 +157,16 @@ pub mod control {
     pub const GAP: Pixels = px(6.);
     pub const ICON: Pixels = px(14.);
     pub const SMALL_ICON: Pixels = px(12.);
+    pub const CHEVRON: Pixels = px(10.);
     pub const TEXT_PAD: Pixels = px(14.);
+    pub fn repo_picker_max() -> Pixels {
+        super::scale(px(160.))
+    }
+
+    pub fn repo_chip_max() -> Pixels {
+        super::scale(px(120.))
+    }
+
     pub fn branch_max() -> Pixels {
         super::scale(px(220.))
     }

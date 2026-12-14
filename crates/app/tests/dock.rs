@@ -316,6 +316,7 @@ fn an_app_registered_by_a_test_alone_can_open_its_tab(cx: &mut TestAppContext) {
         action: None,
         view: |_, cx| cx.new(|_| Stub).into(),
         shown: None,
+        repo: None,
     };
     app(cx, |cx| dock::register_app(cx, stub));
 

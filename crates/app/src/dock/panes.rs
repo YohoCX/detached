@@ -90,6 +90,15 @@ fn mark(node: NodeId, cx: &mut Context<DockArea>) {
     }
 }
 
+pub(super) fn focused_tab(area: &DockArea, cx: &App) -> Option<Entity<DocTab>> {
+    let (_, tabs, ix) = groups(area)
+        .into_iter()
+        .find(|g| is_focused(area, g.0, cx))?;
+    tabs.get(ix)
+        .and_then(|id| area.panel(*id))
+        .and_then(|p| p.view().downcast::<DocTab>().ok())
+}
+
 pub(super) fn changed(area: &gpui_kit::Entity<DockArea>, cx: &mut App) {
     if super::current_area(cx).as_ref() != Some(area) {
         return;

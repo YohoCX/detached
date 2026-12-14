@@ -818,8 +818,7 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
         .item("Worktrees…", {
             let r = repo.to_string();
             move |_: &mut Window, cx: &mut App| {
-                select_repo(&r, cx);
-                crate::settings::open(cx, "worktrees");
+                crate::settings::open_repo(cx, "worktrees", r.clone());
             }
         })
         .separator()

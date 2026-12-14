@@ -36,7 +36,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
             preview: None,
             focus: None,
             check: None,
-            _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
+            _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
             _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
         };
         page.follow(cx);
@@ -92,7 +92,7 @@ impl Page {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let work = Workspace::get(cx);
         let scope = work.scope().clone();
-        let target = (scope.id().clone(), work.current().map(String::from));
+        let target = (scope.id().clone(), super::target_repo(cx));
         if self.target != target {
             self.data = target
                 .1
@@ -140,7 +140,10 @@ impl Page {
         let Some(repo) = self.target.1.clone() else {
             return;
         };
-        if self.busy || scope.id() != &self.target.0 || Some(repo.as_str()) != workspace.current() {
+        if self.busy
+            || scope.id() != &self.target.0
+            || Some(repo.as_str()) != super::target_repo(cx).as_deref()
+        {
             return;
         }
         let task = scope.preview_sharing(cx, repo, item.clone());
@@ -178,7 +181,10 @@ impl Page {
     fn write(&mut self, at: &'static str, cx: &mut Context<Self>, edit: SharingEdit) {
         let work = Workspace::get(cx);
         let scope = work.scope();
-        if self.busy || scope.id() != &self.target.0 || work.current() != self.target.1.as_deref() {
+        if self.busy
+            || scope.id() != &self.target.0
+            || super::target_repo(cx).as_deref() != self.target.1.as_deref()
+        {
             return;
         }
         let accepted_recipe = matches!(
@@ -717,7 +723,7 @@ impl Render for Page {
                 |p, _, cx| {
                     p.focus = None;
                     p.preview = None;
-                    super::open(cx, "skills");
+                    super::switch_page(cx, "skills");
                 },
             );
             let row = item(format!("Skill {}", focus.name), None, cx).child(back);

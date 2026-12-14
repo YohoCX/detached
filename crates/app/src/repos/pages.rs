@@ -53,7 +53,7 @@ fn page(kind: Kind, window: &mut Window, cx: &mut App) -> AnyView {
     let id = (
         window.window_handle().window_id(),
         workspace.scope().id().clone(),
-        workspace.current().map(String::from),
+        crate::settings::target_repo(cx),
     );
     cx.default_global::<Open>()
         .0
@@ -363,7 +363,7 @@ impl Model {
         });
         let mut this = Model {
             scope,
-            repo: Workspace::get(cx).current().map(String::from),
+            repo: crate::settings::target_repo(cx),
             _focus_in: cx.on_focus_in(&accounts, window, Self::reload),
             _settings,
             focus,

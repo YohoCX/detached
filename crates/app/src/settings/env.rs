@@ -35,7 +35,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             form: None,
             busy: false,
             error: None,
-            _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
+            _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
             _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
         };
         page.follow(cx);
@@ -76,7 +76,7 @@ struct Page {
 impl Page {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let route = Workspace::get(cx).scope().clone();
-        let checkout = crate::dock::bound_repo(cx);
+        let checkout = super::pinned_repo(cx).or_else(|| crate::dock::bound_repo(cx));
         let target = (route.id().clone(), checkout.clone());
         if self.observed.as_ref() != Some(&target) {
             self.observed = Some(target.clone());

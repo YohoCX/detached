@@ -20,10 +20,10 @@ pub use remote::open_network_check as open_remote_network_check;
 
 use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
-    AnyView, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    Point, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
-    WindowId, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    AnyView, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EntityId, EventEmitter,
+    FocusHandle, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Pixels, Point, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription,
+    Window, WindowId, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use crate::actions::Registration;
@@ -48,6 +48,8 @@ impl Global for Pages {}
 struct Open(&'static str, Option<WindowId>, Option<OpenTarget>);
 
 enum OpenTarget {
+    Repo(String),
+    KeepRepo,
     Agent {
         scope: Scope,
         provider: &'static str,
@@ -59,7 +61,6 @@ enum OpenTarget {
 pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
     let window = shell::main_window(cx).map(|w| w.window_id());
     let scope = Workspace::get(cx).scope().id().clone();
-    Workspace::global(cx).update(cx, |w, cx| w.set_current(Some(repo.clone()), cx));
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         let target = OpenTarget::SharingCheck(sharing::CheckLink { scope, repo });
         o.0.clone()
@@ -89,9 +90,57 @@ struct GlobalOpener(Entity<Opener>);
 
 impl Global for GlobalOpener {}
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum RepoTarget {
+    Closed,
+    Unpinned,
+    Pinned(String),
+}
+
+pub(super) struct PinnedRepo {
+    pub(super) target: RepoTarget,
+    pub(super) active_pages: HashSet<EntityId>,
+}
+
+struct GlobalPinnedRepo(Entity<PinnedRepo>);
+
+impl Global for GlobalPinnedRepo {}
+
+fn current_repo_target(cx: &App) -> Option<RepoTarget> {
+    Some(
+        cx.try_global::<GlobalPinnedRepo>()?
+            .0
+            .read(cx)
+            .target
+            .clone(),
+    )
+}
+
+fn set_repo_target(target: RepoTarget, cx: &mut App) {
+    if let Some(p) = cx.try_global::<GlobalPinnedRepo>().map(|p| p.0.clone()) {
+        p.update(cx, |p, cx| {
+            if p.target != target {
+                p.target = target;
+                cx.notify();
+            }
+        });
+    }
+}
+
+fn set_active_pages(pages: HashSet<EntityId>, cx: &mut App) {
+    if let Some(p) = cx.try_global::<GlobalPinnedRepo>().map(|p| p.0.clone()) {
+        p.update(cx, |p, _| p.active_pages = pages);
+    }
+}
+
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let opener = cx.new(|_| Opener);
     cx.set_global(GlobalOpener(opener));
+    let pinned = cx.new(|_| PinnedRepo {
+        target: RepoTarget::Closed,
+        active_pages: HashSet::new(),
+    });
+    cx.set_global(GlobalPinnedRepo(pinned));
     shell::overlay(cx, layer);
     register_page(
         cx,
@@ -120,34 +169,7 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
         let _open = cx.subscribe_in(
             &opener,
             window,
-            move |host: &mut Host, _, e: &Open, window, cx| {
-                if e.1.is_some_and(|target| target != id) {
-                    return;
-                }
-                if let Some((dialog, _)) = &host.dialog {
-                    return dialog.update(cx, |d, cx| d.open(e, window, cx));
-                }
-                let key = (
-                    Workspace::get(cx).scope().id().clone(),
-                    crate::dock::bound_repo(cx),
-                );
-                let drafts = host.drafts.remove(&key).unwrap_or_default();
-                let dialog = cx.new(|cx| Dialog::new(e.0, key, drafts, window, cx));
-                dialog.update(cx, |d, cx| d.open(e, window, cx));
-                let closed = cx.subscribe_in(
-                    &dialog,
-                    window,
-                    |host: &mut Host, dialog, _: &DismissEvent, window, cx| {
-                        if let Some(focus) = dialog.read(cx).return_focus.clone() {
-                            focus.focus(window, cx);
-                        }
-                        host.close(cx);
-                    },
-                );
-                host.dialog = Some((dialog, closed));
-                cx.default_global::<OpenWindows>().0.insert(id);
-                cx.notify();
-            },
+            move |host: &mut Host, _, e: &Open, window, cx| host.open(e, window, cx),
         );
         let _close = cx.subscribe_in(
             &opener,
@@ -198,11 +220,65 @@ struct Host {
 }
 
 impl Host {
-    fn close(&mut self, cx: &mut Context<Self>) {
-        if let Some((dialog, _)) = self.dialog.take() {
-            cx.default_global::<OpenWindows>().0.remove(&self.window);
+    fn open(&mut self, e: &Open, window: &mut Window, cx: &mut Context<Self>) {
+        if e.1.is_some_and(|target| target != self.window) {
+            return;
+        }
+        let keep_repo = matches!(
+            e.2,
+            Some(OpenTarget::KeepRepo | OpenTarget::Agent { .. } | OpenTarget::SharedSkill(_))
+        );
+        if let Some((dialog, _)) = &self.dialog
+            && keep_repo
+        {
+            return dialog.update(cx, |d, cx| d.open(e, window, cx));
+        }
+        let target = match &e.2 {
+            Some(OpenTarget::Repo(repo)) => RepoTarget::Pinned(repo.clone()),
+            Some(OpenTarget::SharingCheck(check)) => RepoTarget::Pinned(check.repo.clone()),
+            _ => RepoTarget::Unpinned,
+        };
+        let pinned = match &target {
+            RepoTarget::Pinned(repo) => Some(repo.clone()),
+            _ => None,
+        };
+        let key = (
+            Workspace::get(cx).scope().id().clone(),
+            pinned.or_else(|| crate::dock::bound_repo(cx)),
+        );
+        if let Some((dialog, _)) = &self.dialog
+            && dialog.read(cx).context == key
+            && current_repo_target(cx).as_ref() == Some(&target)
+        {
+            return dialog.update(cx, |d, cx| d.open(e, window, cx));
+        }
+        let return_focus = self.save_open(cx).or_else(|| window.focused(cx));
+        set_active_pages(HashSet::new(), cx);
+        set_repo_target(target, cx);
+        let drafts = self.drafts.remove(&key).unwrap_or_default();
+        let dialog = cx.new(|cx| Dialog::new(e.0, key, drafts, return_focus, window, cx));
+        set_active_pages(dialog.read(cx).page_ids(), cx);
+        dialog.update(cx, |d, cx| d.open(e, window, cx));
+        let closed = cx.subscribe_in(
+            &dialog,
+            window,
+            |host: &mut Host, dialog, _: &DismissEvent, window, cx| {
+                if let Some(focus) = dialog.read(cx).return_focus.clone() {
+                    focus.focus(window, cx);
+                }
+                host.close(cx);
+            },
+        );
+        self.dialog = Some((dialog, closed));
+        cx.default_global::<OpenWindows>().0.insert(self.window);
+        cx.notify();
+    }
+
+    fn save_open(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        let (dialog, _) = self.dialog.take()?;
+        let (context, pages, agents, sharing, return_focus) = {
             let dialog = dialog.read(cx);
-            let drafts = dialog
+            let pages = dialog
                 .pages
                 .iter()
                 .filter(|(p, _)| {
@@ -213,19 +289,27 @@ impl Host {
                 })
                 .map(|(p, view)| (p.id, view.clone()))
                 .collect();
-            let context = dialog.context.clone();
-            let agents = dialog.agent_pages.clone();
-            let sharing = dialog.sharing();
-            self.drafts.insert(
-                context,
-                Drafts {
-                    pages: drafts,
-                    agents,
-                },
-            );
-            if let Some(sharing) = sharing {
-                sharing.update(cx, |p, cx| p.clear_check(cx));
-            }
+            (
+                dialog.context.clone(),
+                pages,
+                dialog.agent_pages.clone(),
+                dialog.sharing(),
+                dialog.return_focus.clone(),
+            )
+        };
+        self.drafts.insert(context, Drafts { pages, agents });
+        if let Some(sharing) = sharing {
+            sharing.update(cx, |p, cx| p.clear_check(cx));
+        }
+        return_focus
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
+            set_active_pages(HashSet::new(), cx);
+            set_repo_target(RepoTarget::Closed, cx);
+            self.save_open(cx);
+            cx.default_global::<OpenWindows>().0.remove(&self.window);
             cx.notify();
         }
     }
@@ -259,10 +343,10 @@ impl Dialog {
         id: &'static str,
         context: DraftContext,
         mut drafts: Drafts,
+        return_focus: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let return_focus = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut pages = cx.default_global::<Pages>().0.clone();
@@ -301,6 +385,10 @@ impl Dialog {
         }
     }
 
+    fn page_ids(&self) -> HashSet<EntityId> {
+        self.pages.iter().map(|(_, v)| v.entity_id()).collect()
+    }
+
     fn sharing(&self) -> Option<Entity<sharing::Page>> {
         let (_, view) = self.pages.iter().find(|(p, _)| p.id == "sharing")?;
         view.clone().downcast().ok()
@@ -326,10 +414,12 @@ impl Dialog {
                     page.update(cx, |p, cx| p.focus_item(item.clone(), cx));
                 }
             }
-            None if request.0 == "agents" => self.agent_target = None,
-            None => {}
+            Some(OpenTarget::Repo(_) | OpenTarget::KeepRepo) | None if request.0 == "agents" => {
+                self.agent_target = None
+            }
+            Some(OpenTarget::Repo(_) | OpenTarget::KeepRepo) | None => {}
         }
-        if request.2.is_some() {
+        if request.2.is_some() && !matches!(request.2, Some(OpenTarget::KeepRepo)) {
             self.scroll.set_offset(point(px(0.), px(0.)));
         }
         cx.notify();

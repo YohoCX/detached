@@ -52,6 +52,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.compare"),
         view: |w, cx| cx.new(|cx| Changes::new(w, cx)).into(),
         shown: None,
+        repo: None,
     };
     let project = AppSpec {
         name: "project",

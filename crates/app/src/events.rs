@@ -21,6 +21,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.events"),
         view: |_, cx| view(cx),
         shown: None,
+        repo: None,
     };
     dock::register_app(cx, events);
     vec![]

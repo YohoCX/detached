@@ -40,6 +40,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             action: Some("panel.council"),
             view: |_, cx| cx.new(List::new).into(),
             shown: None,
+            repo: None,
         },
     );
     dock::register_doc(cx, "council", round::CouncilDocs);

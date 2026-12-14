@@ -45,6 +45,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             action: Some("panel.processes"),
             view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
             shown: None,
+            repo: None,
         },
     );
     dock::register_doc(cx, "process", ProcessDoc);
@@ -664,12 +665,7 @@ impl Processes {
                                 self.scope.id() == Workspace::get(cx).scope().id(),
                                 cx,
                                 move |_, _, cx| {
-                                    Workspace::global(cx).update(cx, |w, cx| {
-                                        if w.current() != Some(repo.as_str()) {
-                                            w.set_current(Some(repo.clone()), cx);
-                                        }
-                                    });
-                                    crate::settings::open(cx, "sharing");
+                                    crate::settings::open_repo(cx, "sharing", repo.clone());
                                 },
                             )),
                     )

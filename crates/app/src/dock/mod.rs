@@ -47,6 +47,8 @@ pub struct AppSpec {
     pub view: fn(&mut Window, &mut App) -> AnyView,
     /// What it does each time its tab comes on screen.
     pub shown: Option<fn(&mut Window, &mut App)>,
+    /// The single repo the mounted app view targets, if it has its own repo picker.
+    pub repo: Option<fn(&AnyView, &App) -> Option<String>>,
 }
 
 #[derive(Default)]
@@ -187,6 +189,11 @@ impl DocKind for ToolDocs {
         {
             shown(w, cx);
         }
+    }
+    fn repo(&self, view: &AnyView, cx: &App) -> Option<String> {
+        let tab = view.clone().downcast::<Tab>().ok()?;
+        let tab = tab.read(cx);
+        (tab.app.repo?)(tab.view.as_ref()?, cx)
     }
 }
 
@@ -1168,13 +1175,46 @@ pub(crate) fn restore(w: &mut Window, cx: &mut App) {
     panes::changed(&area, cx);
 }
 
-pub(crate) fn bound_repo(cx: &App) -> Option<String> {
+/// The repo for a global action: focused view's picked repo, else shown `Doc::repo()`, else
+/// `Workspace::session_current()`.
+pub fn active_repo(cx: &App) -> Option<String> {
     let w = Workspace::get(cx);
-    w.shown()
-        .and_then(Doc::repo)
-        .filter(|path| w.session_repos().iter().any(|r| r.path == *path))
-        .or_else(|| w.session_current())
-        .map(String::from)
+    let in_session = |path: &str| w.session_repos().iter().any(|r| r.path == path);
+    let dock_visible =
+        crate::shell::active_view(cx).is_none_or(|v| v == crate::shell::ShellView::Session);
+    if dock_visible {
+        let focused = current_area(cx)
+            .and_then(|area| panes::focused_tab(area.read(cx), cx))
+            .filter(|tab| w.shown().is_none_or(|doc| *doc == tab.read(cx).doc));
+        if let Some(repo) = focused
+            .as_ref()
+            .and_then(|tab| tab.read(cx).repo(cx))
+            .filter(|path| in_session(path))
+        {
+            return Some(repo);
+        }
+        if let Some(repo) = w
+            .shown()
+            .and_then(Doc::repo)
+            .filter(|path| in_session(path))
+            .map(String::from)
+        {
+            return Some(repo);
+        }
+        if w.shown().is_none()
+            && let Some(repo) = focused
+                .as_ref()
+                .and_then(|tab| tab.read(cx).doc.repo().map(String::from))
+                .filter(|path| in_session(path))
+        {
+            return Some(repo);
+        }
+    }
+    w.session_current().map(String::from)
+}
+
+pub(crate) fn bound_repo(cx: &App) -> Option<String> {
+    active_repo(cx)
 }
 
 pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx: &mut App) {

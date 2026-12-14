@@ -134,7 +134,7 @@ impl Doc {
         match self {
             Self::File(loc) => Some(&loc.repo),
             Self::Diff(doc) => Some(&doc.repo),
-            Self::Terminal { cwd, .. } => Some(cwd),
+            Self::Terminal { cwd, .. } | Self::Plugin { cwd, .. } => Some(cwd),
             Self::Log { repo }
             | Self::Process { repo }
             | Self::Chat { repo, .. }
@@ -219,5 +219,16 @@ mod tests {
                 number: 7
             }
         );
+    }
+
+    #[test]
+    fn plugin_doc_reports_its_cwd_as_repo() {
+        let doc = Doc::Plugin {
+            workspace: "ws".into(),
+            plugin: "p".into(),
+            tab: "t".into(),
+            cwd: "/repos/web".into(),
+        };
+        assert_eq!(doc.repo(), Some("/repos/web"));
     }
 }

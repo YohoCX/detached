@@ -35,7 +35,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
             remove_retry: true,
             refused: None,
             confirm: None,
-            _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
+            _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
         };
         page.follow(cx);
         page
@@ -67,9 +67,7 @@ impl Page {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let target = w
-            .current()
-            .map(|repo| (scope.id().clone(), repo.to_owned()));
+        let target = super::target_repo(cx).map(|repo| (scope.id().clone(), repo));
         if self.target != target {
             self.recipe = target.as_ref().map(|(_, repo)| {
                 let repo = repo.clone();
@@ -197,7 +195,7 @@ impl Render for Page {
                             "Open Sharing",
                             true,
                             cx,
-                            |_, _, cx| super::open(cx, "sharing"),
+                            |_, _, cx| super::switch_page(cx, "sharing"),
                         ))
                     })
             });

@@ -59,7 +59,13 @@ fn a_named_session_reports_partial_status_until_both_repos_are_checked(cx: &mut 
     app.click(SharedString::from(format!("sessions.row.{session}")));
     wait_until(&mut app, |cx| {
         label(cx, "overview.changeNote").as_deref() == Some("No changes")
-            && cx.update(|_, cx| !invalidate::rescanning(cx))
+            && cx.update(|_, cx| {
+                !invalidate::rescanning(cx)
+                    && kernel::workspace::Workspace::get(cx)
+                        .session_repos()
+                        .iter()
+                        .all(|r| !invalidate::status_loading(cx, &r.path))
+            })
     });
     let path = app.workspace(|w, _| w.session_repos()[1].path.clone());
     let clean = app.repo(&path, |r, cx| {

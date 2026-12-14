@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
+use detached_core::types::Pipeline;
 use gpui_kit::base::{Root, TestSupportExt};
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
@@ -26,6 +27,7 @@ use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::council::{self as kernel_council, Rounds, fixes, live};
 use kernel::doc::Doc;
+use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::waiting::Waiting;
 use kernel::workspace::{Event, Workspace};
@@ -75,6 +77,10 @@ struct Slots {
     top_bar: Vec<(TopBar, i32, View)>,
     overlays: Vec<View>,
 }
+
+struct ActiveShellView(ShellView);
+
+impl Global for ActiveShellView {}
 
 impl Global for Slots {}
 
@@ -343,7 +349,7 @@ pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
     sessions::provision::dismiss_new(cx);
     if let Some(shell) = shell(window, cx) {
         shell.update(cx, |s, cx| {
-            s.view = ShellView::Overview;
+            s.set_view(ShellView::Overview, cx);
             if s.review_focus.contains_focused(window, cx) {
                 window.focus(&s.focus, cx);
             }
@@ -358,7 +364,7 @@ pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
         && shell.read(cx).view != ShellView::Session
     {
         shell.update(cx, |s, cx| {
-            s.view = ShellView::Session;
+            s.set_view(ShellView::Session, cx);
             if s.review_focus.contains_focused(window, cx) {
                 window.focus(&s.focus, cx);
             }
@@ -383,7 +389,7 @@ pub(crate) fn enter_chat_only(window: &mut Window, cx: &mut App) {
         return;
     };
     let view = shell.update(cx, |s, cx| {
-        s.view = ShellView::ChatOnly;
+        s.set_view(ShellView::ChatOnly, cx);
         let key = (repo.clone(), n);
         let view = match &s.chat_only {
             Some((k, v)) if *k == key && v.read(cx).shows(&chat) => v.clone(),
@@ -413,6 +419,10 @@ pub(crate) fn toggle_chat_only(window: &mut Window, cx: &mut App) {
 
 pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
     shell(window, cx).map(|s| s.read(cx).view)
+}
+
+pub(crate) fn active_view(cx: &App) -> Option<ShellView> {
+    cx.try_global::<ActiveShellView>().map(|v| v.0)
 }
 
 pub(crate) fn overlay_active(window: &Window, cx: &App) -> Option<String> {
@@ -527,7 +537,7 @@ fn show_review(id: Option<String>, window: &mut Window, cx: &mut App) {
     sessions::provision::dismiss_new(cx);
     if let Some(shell) = shell(window, cx) {
         shell.update(cx, |s, cx| {
-            s.view = ShellView::Review;
+            s.set_view(ShellView::Review, cx);
             s.review.update(cx, |r, cx| r.select(id, cx));
             window.focus(s.default_focus(), cx);
             cx.notify();
@@ -609,6 +619,7 @@ pub struct Shell {
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
+    pipelines: HashMap<(ScopeId, String), Interest<Vec<Pipeline>>>,
     remote_rounds: HashMap<(ScopeId, String), Interest<Rounds>>,
     status: Entity<StatusBar>,
     notices: Entity<Notices>,
@@ -619,6 +630,11 @@ pub struct Shell {
 }
 
 impl Shell {
+    fn set_view(&mut self, view: ShellView, cx: &mut Context<Self>) {
+        self.view = view;
+        cx.set_global(ActiveShellView(view));
+    }
+
     fn default_focus(&self) -> &FocusHandle {
         if self.view == ShellView::Review && !self.blocked {
             &self.review_focus
@@ -716,7 +732,7 @@ impl Shell {
                         }
                         cx.notify();
                     } else {
-                        this.view = ShellView::Session;
+                        this.set_view(ShellView::Session, cx);
                         let (scope, session, doc, keep) =
                             (scope.clone(), session.clone(), doc.as_ref().clone(), *keep);
                         window.defer(cx, move |window, cx| {
@@ -727,7 +743,7 @@ impl Shell {
                         });
                     }
                 } else if matches!(e, Event::SessionChanged) {
-                    this.view = ShellView::Session;
+                    this.set_view(ShellView::Session, cx);
                     this.chat_only = None;
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
@@ -737,6 +753,8 @@ impl Shell {
                         s.anchored_event = None;
                     });
                     window.defer(cx, dock::restore);
+                } else if matches!(e, Event::Changed(_) | Event::Status(_)) {
+                    cx.notify();
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -768,6 +786,7 @@ impl Shell {
                 .iter()
                 .map(|size| cx.observe(size, |_, _, cx| cx.notify())),
         );
+        cx.set_global(ActiveShellView(ShellView::Overview));
         let Slots {
             mut top_bar,
             overlays,
@@ -804,6 +823,7 @@ impl Shell {
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
+            pipelines: HashMap::new(),
             remote_rounds: HashMap::new(),
             status: cx.new(StatusBar::new),
             notices: cx.new(Notices::new),
@@ -888,14 +908,34 @@ impl Shell {
         self.remote_rounds.retain(|(id, path), _| {
             id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)
         });
-        for (path, ..) in repos {
-            if let Some(res) = kernel_forge::loaded_pipelines(cx, &path) {
+        let with_upstream: HashSet<&str> = repos
+            .iter()
+            .map(|(path, ..)| path.as_str())
+            .filter(|path| {
+                Repo::get(cx, path)
+                    .and_then(Repo::status)
+                    .is_some_and(|st| st.upstream.is_some())
+            })
+            .collect();
+        self.pipelines
+            .retain(|(id, path), _| id == scope.id() && with_upstream.contains(path.as_str()));
+        for (path, ..) in &repos {
+            if with_upstream.contains(path.as_str()) {
+                self.pipelines
+                    .entry((scope.id().clone(), path.clone()))
+                    .or_insert_with(|| {
+                        Interest::shared_view(
+                            kernel_forge::pipelines(cx, scope.clone(), path, None, false),
+                            cx,
+                        )
+                    });
+            } else if let Some(res) = kernel_forge::loaded_pipelines(cx, path) {
                 self.watch(&res, &mut seen, cx);
             }
             if !scope.id().is_local() {
                 self.remote_rounds
                     .entry((scope.id().clone(), path.clone()))
-                    .or_insert_with(|| Interest::view(kernel_council::rounds(cx, &path), cx));
+                    .or_insert_with(|| Interest::view(kernel_council::rounds(cx, path), cx));
             }
         }
 

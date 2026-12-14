@@ -26,7 +26,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             data: None,
             busy: false,
             error: None,
-            _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
+            _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
         };
         page.follow(cx);
         page
@@ -49,7 +49,7 @@ impl Page {
         if workspace.scope().id() != self.scope.id() {
             return;
         }
-        let repo = workspace.current().map(String::from);
+        let repo = super::target_repo(cx);
         if self.data.is_none() || self.repo != repo {
             let skills = kernel::skills::get(cx, self.scope.clone(), repo.clone());
             (self.repo, self.error) = (repo, None);

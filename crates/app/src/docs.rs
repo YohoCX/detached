@@ -32,6 +32,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.docs"),
         view: |_, cx| cx.new(DocsApp::new).into(),
         shown: None,
+        repo: None,
     };
     dock::register_app(cx, docs);
     vec![]

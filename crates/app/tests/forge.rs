@@ -254,12 +254,12 @@ fn github_runs_jobs_rerun_and_dispatch(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn without_an_account_pipelines_say_so_open_settings_and_hide_the_badge(cx: &mut TestAppContext) {
-    let (mut app, _forge, _) = open_forge(cx);
+    let (mut app, _forge, _) = open_forge_setup(cx, |sb, _, _| {
+        let accounts = api::list_accounts(&sb.state).unwrap();
+        let gitlab = accounts.iter().find(|a| a.label == "Fake GitLab").unwrap();
+        api::remove_account(&sb.state, &gitlab.id).unwrap();
+    });
     let cx = &mut app;
-    let core = cx.update(|_, cx| kernel::core(cx).clone());
-    let accounts = api::list_accounts(&core).unwrap();
-    let gitlab = accounts.iter().find(|a| a.label == "Fake GitLab").unwrap();
-    api::remove_account(&core, &gitlab.id).unwrap();
 
     show(cx, "gitlab");
     cx.update(|w, cx| detached_app::dock::open("log", w, cx));
@@ -317,10 +317,10 @@ fn pipeline_run_opens_the_panel_with_the_form(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_running_pipeline_polls_every_5_s_while_shown(cx: &mut TestAppContext) {
-    let (mut app, forge, mut seed) = open_forge(cx);
+    let (mut app, forge, mut seed) = open_forge_setup(cx, |_, _, seed| {
+        seed.projects[0].pipelines[0].status = Status::Running;
+    });
     let cx = &mut app;
-    seed.projects[0].pipelines[0].status = Status::Running;
-    forge.reset(seed.clone());
     show(cx, "gitlab");
     open_tab(cx, "bottom.Pipelines");
     let shows = |cx: &mut VisualTestContext, glyph: &str| {
@@ -1399,10 +1399,9 @@ fn the_mr_diff_takes_f7_and_go_to_line_from_the_viewer_while_shown(cx: &mut Test
 
 #[gpui_kit::test]
 fn the_live_frame_opens_failed_pipelines_and_merge_requests(cx: &mut TestAppContext) {
-    let (mut app, forge, mut seed) = open_forge(cx);
-    // The GitHub repo is current on startup. Select GitLab after changing its fixture.
-    seed.projects[0].pipelines[0].status = Status::Failed;
-    forge.reset(seed);
+    let (mut app, _forge, _seed) = open_forge_setup(cx, |_, _, seed| {
+        seed.projects[0].pipelines[0].status = Status::Failed;
+    });
     let cx = &mut app;
     show(cx, "gitlab");
     wait_until(cx, |cx| {
@@ -1708,10 +1707,10 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn mr_chip_and_pipeline_badge_show_open_mr_and_running_success_ci(cx: &mut TestAppContext) {
-    let (mut app, forge, mut seed) = open_forge(cx);
+    let (mut app, forge, mut seed) = open_forge_setup(cx, |_, _, seed| {
+        seed.projects[0].pipelines[0].status = Status::Running;
+    });
     let cx = &mut app;
-    seed.projects[0].pipelines[0].status = Status::Running;
-    forge.reset(seed.clone());
     show(cx, "gitlab");
 
     wait_until(cx, |cx| {

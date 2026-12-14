@@ -402,14 +402,8 @@ impl Workspace {
             cx.emit(ProjectionChanged::Listing(scope.clone()));
         }
         for repo in &source.session_repos {
-            if Some(&repo.path) == source.current.as_ref()
-                || source
-                    .repo(&repo.path)
-                    .is_some_and(|r| r.read(cx).status.is_none())
-            {
-                let (path, scope) = (repo.path.clone(), scope.clone());
-                cx.defer(move |cx| crate::invalidate::status_in(cx, &scope, &path).detach());
-            }
+            let (path, scope) = (repo.path.clone(), scope.clone());
+            cx.defer(move |cx| crate::invalidate::status_in(cx, &scope, &path).detach());
         }
         if self.active == *scope {
             cx.emit(Event::SessionChanged);
@@ -526,6 +520,13 @@ impl Workspace {
             .sources
             .get_mut(&self.active)
             .expect("active workspace");
+        if source.session != MAIN
+            && !repo
+                .as_ref()
+                .is_some_and(|p| source.session_repos.iter().any(|r| &r.path == p))
+        {
+            return;
+        }
         if let Some(repo) = &repo {
             ui_state::set(&source.repo_key(), repo, cx);
         }
@@ -1750,6 +1751,79 @@ mod tests {
             let w = Workspace::get(cx);
             assert_eq!(w.scope().id(), &local);
             assert!(w.scope_in(&remote_id).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn switch_session_refreshes_all_session_repos_and_set_current_clamps(cx: &mut TestAppContext) {
+        let (dir, a, b) = boot(cx);
+        let env = cx.read(|cx| crate::core(cx).env());
+        let wt_a = dir.path().join("wt-a");
+        let wt_b = dir.path().join("wt-b");
+        out(
+            &env,
+            Path::new(&a),
+            &["worktree", "add", "-b", "topic-a", wt_a.to_str().unwrap()],
+            Kind::Write,
+        )
+        .unwrap();
+        out(
+            &env,
+            Path::new(&b),
+            &["worktree", "add", "-b", "topic-b", wt_b.to_str().unwrap()],
+            Kind::Write,
+        )
+        .unwrap();
+        let wt_a_str = detached_core::os::canonical(&wt_a)
+            .unwrap()
+            .display()
+            .to_string();
+        let wt_b_str = detached_core::os::canonical(&wt_b)
+            .unwrap()
+            .display()
+            .to_string();
+
+        let (core, ws) = cx.read(|cx| {
+            (
+                crate::core(cx).clone(),
+                Workspace::get(cx).id().unwrap().to_owned(),
+            )
+        });
+        let set = detached_core::sessions::adopt(
+            &core,
+            &ws,
+            "Feature",
+            &[wt_a_str.clone(), wt_b_str.clone()],
+        )
+        .unwrap();
+        let sid = set.id.clone();
+
+        let workspace = cx.read(Workspace::global);
+        workspace.update(cx, |w, cx| w.session_saved(&ws, set, true, cx));
+        wait_until(cx, |cx| status(cx, &wt_a_str) && status(cx, &wt_b_str));
+
+        // set_current clamps out-of-session paths and None in named sessions.
+        workspace.update(cx, |w, cx| {
+            assert_eq!(w.current(), Some(wt_a_str.as_str()));
+            assert_eq!(w.session_current(), Some(wt_a_str.as_str()));
+            w.set_current(Some(a.clone()), cx);
+            assert_eq!(w.current(), Some(wt_a_str.as_str()));
+            assert_eq!(w.session_current(), Some(wt_a_str.as_str()));
+            w.set_current(None, cx);
+            assert_eq!(w.current(), Some(wt_a_str.as_str()));
+            w.set_current(Some(wt_b_str.clone()), cx);
+            assert_eq!(w.current(), Some(wt_b_str.as_str()));
+            assert_eq!(w.session_current(), Some(wt_b_str.as_str()));
+        });
+
+        // Switch away so worktrees are unwatched, dirty both, then switch back.
+        workspace.update(cx, |w, cx| w.switch_session(MAIN, cx));
+        std::fs::write(wt_a.join("dirty-a.txt"), "a\n").unwrap();
+        std::fs::write(wt_b.join("dirty-b.txt"), "b\n").unwrap();
+
+        workspace.update(cx, |w, cx| w.switch_session(&sid, cx));
+        wait_until(cx, |cx| {
+            changes(cx, &wt_a_str) == 1 && changes(cx, &wt_b_str) == 1
         });
     }
 }
