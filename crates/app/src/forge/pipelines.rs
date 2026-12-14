@@ -16,7 +16,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder,
 };
 
-use super::{action_notice, color, glyph, name, note, now, setup_note_for, took};
+use super::{action_notice, color, glyph, name, note, now, setup_note, took};
 use crate::settings;
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, DrawnMenu, Icon, Menu, RepoScope, radius, text, theme};
@@ -241,6 +241,10 @@ impl Pipelines {
         (!self.is_all())
             .then(|| self.active_repos.first().map(String::as_str))
             .flatten()
+    }
+
+    pub(super) fn show_repo(&mut self, repo: String, cx: &mut Context<Self>) {
+        self.set_repo_scope(RepoScope::Pinned(repo), cx);
     }
 
     fn set_repo_scope(&mut self, scope: RepoScope, cx: &mut Context<Self>) {
@@ -2195,13 +2199,9 @@ impl Render for Pipelines {
             let can_setup = !self.read_only && self.scope.id().is_local();
             let body = match (&list, error.clone(), setup.clone()) {
                 (None, _, Some(s)) if !can_setup => note("pipelines.setup", &s, t.muted),
-                (None, _, Some(s)) => setup_note_for(
-                    "pipelines.setup",
-                    "pipelines.settings",
-                    s,
-                    Some(repo.clone()),
-                    cx,
-                ),
+                (None, _, Some(s)) => {
+                    setup_note("pipelines.setup", "pipelines.settings", s, repo.clone(), cx)
+                }
                 (None, Some(e), None) => {
                     let settings = can_setup && e.ends_with("in Settings");
                     let target = repo.clone();

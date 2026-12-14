@@ -1,19 +1,23 @@
+use std::collections::HashMap;
+
 use detached_core::types::{CreateMr, MergeRequest, NewMr};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-    Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, WindowId, anchored, deferred, div, point,
+    prelude::FluentBuilder, px,
 };
 
 use super::action_notice;
 use super::mr::show_mr;
 use crate::actions::{self, Group, Registration};
+use crate::dock;
 use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, Icon, text, theme};
+use crate::ui::{self, Icon, RepoScope, text, theme};
 use kernel::activity::{Activity, Notice, ToastAction, ToastSignal};
 use kernel::calls::{ForgeRead, ForgeView, Scope};
 use kernel::forge;
@@ -21,7 +25,34 @@ use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
+#[derive(Default)]
+struct ActiveChips(HashMap<WindowId, WeakEntity<MrChip>>);
+
+impl Global for ActiveChips {}
+
+/// Opens the Create MR form for `repo` without changing `Workspace::current()`.
+pub fn create_mr_for(repo: String, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let chip = cx
+        .try_global::<ActiveChips>()
+        .and_then(|c| c.0.get(&id).cloned())
+        .and_then(|w| w.upgrade());
+    if let Some(chip) = chip {
+        chip.update(cx, |this, cx| {
+            this.sync(cx);
+            this.open_form_for(Some(repo), window, cx);
+        });
+    }
+}
+
+fn branch_key(repo: &str, cx: &App) -> Option<String> {
+    let st = Repo::get(cx, repo)?.status()?;
+    let (branch, upstream) = (st.branch.as_ref()?, st.upstream.as_ref()?);
+    Some(format!("{branch}\0{upstream}"))
+}
+
 struct Form {
+    repo: String,
     new: NewMr,
     title: Entity<InputState>,
     target: Entity<InputState>,
@@ -41,33 +72,51 @@ pub struct MrChip {
     key: Option<String>,
     mr: Option<Interest<Option<MergeRequest>>>,
     form: Option<Form>,
+    form_seq: u64,
     _create: Registration,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MrChip {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
+        cx.default_global::<ActiveChips>()
+            .0
+            .insert(window.window_handle().window_id(), this.clone());
         let create = actions::register(
             cx,
             "mr.create",
             "Create Merge Request…",
             Group::Vcs,
             move |window, cx| {
+                if dock::repo_ambiguous(cx) {
+                    crate::search::choose_checkout(
+                        "Create Merge Request",
+                        create_mr_for,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                let target = dock::active_repo(cx);
                 this.update(cx, |this, cx| {
                     this.sync(cx);
-                    this.open_form(window, cx);
+                    this.open_form_for(target, window, cx);
                 })
                 .ok();
             },
         );
-        let subscriptions = vec![Workspace::observe(cx, |this, cx| this.sync(cx))];
+        let subscriptions = vec![Workspace::observe(cx, |this, cx| {
+            this.sync(cx);
+            cx.notify();
+        })];
         let mut this = MrChip {
             scope: Workspace::get(cx).scope().clone(),
             repo: None,
             key: None,
             mr: None,
             form: None,
+            form_seq: 0,
             _create: create,
             _subscriptions: subscriptions,
         };
@@ -75,18 +124,23 @@ impl MrChip {
         this
     }
 
-    /// A new key reloads and drops the form.
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let scope = Workspace::get(cx).scope().clone();
-        let repo = Workspace::get(cx).current().map(String::from);
-        let key = repo.as_deref().and_then(|r| {
-            let st = Repo::get(cx, r)?.status()?;
-            let (branch, upstream) = (st.branch.as_ref()?, st.upstream.as_ref()?);
-            Some(format!("{branch}\0{upstream}"))
-        });
-        if scope.id() != self.scope.id() || (&repo, &key) != (&self.repo, &self.key) {
+        let w = Workspace::get(cx);
+        let scope = w.scope().clone();
+        let repo = w.session_current().map(String::from);
+        let key = repo.as_deref().and_then(|r| branch_key(r, cx));
+        let scope_changed = scope.id() != self.scope.id();
+        let form_invalid = self
+            .form
+            .as_ref()
+            .is_some_and(|f| scope_changed || !w.session_repos().iter().any(|r| r.path == f.repo));
+        if scope_changed || (&repo, &key) != (&self.repo, &self.key) || form_invalid {
             self.scope = scope.clone();
-            (self.repo, self.key, self.form) = (repo, key, None);
+            (self.repo, self.key) = (repo, key);
+            if form_invalid {
+                self.form = None;
+                self.form_seq += 1;
+            }
             self.mr = self
                 .repo
                 .as_ref()
@@ -101,20 +155,67 @@ impl MrChip {
         r.value.clone().filter(|_| r.error.is_none())
     }
 
-    fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(form) = &mut self.form {
+    fn open_form_for(
+        &mut self,
+        target: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = target.or_else(|| self.repo.clone());
+        if let Some(form) = &mut self.form
+            && (form.pending.is_some() || repo.as_deref() == Some(form.repo.as_str()))
+        {
             form.hidden = false;
             cx.notify();
             return;
         }
-        if let (Some(repo), Some(Some(mr))) = (self.repo.clone(), self.mr(cx)) {
-            return show_mr(cx, window, repo, mr.number);
-        }
-        let (Some(repo), Some(key)) = (self.repo.clone(), self.key.clone()) else {
+        let Some(repo) = repo else {
             let text = "Create Merge Request needs a branch with an upstream";
             return Activity::global(cx).update(cx, |a, cx| a.say(text, false, cx));
         };
+        if self.form.is_none()
+            && self.repo.as_deref() == Some(repo.as_str())
+            && let Some(Some(mr)) = self.mr(cx)
+        {
+            return show_mr(cx, window, repo, mr.number);
+        }
+        self.load_form(repo, false, window, cx);
+    }
+
+    fn switch_form_repo(&mut self, repo: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .form
+            .as_ref()
+            .is_some_and(|f| f.repo == repo || f.pending.is_some())
+        {
+            return;
+        }
+        self.load_form(repo, true, window, cx);
+    }
+
+    fn load_form(
+        &mut self,
+        repo: String,
+        switching: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if branch_key(&repo, cx).is_none() {
+            let text = "Create Merge Request needs a branch with an upstream";
+            if switching && let Some(f) = &mut self.form {
+                f.error = Some(text.into());
+                cx.notify();
+            } else {
+                Activity::global(cx).update(cx, |a, cx| a.say(text, false, cx));
+            }
+            return;
+        }
+        if let Some(f) = &mut self.form {
+            f.error = None;
+        }
         let scope = self.scope.id().clone();
+        self.form_seq += 1;
+        let seq = self.form_seq;
         let new = self
             .scope
             .forge_read(cx, repo.clone(), ForgeRead::NewMr, |view| match view {
@@ -124,23 +225,29 @@ impl MrChip {
         cx.spawn_in(window, async move |this, cx| {
             let new = new.await;
             this.update_in(cx, |this, window, cx| {
-                if this.scope.id() != &scope
-                    || this.repo.as_ref() != Some(&repo)
-                    || this.key.as_ref() != Some(&key)
-                    || this.form.is_some()
-                {
+                if this.scope.id() != &scope || this.form_seq != seq {
                     return;
                 }
                 match new {
                     Ok(Ok(new)) => {
-                        this.form = Some(Form::new(new, window, cx));
+                        this.form = Some(Form::new(repo, new, window, cx));
                         cx.notify();
                     }
                     Ok(Err(hint)) => {
-                        Activity::global(cx).update(cx, |a, cx| a.say(hint, false, cx))
+                        if switching && let Some(f) = &mut this.form {
+                            f.error = Some(hint);
+                            cx.notify();
+                        } else {
+                            Activity::global(cx).update(cx, |a, cx| a.say(hint, false, cx));
+                        }
                     }
                     Err(e) => {
-                        Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
+                        if switching && let Some(f) = &mut this.form {
+                            f.error = Some(e.to_string());
+                            cx.notify();
+                        } else {
+                            Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+                        }
                     }
                 }
             })
@@ -150,6 +257,7 @@ impl MrChip {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.form_seq += 1;
         if let Some(form) = &mut self.form
             && form.pending.is_some()
         {
@@ -161,12 +269,13 @@ impl MrChip {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(repo), Some(f)) = (self.repo.clone(), self.form.as_mut()) else {
+        let Some(f) = self.form.as_mut() else {
             return;
         };
         if f.pending.is_some() {
             return;
         }
+        let repo = f.repo.clone();
         let value = |s: &Entity<InputState>| s.read(cx).value().trim().to_string();
         let input = CreateMr {
             title: value(&f.title),
@@ -214,8 +323,7 @@ impl MrChip {
                 let Some(f) = &mut this.form else {
                     return;
                 };
-                if this.scope.id() != &scope || this.repo.as_ref() != Some(&repo) || f.title != form
-                {
+                if this.scope.id() != &scope || f.repo != repo || f.title != form {
                     return;
                 }
                 match done {
@@ -240,7 +348,7 @@ impl MrChip {
         .detach();
     }
 
-    fn popup(&self, f: &Form, window: &Window, cx: &mut Context<Self>) -> [AnyElement; 2] {
+    fn popup(&self, f: &Form, window: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let t = theme(cx);
         let blank = |s: &Entity<InputState>| s.read(cx).value().trim().is_empty();
         let pending = f.pending.as_ref();
@@ -249,6 +357,27 @@ impl MrChip {
         let from = format!("{}:{}", n.source_project.path, n.source_branch);
         let into = n.target_project.path.clone();
         let (from_tip, into_tip) = (from.clone(), into.clone());
+        let chip = cx.entity();
+        let repo_scope = RepoScope::Pinned(f.repo.clone());
+        let repo_control: Option<AnyElement> = if pending.is_none() {
+            ui::repo_picker(
+                "mr.repo",
+                &repo_scope,
+                false,
+                move |next, window, cx| {
+                    if let RepoScope::Pinned(repo) = next {
+                        chip.update(cx, |this, cx| this.switch_form_repo(repo, window, cx));
+                    }
+                },
+                window,
+                cx,
+            )
+            .map(IntoElement::into_any_element)
+        } else {
+            let w = Workspace::get(cx);
+            (w.session_repos().len() >= 2)
+                .then(|| ui::repo_chip(w.name_of(&f.repo).to_string(), cx).into_any_element())
+        };
         let field = |label: &'static str, input: AnyElement| {
             div()
                 .flex()
@@ -280,8 +409,16 @@ impl MrChip {
             }))
             .child(
                 div()
-                    .font_weight(FontWeight::BOLD)
-                    .child("New merge request"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui::space::SM)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .child("New merge request"),
+                    )
+                    .children(repo_control),
             )
             .child(
                 div()
@@ -445,7 +582,7 @@ impl MrChip {
 }
 
 impl Form {
-    fn new(new: NewMr, window: &mut Window, cx: &mut Context<MrChip>) -> Self {
+    fn new(repo: String, new: NewMr, window: &mut Window, cx: &mut Context<MrChip>) -> Self {
         let mut input = |text: &str, cx: &mut Context<MrChip>| {
             let text = text.to_string();
             cx.new(|cx| InputState::new(window, cx).default_value(text))
@@ -457,6 +594,7 @@ impl Form {
             cx.subscribe(s, |_, _, _: &InputEvent, cx| cx.notify())
         };
         Form {
+            repo,
             _changes: [changed(&title, cx), changed(&target, cx)],
             new,
             title,
@@ -493,13 +631,19 @@ impl Render for MrChip {
             return div().hidden().into_any_element();
         };
         let t = theme(cx);
+        let w = Workspace::get(cx);
+        let repo_name = (w.session_repos().len() >= 2).then(|| w.name_of(&repo).to_string());
         let num = super::mr::number(&mr);
         let title = super::mr::bare_title(&mr);
         let label = format!("{num} {title}");
-        let tip = if mr.draft {
+        let base_tip = if mr.draft {
             format!("Draft {label}")
         } else {
             label.clone()
+        };
+        let tip = match &repo_name {
+            Some(name) => format!("{base_tip} · {name}"),
+            None => base_tip,
         };
         let number = mr.number;
         ui::pressable("mr.chip")
@@ -535,6 +679,14 @@ impl Render for MrChip {
                         )
                     }),
             )
+            .when_some(repo_name, |d, name| {
+                d.child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(name),
+                )
+            })
             .child(
                 div()
                     .font_family(theme::mono(cx))

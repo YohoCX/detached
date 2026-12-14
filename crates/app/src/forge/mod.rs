@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 pub use badge::PipelineBadge;
-pub use chip::MrChip;
+pub use chip::{MrChip, create_mr_for};
 pub use job_log::JobLog;
 pub(crate) use mr::{bare_title, number, show_mr};
 pub use mr_list::MrList;
@@ -37,6 +37,7 @@ use crate::ui::{self, theme};
 use crate::util::{first_line, now};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::doc::Doc;
+use kernel::workspace::Workspace;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let mrs = AppSpec {
@@ -46,7 +47,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.mergeRequests"),
         view: |w, cx| cx.new(|cx| MrList::new(w, cx)).into(),
         shown: None,
-        repo: None,
+        repo: Some(|v, cx| {
+            v.clone()
+                .downcast::<MrList>()
+                .ok()?
+                .read(cx)
+                .picked_repo(cx)
+        }),
     };
     let pipelines = AppSpec {
         name: "pipelines",
@@ -92,23 +99,29 @@ impl DocKind for MrDocs {
     }
 
     fn id(&self, doc: &Doc) -> SharedString {
-        let Doc::Mr { number, .. } = doc else {
+        let Doc::Mr { repo, number } = doc else {
             unreachable!()
         };
-        format!("doc.mr.{number}").into()
+        format!("doc.mr.{repo}.{number}").into()
     }
 
     fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
-        let Doc::Mr { number, .. } = doc else {
+        let Doc::Mr { repo, number } = doc else {
             unreachable!()
         };
         let page = view.and_then(|v| v.clone().downcast::<MrPage>().ok());
-        match page
+        let base = match page
             .as_ref()
             .and_then(|p| p.read(cx).title().map(first_line))
         {
-            Some(t) => format!("!{number} {t}").into(),
-            None => format!("!{number}").into(),
+            Some(t) => format!("!{number} {t}"),
+            None => format!("!{number}"),
+        };
+        let w = Workspace::get(cx);
+        if w.session_repos().len() >= 2 {
+            format!("{} · {base}", w.name_of(repo)).into()
+        } else {
+            base.into()
         }
     }
 
@@ -139,10 +152,13 @@ impl DocKind for JobDocs {
     }
 
     fn id(&self, doc: &Doc) -> SharedString {
-        let Doc::Job { id, .. } = doc else {
+        let Doc::Job {
+            repo, project, id, ..
+        } = doc
+        else {
             unreachable!()
         };
-        format!("doc.job.{id}").into()
+        format!("doc.job.{repo}.{}:{}.{id}", project.host, project.path).into()
     }
 
     fn title(&self, doc: &Doc, _: Option<&AnyView>, _: &App) -> SharedString {
@@ -254,15 +270,11 @@ fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> AnyElem
 }
 
 /// Why a repo's forge view is empty, and the way to Settings.
-fn setup_note(id: &'static str, button: &'static str, text: String, cx: &App) -> AnyElement {
-    setup_note_for(id, button, text, None, cx)
-}
-
-fn setup_note_for(
+fn setup_note(
     id: &'static str,
     button: &'static str,
     text: String,
-    repo: Option<String>,
+    repo: String,
     cx: &App,
 ) -> AnyElement {
     labelled(id, text.clone())
@@ -276,9 +288,8 @@ fn setup_note_for(
         .child(
             ui::button(button, "Open Settings", cx)
                 .test_support()
-                .on_hint_click(move |_, _, cx| match &repo {
-                    Some(repo) => settings::open_repo(cx, "repository", repo.clone()),
-                    None => settings::open(cx, "repository"),
+                .on_hint_click(move |_, _, cx| {
+                    settings::open_repo(cx, "repository", repo.clone());
                 }),
         )
         .into_any_element()

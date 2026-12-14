@@ -8,15 +8,15 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IndexPath, Sizable};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder, relative, transparent_black,
+    App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, relative, transparent_black,
 };
 
 use super::mr::{bare_title, location, number};
 use super::{color, glyph, name, note, now, setup_note};
 use crate::ui::key_hints::HintClick;
-use crate::ui::{self, Icon, radius, text, theme};
+use crate::ui::{self, Icon, RepoScope, radius, text, theme};
 use crate::util::{ago, fuzzy};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -46,15 +46,16 @@ fn pipeline_explanation(status: Option<&PipelineStatus>) -> &'static str {
     }
 }
 
-/// The current repo's MRs. Search and filter belong to the view, so they reset when it remounts.
+/// Merge requests for one repo or all session repos. Search and filter reset on remount.
 pub struct MrList {
     scope: ScopeId,
-    repo: Option<String>,
+    repo_scope: RepoScope,
+    repos: Vec<String>,
     filter: usize,
     query: Entity<InputState>,
     pick: Entity<SelectState<SearchableVec<&'static str>>>,
-    mrs: Option<Interest<Listed>>,
-    row_focus: HashMap<u64, (FocusHandle, Subscription, Subscription)>,
+    mrs: HashMap<String, Interest<Listed>>,
+    row_focus: HashMap<(String, u64), (FocusHandle, Subscription, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -65,26 +66,31 @@ impl MrList {
         let labels = SearchableVec::new(FILTERS.map(|f| f.1).to_vec());
         let pick = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(0)), window, cx));
         let subscriptions = vec![
-            cx.observe(&Workspace::global(cx), |this, _, cx| {
+            Workspace::observe(cx, |this, cx| {
                 this.sync(cx);
                 cx.notify();
             }),
             cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&pick, |this, _, e: &SelectEvent<_>, cx| {
                 if let SelectEvent::Confirm(Some(label)) = e {
-                    this.filter = FILTERS.iter().position(|f| f.1 == *label).unwrap_or(0);
-                    this.watch(cx);
-                    cx.notify();
+                    let filter = FILTERS.iter().position(|f| f.1 == *label).unwrap_or(0);
+                    if filter != this.filter {
+                        this.filter = filter;
+                        this.mrs.clear();
+                        this.watch(cx);
+                        cx.notify();
+                    }
                 }
             }),
         ];
         let mut this = MrList {
             scope: Workspace::get(cx).scope().id().clone(),
-            repo: None,
+            repo_scope: RepoScope::Follow,
+            repos: Vec::new(),
             filter: 0,
             query,
             pick,
-            mrs: None,
+            mrs: HashMap::new(),
             row_focus: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -92,26 +98,69 @@ impl MrList {
         this
     }
 
+    pub fn picked_repo(&self, cx: &App) -> Option<String> {
+        let w = Workspace::get(cx);
+        self.repo_scope
+            .resolve(w)
+            .map(String::from)
+            .or_else(|| match w.session_repos() {
+                [only] => Some(only.path.clone()),
+                _ => None,
+            })
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let scope = Workspace::get(cx).scope().clone();
-        let repo = Workspace::get(cx).current().map(String::from);
-        if scope.id() != &self.scope || repo != self.repo {
+        let w = Workspace::get(cx);
+        let scope = w.scope().clone();
+        let repos: Vec<String> = self
+            .repo_scope
+            .repos(w)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let scope_changed = scope.id() != &self.scope;
+        if scope_changed || repos != self.repos {
+            if scope_changed {
+                self.mrs.clear();
+            }
             self.scope = scope.id().clone();
-            self.repo = repo;
+            self.repos = repos;
             self.row_focus.clear();
             self.watch(cx);
         }
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) {
-        self.mrs = self.repo.clone().map(|repo| {
-            let scope = Workspace::get(cx).scope().clone();
-            let mrs = forge::mrs(cx, scope, &repo, FILTERS[self.filter].0.clone());
-            Interest::view(mrs, cx)
-        });
+        let scope = Workspace::get(cx).scope().clone();
+        let filter = FILTERS[self.filter].0.clone();
+        let active: HashSet<&str> = self.repos.iter().map(String::as_str).collect();
+        self.mrs.retain(|r, _| active.contains(r.as_str()));
+        for repo in &self.repos {
+            self.mrs.entry(repo.clone()).or_insert_with(|| {
+                let mrs = forge::mrs(cx, scope.clone(), repo, filter.clone());
+                Interest::view(mrs, cx)
+            });
+        }
     }
 
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let entity = cx.entity();
+        let picker = ui::repo_picker(
+            "mrs.repo",
+            &self.repo_scope,
+            true,
+            move |next, _, cx| {
+                entity.update(cx, |this, cx| {
+                    if this.repo_scope != next {
+                        this.repo_scope = next;
+                        this.sync(cx);
+                        cx.notify();
+                    }
+                });
+            },
+            window,
+            cx,
+        );
         ui::band(div(), cx)
             .flex()
             .flex_none()
@@ -123,16 +172,19 @@ impl MrList {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Merge Requests"),
             )
+            .children(picker)
             .child(
                 ui::icon_button("mrs.refresh", Icon::Refresh, cx)
                     .test_support()
                     .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
                     .on_hint_click(cx.listener(|this, _, _, cx| {
-                        if let Some(mrs) = &this.mrs {
+                        for mrs in this.mrs.values() {
                             mrs.refresh(cx);
                         }
                     })),
@@ -140,7 +192,8 @@ impl MrList {
     }
 
     fn row(
-        &self,
+        (repo, repo_chip): (&str, Option<String>),
+        row_id: ElementId,
         m: &MergeRequest,
         shown: bool,
         focus: &FocusHandle,
@@ -159,15 +212,19 @@ impl MrList {
         let draft = m.draft.then_some("Draft");
         let opt = |s: Option<&str>| s.map(|s| format!(" {s}")).unwrap_or_default();
         let pipeline_status = m.pipeline.as_ref().map(|s| format!("CI {}", name(s)));
+        let chip_part = repo_chip
+            .as_deref()
+            .map(|r| format!(" [{r}]"))
+            .unwrap_or_default();
         let label = format!(
-            "{num} {title}{}{} {branch} {}{} {when}{}",
+            "{num} {title}{}{} {branch} {}{} {when}{}{chip_part}",
             opt(draft),
             opt(state.map(|s| s.0)),
             m.author,
             opt(approvals.as_deref()),
             opt(pipeline_status.as_deref()),
         );
-        let (repo, n) = (self.repo.clone().unwrap_or_default(), m.number);
+        let (repo, n) = (repo.to_string(), m.number);
         let tooltip = match &pipeline_status {
             Some(status) => format!("{} · {status}", m.title),
             None => m.title.clone(),
@@ -198,7 +255,7 @@ impl MrList {
                 .child(text)
         };
         let line = || div().flex().items_center().gap(ui::space::SM).min_w_0();
-        ui::row(("mr", n), shown, cx)
+        ui::row(row_id, shown, cx)
             .test_support()
             .role(Role::ListItem)
             .aria_label(label)
@@ -227,6 +284,7 @@ impl MrList {
             .child(
                 line()
                     .font_weight(FontWeight::SEMIBOLD)
+                    .children(repo_chip.map(|r| ui::repo_chip(r, cx)))
                     .child(
                         div()
                             .flex_none()
@@ -270,37 +328,114 @@ impl MrList {
 impl Render for MrList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let mrs = self.mrs.as_ref().map(|m| m.read(cx));
-        let (value, error) = (
-            mrs.and_then(|m| m.value.clone()),
-            mrs.and_then(|m| m.error.clone()),
-        );
-        let loaded = mrs.is_some_and(|m| m.at.is_some());
+        let all = self.repo_scope.is_all() && self.repos.len() >= 2;
         let query = self.query.read(cx).value().to_string();
         let shown = match Workspace::get(cx).shown() {
-            Some(Doc::Mr { repo, number }) if self.repo.as_ref() == Some(repo) => Some(*number),
+            Some(Doc::Mr { repo, number }) => Some((repo.clone(), *number)),
             _ => None,
         };
-        let body = match (&self.repo, value.clone()) {
-            (None, _) => note("mrs.note", "No repository", t.muted),
-            (_, None) if !loaded => note("mrs.note", "Loading…", t.muted),
-            (_, Some(Listed::Setup(s))) => setup_note("mrs.setup", "mrs.settings", s, cx),
-            (_, None) => note("mrs.note", error.clone().unwrap_or_default(), t.error),
-            (_, Some(Listed::Mrs(mrs))) => {
-                let numbers: HashSet<_> = mrs.iter().map(|mr| mr.number).collect();
-                self.row_focus.retain(|number, _| numbers.contains(number));
+        let (items, stale_error) = if self.repos.is_empty() {
+            (Err(note("mrs.note", "No repository", t.muted)), None)
+        } else if all {
+            let mut merged = Vec::new();
+            let mut any_loading = false;
+            let mut any_list = false;
+            let mut first_error = None;
+            let mut first_setup = None;
+            let mut stale = None;
+            for repo in &self.repos {
+                let Some(m) = self.mrs.get(repo).map(|m| m.read(cx)) else {
+                    continue;
+                };
+                if m.value.is_none() && m.at.is_none() {
+                    any_loading = true;
+                }
+                match &m.value {
+                    Some(Listed::Mrs(list)) => {
+                        any_list = true;
+                        if stale.is_none() {
+                            stale = m.error.clone();
+                        }
+                        merged.extend(list.iter().cloned().map(|mr| (repo.clone(), mr)));
+                    }
+                    Some(Listed::Setup(s)) if first_setup.is_none() => {
+                        first_setup = Some((repo.clone(), s.clone()));
+                    }
+                    None if first_error.is_none() => first_error = m.error.clone(),
+                    _ => {}
+                }
+            }
+            merged.sort_by(|(ra, a), (rb, b)| {
+                b.updated
+                    .cmp(&a.updated)
+                    .then_with(|| b.number.cmp(&a.number))
+                    .then_with(|| ra.cmp(rb))
+            });
+            if !merged.is_empty() || any_list {
+                (Ok(merged), stale.or(first_error))
+            } else if any_loading {
+                (Err(note("mrs.note", "Loading…", t.muted)), None)
+            } else if let Some((repo, s)) = first_setup {
+                (
+                    Err(setup_note("mrs.setup", "mrs.settings", s, repo, cx)),
+                    None,
+                )
+            } else if let Some(err) = first_error {
+                (Err(note("mrs.note", err, t.error)), None)
+            } else {
+                (Ok(Vec::new()), None)
+            }
+        } else {
+            let repo = self.repos[0].clone();
+            let mrs = self.mrs.get(&repo).map(|m| m.read(cx));
+            let (value, error) = (
+                mrs.and_then(|m| m.value.clone()),
+                mrs.and_then(|m| m.error.clone()),
+            );
+            let loaded = mrs.is_some_and(|m| m.at.is_some());
+            let stale = error.clone().filter(|_| value.is_some());
+            match value {
+                None if !loaded => (Err(note("mrs.note", "Loading…", t.muted)), stale),
+                Some(Listed::Setup(s)) => (
+                    Err(setup_note("mrs.setup", "mrs.settings", s, repo, cx)),
+                    stale,
+                ),
+                None => (
+                    Err(note("mrs.note", error.unwrap_or_default(), t.error)),
+                    stale,
+                ),
+                Some(Listed::Mrs(list)) => (
+                    Ok(list.into_iter().map(|mr| (repo.clone(), mr)).collect()),
+                    stale,
+                ),
+            }
+        };
+
+        let body = match items {
+            Err(override_body) => override_body,
+            Ok(mrs) => {
+                let keys: HashSet<_> = mrs
+                    .iter()
+                    .map(|(repo, mr)| (repo.clone(), mr.number))
+                    .collect();
+                self.row_focus.retain(|key, _| keys.contains(key));
                 let keyed: Vec<_> = mrs
                     .iter()
-                    .map(|m| {
+                    .map(|(repo, m)| {
+                        let repo_name = all.then(|| Workspace::get(cx).name_of(repo).to_string());
                         let text = format!(
-                            "{} {} {} {} {}",
+                            "{}{} {} {} {} {}",
+                            repo_name
+                                .as_deref()
+                                .map(|r| format!("{r} "))
+                                .unwrap_or_default(),
                             number(m),
                             m.title,
                             m.author,
                             m.source_branch,
                             m.target_branch
                         );
-                        (text, m)
+                        (text, repo, repo_name, m)
                     })
                     .collect();
                 let hits = fuzzy::filter(&keyed, &query, |k| &k.0);
@@ -308,15 +443,22 @@ impl Render for MrList {
                     (true, true) => note("mrs.note", "No merge requests", t.muted),
                     (true, false) => note("mrs.note", "No merge requests match", t.muted),
                     _ => {
+                        let mut seen_ids = HashSet::new();
                         let rows = div()
                             .id("mrs.rows")
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .children(hits.iter().map(|h| {
-                                let m = h.item.1;
+                            .children(hits.iter().enumerate().map(|(ix, h)| {
+                                let (_, repo, repo_name, m) = h.item;
+                                let row_id: ElementId = if seen_ids.insert(m.number) {
+                                    ("mr", m.number).into()
+                                } else {
+                                    SharedString::from(format!("mr.{ix}.{}", m.number)).into()
+                                };
+                                let key = ((*repo).clone(), m.number);
                                 let (handle, _, _) =
-                                    self.row_focus.entry(m.number).or_insert_with(|| {
+                                    self.row_focus.entry(key).or_insert_with(|| {
                                         let focus = cx.focus_handle().tab_stop(true);
                                         let on =
                                             cx.on_focus(&focus, window, |_, _, cx| cx.notify());
@@ -325,18 +467,29 @@ impl Render for MrList {
                                         (focus, on, off)
                                     });
                                 let handle = handle.clone();
-                                self.row(m, shown == Some(m.number), &handle, cx)
+                                let is_shown = shown
+                                    .as_ref()
+                                    .is_some_and(|(r, n)| r == *repo && *n == m.number);
+                                Self::row(
+                                    (repo, repo_name.clone()),
+                                    row_id,
+                                    m,
+                                    is_shown,
+                                    &handle,
+                                    cx,
+                                )
                             }));
                         let explanation = window
                             .last_input_was_keyboard()
                             .then(|| {
                                 hits.iter()
                                     .find(|h| {
+                                        let key = ((*h.item.1).clone(), h.item.3.number);
                                         self.row_focus
-                                            .get(&h.item.1.number)
+                                            .get(&key)
                                             .is_some_and(|(handle, _, _)| handle.is_focused(window))
                                     })
-                                    .map(|h| pipeline_explanation(h.item.1.pipeline.as_ref()))
+                                    .map(|h| pipeline_explanation(h.item.3.pipeline.as_ref()))
                             })
                             .flatten();
                         div()
@@ -377,7 +530,7 @@ impl Render for MrList {
                 }
             }
         };
-        let stale = error.filter(|_| value.is_some()).map(|e| {
+        let stale = stale_error.map(|e| {
             let tip = e.clone();
             div()
                 .id("mrs.stale")
@@ -397,8 +550,8 @@ impl Render for MrList {
             .flex_col()
             .size_full()
             .pb(ui::space::SM)
-            .child(self.header(cx))
-            .when(self.repo.is_some(), |d| {
+            .child(self.header(window, cx))
+            .when(!self.repos.is_empty(), |d| {
                 d.child(
                     div()
                         .flex()

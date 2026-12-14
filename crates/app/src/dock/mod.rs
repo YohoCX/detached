@@ -204,6 +204,16 @@ impl DocKind for ToolDocs {
         let tab = tab.read(cx);
         (tab.app.repo?)(tab.view.as_ref()?, cx)
     }
+    fn all_repos(&self, view: &AnyView, cx: &App) -> bool {
+        let Ok(tab) = view.clone().downcast::<Tab>() else {
+            return false;
+        };
+        let tab = tab.read(cx);
+        let (Some(repo), Some(view)) = (tab.app.repo, tab.view.as_ref()) else {
+            return false;
+        };
+        repo(view, cx).is_none()
+    }
 }
 
 struct ToolStub {
@@ -1187,6 +1197,32 @@ pub(crate) fn restore(w: &mut Window, cx: &mut App) {
     panes::changed(&area, cx);
 }
 
+fn focused_doc_tab(cx: &App) -> Option<Entity<DocTab>> {
+    let w = Workspace::get(cx);
+    current_area(cx)
+        .and_then(|area| panes::focused_tab(area.read(cx), cx))
+        .filter(|tab| w.shown().is_none_or(|doc| *doc == tab.read(cx).doc))
+}
+
+/// Whether the current focus is Overview or an "All repos" view in a multi-repo session.
+pub fn repo_ambiguous(cx: &App) -> bool {
+    let w = Workspace::get(cx);
+    if w.session_repos().len() < 2 {
+        return false;
+    }
+    if crate::shell::active_view(cx) == Some(crate::shell::ShellView::Overview) {
+        return true;
+    }
+    if crate::shell::active_view(cx).is_some_and(|v| v != crate::shell::ShellView::Session) {
+        return false;
+    }
+    let focused = focused_doc_tab(cx);
+    w.shown() == Some(&Doc::SessionOverview)
+        || focused.as_ref().is_some_and(|tab| {
+            tab.read(cx).doc == Doc::SessionOverview || tab.read(cx).all_repos(cx)
+        })
+}
+
 /// The repo for a global action: focused view's picked repo, else shown `Doc::repo()`, else
 /// `Workspace::session_current()`.
 pub fn active_repo(cx: &App) -> Option<String> {
@@ -1195,9 +1231,7 @@ pub fn active_repo(cx: &App) -> Option<String> {
     let dock_visible =
         crate::shell::active_view(cx).is_none_or(|v| v == crate::shell::ShellView::Session);
     if dock_visible {
-        let focused = current_area(cx)
-            .and_then(|area| panes::focused_tab(area.read(cx), cx))
-            .filter(|tab| w.shown().is_none_or(|doc| *doc == tab.read(cx).doc));
+        let focused = focused_doc_tab(cx);
         if let Some(repo) = focused
             .as_ref()
             .and_then(|tab| tab.read(cx).repo(cx))

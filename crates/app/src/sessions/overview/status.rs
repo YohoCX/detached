@@ -12,7 +12,7 @@ use super::{activity::MonitoredRepo, checkouts::branch_label};
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::segment;
 use crate::ui::{self, page::labeled, radius, space, text, theme};
-use crate::{actions, forge, util};
+use crate::{forge, util};
 
 pub(super) fn block(rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
     div()
@@ -94,11 +94,7 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .role(Role::Button)
                 .aria_label("Create MR")
                 .h(segment::height())
-                .on_hint_click(move |_, w, cx| {
-                    Workspace::global(cx)
-                        .update(cx, |ws, cx| ws.set_current(Some(path.clone()), cx));
-                    actions::dispatch(w, cx, "mr.create");
-                })
+                .on_hint_click(move |_, w, cx| forge::create_mr_for(path.clone(), w, cx))
         }
     });
     let repo_tip = repo.name.clone();

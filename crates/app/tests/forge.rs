@@ -10,8 +10,8 @@ use detached_core::types::{AccountInput, MrAction, Provider};
 use detached_forge_fake::{Forge, Kind, Pipeline, Request, Status};
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
-    ElementId, ScrollDelta, TestAppContext, VisualContext, VisualTestContext, WindowVisibility,
-    point, px,
+    ElementId, ScrollDelta, SharedString, TestAppContext, VisualContext, VisualTestContext,
+    WindowVisibility, point, px,
 };
 use kernel::doc::Doc;
 use kernel::invalidate;
@@ -31,6 +31,29 @@ fn show(cx: &mut VisualTestContext, name: &str) {
         w.set_current(Some(repo), cx)
     });
     settle(cx);
+}
+
+fn repo_path(cx: &mut VisualTestContext, name: &str) -> String {
+    cx.workspace(|w, _| {
+        w.repos()
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap()
+            .path
+            .clone()
+    })
+}
+
+fn mr_tab_id(repo: &str, number: u64) -> SharedString {
+    format!("doc.mr.{repo}.{number}").into()
+}
+
+fn pick_menu_item(cx: &mut VisualTestContext, name: &str) {
+    let item = (0usize..20)
+        .map(|n| ("menu.item", n))
+        .find(|&id| label(cx, id).as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("menu item {name:?}"));
+    cx.click(item);
 }
 
 fn shown_mr(cx: &mut VisualTestContext) -> Option<u64> {
@@ -255,9 +278,9 @@ fn github_runs_jobs_rerun_and_dispatch(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn without_an_account_pipelines_say_so_open_settings_and_hide_the_badge(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge_setup(cx, |sb, _, _| {
-        let accounts = api::list_accounts(&sb.state).unwrap();
-        let gitlab = accounts.iter().find(|a| a.label == "Fake GitLab").unwrap();
-        api::remove_account(&sb.state, &gitlab.id).unwrap();
+        for account in api::list_accounts(&sb.state).unwrap() {
+            api::remove_account(&sb.state, &account.id).unwrap();
+        }
     });
     let cx = &mut app;
 
@@ -559,6 +582,7 @@ fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     // Until then the create button can show under the old branch, read after the switch.
     wait_until(cx, |cx| upstream(cx).as_deref() == Some("origin/topic"));
 
+    pane_item(cx, "Merge requests");
     pane_item(cx, "Create merge request…");
     wait_until(cx, |cx| cx.find("mr.form").is_some());
     cx.press("escape");
@@ -589,7 +613,7 @@ fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     assert!(wrote(&forge, api, Some(body)), "{:?}", forge.writes());
     assert!(cx.find("mr.form").is_none());
     wait_until(cx, |cx| {
-        label(cx, "doc.mr.2").as_deref() == Some("!2 topic work")
+        label(cx, mr_tab_id(&path, 2)).as_deref() == Some("gitlab · !2 topic work")
     });
 }
 
@@ -742,7 +766,11 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     open_mr(cx, "gitlab");
     assert_eq!(label(cx, "mr.number").as_deref(), Some("!1"));
     assert_eq!(label(cx, "mr.title").as_deref(), Some("Add feature"));
-    assert_eq!(label(cx, "doc.mr.1").as_deref(), Some("!1 Add feature"));
+    let gitlab = repo_path(cx, "gitlab");
+    assert_eq!(
+        label(cx, mr_tab_id(&gitlab, 1)).as_deref(),
+        Some("gitlab · !1 Add feature")
+    );
     assert_eq!(label(cx, "mr.state").as_deref(), Some("open"));
     let description = label(cx, "mr.description").unwrap();
     assert!(description.contains("Adds the feature."), "{description}");
@@ -1046,7 +1074,8 @@ fn the_pipelines_tab_lists_the_mr_heads_pipelines(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find(("job", 101u64)).is_some());
     open_tab(cx, "bottom.Pipelines");
     click_in(cx, "pipelines.scope", 1usize);
-    cx.click("doc.mr.1");
+    let gitlab = repo_path(cx, "gitlab");
+    cx.click(mr_tab_id(&gitlab, 1));
     assert!(cx.find(("job", 101u64)).is_some());
     assert_eq!(requests(), 1);
     click_in(cx, "mr.tabs", 0usize);
@@ -1660,8 +1689,9 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     });
     wait_until(cx, |cx| said(cx).as_deref() == Some("Job updated"));
 
+    let mr_id = mr_tab_id(&repo, 1);
     cx.update(|w, cx| {
-        let mr = w.find("doc.mr.1");
+        let mr = w.find(mr_id);
         let tabs = mr
             .path()
             .iter()
@@ -1717,8 +1747,9 @@ fn mr_chip_and_pipeline_badge_show_open_mr_and_running_success_ci(cx: &mut TestA
         label(cx, "mr.chip").as_deref() == Some("!1 Add feature")
             && label(cx, "pipeline.badge").as_deref() == Some("●running")
     });
+    let gitlab = repo_path(cx, "gitlab");
     cx.click("mr.chip");
-    wait_until(cx, |cx| cx.find("doc.mr.1").is_some());
+    wait_until(cx, |cx| cx.find(mr_tab_id(&gitlab, 1)).is_some());
 
     seed.projects[0].pipelines[0].status = Status::Success;
     forge.reset(seed);
@@ -2322,4 +2353,375 @@ fn pipelines_run_prefers_configured_repo_and_reports_unconfigured_switch(cx: &mu
     wait_until(cx, |cx| {
         cx.find("run.form").is_none() && label(cx, "pipelines.note").is_some_and(|n| !n.is_empty())
     });
+}
+
+#[gpui_kit::test]
+fn mr_list_repo_picker_all_repos_disambiguated_tabs_and_settings(cx: &mut TestAppContext) {
+    let (mut app, forge, _) = open_forge_setup(cx, |_, _, seed| {
+        // Give both repos the same job id so opening both job logs tests JobDocs::id disambiguation.
+        seed.projects[1].pipelines[0].jobs[0].id = 101;
+    });
+    let cx = &mut app;
+    show(cx, "gitlab");
+    let (gitlab, github) = (repo_path(cx, "gitlab"), repo_path(cx, "github"));
+
+    pane_item(cx, "Merge requests");
+    wait_until(cx, |cx| {
+        label(cx, "mrs.repo").as_deref() == Some("gitlab")
+            && label(cx, ("mr", 1u64)).is_some_and(|l| l.starts_with("!1 Add feature "))
+    });
+
+    // Switch MrList to github without changing Workspace::current().
+    cx.click("mrs.repo");
+    pick_menu_item(cx, "github");
+    wait_until(cx, |cx| {
+        label(cx, "mrs.repo").as_deref() == Some("github")
+            && label(cx, ("mr", 1u64)).is_some_and(|l| l.starts_with("#1 Add feature "))
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab.clone())
+    );
+
+    // Opening MR 1 while pinned to github opens github's PR with disambiguated tab id & title.
+    cx.click(("mr", 1u64));
+    let gh_tab = mr_tab_id(&github, 1);
+    let gl_tab = mr_tab_id(&gitlab, 1);
+    wait_until(cx, |cx| {
+        label(cx, gh_tab.clone()).as_deref() == Some("github · !1 Add feature")
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab.clone())
+    );
+
+    // Switch MrList to "All repos": both MR 1s render with repo chips and distinct element ids,
+    // and already-watched github is not redundantly refetched.
+    let gh_before_all = requested(&forge, "/ghe/api/graphql");
+    cx.click("tool.MRs");
+    cx.click("mrs.repo");
+    pick_menu_item(cx, "All repos");
+    wait_until(cx, |cx| {
+        let a = label(cx, ("mr", 1u64));
+        let b = label(cx, SharedString::from("mr.1.1"));
+        let labels = [a, b];
+        labels
+            .iter()
+            .any(|l| l.as_deref().is_some_and(|l| l.contains("[gitlab]")))
+            && labels
+                .iter()
+                .any(|l| l.as_deref().is_some_and(|l| l.contains("[github]")))
+    });
+    assert_eq!(requested(&forge, "/ghe/api/graphql"), gh_before_all);
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab.clone())
+    );
+
+    // Refresh in All repos mode refreshes both repos.
+    let before_gl = requested(&forge, "/gitlab/api/graphql");
+    let before_gh = requested(&forge, "/ghe/api/graphql");
+    cx.click("mrs.refresh");
+    wait_until(cx, |_| {
+        requested(&forge, "/gitlab/api/graphql") > before_gl
+            && requested(&forge, "/ghe/api/graphql") > before_gh
+    });
+
+    // Click gitlab's row in All repos mode: both MR 1 tabs coexist without ID collision.
+    let gl_row: ElementId = if label(cx, ("mr", 1u64))
+        .as_deref()
+        .is_some_and(|l| l.contains("[gitlab]"))
+    {
+        ("mr", 1u64).into()
+    } else {
+        SharedString::from("mr.1.1").into()
+    };
+    cx.click(gl_row);
+    wait_until(cx, |cx| {
+        label(cx, gl_tab.clone()).as_deref() == Some("gitlab · !1 Add feature")
+            && label(cx, gh_tab.clone()).as_deref() == Some("github · !1 Add feature")
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab.clone())
+    );
+
+    // Open job 101 from both gitlab and github: JobDocs::id includes repo & project so both coexist.
+    let job_tab = |repo: &str, host: &str, path: &str| {
+        SharedString::from(format!("doc.job.{repo}.{host}:{path}.101"))
+    };
+    let host = forge.url();
+    let host = host.strip_prefix("http://").unwrap();
+    open_tab(cx, "bottom.Pipelines");
+    wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());
+    click_in(cx, ("pipeline", 100u64), "toggle");
+    wait_until(cx, |cx| find_in(cx, ("job", 101u64), "open").is_some());
+    click_in(cx, ("job", 101u64), "open");
+    let gl_job = job_tab(&gitlab, host, "group/app");
+    wait_until(cx, |cx| cx.find(gl_job.clone()).is_some());
+
+    let github_idx = cx.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .position(|r| r.name == "github")
+            .unwrap()
+    });
+    cx.click("bottom.Pipelines");
+    cx.click(("pipelines.project", github_idx));
+    wait_until(cx, |cx| cx.find(("pipeline", 200u64)).is_some());
+    click_in(cx, ("pipeline", 200u64), "toggle");
+    wait_until(cx, |cx| find_in(cx, ("job", 101u64), "open").is_some());
+    click_in(cx, ("job", 101u64), "open");
+    let gh_job = job_tab(&github, host, "owner/app");
+    wait_until(cx, |cx| {
+        cx.find(gl_job.clone()).is_some() && cx.find(gh_job.clone()).is_some()
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab)
+    );
+}
+
+#[gpui_kit::test]
+fn mr_list_open_settings_targets_picked_repo_without_changing_current(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge_setup(cx, |sb, _, _| {
+        let accounts = api::list_accounts(&sb.state).unwrap();
+        let github = accounts.iter().find(|a| a.label == "Fake GitHub").unwrap();
+        api::remove_account(&sb.state, &github.id).unwrap();
+    });
+    let cx = &mut app;
+    show(cx, "gitlab");
+    let gitlab = repo_path(cx, "gitlab");
+
+    pane_item(cx, "Merge requests");
+    wait_until(cx, |cx| cx.find("mrs.repo").is_some());
+    cx.click("mrs.repo");
+    pick_menu_item(cx, "github");
+    wait_until(cx, |cx| cx.find("mrs.settings").is_some());
+    cx.click("mrs.settings");
+    wait_until(cx, |cx| cx.find("settings").is_some_and(|s| s.visible()));
+    assert_eq!(
+        cx.find("settings.nav.repository").unwrap().selected(),
+        Some(true)
+    );
+    wait_until(cx, |cx| {
+        value(cx, ("settings.forgeAccount", 0usize)).as_deref() == Some("No account fits")
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab)
+    );
+}
+
+#[gpui_kit::test]
+fn pipeline_badge_shows_worst_across_session_repos_and_opens_that_repo(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge_setup(cx, |_, _, seed| {
+        // Current repo (gitlab) passes; other repo (github) failed.
+        seed.projects[0].pipelines[0].status = Status::Success;
+        seed.projects[1].pipelines[0].status = Status::Failed;
+    });
+    let cx = &mut app;
+    show(cx, "gitlab");
+    let gitlab = repo_path(cx, "gitlab");
+
+    wait_until(cx, |cx| {
+        label(cx, "pipeline.badge").as_deref() == Some("✕failed")
+    });
+    let desc = cx
+        .find("pipeline.badge")
+        .and_then(|e| e.description().map(String::from))
+        .unwrap_or_default();
+    assert!(
+        desc.contains("gitlab") && desc.contains("github"),
+        "tooltip lists all session repos: {desc}"
+    );
+
+    cx.click("pipeline.badge");
+    settle(cx);
+    assert!(on_screen(cx, "bottom.Pipelines"));
+    wait_until(cx, |cx| {
+        cx.find(("pipeline", 200u64)).is_some() && cx.find(("pipeline", 100u64)).is_none()
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab)
+    );
+}
+
+#[gpui_kit::test]
+fn mr_create_targets_focused_view_repo_and_switches_repo_in_form(cx: &mut TestAppContext) {
+    let (mut app, forge, _) = open_forge(cx);
+    let cx = &mut app;
+    for dir in ["gitlab", "github"] {
+        let repo = cx.sb.forge_dir().join(dir);
+        cx.sb.git(&repo, &["switch", "-qc", "topic"]);
+        cx.sb
+            .commit_files(&repo, &format!("{dir} topic"), [("topic.txt", "topic\n")]);
+        cx.sb
+            .git(&repo, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        cx.sb.git(
+            &repo,
+            &["branch", "-q", "--set-upstream-to", "origin/topic"],
+        );
+    }
+    show(cx, "gitlab");
+    let (gitlab, github) = (repo_path(cx, "gitlab"), repo_path(cx, "github"));
+    cx.update(|_, cx| invalidate::rescan(cx));
+    wait_until(cx, |cx| {
+        [&gitlab, &github].iter().all(|path| {
+            cx.update(|_, cx| {
+                Repo::get(cx, path)
+                    .and_then(Repo::status)
+                    .and_then(|s| s.upstream.clone())
+                    .as_deref()
+                    == Some("origin/topic")
+            })
+        })
+    });
+
+    // Focus MrList pinned to github while current repo stays gitlab.
+    pane_item(cx, "Merge requests");
+    wait_until(cx, |cx| cx.find("mrs.repo").is_some());
+    cx.click("mrs.repo");
+    pick_menu_item(cx, "github");
+    wait_until(cx, |cx| label(cx, "mrs.repo").as_deref() == Some("github"));
+
+    // Global `mr.create` resolves via focused view (`github`), not `Workspace::current()` (`gitlab`).
+    assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
+    wait_until(cx, |cx| {
+        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
+            && label(cx, "mr.repo").as_deref() == Some("github")
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab.clone())
+    );
+
+    // Switch target repo in place inside the Create MR form to gitlab, then back to github.
+    cx.click("mr.repo");
+    pick_menu_item(cx, "gitlab");
+    wait_until(cx, |cx| {
+        label(cx, "mr.from").as_deref() == Some("group/app:topic into group/app")
+            && value(cx, "mr.title").as_deref() == Some("gitlab topic")
+    });
+    cx.click("mr.repo");
+    pick_menu_item(cx, "github");
+    wait_until(cx, |cx| {
+        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
+            && value(cx, "mr.title").as_deref() == Some("github topic")
+    });
+
+    cx.click("mr.submit");
+    wait_until(cx, |cx| cx.find(mr_tab_id(&github, 2)).is_some());
+    assert!(
+        wrote(
+            &forge,
+            "/ghe/api/v3/repos/owner/app/pulls",
+            Some(json!({
+                "head": "topic",
+                "base": "main",
+                "title": "github topic",
+                "body": "",
+                "draft": false,
+            }))
+        ),
+        "{:?}",
+        forge.writes()
+    );
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab)
+    );
+}
+
+#[gpui_kit::test]
+fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge(cx);
+    let cx = &mut app;
+    for dir in ["gitlab", "github"] {
+        let repo = cx.sb.forge_dir().join(dir);
+        cx.sb.git(&repo, &["switch", "-qc", "topic"]);
+        cx.sb
+            .commit_files(&repo, &format!("{dir} topic"), [("topic.txt", "topic\n")]);
+        cx.sb
+            .git(&repo, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        cx.sb.git(
+            &repo,
+            &["branch", "-q", "--set-upstream-to", "origin/topic"],
+        );
+    }
+    show(cx, "gitlab");
+    let (gitlab, github) = (repo_path(cx, "gitlab"), repo_path(cx, "github"));
+    cx.update(|_, cx| invalidate::rescan(cx));
+    wait_until(cx, |cx| {
+        [&gitlab, &github].iter().all(|path| {
+            cx.update(|_, cx| {
+                Repo::get(cx, path)
+                    .and_then(Repo::status)
+                    .and_then(|s| s.upstream.clone())
+                    .as_deref()
+                    == Some("origin/topic")
+            })
+        })
+    });
+
+    let pick_checkout = |cx: &mut VisualTestContext, name: &str| {
+        wait_until(cx, |cx| {
+            (0..4usize).any(|i| label(cx, ("palette.row", i)).as_deref() == Some(name))
+        });
+        assert!(cx.find("mr.form").is_none());
+        let row = (0..4usize)
+            .find(|&i| label(cx, ("palette.row", i)).as_deref() == Some(name))
+            .expect("checkout row");
+        cx.click(("palette.row", row));
+    };
+
+    // Pane '+' -> "Create merge request…" from Session Overview tab asks which checkout to use.
+    pane_item(cx, "Create merge request…");
+    pick_checkout(cx, "github");
+    wait_until(cx, |cx| {
+        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
+            && label(cx, "mr.repo").as_deref() == Some("github")
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab.clone())
+    );
+    cx.click("mr.cancel");
+    wait_until(cx, |cx| cx.find("mr.form").is_none());
+
+    // Focus MrList in "All repos" mode: mr.create asks which checkout to use.
+    pane_item(cx, "Merge requests");
+    wait_until(cx, |cx| cx.find("mrs.repo").is_some());
+    cx.click("mrs.repo");
+    pick_menu_item(cx, "All repos");
+    wait_until(cx, |cx| {
+        label(cx, "mrs.repo").as_deref() == Some("All repos")
+    });
+    assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
+    pick_checkout(cx, "github");
+    wait_until(cx, |cx| {
+        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
+            && label(cx, "mr.repo").as_deref() == Some("github")
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab.clone())
+    );
+    cx.click("mr.cancel");
+    wait_until(cx, |cx| cx.find("mr.form").is_none());
+
+    // Switch to Overview: mr.create also asks which checkout to use.
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.overview"));
+    settle(cx);
+    assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
+    pick_checkout(cx, "github");
+    wait_until(cx, |cx| {
+        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
+            && label(cx, "mr.repo").as_deref() == Some("github")
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(gitlab)
+    );
 }

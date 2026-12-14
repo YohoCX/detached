@@ -1620,3 +1620,84 @@ fn session_room_ci_uses_shared_repo_picker_and_does_not_steal_pipeline_run(
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn session_room_create_mr_targets_row_repo_without_changing_current(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let mut wts = Vec::new();
+    let (mut app, forge, _seed) = open_forge_setup(cx, |sb, _, _| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        for (dir, wt_name, branch) in [
+            ("forge/gitlab", "api-wt", "feature"),
+            ("forge/github", "web-wt", "topic"),
+        ] {
+            let repo = sb.path(dir);
+            if branch == "topic" {
+                sb.git(&repo, &["switch", "-qc", "topic"]);
+                sb.commit_files(&repo, "web topic", [("topic.txt", "web\n")]);
+                sb.git(&repo, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+                sb.git(
+                    &repo,
+                    &["branch", "-q", "--set-upstream-to", "origin/topic"],
+                );
+            }
+            sb.git(&repo, &["switch", "-q", "--detach", "HEAD"]);
+            let wt = sb.path(wt_name);
+            sb.git(
+                &repo,
+                &["worktree", "add", "-q", &wt.display().to_string(), branch],
+            );
+            wts.push(
+                detached_core::os::canonical(&wt)
+                    .unwrap()
+                    .display()
+                    .to_string(),
+            );
+        }
+        session_id = sessions::adopt(&sb.state, &ws, "MR Room", &wts).unwrap().id;
+    });
+    let app = &mut app;
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    wait_until(app, |cx| cx.find("room.lens.council").is_some());
+    let api = wts[0].clone();
+    let web = wts[1].clone();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    settle(app);
+    app.click("room.lens.council");
+
+    let web_idx = app.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .position(|r| r.path == web)
+            .unwrap()
+    });
+    wait_until(app, |cx| {
+        cx.find(("overview.repo.createMr", web_idx)).is_some()
+    });
+
+    // Clicking web's Create MR button opens the form for web without mutating Workspace::current().
+    app.click(("overview.repo.createMr", web_idx));
+    wait_until(app, |cx| {
+        label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    app.click("mr.submit");
+    let web_mr = SharedString::from(format!("doc.mr.{web}.2"));
+    wait_until(app, |cx| cx.find(web_mr.clone()).is_some());
+    assert!(
+        forge
+            .writes()
+            .iter()
+            .any(|w| w.method == "POST" && w.path == "/ghe/api/v3/repos/owner/app/pulls"),
+        "{:?}",
+        forge.writes()
+    );
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}

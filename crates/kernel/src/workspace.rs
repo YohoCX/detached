@@ -686,7 +686,7 @@ impl Workspace {
         let new = head(status.as_ref().and_then(|status| status.as_ref().ok()));
         let moved = source.repo(repo).is_some_and(|r| {
             r.update(cx, |r, cx| {
-                let moved = head(r.status()) != new;
+                let moved = r.status().is_some() && head(r.status()) != new;
                 r.status = status;
                 cx.notify();
                 moved
@@ -702,12 +702,12 @@ impl Workspace {
             .chain(paths)
             .filter(|p| source.path_key(p) == key && seen.insert(*p))
         {
-            if self.active == *scope {
-                cx.emit(Event::Status(path.into()));
-            }
             if scope.is_local() {
                 let (scope, path) = (scope.clone(), path.to_owned());
                 cx.defer(move |cx| crate::invalidate::status_loaded(cx, &scope, &path, moved));
+            }
+            if self.active == *scope {
+                cx.emit(Event::Status(path.into()));
             }
         }
         if scope.is_local() {

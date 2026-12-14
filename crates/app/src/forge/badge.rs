@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
@@ -17,11 +19,21 @@ use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
-/// The current branch's latest pipeline; a click opens Pipelines. It also runs `pipeline.run`.
+fn severity(s: &PipelineStatus) -> Option<u8> {
+    match s {
+        PipelineStatus::Failed => Some(3),
+        PipelineStatus::Running => Some(2),
+        PipelineStatus::Pending => Some(1),
+        PipelineStatus::Success => Some(0),
+        _ => None,
+    }
+}
+
+/// The worst/active pipeline across all session repos; a click opens Pipelines on that repo.
 pub struct PipelineBadge {
     scope: ScopeId,
-    repo: Option<String>,
-    latest: Option<Interest<Vec<Pipeline>>>,
+    repos: Vec<String>,
+    latest: HashMap<String, Interest<Vec<Pipeline>>>,
     _run: Registration,
     _subscriptions: Vec<Subscription>,
 }
@@ -46,8 +58,8 @@ impl PipelineBadge {
         })];
         let mut this = PipelineBadge {
             scope: Workspace::get(cx).scope().id().clone(),
-            repo: None,
-            latest: None,
+            repos: Vec::new(),
+            latest: HashMap::new(),
             _run: run,
             _subscriptions: subscriptions,
         };
@@ -56,20 +68,33 @@ impl PipelineBadge {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let scope = Workspace::get(cx).scope().clone();
-        let repo = Workspace::get(cx)
-            .session_current()
+        let w = Workspace::get(cx);
+        let scope = w.scope().clone();
+        let repos: Vec<String> = w
+            .session_repos()
+            .iter()
             .filter(|r| {
-                Repo::get(cx, r)
+                Repo::get(cx, &r.path)
                     .and_then(Repo::status)
                     .is_some_and(|st| st.upstream.is_some())
             })
-            .map(String::from);
-        if scope.id() != &self.scope || repo != self.repo {
-            self.scope = scope.id().clone();
-            self.repo = repo;
-            self.latest = self.repo.as_ref().map(|repo| {
-                Interest::shared_view(forge::pipelines(cx, scope, repo, None, false), cx)
+            .map(|r| r.path.clone())
+            .collect();
+        let scope_changed = scope.id() != &self.scope;
+        if !scope_changed && repos == self.repos {
+            return;
+        }
+        if scope_changed {
+            self.latest.clear();
+        }
+        self.scope = scope.id().clone();
+        self.repos = repos;
+        let active: HashSet<&str> = self.repos.iter().map(String::as_str).collect();
+        self.latest.retain(|r, _| active.contains(r.as_str()));
+        for repo in &self.repos {
+            self.latest.entry(repo.clone()).or_insert_with(|| {
+                let list = forge::pipelines(cx, scope.clone(), repo, None, false);
+                Interest::shared_view(list, cx)
             });
         }
     }
@@ -77,41 +102,65 @@ impl PipelineBadge {
 
 impl Render for PipelineBadge {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let latest = self.latest.as_ref().map(|l| l.read(cx));
-        let Some(p) = latest.and_then(|l| l.value.as_ref()?.first()) else {
+        let entries: Vec<(&str, &Pipeline, Option<&str>, u8)> = self
+            .repos
+            .iter()
+            .filter_map(|repo| {
+                let resource = self.latest.get(repo)?.read(cx);
+                let p = resource.value.as_ref()?.first()?;
+                let rank = severity(&p.status)?;
+                Some((repo.as_str(), p, resource.error.as_deref(), rank))
+            })
+            .collect();
+        let w = Workspace::get(cx);
+        let current = w.session_current();
+        let Some(&(target_repo, p, stale, _)) = entries.iter().max_by(|a, b| {
+            a.3.cmp(&b.3)
+                .then_with(|| (Some(a.0) == current).cmp(&(Some(b.0) == current)))
+                .then_with(|| a.1.created.cmp(&b.1.created))
+        }) else {
             return div().hidden().into_any_element();
         };
-        if !matches!(
-            p.status,
-            PipelineStatus::Failed
-                | PipelineStatus::Running
-                | PipelineStatus::Pending
-                | PipelineStatus::Success
-        ) {
-            return div().hidden().into_any_element();
-        }
         let t = theme(cx);
         let (glyph, status) = (glyph(&p.status), name(&p.status));
-        let stale = latest.and_then(|resource| resource.error.as_ref());
         let label = if stale.is_some() {
             format!("{status} · stale")
         } else {
-            status.to_string()
+            status.clone()
         };
-        let tip = stale.map_or_else(
-            || format!("Pipeline #{}: {status}", p.id),
-            |error| {
-                format!(
-                    "Last known pipeline #{}: {status}. Could not refresh: {error}",
-                    p.id
-                )
-            },
-        );
+        let tip = if w.session_repos().len() >= 2 {
+            entries
+                .iter()
+                .map(|(repo, p, err, _)| {
+                    let repo_name = w.name_of(repo);
+                    let st = name(&p.status);
+                    match err {
+                        Some(error) => format!(
+                            "{repo_name}: Last known pipeline #{}: {st}. Could not refresh: {error}",
+                            p.id
+                        ),
+                        None => format!("{repo_name}: Pipeline #{}: {st}", p.id),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            stale.map_or_else(
+                || format!("Pipeline #{}: {status}", p.id),
+                |error| {
+                    format!(
+                        "Last known pipeline #{}: {status}. Could not refresh: {error}",
+                        p.id
+                    )
+                },
+            )
+        };
         let text_color = if p.status == PipelineStatus::Success && stale.is_none() {
             t.muted
         } else {
             t.fg
         };
+        let target = target_repo.to_string();
         ui::pressable("pipeline.badge")
             .test_support()
             .role(Role::Button)
@@ -125,7 +174,12 @@ impl Render for PipelineBadge {
             .whitespace_nowrap()
             .hover(|s| s.bg(t.hover))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_hint_click(|_, window, cx| dock::open("pipelines", window, cx))
+            .on_hint_click(move |_, window, cx| {
+                if let Some(view) = dock::open_view::<Pipelines>("pipelines", window, cx) {
+                    let repo = target.clone();
+                    view.update(cx, |p, cx| p.show_repo(repo, cx));
+                }
+            })
             .child(
                 div()
                     .relative()

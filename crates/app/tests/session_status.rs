@@ -189,7 +189,7 @@ fn named_overview_shows_each_checkout_and_creates_an_mr_for_the_clicked_repo(
     });
     assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),
-        Some(paths[1].clone())
+        Some(paths[0].clone())
     );
 
     app.press("escape");

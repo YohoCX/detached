@@ -96,6 +96,10 @@ pub trait DocKind {
     fn repo(&self, _: &AnyView, _: &App) -> Option<String> {
         None
     }
+    /// Whether the mounted view explicitly aggregates all session repos.
+    fn all_repos(&self, _: &AnyView, _: &App) -> bool {
+        false
+    }
 }
 
 #[derive(Default)]
@@ -235,6 +239,12 @@ impl DocTab {
 
     pub(super) fn repo(&self, cx: &App) -> Option<String> {
         self.view.as_ref().and_then(|v| self.kind.repo(v, cx))
+    }
+
+    pub(super) fn all_repos(&self, cx: &App) -> bool {
+        self.view
+            .as_ref()
+            .is_some_and(|v| self.kind.all_repos(v, cx))
     }
 
     pub fn id(&self) -> SharedString {
