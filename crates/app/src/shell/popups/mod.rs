@@ -12,7 +12,7 @@ use kernel::workspace::Workspace;
 
 use super::ShellView;
 use super::data::{self, RailEvent};
-pub(crate) use quick_look::{OnSelect, QuickLookItem};
+pub(crate) use quick_look::{NoteOpen, OnSelect, QuickLookItem};
 
 pub(crate) fn open_mission_peek(session_id: String, window: &mut Window, cx: &mut App) {
     mission_peek::open(session_id, window, cx);

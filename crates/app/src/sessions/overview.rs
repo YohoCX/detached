@@ -1,4 +1,5 @@
 mod activity;
+mod board;
 mod changes;
 mod chats;
 mod checkouts;
@@ -14,13 +15,14 @@ use std::collections::HashSet;
 
 use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
 use detached_core::types::{FileChange, PipelineStatus, RepoStatus};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
+    Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::{
     activity::Activity, doc::Doc, proc as procs, repo::Repo, resource::Interest,
@@ -34,11 +36,71 @@ use crate::{actions, chat, search, shell, util};
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
 use ui::theme::{mono, room as room_size, segment};
-use ui::{self, GAP, Signal, radius, space, text, theme};
+use ui::{self, GAP, Signal, radius, space, text, theme, tree};
 
 use activity::OverviewActivity;
 
 pub(super) struct OverviewDoc;
+
+struct PendingBoardFocus {
+    scope: kernel::calls::ScopeId,
+    session: String,
+    conductor: Option<String>,
+}
+
+impl Global for PendingBoardFocus {}
+
+pub(super) fn focus_workers(window: &mut Window, cx: &mut App) {
+    let w = Workspace::get(cx);
+    let (session, conductor) = match w.shown() {
+        Some(Doc::Chat { repo, n }) => chat::find(repo, *n, cx).map_or((None, None), |c| {
+            let chat = c.read(cx);
+            (
+                chat.owner().map(|(_, id)| id.to_owned()),
+                board::conductor_for_chat(chat, cx),
+            )
+        }),
+        _ => (None, None),
+    };
+    open_workers(session, conductor, window, cx);
+}
+
+pub(crate) fn open_workers_for_chat(chat: &Entity<chat::Chat>, window: &mut Window, cx: &mut App) {
+    let (session, conductor) = {
+        let c = chat.read(cx);
+        (
+            c.owner().map(|(_, id)| id.to_owned()),
+            board::conductor_for_chat(c, cx),
+        )
+    };
+    open_workers(session, conductor, window, cx);
+}
+
+pub(crate) fn open_workers(
+    session: Option<String>,
+    conductor: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let w = Workspace::get(cx);
+    let target = session.unwrap_or_else(|| w.session_id().to_owned());
+    let tab_only = w.sessions().iter().any(|s| s.id == target && s.tab_only());
+    if target == MAIN || tab_only {
+        Activity::global(cx).update(cx, |a, cx| {
+            a.say("Open a session to view the workers board", false, cx)
+        });
+        return;
+    }
+    let scope = w.scope().id().clone();
+    shell::close_overlay(window, cx);
+    cx.set_global(PendingBoardFocus {
+        scope,
+        session: target.clone(),
+        conductor,
+    });
+    super::open_room(&target, window, cx);
+    cx.refresh_windows();
+}
 
 pub(crate) fn open_review(session: &str, window: &mut Window, cx: &mut App) {
     super::select(session, window, cx);
@@ -53,6 +115,7 @@ pub(crate) fn open_review(session: &str, window: &mut Window, cx: &mut App) {
 impl DocKind for OverviewDoc {
     fn view(&self, _: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
         cx.new(|cx| Overview {
+            focus: cx.focus_handle(),
             toggled: HashSet::new(),
             clean_expanded: false,
             checkout_compact: false,
@@ -74,6 +137,16 @@ impl DocKind for OverviewDoc {
         .into()
     }
 
+    fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
+        let view = view.clone();
+        window.defer(cx, move |window, cx| {
+            if let Ok(overview) = view.downcast::<Overview>() {
+                let focus = overview.read(cx).focus.clone();
+                window.focus(&focus, cx);
+            }
+        });
+    }
+
     fn id(&self, _: &Doc) -> SharedString {
         "doc.session-overview".into()
     }
@@ -92,6 +165,7 @@ impl DocKind for OverviewDoc {
 }
 
 struct Overview {
+    focus: FocusHandle,
     clean_expanded: bool,
     checkout_compact: bool,
     toggled: HashSet<String>,
@@ -104,6 +178,11 @@ struct Overview {
 struct NamedOverview {
     scope: kernel::calls::ScopeId,
     session: String,
+    narrow: bool,
+    board_narrow: bool,
+    details_open: bool,
+    board: board::State,
+    mission: Interest<workset::MissionView>,
     expanded_turns: HashSet<(EntityId, (usize, usize))>,
     expanded_chats: HashSet<EntityId>,
     prompt: Entity<InputState>,
@@ -125,9 +204,17 @@ impl NamedOverview {
             }
         });
         let ws = Workspace::get(cx);
+        let scope = ws.scope().clone();
+        let session = ws.session_id().to_string();
+        let mission = Interest::view(workset::mission(cx, scope.clone(), &session), cx);
         Self {
-            scope: ws.scope().id().clone(),
-            session: ws.session_id().to_string(),
+            scope: scope.id().clone(),
+            session,
+            narrow: false,
+            board_narrow: false,
+            details_open: false,
+            board: board::State::default(),
+            mission,
             expanded_turns: HashSet::new(),
             expanded_chats: HashSet::new(),
             prompt,
@@ -267,8 +354,10 @@ impl Overview {
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();
 
-        let (mut waiting, running, statuses) = {
-            let named = self.named.as_mut().expect("named overview");
+        let (scope_id, session_id, mut waiting, running, statuses) = {
+            let Some(named) = self.named.as_mut() else {
+                return div().into_any_element();
+            };
             if has_repos {
                 named.overlaps.get_or_insert_with(|| {
                     Interest::view(workset::overlaps(cx, &named.session), cx)
@@ -276,10 +365,46 @@ impl Overview {
             } else {
                 named.overlaps = None;
             }
-            named.activity.rows(cx)
+            let (waiting, running, statuses) = named.activity.rows(cx);
+            (
+                named.scope.clone(),
+                named.session.clone(),
+                waiting,
+                running,
+                statuses,
+            )
+        };
+
+        let chats = chat::chats_of(&scope_id, &session_id, cx);
+        let pending = cx
+            .try_global::<PendingBoardFocus>()
+            .is_some_and(|p| p.scope == scope_id && p.session == session_id)
+            .then(|| cx.remove_global::<PendingBoardFocus>());
+        if let Some(pending) = pending {
+            if let Some(named) = self.named.as_mut() {
+                named.board.focus_from_action(
+                    pending.conductor,
+                    &scope_id,
+                    &session_id,
+                    &chats,
+                    cx,
+                );
+            }
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+
+        let snap = {
+            let Some(named) = self.named.as_mut() else {
+                return div().into_any_element();
+            };
+            let snap = board::Snapshot::build(&scope_id, &session_id, &chats, &named.board, cx);
+            named.board.observe(&snap, cx);
+            snap
         };
 
         let w = Workspace::get(cx);
+        let session_name = w.session_name().to_owned();
         if let Some(set) = w.sessions().iter().find(|s| s.id == w.session_id())
             && let Some(row) = worktree_problems(set, cx)
         {
@@ -291,11 +416,14 @@ impl Overview {
                     .checked()
                     .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
             });
-        let start = clean && waiting.is_empty() && running.is_empty();
+        let start = clean && waiting.is_empty() && running.is_empty() && snap.total_cards == 0;
 
         let turns = room::session_turns(cx);
         let group = room::session_group(cx);
-        let named = self.named.as_ref().expect("named overview");
+        let Some(named) = self.named.as_ref() else {
+            return div().into_any_element();
+        };
+        let selected = snap.resolve(&named.board, cx);
         let commits = room::session_commits(&repos, named.activity.monitors(), cx);
         let findings_count =
             room::session_council_finding_count(&repos, named.activity.monitors(), cx);
@@ -306,7 +434,6 @@ impl Overview {
         let mut ci_failed = false;
         let mut ci_running = false;
         let mut ci_passed = false;
-        let scope_id = w.scope().id();
         for r in &repos {
             if let Some(st) = Repo::get(cx, &r.path).and_then(Repo::status) {
                 changed_count += st.changes.len();
@@ -316,7 +443,7 @@ impl Overview {
                     .filter(|c| render::is_markdown(&c.path))
                     .count();
             }
-            running_procs += procs::runs_in(cx, scope_id, &r.path)
+            running_procs += procs::runs_in(cx, &scope_id, &r.path)
                 .filter(|p| p.read(cx).running())
                 .count();
             if let Some(p) = named
@@ -381,14 +508,26 @@ impl Overview {
 
         let t = theme(cx);
         let overlaps = named.overlaps.as_ref().and_then(|i| i.loaded(cx));
+        let mission = named.mission.loaded(cx).and_then(|r| r.value.as_ref());
+        let narrow = named.narrow;
+        let stacked = narrow || named.board_narrow;
+        let details_open = named.details_open;
+        let done_expanded = named.board.done_expanded;
         let turns_count = turns.len();
-        let chats = chat::chats_of(w.scope().id(), w.session_id(), cx);
         let chats_count = chats.len();
-        let left_meta = format!(
-            "{turns_count} {} · {chats_count} {}",
-            if turns_count == 1 { "turn" } else { "turns" },
+        let commits_count = commits.len();
+        let details_meta = format!(
+            "{chats_count} {} · {turns_count} {} · {commits_count} {}",
             if chats_count == 1 { "chat" } else { "chats" },
+            if turns_count == 1 { "turn" } else { "turns" },
+            if commits_count == 1 {
+                "commit"
+            } else {
+                "commits"
+            },
         );
+        let has_group =
+            !group.messages.is_empty() || !group.watches.is_empty() || !group.plans.is_empty();
 
         let chips = div()
             .id("room.chips")
@@ -426,7 +565,7 @@ impl Overview {
                 cx,
             ));
 
-        let left_head = ui::band(div(), cx)
+        let room_head = ui::band(div(), cx)
             .flex()
             .flex_none()
             .flex_wrap()
@@ -450,7 +589,7 @@ impl Overview {
                             .text_size(text::small())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
-                            .child("Chats, group & commits"),
+                            .child("Conductor"),
                     )
                     .child(
                         div()
@@ -458,7 +597,15 @@ impl Overview {
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.muted)
-                            .child(left_meta),
+                            .child(format!(
+                                "{} {}",
+                                snap.total_cards,
+                                if snap.total_cards == 1 {
+                                    "worker"
+                                } else {
+                                    "workers"
+                                }
+                            )),
                     ),
             )
             .child(
@@ -476,16 +623,96 @@ impl Overview {
                     ),
             );
 
+        let mission_el = board::mission_block(&session_name, mission, cx);
+        let conductor_el = board::conductor_summary(
+            &scope_id,
+            &chats,
+            &snap,
+            selected,
+            group.watches.len(),
+            group.inbox_total,
+            cx,
+        );
+        let details_section = div()
+            .id("room.details")
+            .test_support()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(space::MD)
+            .pt(space::MD)
+            .border_t_1()
+            .border_color(t.line)
+            .child(
+                ui::pressable("room.details.toggle")
+                    .test_support()
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label("Chats, turns & commits")
+                    .aria_expanded(details_open)
+                    .w_full()
+                    .min_w_0()
+                    .justify_between()
+                    .gap(space::SM)
+                    .py(space::XS)
+                    .rounded(radius::ITEM)
+                    .hover(|s| s.bg(t.hover))
+                    .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
+                        if let Some(named) = this.named.as_mut() {
+                            named.details_open = !named.details_open;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap(space::XS)
+                            .child(tree::chevron(details_open))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text::label())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.muted)
+                                    .child("CHATS, TURNS & COMMITS"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .child(details_meta),
+                    ),
+            )
+            .when(details_open, |d| {
+                d.child(chats::block(
+                    chats,
+                    &turns,
+                    &named.expanded_turns,
+                    &named.expanded_chats,
+                    cx,
+                ))
+                .child(room::commits_section(&commits, repos.len() > 1, cx))
+            });
+
         let left_body = div()
             .id("room.left")
             .test_support()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(space::LG)
-            .gap(space::LG)
+            .min_w_0()
+            .when(!narrow, |d| d.flex_1().min_h_0().overflow_y_scroll())
+            .p(space::MD)
+            .gap(space::MD)
+            .child(mission_el)
+            .child(conductor_el)
+            .child(named.tasks.clone())
             .when(!waiting.is_empty(), |d| {
                 d.child(
                     div()
@@ -518,23 +745,15 @@ impl Overview {
                         .flex()
                         .flex_col()
                         .gap(space::XS)
-                        .child(section_label("overview.running", "Running", cx))
+                        .child(section_label("overview.running", "Working now", cx))
                         .children(running),
                 )
             })
-            .child(chats::block(
-                chats,
-                &turns,
-                &named.expanded_turns,
-                &named.expanded_chats,
-                cx,
-            ))
-            .child(named.tasks.clone())
-            .child(room::group_section(&group, cx))
-            .child(room::commits_section(&commits, repos.len() > 1, cx))
+            .when(has_group, |d| d.child(room::group_section(&group, cx)))
             .when(!statuses.is_empty(), |d| {
                 d.child(status::block(statuses, cx))
             })
+            .child(details_section)
             .when(start, |d| d.child(start_actions(cx)));
 
         let prompt_bar = div()
@@ -548,6 +767,12 @@ impl Overview {
             .border_t_1()
             .border_color(t.line)
             .bg(t.card)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    window.focus(&this.focus, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .flex_1()
@@ -566,23 +791,73 @@ impl Overview {
             .test_support()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
             .min_w_0()
-            .size_full()
-            .child(left_head)
+            .when(!narrow, |d| {
+                d.flex_none()
+                    .w(room_size::LEFT)
+                    .h_full()
+                    .min_h_0()
+                    .border_r_1()
+                    .border_color(t.line)
+            })
+            .when(narrow, |d| {
+                d.flex_none().w_full().border_b_1().border_color(t.line)
+            })
             .child(left_body)
             .child(prompt_bar);
 
+        let board_col = board::board_view(&snap, selected, narrow, stacked, done_expanded, cx);
+
+        let body = if narrow {
+            div()
+                .id("room.scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_y_scroll()
+                .child(left_col)
+                .child(board_col)
+        } else {
+            div()
+                .id("room.split")
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .child(left_col)
+                .child(board_col)
+        };
+
+        let room_this = cx.weak_entity();
         div()
             .id("session.room")
             .test_support()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(board::handle_key))
             .flex()
+            .flex_col()
             .flex_1()
             .size_full()
             .min_w_0()
             .min_h_0()
-            .child(left_col)
+            .on_prepaint(move |bounds, window, cx| {
+                let next_narrow = bounds.size.width < room_size::TWO_COL;
+                window.defer(cx, move |_, cx| {
+                    let _ = room_this.update(cx, |this, cx| {
+                        if let Some(named) = this.named.as_mut()
+                            && named.narrow != next_narrow
+                        {
+                            named.narrow = next_narrow;
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .child(room_head)
+            .child(body)
             .into_any_element()
     }
 }

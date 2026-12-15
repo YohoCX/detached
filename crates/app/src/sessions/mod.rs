@@ -5,7 +5,7 @@ mod overview;
 pub(crate) mod provision;
 mod sheet;
 
-pub(crate) use overview::open_review;
+pub(crate) use overview::{open_review, open_workers_for_chat};
 
 use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::base::TestSupportExt;
@@ -77,6 +77,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "Processes & Files",
             overview::toggle_processes,
         ),
+        ("chat.workers", "Workers board", overview::focus_workers),
         ("session.next", "Next Session", |w, cx| step(1, w, cx)),
         ("session.prev", "Previous Session", |w, cx| step(-1, w, cx)),
     ]

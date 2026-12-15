@@ -702,6 +702,7 @@ fn right_rail_loads_ci_failure_for_non_current_repo_without_session_room(cx: &mu
     );
 
     // Stay in Overview (no Session Room mounted) with `github` still current.
+    app.click("title.rightRail");
     wait_until(&mut app, |cx| {
         (0..8usize).any(|i| {
             cx.find(("right.event", i))

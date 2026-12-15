@@ -22,13 +22,26 @@ use crate::dock;
 use crate::files::{DiffOptions, DiffView, Links, image_format, markdown_options_in};
 use crate::shell::rails::section_label;
 use crate::util::{self, Status, status_of};
-use render::{CodeView, Markdown, MarkdownMode, data_image, is_markdown, language_for};
+use render::{
+    CodeView, Markdown, MarkdownMode, MarkdownOptions, data_image, is_markdown, language_for,
+};
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer};
 use ui::theme::{mono, segment};
 use ui::{self, radius, space, text, theme};
 
 pub(crate) const ID: &str = "popup.quickLook";
+
+type NoteOpener = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Clone)]
+pub(crate) struct NoteOpen(pub(crate) NoteOpener);
+
+impl std::fmt::Debug for NoteOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NoteOpen")
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum QuickLookItem {
@@ -52,6 +65,13 @@ pub(crate) enum QuickLookItem {
     },
     /// A file outside the repos, under `name`.
     Loose { name: String, path: String },
+    /// A worker report or last-turn preview shown as markdown.
+    Note {
+        title: String,
+        subtitle: String,
+        body: String,
+        open: Option<NoteOpen>,
+    },
 }
 
 impl QuickLookItem {
@@ -68,30 +88,36 @@ impl QuickLookItem {
                 ..
             } => format!("{repo_name} · {} — {subject}", short_sha(sha)),
             Self::Loose { name, .. } => name.clone(),
+            Self::Note { title, .. } => title.clone(),
         }
     }
 
     fn status(&self) -> Option<Status> {
         match self {
             Self::File { status, .. } | Self::Diff { status, .. } => *status,
-            Self::Commit { .. } | Self::Loose { .. } => None,
+            Self::Commit { .. } | Self::Loose { .. } | Self::Note { .. } => None,
         }
     }
 
-    fn doc(&self) -> Doc {
+    fn can_open(&self) -> bool {
+        !matches!(self, Self::Note { open: None, .. })
+    }
+
+    fn doc(&self) -> Option<Doc> {
         match self {
             Self::File {
                 repo, rev, path, ..
-            } => Doc::File(Location {
+            } => Some(Doc::File(Location {
                 repo: repo.clone(),
                 rev: rev.clone(),
                 path: path.clone(),
                 line: None,
                 doc: None,
-            }),
-            Self::Diff { doc, .. } => Doc::Diff(doc.clone()),
-            Self::Commit { repo, .. } => Doc::Log { repo: repo.clone() },
-            Self::Loose { path, .. } => Doc::Loose(path.clone()),
+            })),
+            Self::Diff { doc, .. } => Some(Doc::Diff(doc.clone())),
+            Self::Commit { repo, .. } => Some(Doc::Log { repo: repo.clone() }),
+            Self::Loose { path, .. } => Some(Doc::Loose(path.clone())),
+            Self::Note { .. } => None,
         }
     }
 }
@@ -183,11 +209,22 @@ impl QuickLook {
             return;
         }
         let Some(item) = self.current() else { return };
+        if !item.can_open() {
+            return;
+        }
         crate::shell::close_overlay(window, cx);
-        if let QuickLookItem::Commit { repo, sha, .. } = item {
-            crate::history::open_commit(repo, sha, window, cx);
-        } else {
-            dock::open_doc(item.doc(), true, window, cx);
+        match item {
+            QuickLookItem::Commit { repo, sha, .. } => {
+                crate::history::open_commit(repo, sha, window, cx);
+            }
+            QuickLookItem::Note {
+                open: Some(open), ..
+            } => (open.0)(window, cx),
+            _ => {
+                if let Some(doc) = item.doc() {
+                    dock::open_doc(doc, true, window, cx);
+                }
+            }
         }
     }
 
@@ -254,6 +291,19 @@ impl QuickLook {
                     )
                 });
                 self.loaded = Loaded::Diff(view);
+                self._load = Task::ready(());
+                return;
+            }
+            QuickLookItem::Note { body, .. } => {
+                let bytes = body.len();
+                let opts = MarkdownOptions {
+                    mode: MarkdownMode::File,
+                    breaks: true,
+                    escape_html: true,
+                    ..MarkdownOptions::default()
+                };
+                let view = cx.new(|cx| Markdown::new(body, opts, cx));
+                self.loaded = Loaded::Markdown { bytes, view };
                 self._load = Task::ready(());
                 return;
             }
@@ -339,6 +389,9 @@ impl QuickLook {
     }
 
     fn meta(&self) -> String {
+        if let Some(QuickLookItem::Note { subtitle, .. }) = self.current() {
+            return subtitle.clone();
+        }
         match &self.loaded {
             Loaded::Loading => "Loading…".into(),
             Loaded::Diff(_) => "Diff".into(),
@@ -758,15 +811,19 @@ impl Render for QuickLook {
                             )
                         },
                     )
-                    .child(
-                        ui::primary_button("ql.openTab", "Open in tab", cx)
-                            .test_support()
-                            .h(segment::height())
-                            .px(space::LG)
-                            .gap(space::XS)
-                            .on_hint_click(cx.listener(|this, _, w, cx| this.open_in_tab(w, cx)))
-                            .child(kbd_on_primary("↵", cx)),
-                    ),
+                    .when(self.current().is_some_and(QuickLookItem::can_open), |bar| {
+                        bar.child(
+                            ui::primary_button("ql.openTab", "Open in tab", cx)
+                                .test_support()
+                                .h(segment::height())
+                                .px(space::LG)
+                                .gap(space::XS)
+                                .on_hint_click(
+                                    cx.listener(|this, _, w, cx| this.open_in_tab(w, cx)),
+                                )
+                                .child(kbd_on_primary("↵", cx)),
+                        )
+                    }),
             );
 
         div()

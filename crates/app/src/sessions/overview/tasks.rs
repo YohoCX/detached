@@ -5,7 +5,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task as Job, Window, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder, px, relative,
 };
 use kernel::calls::Scope;
 use kernel::resource::Interest;
@@ -188,15 +188,38 @@ impl Render for TaskList {
             .cloned()
             .unwrap_or_default();
         let progress = (!list.is_empty()).then(|| {
+            let t = theme(cx);
             let done = list.iter().filter(|t| t.done).count();
+            let ratio = done as f32 / list.len() as f32;
             let progress = format!("{done}/{}", list.len());
             div()
-                .id("tasks.progress")
-                .test_support()
-                .aria_label(progress.clone())
-                .text_size(text::label())
-                .text_color(theme(cx).muted)
-                .child(progress)
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .id("tasks.progress")
+                        .test_support()
+                        .aria_label(progress.clone())
+                        .text_size(text::label())
+                        .text_color(t.muted)
+                        .child(progress),
+                )
+                .child(
+                    div()
+                        .w(ui::theme::room::PROGRESS_W)
+                        .h(ui::theme::room::PROGRESS_H)
+                        .rounded(ui::radius::PILL)
+                        .bg(t.line)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(ratio))
+                                .rounded(ui::radius::PILL)
+                                .bg(t.accent),
+                        ),
+                )
         });
         let rows: Vec<_> = list.iter().map(|task| self.row(task, cx)).collect();
         div()

@@ -701,6 +701,7 @@ fn event_popover_anchors_to_ci_failure_and_council_finding(cx: &mut TestAppConte
     });
     settle(&app);
     app.click("rail.overview");
+    app.click("title.rightRail");
 
     wait_until(&mut app, |cx| {
         let labels: Vec<String> = (0..6usize)

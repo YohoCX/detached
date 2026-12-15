@@ -4983,6 +4983,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     });
     let worker_chat = cx.workspace(|w, _| w.shown().cloned());
     cx.click("doc.session-overview");
+    cx.click("room.details.toggle");
     cx.click("overview.allChats");
     cx.input("Confirm the full brief");
     let title = brief.lines().next().unwrap();
@@ -5794,15 +5795,8 @@ fn chat_stop_shortcut_empty_escape_queue_steer_labels_and_queue_enter_save(
 
     cx.press("secondary-a");
     cx.press("backspace");
-    cx.click("chat.workers.open");
-    wait_until(cx, |cx| cx.find("chat.workers").is_some());
-    cx.click("chat.composer");
-    cx.press("escape");
-    wait_until(cx, |cx| cx.find("chat.workers").is_none());
-    assert!(
-        cx.find("chat.stop").is_some(),
-        "Escape closes the open workers panel instead of stopping the agent"
-    );
+    assert!(cx.find("chat.workers.open").is_some());
+    assert!(cx.find("chat.workers").is_none());
 
     cx.click("chat.composer");
     cx.press("escape");
@@ -6979,21 +6973,9 @@ fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
     });
     cx.simulate_resize(size(px(420.), px(820.)));
 
-    // Seed a conversation id first so worker reports can target this chat.
     say(cx, "hi");
     wait_for_item(cx, "said hi");
     idle(cx);
-    let conv_id = cx.update(|_, cx| {
-        let Some(Doc::Chat { repo, n }) = kernel::workspace::Workspace::get(cx).shown() else {
-            panic!("chat shown");
-        };
-        chat::find(repo, *n, cx)
-            .unwrap()
-            .read(cx)
-            .conversation(cx)
-            .unwrap()
-            .to_string()
-    });
 
     say(cx, HANG);
     working(cx);
@@ -7048,46 +7030,9 @@ fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
     );
     cx.click("chat.stop");
     idle(cx);
-
-    let long_worker = "worker-with-an-extremely-long-identifier-that-would-otherwise-grow-many-lines-inside-a-narrow-workers-drawer-0123456789-abcdefghij";
-    let report_task = cx.update(|_, cx| {
-        kernel::inbox::report(
-            cx,
-            long_worker,
-            &conv_id,
-            "Full report body for worker".into(),
-        )
-    });
-    cx.foreground_executor().block_test(report_task).unwrap();
-    cx.click("chat.workers.open");
-    wait_until(cx, |cx| cx.find("chat.workers").is_some());
-    cx.click("chat.workers.completed");
-    let row_id = SharedString::from(format!("chat.workers.row.{long_worker}"));
-    let title_id = SharedString::from(format!("chat.workers.title.{long_worker}"));
-    let report_btn = SharedString::from(format!("chat.workers.report.{long_worker}"));
-    wait_until(cx, |cx| cx.find(row_id.clone()).is_some());
-    let drawer = cx.find("chat.workers").unwrap().bounds();
-    let close = cx.find("chat.workers.close").unwrap().bounds();
-    let row = cx.find(row_id).unwrap().bounds();
-    let title = cx.find(title_id).unwrap().bounds();
-    let btn = cx.find(report_btn).unwrap().bounds();
     assert!(
-        (close.size.height - theme::control::height()).abs() <= px(1.)
-            && close.right() <= drawer.right() + px(1.),
-        "workers close button stays single-line inside drawer: {close:?} vs {drawer:?}"
-    );
-    assert!(
-        row.right() <= drawer.right() + px(1.),
-        "worker card stays inside narrow drawer: {row:?} vs {drawer:?}"
-    );
-    assert!(
-        title.size.height <= theme::text::body() * 4.,
-        "worker title clamps to 2 lines: {title:?}"
-    );
-    assert!(
-        (btn.size.height - theme::control::height()).abs() <= px(1.)
-            && btn.right() <= row.right() + px(1.),
-        "worker action button stays single-line inside card: {btn:?} vs {row:?}"
+        cx.find("chat.workers").is_none(),
+        "Workers drawer is removed; workers live on the session room board"
     );
 }
 

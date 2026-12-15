@@ -2,7 +2,6 @@
 
 mod outgoing;
 mod queue;
-mod workers;
 
 use outgoing::{Outgoing, Status};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -237,7 +236,6 @@ pub struct ChatView {
     /// The `/clear` whose earlier entries show.
     earlier: Option<usize>,
     _files: Option<Task<()>>,
-    workers: workers::Panel,
     queue_edit: Option<queue::QueueEdit>,
     queue_removed: Vec<kernel::session::Submission>,
     _subscriptions: Vec<Subscription>,
@@ -414,7 +412,6 @@ impl ChatView {
             seen: 0,
             earlier: None,
             _files: None,
-            workers: workers::Panel::new(cx),
             queue_edit: None,
             queue_removed: Vec::new(),
             _subscriptions: subscriptions,
@@ -952,9 +949,6 @@ impl ChatView {
                 if this.suggest.take().is_some() || this.menu.take().is_some() {
                     cx.stop_propagation();
                     cx.notify();
-                } else if this.workers.is_open() {
-                    cx.stop_propagation();
-                    this.close_workers(window, cx);
                 } else if this.queue_edit.is_none()
                     && !window.has_active_prompt()
                     && this.composer_empty(cx)
@@ -5122,10 +5116,41 @@ impl Render for ChatView {
                             .child(div().flex_none().child(bar)),
                     ),
             );
-        panel
-            .child(composer)
-            .children(self.workers_panel(cx))
-            .into_any_element()
+        panel.child(composer).into_any_element()
+    }
+}
+
+impl ChatView {
+    fn workers_header(&self, cx: &Context<Self>) -> Div {
+        let t = theme(cx);
+        div()
+            .flex()
+            .flex_none()
+            .justify_end()
+            .px(space::MD)
+            .py(space::XS)
+            .border_b_1()
+            .border_color(t.line)
+            .child(ui::key_hints::hint_button(
+                Button::new("chat.workers.open")
+                    .accessibility_label("Workers")
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .h(ui::theme::control::height())
+                    .px(space::MD)
+                    .rounded(radius::ITEM)
+                    .text_size(text::small())
+                    .text_color(t.fg)
+                    .hover(|s| s.bg(t.hover))
+                    .focus_visible(|s| s.bg(t.active_bg))
+                    .child("Workers"),
+                "Workers",
+                true,
+                cx.listener(|this, _, window, cx| {
+                    let chat = this.session.clone();
+                    crate::sessions::open_workers_for_chat(&chat, window, cx);
+                }),
+            ))
     }
 }
 

@@ -85,6 +85,7 @@ fn the_room_shares_a_checkout_label_and_opens_chats_by_their_full_names(cx: &mut
     for (i, name) in names.iter().enumerate() {
         add(app, &paths[0], i as u32, name);
     }
+    app.click("room.details.toggle");
     wait_until(app, |cx| {
         label(cx, "overview.chats.place").as_deref() == Some("api")
     });
@@ -183,6 +184,7 @@ fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
     });
 
     app.click("rail.overview");
+    app.click("title.rightRail");
     wait_until(app, |cx| {
         label(cx, ("right.turn.resources", 0usize))
             .is_some_and(|s| s.contains("CPU ") && s.contains("Memory "))
@@ -398,7 +400,9 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
 
     let room_b = app.find("session.room").unwrap().bounds();
     let left = app.find("room.leftCol").unwrap().bounds();
-    assert_eq!(left.size.width, room_b.size.width);
+    let board_b = app.find("room.board").unwrap().bounds();
+    assert!(left.size.width < room_b.size.width);
+    assert!(board_b.left() >= left.right() - px(1.));
     assert!(app.find("room.lenses").is_none());
     assert!(app.find("room.rightCol").is_none());
 
@@ -407,6 +411,7 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
     app.press("secondary-1");
     assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
 
+    app.click("room.details.toggle");
     wait_until(app, |cx| {
         label(cx, ("room.commit", 0usize)).is_some_and(|s| s.contains("Add feature"))
     });
@@ -537,6 +542,7 @@ fn the_room_nests_turns_in_chats_and_shortens_group_ids(cx: &mut TestAppContext)
         });
     }
     app.click("doc.session-overview");
+    app.click("room.details.toggle");
     wait_until(app, |cx| cx.find(("room.chat.turns", 1usize)).is_some());
     assert_eq!(
         label(app, ("room.chat.turns", 0usize)).as_deref(),
@@ -1261,11 +1267,22 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
         .is_none()
     );
     app.click("chat.workers.open");
-    let conversation = SharedString::from(format!("chat.workers.conversation.{worker}"));
-    wait_until(app, |app| app.find(conversation.clone()).is_some());
-    app.click(conversation);
+    let worker_card = SharedString::from(format!("room.board.card.{worker}"));
+    wait_until(app, |app| {
+        app.find("room.board").is_some()
+            && app.find(worker_card.clone()).is_some()
+            && app.find("room.board.card.planned:0").is_some()
+    });
+    assert!(app.find("chat.workers").is_none(), "Workers drawer is gone");
+    assert_eq!(
+        app.find(worker_card.clone()).and_then(|e| e.selected()),
+        Some(true),
+        "Workers button focuses the worker card on the board"
+    );
+    app.press("enter");
     wait_until(app, |app| {
         app.workspace(|w, _| w.shown().cloned()) != conductor
+            && app.workspace(|w, _| w.shown().cloned()) != Some(Doc::SessionOverview)
     });
     app.click(room.clone());
     let row = scope.ui_key("room.plan", &[&p.step.plan]);
@@ -1590,7 +1607,7 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     app.simulate_resize(size(px(880.), px(820.)));
     settle(app);
 
-    let left_col = app.find("room.leftCol").unwrap().bounds();
+    let room_bounds = app.find("session.room").unwrap().bounds();
     for chip in [
         "room.chip.changes",
         "room.chip.preview",
@@ -1599,11 +1616,13 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     ] {
         let b = app.find(chip).unwrap().bounds();
         assert!(
-            b.right() <= left_col.right() + px(1.),
-            "{chip} stays inside room: chip={b:?} left={left_col:?}"
+            b.right() <= room_bounds.right() + px(1.),
+            "{chip} stays inside room: chip={b:?} room={room_bounds:?}"
         );
     }
 
+    app.click("room.details.toggle");
+    let left_col = app.find("room.leftCol").unwrap().bounds();
     wait_until(app, |cx| cx.find(("room.commit.peek", 0usize)).is_some());
     let commit = app.find(("room.commit", 0usize)).unwrap().bounds();
     let subject = app.find(("room.commit.subject", 0usize)).unwrap().bounds();
@@ -1626,6 +1645,13 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     wait_until(app, |cx| cx.find(("room.chat.turns", 0usize)).is_some());
     app.click(("room.chat.turns", 0usize));
     wait_until(app, |cx| cx.find(("room.turn.snapshot", 0usize)).is_some());
+    app.update(|w, cx| {
+        w.scroll(
+            "room.left",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-300.))),
+            cx,
+        );
+    });
     let left_col = app.find("room.leftCol").unwrap().bounds();
     let turn_open = app.find(("room.turn.open", 0usize)).unwrap().bounds();
     let metrics = app.find(("room.turn.metrics", 0usize)).unwrap().bounds();
@@ -2103,4 +2129,372 @@ fn session_room_changes_base_and_processes_lens_follow_repo_picker(cx: &mut Test
         app.workspace(|w, _| w.current().map(String::from)),
         Some(api)
     );
+}
+
+#[gpui_kit::test]
+fn conductor_board_keys_mod7_planned_done_cap_and_narrow_stacking(cx: &mut TestAppContext) {
+    use detached_app::chat::board::{self, Lane};
+    use detached_core::adapters::{self, CouncilStart};
+    use detached_core::chat_settings::Preset;
+    use kernel::workset::{self, MissionStage};
+
+    let mut session = String::new();
+    let mut api = String::new();
+    let mut web = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        api = worktree(sb, "api", "topic").display().to_string();
+        web = worktree(sb, "web", "topic").display().to_string();
+        let api_repo = detached_core::os::canonical(&sb.path("repos/api")).unwrap();
+        let web_repo = detached_core::os::canonical(&sb.path("repos/web")).unwrap();
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, ws, "Board mission", &[api.clone(), web.clone()])
+            .unwrap()
+            .id;
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state
+            .change_block(adapters::BLOCK, |cfg: &mut adapters::Config| {
+                cfg.council = CouncilStart::Free
+            })
+            .unwrap();
+        Preset::save(&sb.state, |p| p.choices("claude").mode = Some("ask".into())).unwrap();
+        detached_core::council::marks::mark_repo(&sb.state, api_repo.to_str().unwrap()).unwrap();
+        detached_core::council::marks::mark_repo(&sb.state, web_repo.to_str().unwrap()).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let scope = app.workspace(|w, _| w.scope().id().clone());
+
+    let planned =
+        serde_json::json!({"action":"work","args":{"repo":web,"brief":"Planned migration"}});
+    let working = serde_json::json!({"action":"work","args":{"repo":api,"brief":"fake: wait board-work; say Done"}});
+    let waiting = serde_json::json!({"action":"work","args":{"repo":web,"brief":"fake: question"}});
+    approve_mission_fixture(app, &[planned, working.clone(), waiting.clone()]);
+    app.update(|_, cx| {
+        let scope_handle = kernel::workspace::Workspace::get(cx).scope().clone();
+        workset::mission(cx, scope_handle, &session).update(cx, |r, cx| r.refresh(cx));
+    });
+
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            workset::mission_view(cx, &scope, &session)
+                .is_some_and(|m| matches!(m.stage, MissionStage::Approved(_)))
+        })
+    });
+    wait_until(app, |app| app.find("room.board.card.planned:0").is_some());
+    assert_eq!(label(app, "room.mission.stage").as_deref(), Some("r1 ✓"));
+    assert_eq!(
+        app.find("room.details.toggle").and_then(|e| e.expanded()),
+        Some(false)
+    );
+
+    // Dispatch a working worker and a waiting worker from the conductor chat.
+    app.click("room.prompt.input");
+    app.input(&format!(
+        "act {}",
+        working.to_string().replace(';', r"\u003b")
+    ));
+    app.click("room.prompt.send");
+    let conductor_doc = app.workspace(|w, _| w.shown().cloned());
+    let conductor_chat = app.update(|_, cx| match conductor_doc.as_ref() {
+        Some(Doc::Chat { repo, n }) => chat::find(repo, *n, cx).unwrap(),
+        other => panic!("expected conductor chat, got {other:?}"),
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx)
+                .iter()
+                .any(|c| c.lane == Lane::Working)
+                && !conductor_chat.read(cx).busy(cx)
+        })
+    });
+    let working_key = app.update(|_, cx| {
+        board::cards(&scope, &session, cx)
+            .into_iter()
+            .find(|c| c.lane == Lane::Working)
+            .unwrap()
+            .key
+    });
+    let sent =
+        app.update(|_, cx| conductor_chat.update(cx, |c, cx| c.send(format!("act {waiting}"), cx)));
+    assert!(sent);
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx)
+                .iter()
+                .any(|c| c.lane == Lane::NeedsYou && c.ask.as_deref() == Some("Which one?"))
+        })
+    });
+    let waiting_key = app.update(|_, cx| {
+        board::cards(&scope, &session, cx)
+            .into_iter()
+            .find(|c| c.lane == Lane::NeedsYou)
+            .unwrap()
+            .key
+    });
+
+    // Seed 9 Done reports (one with a very long id) to verify the 6-card cap, `o`, and >8 inbox count.
+    let conv_id = app.update(|_, cx| {
+        conductor_chat
+            .read(cx)
+            .conversation(cx)
+            .unwrap()
+            .to_string()
+    });
+    let long_worker = "z-done-worker-with-an-extremely-long-identifier-that-clamps-to-two-lines-inside-the-board-0123456789";
+    for idx in 0..8 {
+        let id = format!("a-done-{idx}");
+        let body = format!("Report body {idx}");
+        let task = app.update(|_, cx| kernel::inbox::report(cx, &id, &conv_id, body));
+        app.foreground_executor().block_test(task).unwrap();
+    }
+    let long_task = app.update(|_, cx| {
+        kernel::inbox::report(cx, long_worker, &conv_id, "Long worker report body".into())
+    });
+    app.foreground_executor().block_test(long_task).unwrap();
+
+    // Mod+7 from the conductor chat opens the room and focuses the board.
+    app.press("secondary-7");
+    let working_id = SharedString::from(format!("room.board.card.{working_key}"));
+    let waiting_id = SharedString::from(format!("room.board.card.{waiting_key}"));
+    let long_id = SharedString::from(format!("room.board.card.{long_worker}"));
+    wait_until(app, |app| {
+        app.find("room.board").is_some()
+            && app.find("room.board.card.planned:0").is_some()
+            && app.find(working_id.clone()).is_some()
+            && app.find(waiting_id.clone()).is_some()
+            && app.find("room.board.done.more").is_some()
+            && app.find("room.conductor.lastReport").is_some()
+    });
+    assert!(
+        label(app, "room.conductor.counts").is_some_and(|l| l.contains("Inbox 9")),
+        "inbox count reflects total messages before display cap: {:?}",
+        label(app, "room.conductor.counts")
+    );
+    assert!(
+        app.find(long_id.clone()).is_none(),
+        "7th Done card is hidden until expanded"
+    );
+
+    // `o` expands Done to show all 7 cards.
+    app.press("o");
+    wait_until(app, |app| app.find(long_id.clone()).is_some());
+
+    // Selected starts on the conductor's first card in Needs you; `a` opens Ask sheet for it.
+    assert_eq!(
+        app.find(waiting_id.clone()).and_then(|e| e.selected()),
+        Some(true)
+    );
+    app.press("a");
+    wait_until(app, |app| app.find("ask.sheet").is_some());
+    app.press("escape");
+    wait_until(app, |app| app.find("ask.sheet").is_none());
+
+    // `l` moves right to Done; `j`/`k`/`g`/`G` move between Done cards; `Space` opens Quick Look.
+    app.press("l");
+    assert_eq!(
+        app.find("room.board.card.a-done-0")
+            .and_then(|e| e.selected()),
+        Some(true)
+    );
+    app.press("j");
+    assert_eq!(
+        app.find("room.board.card.a-done-1")
+            .and_then(|e| e.selected()),
+        Some(true)
+    );
+    app.press("k");
+    assert_eq!(
+        app.find("room.board.card.a-done-0")
+            .and_then(|e| e.selected()),
+        Some(true)
+    );
+    app.press("shift-g");
+    assert_eq!(
+        app.find(long_id.clone()).and_then(|e| e.selected()),
+        Some(true)
+    );
+    app.press("space");
+    wait_until(app, |app| app.find("ql.peek").is_some());
+    app.press("escape");
+    wait_until(app, |app| app.find("ql.peek").is_none());
+    app.press("g");
+    assert_eq!(
+        app.find("room.board.card.a-done-0")
+            .and_then(|e| e.selected()),
+        Some(true)
+    );
+
+    // `h` twice moves Done -> Needs you -> Working; `Enter` opens the worker's conversation.
+    app.press("h");
+    assert_eq!(
+        app.find(waiting_id.clone()).and_then(|e| e.selected()),
+        Some(true)
+    );
+    app.press("h");
+    assert_eq!(
+        app.find(working_id.clone()).and_then(|e| e.selected()),
+        Some(true)
+    );
+    app.press("enter");
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.shown().cloned()) != Some(Doc::SessionOverview)
+            && app.workspace(|w, _| w.shown().cloned()) != conductor_doc
+    });
+
+    // Leader W returns to the room and focuses the board again.
+    app.press("secondary-shift-space");
+    app.press("w");
+    wait_until(app, |app| app.find("room.board").is_some());
+
+    // Navigate to Working and stop it with `s` + confirm.
+    app.press("h");
+    assert_eq!(
+        app.find(working_id.clone()).and_then(|e| e.selected()),
+        Some(true)
+    );
+    app.press("s");
+    settle(app);
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Stop group");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx)
+                .iter()
+                .find(|c| c.key == working_key)
+                .is_some_and(|c| c.lane == Lane::Done)
+        })
+    });
+
+    // `i` focuses the prompt without inserting `i`, and `Escape` returns focus to the board.
+    app.press("i");
+    app.input("hello");
+    assert_eq!(
+        app.find("room.prompt.input")
+            .and_then(|e| e.value().map(str::to_owned))
+            .as_deref(),
+        Some("hello")
+    );
+    app.press("escape");
+
+    // Narrow width stacks the lanes in one list and clamps long worker titles, even when left_col
+    // exceeds the room height.
+    app.simulate_resize(size(px(680.), px(820.)));
+    wait_until(app, |app| app.find("room.board.stacked").is_some());
+    let board_bounds = app.find("room.board").unwrap().bounds();
+    let long_title_id = SharedString::from(format!("room.board.card.title.{long_worker}"));
+    let long_title = app.find(long_title_id.clone()).unwrap().bounds();
+    assert!(
+        long_title.right() <= board_bounds.right() + px(1.),
+        "long worker title stays inside stacked board: {long_title:?} vs {board_bounds:?}"
+    );
+    assert!(
+        long_title.size.height <= ui::theme::text::small() * 4.,
+        "long worker title clamps to 2 lines: {long_title:?}"
+    );
+    app.simulate_resize(size(px(680.), px(420.)));
+    wait_until(app, |app| {
+        app.find("room.board.stacked").is_some()
+            && app
+                .find("session.room")
+                .is_some_and(|e| e.bounds().size.height <= px(420.))
+    });
+    let room_bounds = app.find("session.room").unwrap().bounds();
+    let left_bounds = app.find("room.leftCol").unwrap().bounds();
+    let tall_left_board = app.find("room.board").unwrap().bounds();
+    assert!(
+        left_bounds.size.height >= room_bounds.size.height,
+        "left_col should exceed room height to exercise narrow overflow: {left_bounds:?} vs {room_bounds:?}"
+    );
+    assert!(
+        tall_left_board.size.height > px(100.),
+        "stacked board keeps non-zero height when left_col exceeds room height: {tall_left_board:?}"
+    );
+
+    app.update(|_, cx| {
+        for s in kernel::session::all(cx).collect::<Vec<_>>() {
+            s.update(cx, |s, cx| s.cancel(cx));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn conductor_board_multiple_conductors_chips_and_filtering(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let mut api = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        api = worktree(sb, "api", "topic").display().to_string();
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, ws, "Multi conductor", &[api.clone()])
+            .unwrap()
+            .id;
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+
+    // Create two chats in the session and attach one worker report to each so both are conductors.
+    for n in 0..2u32 {
+        app.update(|_, cx| chat::ask(api.clone(), format!("pong {n}"), cx));
+        wait_until(app, |app| {
+            app.update(|_, cx| {
+                chat::find(&api, n, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+            })
+        });
+    }
+    let [c0, c1] = [0u32, 1].map(|n| {
+        app.update(|_, cx| {
+            chat::find(&api, n, cx)
+                .unwrap()
+                .read(cx)
+                .conversation(cx)
+                .unwrap()
+                .to_string()
+        })
+    });
+    let r0 =
+        app.update(|_, cx| kernel::inbox::report(cx, "worker-alpha", &c0, "Alpha done".into()));
+    let r1 = app.update(|_, cx| kernel::inbox::report(cx, "worker-beta", &c1, "Beta done".into()));
+    app.foreground_executor().block_test(r0).unwrap();
+    app.foreground_executor().block_test(r1).unwrap();
+
+    app.click("doc.session-overview");
+    wait_until(app, |app| {
+        app.find("room.board.card.worker-alpha").is_some()
+            && app.find("room.board.card.worker-beta").is_some()
+            && app.find("room.board.card.conductor.worker-alpha").is_some()
+            && app.find("room.board.card.conductor.worker-beta").is_some()
+    });
+
+    // Clicking a conductor chip filters the lanes and last report to that conductor; Escape clears.
+    app.click("room.board.card.conductor.worker-alpha");
+    wait_until(app, |app| {
+        app.find("room.board.filter").is_some()
+            && app.find("room.board.card.worker-alpha").is_some()
+            && app.find("room.board.card.worker-beta").is_none()
+    });
+    assert!(
+        label(app, "room.conductor.lastReport").is_some_and(|l| l.contains("worker-a")),
+        "filtered conductor summary shows alpha's report: {:?}",
+        label(app, "room.conductor.lastReport")
+    );
+    app.press("escape");
+    wait_until(app, |app| {
+        app.find("room.board.filter").is_none() && app.find("room.board.card.worker-beta").is_some()
+    });
+    app.click("room.board.card.conductor.worker-beta");
+    wait_until(app, |app| {
+        app.find("room.board.filter").is_some()
+            && app.find("room.board.card.worker-beta").is_some()
+            && app.find("room.board.card.worker-alpha").is_none()
+    });
+    assert!(
+        label(app, "room.conductor.lastReport").is_some_and(|l| l.contains("worker-b")),
+        "filtered conductor summary shows beta's report: {:?}",
+        label(app, "room.conductor.lastReport")
+    );
+    app.press("escape");
+    wait_until(app, |app| {
+        app.find("room.board.filter").is_none()
+            && app.find("room.board.card.worker-alpha").is_some()
+    });
 }

@@ -133,6 +133,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
 
     for app in [&mut home, &mut client] {
         app.click("rail.overview");
+        app.click("title.rightRail");
         wait_until(app, |cx| event(cx, "CI failed").is_some());
         let ci = event(app, "CI failed").unwrap();
         app.click(("right.event", ci));

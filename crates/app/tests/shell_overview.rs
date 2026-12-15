@@ -98,6 +98,7 @@ fn overview_and_working_now_follow_the_active_workspace(cx: &mut TestAppContext)
         )
     });
     app.click("rail.overview");
+    app.click("title.rightRail");
     wait_until(app, |app| app.find(("right.turn", 0usize)).is_some());
     let working = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
     app.workspace(|w, cx| w.switch(other.clone(), cx));
@@ -252,6 +253,12 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     wait_until(app, |app| app.find("overview.ready.0").is_some());
+
+    assert!(
+        app.find("shell.right").is_none(),
+        "right rail is hidden on first start"
+    );
+    app.click("title.rightRail");
 
     for id in [
         "workspaces",
@@ -525,7 +532,7 @@ fn the_rail_form_is_the_owners_choice_and_collapses_at_narrow_width(cx: &mut Tes
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     assert!(app.find("sessions").is_some());
-    assert!(app.find("shell.right").is_some());
+    assert!(app.find("shell.right").is_none());
 
     wait_until(app, |app| app.find("overview.ready.0").is_some());
     app.click("overview.ready.0");
@@ -559,7 +566,7 @@ fn the_rail_form_is_the_owners_choice_and_collapses_at_narrow_width(cx: &mut Tes
     assert!(app.find("shell.rail").is_some());
     app.press("secondary-2");
     assert!(app.find("sessions").is_some());
-    assert!(app.find("shell.right").is_some());
+    assert!(app.find("shell.right").is_none());
     assert!(app.find("session.explorer").is_none());
 
     app.simulate_resize(size(px(1000.), px(900.)));
@@ -597,6 +604,7 @@ fn needs_you_shows_live_asks_with_inline_actions_and_cmd_j(cx: &mut TestAppConte
     assert!(app.find("overview.page").is_none());
     assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 1"));
     app.click("rail.overview");
+    app.click("title.rightRail");
     assert_eq!(
         label(app, ("needs.preview", 0usize)).as_deref(),
         Some("Write notes.txt")
@@ -736,6 +744,7 @@ fn right_rail_lists_live_turns_with_stop_events_and_processes(cx: &mut TestAppCo
     });
 
     app.click("rail.overview");
+    app.click("title.rightRail");
     wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_some());
     assert!(app.find(("right.stop", 0usize)).is_some());
     assert_eq!(
@@ -805,9 +814,11 @@ fn title_bar_right_rail_button_and_hotkey_toggle_rail_with_live_turn_count(
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     assert!(app.find("title.rightRail").is_some_and(|e| e.visible()));
-    assert!(app.find("shell.right").is_some());
+    assert!(app.find("shell.right").is_none());
 
     app.click("title.rightRail");
+    assert!(app.find("shell.right").is_some());
+    app.press("secondary-alt-b");
     assert!(app.find("shell.right").is_none());
     app.press("secondary-alt-b");
     assert!(app.find("shell.right").is_some());

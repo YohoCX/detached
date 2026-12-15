@@ -201,6 +201,7 @@ pub(super) struct SessionGroup {
     pub name: Option<String>,
     pub members: Vec<String>,
     pub messages: Vec<GroupMessage>,
+    pub inbox_total: usize,
     pub watches: Vec<Watch>,
     pub plans: Vec<StepView>,
 }
@@ -214,6 +215,7 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
             name: None,
             members: vec![],
             messages: vec![],
+            inbox_total: 0,
             watches: vec![],
             plans: vec![],
         };
@@ -255,6 +257,7 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
             });
         }
     }
+    let inbox_total = messages.len();
     messages.reverse();
     messages.truncate(8);
 
@@ -276,6 +279,7 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
         name: group.map(|g| g.name.clone()),
         members,
         messages,
+        inbox_total,
         watches,
         plans,
     }

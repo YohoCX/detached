@@ -1050,7 +1050,7 @@ impl Shell {
             && ui_state::get(Side::Explorer.key_for(width, self.view), cx)
                 .unwrap_or(!chat_only && wide);
         let prefers_right = right_rail_allowed(self.view, cx)
-            && ui_state::get(Side::Right.key_for(width, self.view), cx).unwrap_or(overview && wide);
+            && ui_state::get(Side::Right.key_for(width, self.view), cx).unwrap_or(false);
 
         // Reserve outer padding, left gap and the center panel's 1px left+right border.
         let left_room = width - minimum - space::MD * 3. - px(2.);

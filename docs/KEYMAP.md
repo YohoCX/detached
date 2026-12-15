@@ -35,7 +35,7 @@ chords.
 Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux) to see the which-key hint. Follow it with O for
 Overview, R for Review, S for Switch Session or Tab, T for Terminal, F for navigation labels, H for
 Places, J for Needs you, N for New chat, C for Changes, V for Preview, I for Council & CI, X for
-Processes & Files, E for Events, B for Branches, M for Merge Requests, G for Pipelines, U for
+Processes & Files, W for Workers, E for Events, B for Branches, M for Merge Requests, G for Pipelines, U for
 Council, D for Docs, A for Session Archive, Space (or the leader again) for Find Action, Z to
 maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split. Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.review": "Ctrl+G R"`.
@@ -103,6 +103,7 @@ scrolling or a focus change dismisses the labels.
 | `room.preview` | Preview screen | Cmd+4, Cmd+Shift+Space V | Sessions | F |
 | `room.checks` | Council & CI screen | Cmd+5, Cmd+Shift+Space I | Sessions | F |
 | `room.processes` | Processes & Files screen | Cmd+6, Cmd+Shift+Space X | Sessions | F |
+| `chat.workers` | Workers board in the session room | Cmd+7, Cmd+Shift+Space W | Sessions | F |
 | `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
 | `text.decrease` | Decrease Text Size | Cmd+- | 0.8.0 | F1 |
 | `text.reset` | Reset Text Size | Cmd+0 | 0.8.0 | F1 |

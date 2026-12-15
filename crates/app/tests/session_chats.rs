@@ -245,6 +245,7 @@ fn overview_shows_the_latest_chat_message_and_opens_the_chat(cx: &mut TestAppCon
     cx.input(prompt);
     cx.press("enter");
     cx.click("doc.session-overview");
+    cx.click("room.details.toggle");
     let row = ("overview.chats.row", 0usize);
     let preview = ("overview.chats.preview", 0usize);
     let chat = cx.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
@@ -304,6 +305,7 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::new_chat(repo, cx));
     cx.click(SharedString::from(format!("sessions.row.{session}")));
+    cx.click("room.details.toggle");
     let empty = cx.find("overview.chats.empty").unwrap();
     assert!(empty.visible());
     assert_eq!(empty.label(), Some("No chats in this session."));
@@ -474,6 +476,7 @@ fn history_rechecks_an_open_chat_before_confirming_delete(cx: &mut TestAppContex
         })
     });
     app.click("doc.session-overview");
+    app.click("room.details.toggle");
     app.click("overview.allChats");
     app.input("history target");
     app.press("shift-f10");
@@ -583,6 +586,7 @@ fn overview_and_chats_limit_long_multibyte_snippets(cx: &mut TestAppContext) {
     let prompt = format!("{title}\nfake: hi");
     cx.update(|_, cx| chat::ask(repo, prompt, cx));
     cx.click("doc.session-overview");
+    cx.click("room.details.toggle");
     let want = format!("{head}…");
     assert_eq!(
         cx.find(("overview.chats.preview", 0usize)).unwrap().label(),
@@ -641,6 +645,7 @@ fn resumed_chats_skip_replay_and_show_the_queued_prompt(cx: &mut TestAppContext)
         assert_eq!(chat.read(cx).feed(cx).rev().nth(2), Some(((0, 0), &first)));
     });
     cx.click("doc.session-overview");
+    cx.click("room.details.toggle");
     assert_eq!(
         cx.find(("overview.chats.preview", 0usize)).unwrap().label(),
         Some("queued-search")

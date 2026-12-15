@@ -285,8 +285,11 @@ pub mod rail {
 pub mod room {
     use gpui_kit::{Pixels, px};
 
-    pub const LEFT: Pixels = px(420.);
+    pub const LEFT: Pixels = px(320.);
     pub const TWO_COL: Pixels = px(760.);
+    pub const BOARD_LANES: Pixels = px(520.);
+    pub const PROGRESS_H: Pixels = px(4.);
+    pub const PROGRESS_W: Pixels = px(64.);
     pub fn band() -> Pixels {
         super::scale(px(36.))
     }
