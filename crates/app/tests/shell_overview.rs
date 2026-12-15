@@ -1007,3 +1007,116 @@ fn overview_header_waiting_and_completed_cards_stay_bounded_at_narrow_130_percen
     assert!(open.right() <= dismiss.left() + px(1.));
     assert!(dismiss.right() <= page.right() + px(1.));
 }
+
+#[gpui_kit::test]
+fn docs_and_archive_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestAppContext) {
+    use detached_core::sessions;
+    use kernel::doc::Doc;
+
+    let app = &mut open_app_with(cx, |sb| {
+        let dir = repo(sb, "app");
+        std::fs::create_dir_all(dir.join("docs/decisions")).unwrap();
+        sb.commit(
+            &dir,
+            "docs/INDEX.md",
+            "- docs/arch.md — arch — read when working on arch.\n",
+            "index",
+        );
+        sb.commit(
+            &dir,
+            "docs/arch.md",
+            "# Arch\n\n## Overview\n\nHello.\n",
+            "arch",
+        );
+        sb.commit(
+            &dir,
+            "docs/decisions/2026-01-01-choice.md",
+            "# Choice\n\nDecided.\n",
+            "decision",
+        );
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        for (branch, name) in [
+            ("old-work-a", "Alpha archive"),
+            ("old-work-b", "Beta archive"),
+        ] {
+            let tree = sb.path(branch).display().to_string();
+            sb.git(&dir, &["worktree", "add", "-b", branch, &tree]);
+            let set = sessions::adopt(&sb.state, &ws, name, &[tree]).unwrap();
+            sessions::archive(&sb.state, &ws, &set.id).unwrap();
+        }
+    });
+
+    // Leader D opens Docs screen, loads docs via Interest, j/k/Ctrl+N/P move, Enter opens file.
+    app.press("secondary-shift-space");
+    app.press("d");
+    wait_until(app, |cx| cx.find(("docs.screen.row", 1usize)).is_some());
+    assert_eq!(
+        app.find(("docs.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("j");
+    assert_eq!(
+        app.find(("docs.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("ctrl-p");
+    assert_eq!(
+        app.find(("docs.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("enter");
+    assert!(app.find("docs.screen").is_none());
+    wait_until(app, |cx| {
+        matches!(cx.workspace(|w, _| w.shown().cloned()), Some(Doc::File(_)))
+            && cx.find("markdown").is_some()
+    });
+
+    // Leader D + Shift+Enter opens Docs dock tab.
+    app.press("secondary-shift-space");
+    app.press("d");
+    wait_until(app, |cx| cx.find("docs.screen").is_some());
+    app.press("shift-enter");
+    assert!(app.find("docs.screen").is_none());
+    wait_until(app, |cx| cx.find("docs.app").is_some());
+
+    // Leader A opens Session Archive screen, Ctrl+N/P move, Enter resumes, Shift+Enter opens tab.
+    app.press("secondary-shift-space");
+    app.press("a");
+    wait_until(app, |cx| cx.find(("archive.screen.row", 1usize)).is_some());
+    assert_eq!(
+        app.find(("archive.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("ctrl-n");
+    assert_eq!(
+        app.find(("archive.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("ctrl-p");
+    assert_eq!(
+        app.find(("archive.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    let resumed = app
+        .find(("archive.screen.row", 0usize))
+        .unwrap()
+        .label()
+        .unwrap()
+        .to_owned();
+    app.press("enter");
+    assert!(app.find("archive.screen").is_none());
+    wait_until(app, |cx| {
+        cx.workspace(|w, _| {
+            w.sessions()
+                .iter()
+                .any(|s| s.name == resumed && s.archived.is_none())
+        })
+    });
+
+    app.press("secondary-shift-space");
+    app.press("a");
+    wait_until(app, |cx| cx.find("archive.screen").is_some());
+    app.press("shift-enter");
+    assert!(app.find("archive.screen").is_none());
+    wait_until(app, |cx| cx.find("sessions.archive.page").is_some());
+}

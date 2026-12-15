@@ -1,7 +1,7 @@
 //! The Docs app: the current repo's index, plans, decisions by date and contracts, each doc's
 //! sections and the places they cite, and what may have made a doc stale.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use detached_core::adapters::Provider;
 use detached_core::docs::{Doc, Docs, Kind};
@@ -17,12 +17,15 @@ use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
-use crate::actions::Registration;
+use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
 use crate::shell;
 use ui::key_hints::HintClick;
 use ui::overlay::{self, Layer};
-use ui::{self, GAP, Icon, radius, space, text, theme};
+use ui::screen::{self, Row, Screen};
+use ui::{self, GAP, Icon, Signal, radius, space, text, theme};
+
+pub const SCREEN_ID: &str = "docs.screen";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let docs = AppSpec {
@@ -35,7 +38,272 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: Some(|v, cx| v.clone().downcast::<DocsApp>().ok()?.read(cx).repo.clone()),
     };
     dock::register_app(cx, docs);
-    vec![]
+    vec![actions::register(
+        cx,
+        "panel.docs",
+        "Docs",
+        Group::View,
+        toggle_screen,
+    )]
+}
+
+struct DocsScreenState {
+    scope: ScopeId,
+    repos: Vec<String>,
+    docs: HashMap<String, Interest<Docs>>,
+    _workspace: Subscription,
+}
+
+impl DocsScreenState {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let _workspace = Workspace::observe(cx, |this: &mut Self, cx| this.sync(cx));
+        let mut this = Self {
+            scope: Workspace::get(cx).scope().id().clone(),
+            repos: Vec::new(),
+            docs: HashMap::new(),
+            _workspace,
+        };
+        this.sync(cx);
+        this
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
+        let repos: Vec<String> = w.session_repos().iter().map(|r| r.path.clone()).collect();
+        if scope != self.scope {
+            self.scope = scope;
+            self.docs.clear();
+        }
+        let active: HashSet<&str> = repos.iter().map(String::as_str).collect();
+        self.docs.retain(|r, _| active.contains(r.as_str()));
+        for repo in &repos {
+            self.docs
+                .entry(repo.clone())
+                .or_insert_with(|| Interest::view(kernel::docs::get(cx, repo), cx));
+        }
+        self.repos = repos;
+        cx.notify();
+    }
+
+    fn refresh(&self, cx: &mut Context<Self>) {
+        for i in self.docs.values() {
+            i.refresh(cx);
+        }
+    }
+
+    fn rows(&self, kind: Option<Kind>, cx: &App) -> Vec<Row> {
+        let w = Workspace::get(cx);
+        let multi = self.repos.len() > 1;
+        let mut out = Vec::new();
+        for repo in &self.repos {
+            let Some(docs) = self.docs.get(repo).and_then(|i| i.read(cx).value.as_ref()) else {
+                continue;
+            };
+            for d in docs.all.iter().filter(|d| kind.is_none_or(|k| d.kind == k)) {
+                let date = d
+                    .path
+                    .strip_prefix("docs/decisions/")
+                    .unwrap_or(&d.path)
+                    .get(..10)
+                    .unwrap_or_default();
+                let label = match d.kind {
+                    Kind::Decision => format!("{date} · {}", d.title),
+                    _ => d.path.clone(),
+                };
+                let mut detail = d.when.as_ref().map(|w| format!("Read when {w}"));
+                if multi {
+                    let rname = w.name_of(repo);
+                    detail = Some(match detail {
+                        Some(text) => format!("{rname} · {text}"),
+                        None => rname.to_string(),
+                    });
+                }
+                let signal = if d.error.is_some() {
+                    Some(Signal::Fail)
+                } else if !d.newer.is_empty() {
+                    Some(Signal::Wait)
+                } else {
+                    None
+                };
+                let open_repo = repo.clone();
+                let open_path = d.path.clone();
+                let mut row = Row::new(label)
+                    .id(format!("{repo}\0{}", d.path))
+                    .search(format!(
+                        "{} {} {}",
+                        d.path,
+                        d.title,
+                        d.when.as_deref().unwrap_or("")
+                    ))
+                    .open(move |window, cx| {
+                        overlay::close(window, cx);
+                        let loc = at(&open_repo, &open_path, None);
+                        kernel::nav::visit(cx, &loc);
+                        dock::open_doc(loc.into(), true, window, cx);
+                    });
+                if let Some(detail) = detail {
+                    row = row.detail(detail);
+                }
+                if !d.newer.is_empty() {
+                    row = row.meta(format!("stale ({})", d.newer.len()));
+                }
+                if let Some(signal) = signal {
+                    row = row.signal(signal);
+                }
+                if !d.sections.is_empty() {
+                    let s_repo = repo.clone();
+                    let s_path = d.path.clone();
+                    let s_title = d.title.clone();
+                    let sections = d.sections.clone();
+                    row = row.drill(move |_, _| {
+                        let s_repo = s_repo.clone();
+                        let s_path = s_path.clone();
+                        let sections = sections.clone();
+                        Screen::new("docs.sections", s_title.clone())
+                            .picker()
+                            .list_first()
+                            .open_label("Open section")
+                            .section("Sections", move |_| {
+                                sections
+                                    .iter()
+                                    .map(|s| {
+                                        let r = s_repo.clone();
+                                        let p = s_path.clone();
+                                        let line = s.line as u32;
+                                        Row::new(s.heading.clone()).meta(format!(":{line}")).open(
+                                            move |window, cx| {
+                                                overlay::close(window, cx);
+                                                let loc = at(&r, &p, Some(line));
+                                                kernel::nav::visit(cx, &loc);
+                                                dock::open_doc(loc.into(), true, window, cx);
+                                            },
+                                        )
+                                    })
+                                    .collect()
+                            })
+                    });
+                }
+                out.push(row);
+            }
+        }
+        out
+    }
+
+    fn detail(&self, row_id: &str, cx: &App) -> AnyElement {
+        let Some((repo, path)) = row_id.split_once('\0') else {
+            return ui::placeholder("Select a doc.", cx).into_any_element();
+        };
+        let Some(doc) = self
+            .docs
+            .get(repo)
+            .and_then(|i| i.read(cx).value.as_ref())
+            .and_then(|docs| docs.all.iter().find(|d| d.path == path))
+        else {
+            return ui::placeholder("No doc details.", cx).into_any_element();
+        };
+        let t = theme(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .child(
+                div()
+                    .text_size(text::heading())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.fg)
+                    .child(doc.title.clone()),
+            )
+            .child(
+                div()
+                    .font_family(theme::mono(cx))
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child(doc.path.clone()),
+            )
+            .when_some(doc.when.clone(), |d, when| {
+                d.child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(format!("Read when {when}.")),
+                )
+            })
+            .when_some(doc.error.clone(), |d, err| {
+                d.child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.error)
+                        .child(err),
+                )
+            })
+            .when(!doc.newer.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.warning)
+                        .child(format!("Possibly stale: {} newer commits", doc.newer.len())),
+                )
+            })
+            .when(!doc.sections.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XS)
+                        .children(doc.sections.iter().map(|s| {
+                            div()
+                                .font_family(theme::mono(cx))
+                                .text_size(text::small())
+                                .text_color(t.fg)
+                                .child(format!(":{} {}", s.line, s.heading))
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+pub fn toggle_screen(window: &mut Window, cx: &mut App) {
+    screen::toggle_with(
+        SCREEN_ID,
+        |cx| {
+            let state = cx.new(DocsScreenState::new);
+            let all = state.clone();
+            let index = state.clone();
+            let plans = state.clone();
+            let decisions = state.clone();
+            let contracts = state.clone();
+            let detail = state.clone();
+            let refresh = state.clone();
+            Screen::new(SCREEN_ID, "Docs")
+                .action("panel.docs")
+                .empty("No docs found.")
+                .open_label("Open file")
+                .section("All", move |cx| all.read(cx).rows(None, cx))
+                .section("Index", move |cx| {
+                    index.read(cx).rows(Some(Kind::Module), cx)
+                })
+                .section("Plans", move |cx| plans.read(cx).rows(Some(Kind::Plan), cx))
+                .section("Decisions", move |cx| {
+                    decisions.read(cx).rows(Some(Kind::Decision), cx)
+                })
+                .section("Contracts", move |cx| {
+                    contracts.read(cx).rows(Some(Kind::Contract), cx)
+                })
+                .detail(move |row, _, cx| detail.read(cx).detail(&row.id, cx))
+                .screen_key("r", "Refresh", move |_, cx| {
+                    refresh.update(cx, |s, cx| s.refresh(cx));
+                })
+                .open_tab("Open as tab", |window, cx| {
+                    overlay::close(window, cx);
+                    dock::open("docs", window, cx);
+                })
+                .watch(&state)
+        },
+        window,
+        cx,
+    );
 }
 
 fn preview_index(

@@ -96,7 +96,7 @@ impl IntoElement for OverlayScope {
     }
 }
 
-gpui_kit::actions!(overlay, [Back]);
+gpui_kit::actions!(overlay, [Back, NextItem, PrevItem]);
 
 struct KeyBindings;
 impl Global for KeyBindings {}
@@ -384,6 +384,8 @@ impl Overlay {
             cx.bind_keys([
                 KeyBinding::new(chord, Back, Some("Overlay")),
                 KeyBinding::new(chord, Back, Some("Overlay > Input")),
+                KeyBinding::new("ctrl-n", NextItem, Some("Overlay && !Input")),
+                KeyBinding::new("ctrl-p", PrevItem, Some("Overlay && !Input")),
             ]);
         }
         Self {
@@ -641,6 +643,7 @@ impl Render for Overlay {
         let panel = glass(div(), cx)
             .id("overlay.panel")
             .test_support()
+            .aria_label(layer.title.clone())
             .key_context("Overlay")
             .track_focus(&self.focus)
             .tab_group()
@@ -648,6 +651,27 @@ impl Render for Overlay {
                 this.back(window, cx);
                 cx.stop_propagation();
             }))
+            .when_some(on_key.clone(), |p, next_key| {
+                let prev_key = next_key.clone();
+                fn fire(chord: &'static str, key: &KeyHandler, window: &mut Window, cx: &mut App) {
+                    if let Ok(keystroke) = Keystroke::parse(chord) {
+                        key(
+                            &KeyDownEvent {
+                                keystroke,
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    cx.stop_propagation();
+                }
+                p.on_action(move |_: &NextItem, window, cx| fire("ctrl-n", &next_key, window, cx))
+                    .on_action(move |_: &PrevItem, window, cx| {
+                        fire("ctrl-p", &prev_key, window, cx)
+                    })
+            })
             .flex()
             .flex_col()
             .overflow_hidden()

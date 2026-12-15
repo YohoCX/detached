@@ -380,7 +380,7 @@ fn the_overview_opens_branches_for_its_repository_beside_a_status_message(cx: &m
     );
     reveal(cx, ix);
     cx.click(("overview.switch", ix));
-    assert!(cx.find("branches.popup").is_some());
+    assert!(cx.find("branches.picker").is_some());
     assert_eq!(
         cx.find("branches.repo").unwrap().label(),
         Some(name.as_str())
@@ -449,7 +449,7 @@ fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestA
 
     app.click("sessions.row.main");
     choose(app, "overview.switch", "Switch branch");
-    wait_until(app, |app| app.find("branches.query").is_some());
+    wait_until(app, |app| app.find("branches.picker.filter").is_some());
     assert_eq!(
         app.find("branches.repo").unwrap().label(),
         Some(name.as_str())

@@ -1400,3 +1400,85 @@ fn palette_list_and_history_actions_stay_reachable_at_720x480_with_large_text(
     assert_reachable(app, "palette.list");
     assert_reachable(app, "palette.hint");
 }
+
+#[gpui_kit::test]
+fn vcs_popup_and_find_action_sections_mod_digits_apps_and_switcher_ctrl_np(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, _) = open(cx);
+    let cx = &mut app;
+    cx.click("sessions.row.main");
+
+    // Git operations (Mod+Shift+G): sections, Tab switches, Ctrl+N/P moves, Mod+1 acts.
+    cx.press(VCS);
+    assert_eq!(title(cx).as_deref(), Some("VCS Operations"));
+    assert_eq!(
+        cx.find(("palette.section", 0usize)).unwrap().label(),
+        Some("All")
+    );
+    assert_eq!(
+        cx.find(("palette.section", 1usize)).unwrap().label(),
+        Some("Sync")
+    );
+    assert_eq!(
+        cx.find(("palette.section", 2usize)).unwrap().label(),
+        Some("Branches")
+    );
+    cx.press("tab");
+    assert_eq!(
+        cx.find(("palette.section", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("ctrl-n");
+    assert_eq!(selected(cx).map(|(i, _)| i), Some(1));
+    cx.press("ctrl-p");
+    assert_eq!(selected(cx).map(|(i, _)| i), Some(0));
+    cx.press("tab");
+    assert_eq!(
+        cx.find(("palette.section", 2usize)).unwrap().selected(),
+        Some(true)
+    );
+    // Mod+1 in Branches section runs row 0 (Checkout Branch…); with 2 repos, Enter picks the checkout.
+    cx.press("secondary-1");
+    wait_until(cx, |cx| {
+        cx.find("branches.picker").is_some()
+            || title(cx).as_deref() == Some("Choose checkout for branch")
+    });
+    if title(cx).as_deref() == Some("Choose checkout for branch") {
+        cx.press("enter");
+        wait_until(cx, |cx| cx.find("branches.picker").is_some());
+    }
+    cx.press("escape");
+
+    // Find Action (Mod+Shift+P): Apps section reaches dock `+` apps and opens them as dock tabs.
+    cx.press("secondary-shift-p");
+    assert_eq!(title(cx).as_deref(), Some("Find Action"));
+    assert_eq!(
+        cx.find(("palette.section", 1usize)).unwrap().label(),
+        Some("Apps")
+    );
+    cx.press("tab");
+    assert_eq!(
+        cx.find(("palette.section", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.input("Council");
+    wait_until(cx, |cx| {
+        cx.find(row(0))
+            .is_some_and(|e| e.label() == Some("Council"))
+    });
+    cx.press("enter");
+    assert_eq!(title(cx), None);
+    wait_until(cx, |cx| cx.find("council.list").is_some());
+
+    // Session switcher (Mod+K): Ctrl+N / Ctrl+P move selection, Mod+1 picks row 0.
+    cx.press("secondary-k");
+    assert_eq!(title(cx).as_deref(), Some("Switch Session or Tab"));
+    assert_eq!(selected(cx).map(|(i, _)| i), Some(0));
+    cx.press("ctrl-n");
+    assert_eq!(selected(cx).map(|(i, _)| i), Some(1));
+    cx.press("ctrl-p");
+    assert_eq!(selected(cx).map(|(i, _)| i), Some(0));
+    cx.press("secondary-1");
+    assert_eq!(title(cx), None);
+}

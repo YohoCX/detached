@@ -252,6 +252,7 @@ impl DrawnMenu {
             }
         };
         let trigger = trigger
+            .key_context("DrawnMenu")
             .track_focus(&focus)
             .aria_expanded(open)
             .on_hint_click({

@@ -3016,3 +3016,52 @@ fn council_fix_form_pins_actions_at_720x480_with_large_text(cx: &mut TestAppCont
     assert_reachable(&mut app, "council.fix.yourself");
     assert_reachable(&mut app, "council.fix.cancel");
 }
+
+#[gpui_kit::test]
+fn council_screen_opens_on_leader_u_moves_drills_and_opens_tab(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let dir = repo(sb, "app");
+        copy_round(&dir, "agent-host-plan/15-after-fix");
+        copy_round(&dir, "foundation-8-watcher/02-after-fix");
+    });
+    let cx = &mut app;
+
+    // Leader U opens Council screen and loads rounds via Interest.
+    cx.press("secondary-shift-space");
+    cx.press("u");
+    wait_until(cx, |cx| cx.find(("council.screen.row", 1usize)).is_some());
+    assert_eq!(
+        cx.find(("council.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("j");
+    assert_eq!(
+        cx.find(("council.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("ctrl-p");
+    assert_eq!(
+        cx.find(("council.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("right");
+    wait_until(cx, |cx| cx.find(("council.rounds.row", 0usize)).is_some());
+    cx.press("left");
+    assert!(cx.find("council.screen").is_some());
+    cx.press("enter");
+    assert!(cx.find("council.screen").is_none());
+    wait_until(cx, |cx| {
+        matches!(
+            cx.workspace(|w, _| w.shown().cloned()),
+            Some(Doc::CouncilTask { .. })
+        )
+    });
+
+    // Leader U + Shift+Enter opens the Council dock tab.
+    cx.press("secondary-shift-space");
+    cx.press("u");
+    wait_until(cx, |cx| cx.find("council.screen").is_some());
+    cx.press("shift-enter");
+    assert!(cx.find("council.screen").is_none());
+    wait_until(cx, |cx| cx.find("council.list").is_some());
+}

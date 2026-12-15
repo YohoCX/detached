@@ -9,6 +9,7 @@ mod mr;
 mod mr_list;
 mod mr_page;
 mod pipelines;
+mod screens;
 mod thread;
 
 use detached_core::error::Result;
@@ -27,7 +28,7 @@ pub use mr_list::MrList;
 pub use mr_page::MrPage;
 pub use pipelines::Pipelines;
 
-use crate::actions::Registration;
+use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use crate::settings;
 use crate::shell::{self, TopBar};
@@ -80,7 +81,22 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     shell::top_bar(cx, TopBar::Center, 1, |w, cx| {
         cx.new(|cx| PipelineBadge::new(w, cx)).into()
     });
-    vec![]
+    vec![
+        actions::register(
+            cx,
+            "panel.mergeRequests",
+            "Merge Requests",
+            Group::View,
+            screens::toggle_mrs,
+        ),
+        actions::register(
+            cx,
+            "panel.pipelines",
+            "Pipelines",
+            Group::View,
+            screens::toggle_pipelines,
+        ),
+    ]
 }
 
 /// An MR's page.

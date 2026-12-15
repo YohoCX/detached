@@ -59,10 +59,10 @@ pub fn init(cx: &mut App) {
     let mac = cx.platform_info().is_mac();
     let primary = if mac { "cmd-enter" } else { "ctrl-enter" };
     let mut keys = vec![
-        KeyBinding::new("j", MoveDown, Some("Screen && !Input")),
-        KeyBinding::new("k", MoveUp, Some("Screen && !Input")),
-        KeyBinding::new("down", MoveDown, Some("Screen && !Input")),
-        KeyBinding::new("up", MoveUp, Some("Screen && !Input")),
+        KeyBinding::new("j", MoveDown, Some("ScreenList")),
+        KeyBinding::new("k", MoveUp, Some("ScreenList")),
+        KeyBinding::new("down", MoveDown, Some("ScreenList")),
+        KeyBinding::new("up", MoveUp, Some("ScreenList")),
         KeyBinding::new("l", DrillKey, Some("Screen && !Input")),
         KeyBinding::new("right", Drill, Some("Screen && !Input")),
         KeyBinding::new("h", Back, Some("Screen && !Input")),
@@ -129,6 +129,7 @@ pub type OpenTabAction = Rc<dyn Fn(usize, Option<&Row>, &mut Window, &mut App)>;
 pub type RowDrill = Rc<dyn Fn(&mut Window, &mut App) -> Screen>;
 pub type RowDetail = Rc<dyn Fn(&Row, &mut Window, &mut App) -> AnyElement>;
 pub type EmptyDetail = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+pub type HeaderExtra = Rc<dyn Fn(&FocusHandle, &mut Window, &mut App) -> AnyElement>;
 pub type RowMenuFn = Rc<dyn Fn(&mut App) -> Menu>;
 pub type SectionRows = Rc<dyn Fn(&App) -> Vec<Row>>;
 type Watch = Rc<dyn Fn(&mut Context<ScreenView>) -> Subscription>;
@@ -252,11 +253,13 @@ pub struct Screen {
     pub family: Option<&'static str>,
     pub picker: bool,
     pub list_first: bool,
+    pub initial_section: usize,
     pub initial_selected: usize,
     pub initial_query: String,
     pub empty: SharedString,
     pub sections: Vec<Section>,
     pub search_rows: Option<SectionRows>,
+    pub header_extra: Option<HeaderExtra>,
     pub detail: Option<RowDetail>,
     pub detail_empty: Option<EmptyDetail>,
     pub detail_fixed: bool,
@@ -276,11 +279,13 @@ impl Screen {
             family: None,
             picker: false,
             list_first: false,
+            initial_section: 0,
             initial_selected: 0,
             initial_query: String::new(),
             empty: "Nothing to show.".into(),
             sections: vec![],
             search_rows: None,
+            header_extra: None,
             detail: None,
             detail_empty: None,
             detail_fixed: false,
@@ -302,8 +307,21 @@ impl Screen {
         self
     }
 
+    pub fn initial_section(mut self, index: usize) -> Self {
+        self.initial_section = index;
+        self
+    }
+
     pub fn selected(mut self, index: usize) -> Self {
         self.initial_selected = index;
+        self
+    }
+
+    pub fn header_extra(
+        mut self,
+        f: impl Fn(&FocusHandle, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.header_extra = Some(Rc::new(f));
         self
     }
 
@@ -521,6 +539,24 @@ pub fn toggle(screen: Screen, window: &mut Window, cx: &mut App) {
     overlay.update(cx, |o, cx| o.toggle(layer, window, cx));
 }
 
+/// Toggles a screen lazily, closing `id` when already active without building it.
+pub fn toggle_with(
+    id: &'static str,
+    build: impl FnOnce(&mut App) -> Screen,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(overlay) = overlay::of(window, cx) else {
+        return;
+    };
+    if overlay.read(cx).active() == Some(id) {
+        overlay.update(cx, |o, cx| o.close(window, cx));
+        return;
+    }
+    let layer = layer_for(build(cx), window, cx);
+    overlay.update(cx, |o, cx| o.toggle(layer, window, cx));
+}
+
 /// Pushes a child `screen` onto the window's overlay so Back returns to the parent screen.
 pub fn open(screen: Screen, window: &mut Window, cx: &mut App) {
     let Some(overlay) = overlay::of(window, cx) else {
@@ -665,6 +701,9 @@ impl ScreenView {
         for watch in &screen.watches {
             subs.push(watch(cx));
         }
+        let section = screen
+            .initial_section
+            .min(screen.sections.len().saturating_sub(1));
         let selected = screen.initial_selected;
         let scroll = UniformListScrollHandle::new();
         if selected > 0 {
@@ -672,7 +711,7 @@ impl ScreenView {
         }
         Self {
             screen,
-            section: 0,
+            section,
             selected,
             filter,
             list_focus: cx.focus_handle(),
@@ -979,6 +1018,12 @@ impl Render for ScreenView {
                 }))
         });
 
+        let refocus = self.initial_focus(cx);
+        let header_extra = self
+            .screen
+            .header_extra
+            .as_ref()
+            .map(|f| f(&refocus, window, cx));
         let filter_id = SharedString::from(format!("{id}.filter"));
         let header = div()
             .flex()
@@ -1019,6 +1064,7 @@ impl Render for ScreenView {
                             .flex_none()
                             .items_center()
                             .gap(space::SM)
+                            .children(header_extra)
                             .child(
                                 div()
                                     .key_context("ScreenFilter")

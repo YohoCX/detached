@@ -18,13 +18,20 @@ use kernel::workspace::Workspace;
 pub use api::*;
 pub use remote::open_network_check as open_remote_network_check;
 
-use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
+use gpui_kit::base::{FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
+use gpui_kit::component::input::{
+    Enter as InputEnter, Escape as InputEscape, InputEvent, InputState, MoveDown as InputMoveDown,
+    MoveUp as InputMoveUp,
+};
 use gpui_kit::{
     AnyView, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EntityId, EventEmitter,
-    FocusHandle, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Pixels, Point, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription,
-    Window, WindowId, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    FocusHandle, Focusable, FontWeight, Global, InteractiveElement, IntoElement, KeyBinding,
+    KeyDownEvent, ParentElement, Pixels, Point, Render, Role, ScrollHandle,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowId, anchored, deferred, div,
+    point, prelude::FluentBuilder, px,
 };
+
+gpui_kit::actions!(settings_nav, [NextPage, PrevPage, FocusFilter]);
 
 use crate::actions::Registration;
 use crate::{keymap, shell};
@@ -135,6 +142,18 @@ fn set_active_pages(pages: HashSet<EntityId>, cx: &mut App) {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
+    const NAV: &str = "Settings && !Input && !DrawnMenu && !SettingsBody";
+    cx.bind_keys([
+        KeyBinding::new("j", NextPage, Some(NAV)),
+        KeyBinding::new("k", PrevPage, Some(NAV)),
+        KeyBinding::new("down", NextPage, Some(NAV)),
+        KeyBinding::new("up", PrevPage, Some(NAV)),
+        KeyBinding::new("ctrl-n", NextPage, Some(NAV)),
+        KeyBinding::new("ctrl-p", PrevPage, Some(NAV)),
+        KeyBinding::new("ctrl-n", NextPage, Some("SettingsFilter > Input")),
+        KeyBinding::new("ctrl-p", PrevPage, Some("SettingsFilter > Input")),
+        KeyBinding::new("/", FocusFilter, Some(NAV)),
+    ]);
     let opener = cx.new(|_| Opener);
     cx.set_global(GlobalOpener(opener));
     let pinned = cx.new(|_| PinnedRepo {
@@ -331,6 +350,7 @@ struct Dialog {
     repo_scope: ui::RepoScope,
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
+    filter: Entity<InputState>,
     scroll: ScrollHandle,
     offsets: HashMap<&'static str, Point<Pixels>>,
     page: &'static str,
@@ -338,6 +358,7 @@ struct Dialog {
     pages: Vec<(Page, AnyView)>,
     agent_pages: HashMap<AgentPageKey, AnyView>,
     agent_target: Option<AgentPageKey>,
+    _filter: Subscription,
     _workspace: Subscription,
 }
 
@@ -354,6 +375,19 @@ impl Dialog {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter pages…"));
+        let _filter = cx.subscribe(&filter, |this: &mut Self, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                let visible = this.visible_page_ids(cx);
+                if !visible.contains(&this.page)
+                    && let Some(&first) = visible.first()
+                {
+                    this.show(first, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+        });
         let mut pages = cx.default_global::<Pages>().0.clone();
         pages.sort_by_key(|p| p.group);
         let pages: Vec<_> = pages
@@ -377,14 +411,50 @@ impl Dialog {
             repo_scope,
             focus,
             return_focus,
+            filter,
             scroll: ScrollHandle::new(),
             offsets: HashMap::new(),
             page: known.or(pages.first()).map_or(id, |p| p.0.id),
             pages,
             agent_pages: drafts.agents,
             agent_target: None,
+            _filter,
             _workspace,
         }
+    }
+
+    fn visible_page_ids(&self, cx: &App) -> Vec<&'static str> {
+        let query = self.filter.read(cx).value();
+        let query = query.trim();
+        if query.is_empty() {
+            return self.pages.iter().map(|(p, _)| p.id).collect();
+        }
+        let matched: HashSet<&'static str> =
+            ui::fuzzy::filter(&self.pages, query, |(p, _)| p.title)
+                .into_iter()
+                .map(|hit| hit.item.0.id)
+                .collect();
+        self.pages
+            .iter()
+            .filter(|(p, _)| matched.contains(p.id))
+            .map(|(p, _)| p.id)
+            .collect()
+    }
+
+    fn step_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let visible = self.visible_page_ids(cx);
+        if visible.is_empty() {
+            return;
+        }
+        let cur = visible.iter().position(|id| *id == self.page).unwrap_or(0);
+        let next = cur
+            .saturating_add_signed(delta)
+            .min(visible.len().saturating_sub(1));
+        self.show(visible[next], cx);
+    }
+
+    fn filter_focused(&self, window: &Window, cx: &App) -> bool {
+        self.filter.read(cx).focus_handle(cx).is_focused(window)
     }
 
     fn show(&mut self, id: &'static str, cx: &mut Context<Self>) {
@@ -439,25 +509,43 @@ impl Dialog {
 
     fn nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let mut nav = div()
-            .id("settings.nav")
-            .overflow_y_scroll()
-            .size_full()
+        let visible: HashSet<&'static str> = self.visible_page_ids(cx).into_iter().collect();
+        let header = div()
             .flex()
+            .flex_none()
             .flex_col()
-            .gap(ui::space::XXS)
-            .py(ui::space::XL)
+            .gap(ui::space::SM)
+            .pt(ui::space::XL)
             .px(ui::space::MD)
+            .pb(ui::space::SM)
             .child(
                 div()
                     .px(ui::space::MD)
-                    .pb(ui::space::SM)
                     .text_size(text::heading())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Settings"),
+            )
+            .child(
+                div()
+                    .key_context("SettingsFilter")
+                    .px(ui::space::XS)
+                    .child(ui::input(&self.filter, cx).id("settings.nav.filter")),
             );
+        let mut nav = div()
+            .id("settings.nav")
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(ui::space::XXS)
+            .pb(ui::space::XL)
+            .px(ui::space::MD);
         let mut group = None;
         for (p, _) in &self.pages {
+            if !visible.contains(p.id) {
+                continue;
+            }
             if group != Some(p.group) {
                 let title = p.group.title();
                 let id = ("settings.group", p.group as usize);
@@ -508,6 +596,8 @@ impl Dialog {
                     .test_support()
                     .flex_none()
                     .h(ui::theme::control::height())
+                    .tab_index(0)
+                    .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
                     .role(Role::Tab)
                     .aria_label(title)
                     .aria_selected(on)
@@ -516,12 +606,30 @@ impl Dialog {
                     .child(title),
             );
         }
+        if visible.is_empty() {
+            nav = nav.child(
+                div()
+                    .px(ui::space::MD)
+                    .py(ui::space::SM)
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child("No matching pages"),
+            );
+        }
         ui::pane("settings.nav", Edge::Right, 200., 160., 320.)
             .named("Settings navigation divider")
             .bg(t.header_bg)
             .border_r_1()
             .border_color(t.line)
-            .child(nav)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .min_h_0()
+                    .child(header)
+                    .child(nav),
+            )
     }
 }
 
@@ -551,6 +659,7 @@ impl Render for Dialog {
         let page = div()
             .id("settings.body")
             .test_support()
+            .key_context("SettingsBody")
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
             .size_full()
@@ -583,12 +692,11 @@ impl Render for Dialog {
         let dialog = ui::glass(div(), cx)
             .id("settings")
             .test_support()
+            .key_context("Settings")
             .track_focus(&self.focus)
+            .tab_group()
             .role(Role::Dialog)
             .aria_label("Settings")
-            .absolute()
-            .top(vp.height * 0.08)
-            .left((vp.width - w) / 2.)
             .w(w)
             .h(vp.height * 0.84)
             .bg(t.panel_bg)
@@ -596,6 +704,53 @@ impl Render for Dialog {
             .overflow_hidden()
             .rounded(radius::DIALOG)
             .occlude()
+            .on_action(cx.listener(|this, _: &NextPage, _, cx| {
+                this.step_page(1, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &PrevPage, _, cx| {
+                this.step_page(-1, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
+                this.filter.update(cx, |f, cx| f.focus(window, cx));
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &InputMoveDown, window, cx| {
+                if this.filter_focused(window, cx) {
+                    this.step_page(1, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputMoveUp, window, cx| {
+                if this.filter_focused(window, cx) {
+                    this.step_page(-1, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputEnter, window, cx| {
+                if this.filter_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
+                if this.filter_focused(window, cx) {
+                    cx.emit(DismissEvent);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "backspace"
+                    && !e.keystroke.modifiers.modified()
+                    && this.filter_focused(window, cx)
+                    && this.filter.read(cx).value().is_empty()
+                {
+                    window.focus(&this.focus, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
                     cx.emit(DismissEvent);
@@ -603,6 +758,11 @@ impl Render for Dialog {
             }))
             .child(self.nav(window, cx))
             .child(content);
+        let dialog = div()
+            .absolute()
+            .top(vp.height * 0.08)
+            .left((vp.width - w) / 2.)
+            .child(div().child(dialog).focus_trap("settings.trap", &self.focus));
         let all = div().w(vp.width).h(vp.height).child(scrim).child(dialog);
         // After the top bar's popups at their priority; its own selects nest, so they draw over it.
         deferred(anchored().position(point(px(0.), px(0.))).child(all))

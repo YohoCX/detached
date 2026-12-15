@@ -66,7 +66,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ("session.adopt", "Adopt Worktrees…", sheet::adopt),
         ("session.archive", "Session Archive", |w, cx| {
             provision::dismiss_new(cx);
-            open_archive(w, cx);
+            archive::toggle_screen(w, cx);
         }),
         ("panel.sessions", "Show or Hide Sessions", toggle),
         ("panel.changes", "Changes", overview::toggle_changes),
@@ -110,7 +110,7 @@ fn toggle(window: &mut Window, cx: &mut App) {
     shell::toggle_side(Side::Sessions, window, cx);
 }
 
-pub(super) fn open_archive(window: &mut Window, cx: &mut App) {
+pub(crate) fn open_archive(window: &mut Window, cx: &mut App) {
     dock::show(Doc::SessionArchive, window, cx);
 }
 

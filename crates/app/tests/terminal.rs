@@ -262,7 +262,7 @@ fn terminal_passes_b5_chords_and_keeps_shell_keys(cx: &mut TestAppContext) {
         cx.press("ctrl-w");
         cx.press("ctrl-b");
         assert_eq!(sessions(cx), 1);
-        assert!(cx.find("branches.popup").is_none());
+        assert!(cx.find("branches.picker").is_none());
 
         // Shift rule: Ctrl+Shift+K opens the session switcher from a terminal.
         cx.press("ctrl-shift-k");

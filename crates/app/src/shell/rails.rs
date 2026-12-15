@@ -349,7 +349,8 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .when(!archived, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
         .on_hint_click(|_, w, cx| {
             super::enter_session(w, cx);
-            actions::dispatch(w, cx, "session.archive");
+            crate::sessions::provision::dismiss_new(cx);
+            crate::sessions::open_archive(w, cx);
         })
         .child(div().min_w_0().truncate().child(archive_label));
 
@@ -622,7 +623,8 @@ pub(super) fn slim_left(
         .when(archived, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .on_hint_click(|_, w, cx| {
             super::enter_session(w, cx);
-            actions::dispatch(w, cx, "session.archive");
+            crate::sessions::provision::dismiss_new(cx);
+            crate::sessions::open_archive(w, cx);
         });
 
     let settings = ui::titled_action(

@@ -265,10 +265,17 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
             .find(|&row| app.find(row).is_some_and(|e| e.label() == Some(title)))
             .unwrap_or_else(|| panic!("missing palette action {title}"));
         app.click(row);
-        if title == "Events" {
-            assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+        if let Some(screen) = match title {
+            "Events" => Some("events.screen"),
+            "Council" => Some("council.screen"),
+            "Merge Requests" => Some("mrs.screen"),
+            "Pipelines" => Some("pipelines.screen"),
+            "Docs" => Some("docs.screen"),
+            _ => None,
+        } {
+            assert!(app.find(screen).is_some_and(|e| e.visible()), "{title}");
             app.press("shift-enter");
-            assert!(app.find("events.screen").is_none());
+            assert!(app.find(screen).is_none(), "{title}");
         }
         assert_center(app, title, id, kind);
     }

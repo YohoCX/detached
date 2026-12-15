@@ -981,3 +981,62 @@ fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_te
     reveal_setting(cx, "agents.claude.save");
     assert_reachable(cx, "agents.claude.save");
 }
+
+#[gpui_kit::test]
+fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    let outside = cx.update(|w, cx| w.focused(cx));
+    cx.press("secondary-,");
+    wait_until(cx, |cx| cx.find("settings").is_some());
+    assert_eq!(
+        cx.find("settings.nav.accounts").unwrap().selected(),
+        Some(true)
+    );
+
+    // j/k and Ctrl+N/P step through nav pages.
+    cx.press("j");
+    assert_eq!(cx.find("settings.nav.git").unwrap().selected(), Some(true));
+    cx.press("ctrl-n");
+    assert_eq!(
+        cx.find("settings.nav.appearance").unwrap().selected(),
+        Some(true)
+    );
+    cx.press("k");
+    assert_eq!(cx.find("settings.nav.git").unwrap().selected(), Some(true));
+    cx.press("ctrl-p");
+    assert_eq!(
+        cx.find("settings.nav.accounts").unwrap().selected(),
+        Some(true)
+    );
+
+    // `/` focuses the page filter; typing narrows page titles and switches to the first match.
+    cx.press("/");
+    assert_eq!(
+        cx.find("settings.nav.filter").unwrap().focused(),
+        Some(true)
+    );
+    cx.input("keymap");
+    assert!(cx.find("settings.nav.keymap").is_some());
+    assert!(cx.find("settings.nav.accounts").is_none());
+    assert_eq!(
+        cx.find("settings.nav.keymap").unwrap().selected(),
+        Some(true)
+    );
+
+    // Clearing the filter and pressing Backspace returns to nav; Tab stays trapped in Settings.
+    cx.press("secondary-a");
+    cx.press("backspace");
+    cx.press("backspace");
+    assert!(cx.find("settings.nav.accounts").is_some());
+    for _ in 0..8 {
+        cx.press("tab");
+        let focused = cx.update(|w, cx| w.focused(cx));
+        assert!(focused.is_some());
+        assert_ne!(
+            focused, outside,
+            "Tab must stay trapped inside the Settings modal"
+        );
+    }
+    cx.press("escape");
+    assert!(cx.find("settings").is_none());
+}

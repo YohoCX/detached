@@ -373,12 +373,12 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
         cx.find("branches.repo")
             .is_some_and(|r| r.label() == Some("web"))
             && (0usize..6).any(|i| {
-                cx.find(("branches.row", i))
+                cx.find(("branches.picker.row", i))
                     .is_some_and(|r| r.label() == Some("web-only"))
             })
     });
     app.press("escape");
-    wait_until(app, |cx| cx.find("branches.popup").is_none());
+    wait_until(app, |cx| cx.find("branches.picker").is_none());
 
     // Cmd+9 (`panel.log`) opens Log on `web`, keeping `current == api`.
     app.press("secondary-9");

@@ -235,15 +235,28 @@ impl QuickLook {
         cx: &mut Context<Self>,
     ) -> bool {
         let m = &e.keystroke.modifiers;
+        if m.control && !m.alt && !m.platform && !m.shift {
+            return match e.keystroke.key.as_str() {
+                "p" => {
+                    self.step(-1, window, cx);
+                    true
+                }
+                "n" => {
+                    self.step(1, window, cx);
+                    true
+                }
+                _ => false,
+            };
+        }
         if m.control || m.alt || m.platform {
             return false;
         }
         match e.keystroke.key.as_str() {
-            "left" => {
+            "left" | "k" => {
                 self.step(-1, window, cx);
                 true
             }
-            "right" => {
+            "right" | "j" => {
                 self.step(1, window, cx);
                 true
             }

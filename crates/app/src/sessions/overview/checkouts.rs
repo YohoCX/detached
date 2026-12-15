@@ -292,10 +292,11 @@ impl Overview {
             .when(enabled, |d| {
                 d.child(
                     action("overview.switch", Icon::Branch, "Switch branch").on_hint_click(
-                        move |_, _, cx| {
+                        move |_, w, cx| {
                             crate::repos::branches::open_for(
                                 crate::repos::branches::Intent::Checkout,
                                 Some(switch_path.clone()),
+                                w,
                                 cx,
                             );
                         },

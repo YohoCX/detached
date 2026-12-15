@@ -1108,21 +1108,24 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
             keys.extend(KeyBinding::load(&keystroke, run, context.clone(), false, None, cx).ok());
         }
     }
-    let switcher = KeyBindingContextPredicate::parse(SWITCHER)
-        .ok()
-        .map(Rc::new);
-    for i in 0..6 {
-        keys.extend(
-            KeyBinding::load(
-                &format!("secondary-{}", i + 1),
-                Box::new(actions::JumpRecent(i)),
-                switcher.clone(),
-                false,
-                None,
-                cx,
-            )
-            .ok(),
-        );
+    let picker_contexts: Vec<_> = ["Palette", "Palette > Input"]
+        .into_iter()
+        .filter_map(|ctx| KeyBindingContextPredicate::parse(ctx).ok().map(Rc::new))
+        .collect();
+    for i in 0..9 {
+        for context in &picker_contexts {
+            keys.extend(
+                KeyBinding::load(
+                    &format!("secondary-{}", i + 1),
+                    Box::new(actions::JumpRecent(i)),
+                    Some(context.clone()),
+                    false,
+                    None,
+                    cx,
+                )
+                .ok(),
+            );
+        }
     }
     if !reloading {
         cx.intercept_keystrokes(|e, w, cx| crate::shell::label_key(&e.keystroke, w, cx))
@@ -1149,8 +1152,6 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
         config: config.clone(),
     });
 }
-
-pub(crate) const SWITCHER: &str = "SessionSwitcher";
 
 fn strokes(chord: &Chord) -> Vec<String> {
     match chord {

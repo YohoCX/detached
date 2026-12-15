@@ -44,7 +44,6 @@ struct State {
     recent: HashMap<(ScopeId, String), Vec<String>>,
     hosts: HashMap<ScopeId, Entity<Remote>>,
     selection: Option<Subscription>,
-    branches: Option<(Intent, Option<String>)>,
     _actions: Vec<Registration>,
 }
 
@@ -63,11 +62,21 @@ impl State {
             recent: HashMap::new(),
             hosts: HashMap::new(),
             selection: None,
-            branches: None,
             _actions: register_actions(cx),
         });
         cx.set_global(GlobalState(state.clone()));
         state
+    }
+
+    fn recent_for(scope: &ScopeId, repo: &str, cx: &App) -> Vec<String> {
+        cx.try_global::<GlobalState>()
+            .and_then(|g| {
+                g.0.read(cx)
+                    .recent
+                    .get(&(scope.clone(), repo.to_owned()))
+                    .cloned()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -144,9 +153,18 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "Checkout Branch…",
             Vcs,
             has_repo,
-            targeted("Choose checkout for branch", |r, cx| {
-                branches::open_for(Intent::Checkout, Some(r), cx)
-            }),
+            |w, cx| {
+                if branches::is_open(w, cx) {
+                    ui::overlay::close(w, cx);
+                } else {
+                    dock::with_active_repo(
+                        "Choose checkout for branch",
+                        |r, w, cx| branches::open_for(Intent::Checkout, Some(r), w, cx),
+                        w,
+                        cx,
+                    );
+                }
+            },
         ),
         actions::register_when(
             cx,
@@ -154,9 +172,14 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "New Branch…",
             Vcs,
             has_repo,
-            targeted("Choose checkout for new branch", |r, cx| {
-                branches::open_for(Intent::New, Some(r), cx)
-            }),
+            |w, cx| {
+                dock::with_active_repo(
+                    "Choose checkout for new branch",
+                    |r, w, cx| branches::open_for(Intent::New, Some(r), w, cx),
+                    w,
+                    cx,
+                );
+            },
         ),
         actions::register_when(
             cx,
@@ -164,9 +187,14 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "Delete Branch…",
             Vcs,
             has_repo,
-            targeted("Choose checkout to delete branch", |r, cx| {
-                branches::open_for(Intent::Delete, Some(r), cx)
-            }),
+            |w, cx| {
+                dock::with_active_repo(
+                    "Choose checkout to delete branch",
+                    |r, w, cx| branches::open_for(Intent::Delete, Some(r), w, cx),
+                    w,
+                    cx,
+                );
+            },
         ),
         actions::register_when(
             cx,
@@ -184,8 +212,9 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             has_session_repos,
             |_, cx| sync::prune_repos(cx),
         ),
-        register(cx, "app.settings", "Settings…", View, |_, cx| {
-            settings::open(cx, "accounts")
+        register(cx, "app.settings", "Settings…", View, |w, cx| {
+            ui::overlay::close(w, cx);
+            settings::open(cx, "accounts");
         }),
         register(
             cx,

@@ -22,7 +22,10 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
-use ui::{self, GAP, segmented, text, theme};
+use ui::screen::{self, Row, Screen};
+use ui::{self, GAP, segmented, space, text, theme};
+
+pub const SCREEN_ID: &str = "archive.screen";
 
 pub(super) struct ArchiveDocs;
 
@@ -1275,4 +1278,325 @@ impl Render for Transcript {
             }
         }
     }
+}
+
+struct ArchiveScreenState {
+    scope: Scope,
+    folders: Vec<String>,
+    archived: Vec<Workset>,
+    past: Vec<(&'static str, Interest<ArchiveHistory>)>,
+    _subs: [Subscription; 2],
+}
+
+impl ArchiveScreenState {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let _subs = [
+            Workspace::observe(cx, Self::sync),
+            cx.observe(&Settings::global(cx), |this, _, cx| this.sync(cx)),
+        ];
+        let mut this = Self {
+            scope: Workspace::get(cx).scope().clone(),
+            folders: Vec::new(),
+            archived: Vec::new(),
+            past: Vec::new(),
+            _subs,
+        };
+        this.sync(cx);
+        this
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let w = Workspace::get(cx);
+        let scope_changed = self.scope.id() != w.scope().id();
+        if scope_changed {
+            self.scope = w.scope().clone();
+            self.folders.clear();
+            self.past.clear();
+        }
+        let mut archived: Vec<_> = w
+            .sessions()
+            .iter()
+            .filter(|s| s.archived.is_some())
+            .cloned()
+            .collect();
+        archived.sort_by_key(|s| (std::cmp::Reverse(s.archived), s.name.clone()));
+        let changed = self.archived != archived;
+        self.archived = archived;
+        if !self.scope.id().workspace.is_empty() {
+            let folders = Settings::in_scope(cx, self.scope.id())
+                .into_iter()
+                .flat_map(|s| &s.workspaces)
+                .find(|ws| ws.id == self.scope.id().workspace)
+                .into_iter()
+                .flat_map(|ws| ws.folders.iter());
+            let places: BTreeSet<_> = w
+                .repos()
+                .iter()
+                .map(|r| &r.path)
+                .chain(folders)
+                .chain(
+                    w.sessions()
+                        .iter()
+                        .flat_map(|s| s.members.iter().map(|m| &m.path)),
+                )
+                .cloned()
+                .collect();
+            let folders: Vec<_> = places.into_iter().collect();
+            if scope_changed || changed || self.folders != folders || self.past.is_empty() {
+                let archived_map: BTreeMap<_, Vec<_>> = self
+                    .archived
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.id.clone(),
+                            s.members.iter().map(|m| m.path.clone()).collect(),
+                        )
+                    })
+                    .collect();
+                self.past = PROVIDERS
+                    .iter()
+                    .map(|provider| {
+                        let folders = folders.clone();
+                        let archived = archived_map.clone();
+                        let past = kernel::resource::named_for_view(
+                            cx,
+                            self.scope.clone(),
+                            format!("chat.archive:{}:{folders:?}:{archived:?}", provider.id),
+                            kernel::session::history_policy(),
+                            vec![kernel::resource::On::ChatHistory],
+                            move |scope, cx| {
+                                scope.chat_archive(
+                                    cx,
+                                    provider.id.into(),
+                                    folders.clone(),
+                                    archived.clone(),
+                                )
+                            },
+                        );
+                        (provider.id, Interest::view(past, cx))
+                    })
+                    .collect();
+                self.folders = folders;
+            }
+        }
+        cx.notify();
+    }
+
+    fn session_rows(&self) -> Vec<Row> {
+        self.archived
+            .iter()
+            .map(|set| {
+                let resume_set = set.clone();
+                let count = set.members.len();
+                let detail = format!("{count} {}", if count == 1 { "repo" } else { "repos" });
+                Row::new(set.name.clone())
+                    .id(format!("session\0{}", set.id))
+                    .detail(detail)
+                    .meta("Session")
+                    .open(move |window, cx| {
+                        ui::overlay::close(window, cx);
+                        super::provision::resume(resume_set.clone(), window, cx);
+                    })
+            })
+            .collect()
+    }
+
+    fn tab_rows(&self, cx: &App) -> Vec<Row> {
+        dock::archived_tabs(cx)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, doc)| {
+                let kind = dock::doc_kind(doc.kind(), cx)?;
+                let title = kind.title(&doc, None, cx);
+                let category = kind.category(&doc);
+                let open_doc = doc.clone();
+                Some(
+                    Row::new(title)
+                        .id(format!("tab\0{i}"))
+                        .detail(category)
+                        .meta("Tab")
+                        .open(move |window, cx| {
+                            ui::overlay::close(window, cx);
+                            dock::open_archived(open_doc.clone(), window, cx);
+                        }),
+                )
+            })
+            .collect()
+    }
+
+    fn past_chats(&self, cx: &App) -> Vec<Past> {
+        let mut all = Vec::new();
+        for (_, interest) in &self.past {
+            if let Some(history) = &interest.read(cx).value {
+                all.extend(history.history.chats.iter().cloned());
+            }
+        }
+        all.sort_by_key(|p| (std::cmp::Reverse(p.modified), p.id.clone()));
+        all
+    }
+
+    fn chat_rows(&self, cx: &App) -> Vec<Row> {
+        self.past_chats(cx)
+            .into_iter()
+            .filter_map(|past| {
+                let repo = past.cwd.clone()?;
+                let provider = crate::chat::provider(&past.provider);
+                let detail = format!("{} · {}", crate::chat::label(&repo, cx), provider.name);
+                let doc = Doc::PastChat {
+                    repo,
+                    provider: past.provider.clone(),
+                    id: past.id.clone(),
+                    title: past.title.clone(),
+                };
+                Some(
+                    Row::new(past.title.clone())
+                        .id(format!("chat\0{}\0{}", past.provider, past.id))
+                        .detail(detail)
+                        .meta("Chat")
+                        .open(move |window, cx| {
+                            ui::overlay::close(window, cx);
+                            dock::open_archived(doc.clone(), window, cx);
+                        }),
+                )
+            })
+            .collect()
+    }
+
+    fn detail(&self, row_id: &str, cx: &App) -> gpui_kit::AnyElement {
+        let t = theme(cx);
+        if let Some(id) = row_id.strip_prefix("session\0")
+            && let Some(set) = self.archived.iter().find(|s| s.id == id)
+        {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(
+                    div()
+                        .text_size(text::heading())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg)
+                        .child(set.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child("Archived session · Enter resumes it."),
+                )
+                .children(set.members.iter().map(|m| {
+                    div()
+                        .font_family(ui::theme::mono(cx))
+                        .text_size(text::small())
+                        .text_color(t.fg)
+                        .child(format!(
+                            "{} ({})",
+                            m.path,
+                            m.branch.as_deref().unwrap_or("detached")
+                        ))
+                }))
+                .into_any_element();
+        }
+        if let Some(rest) = row_id.strip_prefix("chat\0")
+            && let Some((prov, id)) = rest.split_once('\0')
+            && let Some(past) = self
+                .past_chats(cx)
+                .into_iter()
+                .find(|p| p.provider == prov && p.id == id)
+        {
+            let provider = crate::chat::provider(&past.provider);
+            return div()
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(
+                    div()
+                        .text_size(text::heading())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg)
+                        .child(past.title),
+                )
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(provider.name),
+                )
+                .when_some(past.cwd, |d, cwd| {
+                    d.child(
+                        div()
+                            .font_family(ui::theme::mono(cx))
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child(cwd),
+                    )
+                })
+                .into_any_element();
+        }
+        if let Some(idx) = row_id
+            .strip_prefix("tab\0")
+            .and_then(|s| s.parse::<usize>().ok())
+            && let Some(doc) = dock::archived_tabs(cx).into_iter().nth(idx)
+            && let Some(kind) = dock::doc_kind(doc.kind(), cx)
+        {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(
+                    div()
+                        .text_size(text::heading())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg)
+                        .child(kind.title(&doc, None, cx)),
+                )
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(format!(
+                            "Archived {} tab · Enter opens read-only.",
+                            kind.category(&doc)
+                        )),
+                )
+                .into_any_element();
+        }
+        ui::placeholder("Select an archived item.", cx).into_any_element()
+    }
+}
+
+pub(super) fn toggle_screen(window: &mut Window, cx: &mut App) {
+    screen::toggle_with(
+        SCREEN_ID,
+        |cx| {
+            let state = cx.new(ArchiveScreenState::new);
+            let all = state.clone();
+            let sessions = state.clone();
+            let tabs = state.clone();
+            let chats = state.clone();
+            let detail = state.clone();
+            Screen::new(SCREEN_ID, "Session Archive")
+                .action("session.archive")
+                .empty("Nothing archived yet.")
+                .open_label("Open")
+                .section("All", move |cx| {
+                    let s = all.read(cx);
+                    let mut rows = s.session_rows();
+                    rows.extend(s.tab_rows(cx));
+                    rows.extend(s.chat_rows(cx));
+                    rows
+                })
+                .section("Sessions", move |cx| sessions.read(cx).session_rows())
+                .section("Tabs", move |cx| tabs.read(cx).tab_rows(cx))
+                .section("Chats", move |cx| chats.read(cx).chat_rows(cx))
+                .detail(move |row, _, cx| detail.read(cx).detail(&row.id, cx))
+                .open_tab("Open as tab", |window, cx| {
+                    ui::overlay::close(window, cx);
+                    super::open_archive(window, cx);
+                })
+                .watch(&state)
+        },
+        window,
+        cx,
+    );
 }

@@ -781,9 +781,9 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
     let branches = |intent| {
         let r = repo.to_string();
         let scope = scope.id().clone();
-        move |_: &mut Window, cx: &mut App| {
+        move |window: &mut Window, cx: &mut App| {
             if Workspace::get(cx).scope().id() == &scope {
-                branches::open_for(intent, Some(r.clone()), cx);
+                branches::open_for(intent, Some(r.clone()), window, cx);
             }
         }
     };

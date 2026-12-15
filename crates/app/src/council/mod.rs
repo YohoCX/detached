@@ -10,12 +10,14 @@ pub mod timeline;
 pub(crate) use task::open as show_finding;
 pub(crate) use task::round_doc;
 
+use std::collections::{HashMap, HashSet};
+
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyView, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::calls::ScopeId;
 use kernel::council::Rounds;
@@ -23,12 +25,15 @@ use kernel::doc::{DiffDoc, Doc};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
-use crate::actions::Registration;
+use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use crate::files::{DiffOptions, DiffView, Side};
 use ui::key_hints::HintClick;
-use ui::theme::{GAP, space, text};
-use ui::{self, theme};
+use ui::screen::{self, Row, Screen};
+use ui::theme::{GAP, mono, space, text};
+use ui::{self, Signal, theme};
+
+pub const SCREEN_ID: &str = "council.screen";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_app(
@@ -46,7 +51,305 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "council", round::CouncilDocs);
     dock::register_doc(cx, "council-task", task::TaskDocs);
     dock::register_doc(cx, "council-stats", stats::StatsDocs);
-    vec![]
+    vec![actions::register(
+        cx,
+        "panel.council",
+        "Council",
+        Group::View,
+        toggle_screen,
+    )]
+}
+
+struct CouncilScreenState {
+    scope: ScopeId,
+    repos: Vec<String>,
+    rounds: HashMap<String, Interest<Rounds>>,
+    _subs: [Subscription; 2],
+}
+
+impl CouncilScreenState {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let _subs = [
+            Workspace::observe(cx, |this: &mut Self, cx| this.sync(cx)),
+            kernel::council::live::observe_runs(cx),
+        ];
+        let mut this = Self {
+            scope: Workspace::get(cx).scope().id().clone(),
+            repos: Vec::new(),
+            rounds: HashMap::new(),
+            _subs,
+        };
+        this.sync(cx);
+        this
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
+        let repos: Vec<String> = w.session_repos().iter().map(|r| r.path.clone()).collect();
+        if scope != self.scope {
+            self.scope = scope;
+            self.rounds.clear();
+        }
+        let active: HashSet<&str> = repos.iter().map(String::as_str).collect();
+        self.rounds.retain(|r, _| active.contains(r.as_str()));
+        for repo in &repos {
+            self.rounds
+                .entry(repo.clone())
+                .or_insert_with(|| Interest::shared_view(kernel::council::rounds(cx, repo), cx));
+        }
+        self.repos = repos;
+        cx.notify();
+    }
+
+    fn refresh(&self, cx: &mut Context<Self>) {
+        for r in self.rounds.values() {
+            r.refresh(cx);
+        }
+    }
+
+    fn tasks(
+        &self,
+        only_findings: bool,
+        cx: &App,
+    ) -> Vec<(String, String, Vec<detached_core::council::Run>)> {
+        let mut out = Vec::new();
+        for repo in &self.repos {
+            let Some(rounds) = self
+                .rounds
+                .get(repo)
+                .and_then(|r| r.read(cx).value.as_ref())
+            else {
+                continue;
+            };
+            let mut names: Vec<_> = rounds.runs.iter().map(|r| r.task.clone()).collect();
+            names.sort();
+            names.dedup();
+            for task in names {
+                let mut runs: Vec<_> = rounds
+                    .runs
+                    .iter()
+                    .filter(|r| r.task == task)
+                    .cloned()
+                    .collect();
+                runs.sort_by(|a, b| (b.started_at, &b.round).cmp(&(a.started_at, &a.round)));
+                let Some(latest) = runs.first() else {
+                    continue;
+                };
+                let counts = latest.counts();
+                let degraded =
+                    latest.participants.iter().any(|p| p.degraded) || !latest.warnings.is_empty();
+                if only_findings && counts.critical + counts.major == 0 && !degraded {
+                    continue;
+                }
+                out.push((repo.clone(), task, runs));
+            }
+        }
+        out.sort_by_key(|(_, _, runs)| {
+            std::cmp::Reverse(runs.first().map(|r| (r.started_at, r.round.clone())))
+        });
+        out
+    }
+
+    fn rows(&self, only_findings: bool, cx: &App) -> Vec<Row> {
+        let w = Workspace::get(cx);
+        let multi = self.repos.len() > 1;
+        let now = crate::util::now();
+        self.tasks(only_findings, cx)
+            .into_iter()
+            .map(|(repo, task, runs)| {
+                let latest = &runs[0];
+                let counts = latest.counts();
+                let degraded =
+                    latest.participants.iter().any(|p| p.degraded) || !latest.warnings.is_empty();
+                let signal = if degraded {
+                    Signal::Wait
+                } else if counts.critical + counts.major > 0 {
+                    Signal::Fail
+                } else {
+                    Signal::Ready
+                };
+                let n = runs.len();
+                let mut detail = format!("{n} round{}", if n == 1 { "" } else { "s" });
+                if counts.critical + counts.major + counts.minor > 0 {
+                    detail.push_str(&format!(
+                        " · {}C {}M {}m",
+                        counts.critical, counts.major, counts.minor
+                    ));
+                }
+                if multi {
+                    detail = format!("{} · {detail}", w.name_of(&repo));
+                }
+                let meta = (latest.started_at > 0)
+                    .then(|| crate::util::ago_text(latest.started_at / 1000, now));
+                let open_doc = Doc::CouncilTask {
+                    repo: repo.clone(),
+                    task: task.clone(),
+                };
+                let drill_repo = repo.clone();
+                let drill_task = task.clone();
+                let drill_runs = runs.clone();
+                let mut row = Row::new(task.clone())
+                    .id(format!("{repo}\0{task}"))
+                    .detail(detail)
+                    .signal(signal)
+                    .search(format!("{} {task}", w.name_of(&repo)))
+                    .open(move |window, cx| {
+                        ui::overlay::close(window, cx);
+                        dock::open_doc(open_doc.clone(), true, window, cx);
+                    })
+                    .drill(move |_, _| {
+                        council_rounds_screen(
+                            drill_repo.clone(),
+                            drill_task.clone(),
+                            drill_runs.clone(),
+                        )
+                    });
+                if let Some(meta) = meta {
+                    row = row.meta(meta);
+                }
+                row
+            })
+            .collect()
+    }
+
+    fn detail(&self, row_id: &str, cx: &App) -> AnyElement {
+        let Some((repo, task)) = row_id.split_once('\0') else {
+            return ui::placeholder("Select a task.", cx).into_any_element();
+        };
+        let Some((_, _, runs)) = self
+            .tasks(false, cx)
+            .into_iter()
+            .find(|(r, t, _)| r == repo && t == task)
+        else {
+            return ui::placeholder("No rounds.", cx).into_any_element();
+        };
+        let t = theme(cx);
+        let w = Workspace::get(cx);
+        let latest = &runs[0];
+        let counts = latest.counts();
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .child(
+                div()
+                    .text_size(text::heading())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.fg)
+                    .child(task.to_string()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child(w.name_of(repo).to_string())
+                    .child("·")
+                    .child(format!(
+                        "{} round{}",
+                        runs.len(),
+                        if runs.len() == 1 { "" } else { "s" }
+                    ))
+                    .child(count_badges(counts, cx)),
+            )
+            .children(latest.warnings.iter().map(|warn| {
+                div()
+                    .text_size(text::small())
+                    .text_color(t.warning)
+                    .child(warn.clone())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .children(runs.iter().map(|run| {
+                        let c = run.counts();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .text_size(text::small())
+                            .child(
+                                div()
+                                    .font_family(mono(cx))
+                                    .text_color(t.fg)
+                                    .child(run.round.clone()),
+                            )
+                            .child(count_badges(c, cx))
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+fn council_rounds_screen(
+    repo: String,
+    task: String,
+    runs: Vec<detached_core::council::Run>,
+) -> Screen {
+    Screen::new("council.rounds", task.clone())
+        .picker()
+        .list_first()
+        .open_label("Open round")
+        .section("Rounds", move |_| {
+            runs.iter()
+                .map(|run| {
+                    let c = run.counts();
+                    let doc = Doc::Council {
+                        repo: repo.clone(),
+                        task: task.clone(),
+                        round: run.round.clone(),
+                    };
+                    Row::new(run.round.clone())
+                        .detail(format!("{}C {}M {}m", c.critical, c.major, c.minor))
+                        .open(move |window, cx| {
+                            ui::overlay::close(window, cx);
+                            dock::open_doc(doc.clone(), true, window, cx);
+                        })
+                })
+                .collect()
+        })
+}
+
+pub fn toggle_screen(window: &mut Window, cx: &mut App) {
+    screen::toggle_with(
+        SCREEN_ID,
+        |cx| {
+            let state = cx.new(CouncilScreenState::new);
+            let all_state = state.clone();
+            let find_state = state.clone();
+            let detail_state = state.clone();
+            let refresh_state = state.clone();
+            let stats_state = state.clone();
+            Screen::new(SCREEN_ID, "Council")
+                .action("panel.council")
+                .empty("No imported rounds.")
+                .open_label("Open task")
+                .section("Tasks", move |cx| all_state.read(cx).rows(false, cx))
+                .section("Findings", move |cx| find_state.read(cx).rows(true, cx))
+                .detail(move |row, _, cx| detail_state.read(cx).detail(&row.id, cx))
+                .screen_key("r", "Refresh", move |_, cx| {
+                    refresh_state.update(cx, |s, cx| s.refresh(cx));
+                })
+                .screen_key("s", "Stats", move |window, cx| {
+                    if let Some(repo) = stats_state.read(cx).repos.first().cloned() {
+                        ui::overlay::close(window, cx);
+                        stats::open(&repo, cx);
+                    }
+                })
+                .open_tab("Open as tab", |window, cx| {
+                    ui::overlay::close(window, cx);
+                    dock::open("council", window, cx);
+                })
+                .watch(&state)
+        },
+        window,
+        cx,
+    );
 }
 
 struct List {

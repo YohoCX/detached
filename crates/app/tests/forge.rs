@@ -694,17 +694,20 @@ fn mr_create_without_an_upstream_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn panel_merge_requests_opens_and_reselects_its_tab(cx: &mut TestAppContext) {
+fn panel_merge_requests_opens_screen_and_shift_enter_opens_tab(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| drop(repo(sb, "solo")));
     let cx = &mut app;
-    let run = |cx: &mut VisualTestContext| {
-        assert!(cx.update(|w, cx| actions::run(w, cx, "panel.mergeRequests")));
-        settle(cx);
-        on_screen(cx, "tool.MRs")
-    };
-    assert!(run(cx));
+    assert!(cx.update(|w, cx| actions::run(w, cx, "panel.mergeRequests")));
+    settle(cx);
+    assert!(cx.find("mrs.screen").is_some_and(|e| e.visible()));
+    cx.press("shift-enter");
+    settle(cx);
+    assert!(cx.find("mrs.screen").is_none());
+    assert!(on_screen(cx, "tool.MRs"));
     assert!(cx.find("mrs.refresh").is_some());
-    assert!(run(cx));
+    cx.update(|w, cx| detached_app::dock::open("mrs", w, cx));
+    settle(cx);
+    assert!(on_screen(cx, "tool.MRs"));
 }
 
 #[gpui_kit::test]
@@ -2823,4 +2826,70 @@ fn pipelines_run_form_and_mr_bar_pin_actions_at_720x480_with_large_text(cx: &mut
     settle(cx);
     assert_reachable(cx, "run.start");
     assert_reachable(cx, "run.cancel");
+}
+
+#[gpui_kit::test]
+fn mrs_and_pipelines_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestAppContext) {
+    let (mut app, _forge, _) = open_forge(cx);
+    let cx = &mut app;
+    show(cx, "gitlab");
+
+    // Leader M opens Merge Requests screen, holds Interest so MRs load, j/k/Ctrl+N/P move, Enter opens MR.
+    cx.press("secondary-shift-space");
+    cx.press("m");
+    assert!(
+        cx.find("mrs.screen").is_some(),
+        "Leader M must open mrs.screen"
+    );
+    wait_until(cx, |cx| cx.find(("mrs.screen.row", 1usize)).is_some());
+    assert_eq!(
+        cx.find(("mrs.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("j");
+    assert_eq!(
+        cx.find(("mrs.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("ctrl-p");
+    assert_eq!(
+        cx.find(("mrs.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("enter");
+    assert!(cx.find("mrs.screen").is_none());
+    wait_until(cx, |cx| cx.find("mr.approve").is_some());
+
+    // Leader M + Shift+Enter opens the Merge Requests dock app tab.
+    cx.press("secondary-shift-space");
+    cx.press("m");
+    wait_until(cx, |cx| cx.find("mrs.screen").is_some());
+    cx.press("shift-enter");
+    assert!(cx.find("mrs.screen").is_none());
+    assert!(on_screen(cx, "tool.MRs"));
+
+    // Leader G opens Pipelines screen, holds Interest so pipelines load, moves and drills into jobs.
+    cx.press("secondary-shift-space");
+    cx.press("g");
+    wait_until(cx, |cx| cx.find(("pipelines.screen.row", 0usize)).is_some());
+    cx.press("ctrl-n");
+    cx.press("ctrl-p");
+    cx.press("right");
+    wait_until(cx, |cx| cx.find(("pipelines.jobs.row", 0usize)).is_some());
+    cx.press("enter");
+    assert!(cx.find("pipelines.jobs").is_none());
+    wait_until(cx, |cx| {
+        matches!(
+            cx.workspace(|w, _| w.shown().cloned()),
+            Some(Doc::Job { .. })
+        )
+    });
+
+    // Leader G + Shift+Enter opens the Pipelines dock app tab.
+    cx.press("secondary-shift-space");
+    cx.press("g");
+    wait_until(cx, |cx| cx.find("pipelines.screen").is_some());
+    cx.press("shift-enter");
+    assert!(cx.find("pipelines.screen").is_none());
+    assert!(on_screen(cx, "bottom.Pipelines"));
 }

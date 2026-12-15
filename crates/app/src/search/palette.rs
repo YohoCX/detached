@@ -16,7 +16,16 @@ use gpui_kit::{
     uniform_list,
 };
 
-gpui_kit::actions!(palette, [HandoverPlaces]);
+gpui_kit::actions!(
+    palette,
+    [
+        HandoverPlaces,
+        PaletteMoveDown,
+        PaletteMoveUp,
+        NextSection,
+        PrevSection
+    ]
+);
 
 use super::{Mode, Search, close, open, open_tabs};
 use crate::actions::{self, Action, Group, Registration};
@@ -43,6 +52,11 @@ enum Item {
     },
     /// Whether a handler is registered.
     Action(Action, bool),
+    DockApp {
+        title: &'static str,
+        name: &'static str,
+        action: Option<&'static str>,
+    },
     Session(String, String),
     Archived(String, String),
     Tab(String, gpui_kit::base::dock::PanelId),
@@ -74,6 +88,7 @@ impl Item {
             Item::Checkout { name, .. } => name,
             Item::Branch { label, .. } => label,
             Item::Action(a, _) => a.title,
+            Item::DockApp { title, .. } => title,
             Item::Recent(tab) => &tab.title,
             Item::NewSession { title, .. } => title,
             Item::Session(_, title)
@@ -118,6 +133,7 @@ pub struct Palette {
     scope: ScopeId,
     /// The mode this view last saw open.
     mode: Option<Mode>,
+    section: usize,
     input: Entity<InputState>,
     sel: usize,
     history_selection: Option<history::Selection<history::ChatKey>>,
@@ -176,6 +192,14 @@ impl Palette {
         cx.bind_keys([
             KeyBinding::new("tab", HandoverPlaces, Some("SessionPalette")),
             KeyBinding::new("tab", HandoverPlaces, Some("SessionPalette > Input")),
+            KeyBinding::new("ctrl-n", PaletteMoveDown, Some("Palette")),
+            KeyBinding::new("ctrl-n", PaletteMoveDown, Some("Palette > Input")),
+            KeyBinding::new("ctrl-p", PaletteMoveUp, Some("Palette")),
+            KeyBinding::new("ctrl-p", PaletteMoveUp, Some("Palette > Input")),
+            KeyBinding::new("tab", NextSection, Some("PaletteSections")),
+            KeyBinding::new("tab", NextSection, Some("PaletteSections > Input")),
+            KeyBinding::new("shift-tab", PrevSection, Some("PaletteSections")),
+            KeyBinding::new("shift-tab", PrevSection, Some("PaletteSections > Input")),
         ]);
         let mut reg = |id, group, mode: Mode| {
             actions::register(cx, id, mode.title(), group, move |_, cx| open(mode, cx))
@@ -201,6 +225,7 @@ impl Palette {
         Palette {
             scope: Workspace::get(cx).scope().id().clone(),
             mode: None,
+            section: 0,
             input,
             sel: 0,
             history_selection: None,
@@ -255,6 +280,7 @@ impl Palette {
                 self.scroll = UniformListScrollHandle::new();
             }
             self.mode = mode;
+            self.section = 0;
             self.sel = 0;
         }
         if mode.is_some() {
@@ -490,6 +516,138 @@ impl Palette {
         });
     }
 
+    fn sections(&self, window: &Window, cx: &App) -> Vec<(&'static str, Vec<Item>)> {
+        let all_actions: Vec<Item> = actions::all_in(Some(window), cx)
+            .into_iter()
+            .map(|(a, on)| Item::Action(a, on))
+            .collect();
+        match self.mode {
+            Some(Mode::Vcs) => {
+                let vcs: Vec<Item> = all_actions
+                    .into_iter()
+                    .filter(|i| matches!(i, Item::Action(a, _) if a.group == Group::Vcs && a.id != "vcs.popup"))
+                    .collect();
+                let sync: Vec<Item> = vcs
+                    .iter()
+                    .filter(|i| {
+                        matches!(
+                            i,
+                            Item::Action(a, _)
+                                if matches!(
+                                    a.id,
+                                    "vcs.update"
+                                        | "vcs.fetch"
+                                        | "vcs.fetchAll"
+                                        | "vcs.pullAll"
+                                        | "vcs.prune"
+                                        | "vcs.pruneAll"
+                                )
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                let branches: Vec<Item> = vcs
+                    .iter()
+                    .filter(|i| {
+                        matches!(
+                            i,
+                            Item::Action(a, _)
+                                if matches!(a.id, "vcs.checkout" | "vcs.newBranch" | "vcs.deleteBranch")
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                let history: Vec<Item> = vcs
+                    .iter()
+                    .filter(|i| {
+                        matches!(
+                            i,
+                            Item::Action(a, _)
+                                if matches!(a.id, "vcs.fileHistory" | "vcs.lineHistory" | "mr.create" | "pipeline.run")
+                                    || a.id.starts_with("review.")
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                vec![
+                    ("All", vcs),
+                    ("Sync", sync),
+                    ("Branches", branches),
+                    ("History & Forge", history),
+                ]
+            }
+            Some(Mode::Action) => {
+                let mut apps: Vec<Item> = dock::apps(cx)
+                    .into_iter()
+                    .map(|app| Item::DockApp {
+                        title: app.title,
+                        name: app.name,
+                        action: app.action,
+                    })
+                    .collect();
+                apps.push(Item::DockApp {
+                    title: "Terminal",
+                    name: "terminal",
+                    action: Some("panel.terminal"),
+                });
+                let all = all_actions.clone();
+                let view = all_actions
+                    .iter()
+                    .filter(|i| matches!(i, Item::Action(a, _) if a.group == Group::View))
+                    .cloned()
+                    .collect();
+                let git = all_actions
+                    .iter()
+                    .filter(|i| {
+                        matches!(
+                            i,
+                            Item::Action(a, _) if matches!(a.group, Group::Vcs | Group::Diff)
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                let nav = all_actions
+                    .iter()
+                    .filter(|i| {
+                        matches!(
+                            i,
+                            Item::Action(a, _) if matches!(a.group, Group::Navigate | Group::Search)
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                let plugins: Vec<Item> = all_actions
+                    .iter()
+                    .filter(|i| matches!(i, Item::Action(a, _) if a.group == Group::Plugins))
+                    .cloned()
+                    .collect();
+                let mut sections = vec![
+                    ("All", all),
+                    ("Apps", apps),
+                    ("View", view),
+                    ("Git", git),
+                    ("Navigate", nav),
+                ];
+                if !plugins.is_empty() {
+                    sections.push(("Plugins", plugins));
+                }
+                sections
+            }
+            _ => vec![],
+        }
+    }
+
+    fn step_section(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
+        let count = self.sections(window, cx).len();
+        if count <= 1 {
+            return;
+        }
+        self.section = (self.section as isize + delta).rem_euclid(count as isize) as usize;
+        self.sel = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
     fn rows(&self, window: &Window, cx: &App) -> Vec<Row> {
         let query = self.input.read(cx).value();
         let actions = |vcs: bool| {
@@ -503,8 +661,15 @@ impl Palette {
         match self.mode {
             Some(Mode::File) if !query.is_empty() => self.files.clone(),
             Some(Mode::File | Mode::Recent) => hits(&self.recent, &query),
-            Some(Mode::Action) => actions(false),
-            Some(Mode::Vcs) => actions(true),
+            Some(Mode::Action | Mode::Vcs) => {
+                let sections = self.sections(window, cx);
+                let items = sections
+                    .get(self.section)
+                    .or_else(|| sections.first())
+                    .map(|(_, items)| items.as_slice())
+                    .unwrap_or(&[]);
+                hits(items, &query)
+            }
             Some(Mode::Everywhere) if !query.is_empty() => {
                 let branches = hits(&self.branches, &query).into_iter().take(10);
                 let actions = actions(false).into_iter().take(10);
@@ -756,6 +921,7 @@ impl Palette {
                     self.return_focus = return_focus;
                 }
             }
+            Item::DockApp { name, .. } => dock::open(name, window, cx),
             Item::Session(id, _) => crate::sessions::resume(&id, window, cx),
             Item::Archived(id, _) => {
                 if let Some(set) = Workspace::get(cx)
@@ -854,6 +1020,23 @@ impl Palette {
             Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::NewSession { .. } => (String::new(), false),
             Item::Action(a, on) => (keymap::chord_for_context(a.id, self.from_terminal, cx), !on),
+            Item::DockApp { action, .. } => (
+                action
+                    .filter(|id| {
+                        !matches!(
+                            *id,
+                            "panel.mergeRequests"
+                                | "panel.pipelines"
+                                | "panel.council"
+                                | "panel.docs"
+                                | "panel.events"
+                        )
+                    })
+                    .map(|id| keymap::chord_for_context(id, self.from_terminal, cx))
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or_else(|| "App tab".into()),
+                false,
+            ),
         };
         let on = i == self.sel;
         let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring)
@@ -882,7 +1065,7 @@ impl Palette {
             .when(detail.is_empty(), |s| s.hidden())
             .text_size(text::small())
             .text_color(t.muted);
-        let jump = (i < 6
+        let jump = (i < 9
             && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
             && self.input.read(cx).value().trim().is_empty())
         .then(|| {
@@ -1063,7 +1246,7 @@ impl Palette {
                         .text_color(t.muted)
                         .child(detail),
                 ),
-            Item::Action(..) => base
+            Item::Action(..) | Item::DockApp { .. } => base
                 .when(off, |d| {
                     d.tooltip(|w, cx| Tooltip::new("Unavailable in this view").build(w, cx))
                 })
@@ -1327,7 +1510,62 @@ impl Render for Palette {
         .min_h_0()
         .px(space::MD)
         .pb(space::MD);
-        let query_empty = self.input.read(cx).value().trim().is_empty();
+        let query_text = self.input.read(cx).value();
+        let sections = self.sections(window, cx);
+        let has_sections = sections.len() > 1;
+        let sections_bar = has_sections.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap(space::XS)
+                .px(space::XL)
+                .pb(space::SM)
+                .children(sections.iter().enumerate().map(|(i, (title, items))| {
+                    let active = i == self.section;
+                    let count = hits(items, &query_text).len();
+                    div()
+                        .id(("palette.section", i))
+                        .test_support()
+                        .role(Role::Tab)
+                        .aria_label(*title)
+                        .aria_selected(active)
+                        .tab_index(0)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::XS)
+                        .px(space::MD)
+                        .py(space::XS)
+                        .rounded(radius::ITEM)
+                        .text_size(text::small())
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .bg(if active { t.active_bg } else { t.card })
+                        .text_color(if active { t.fg } else { t.muted })
+                        .hover(|s| s.bg(t.hover).text_color(t.fg))
+                        .on_hint_click(cx.listener(move |this, _, window, cx| {
+                            this.section = i;
+                            this.sel = 0;
+                            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            this.input.update(cx, |s, cx| s.focus(window, cx));
+                            cx.notify();
+                        }))
+                        .child(*title)
+                        .child(
+                            div()
+                                .font_family(ui::theme::mono(cx))
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .child(count.to_string()),
+                        )
+                }))
+        });
+        let query_empty = query_text.trim().is_empty();
         let empty = match (mode, query_empty) {
             (Mode::Everywhere, true) => "Search files, branches and actions",
             (Mode::File | Mode::Recent, true) => "No recent files",
@@ -1349,16 +1587,18 @@ impl Render for Palette {
             .text_color(t.muted)
             .child(Icon::Search.size(px(14.)))
             .child(empty);
+        let key_ctx = if mode == Mode::Session && !scoped {
+            "Palette SessionPalette"
+        } else if has_sections {
+            "Palette PaletteSections"
+        } else {
+            "Palette"
+        };
         let dialog = div()
             .id("palette")
+            .key_context(key_ctx)
             .when(mode == Mode::Session && !scoped, |d| {
-                let ctx = format!("SessionPalette {}", keymap::SWITCHER);
-                d.key_context(if query_empty {
-                    ctx.as_str()
-                } else {
-                    "SessionPalette"
-                })
-                .on_action(cx.listener(|this, _: &HandoverPlaces, window, cx| {
+                d.on_action(cx.listener(|this, _: &HandoverPlaces, window, cx| {
                     let query = this.input.read(cx).value().to_string();
                     let trigger = this.return_focus.take().and_then(|f| f.upgrade());
                     close(cx);
@@ -1369,12 +1609,24 @@ impl Render for Palette {
                     cx.stop_propagation();
                 }))
             })
+            .on_action(cx.listener(|this, _: &PaletteMoveDown, w, cx| {
+                this.step(1, w, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &PaletteMoveUp, w, cx| {
+                this.step(-1, w, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &NextSection, w, cx| {
+                this.step_section(1, w, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &PrevSection, w, cx| {
+                this.step_section(-1, w, cx);
+                cx.stop_propagation();
+            }))
             .capture_action(cx.listener(|this, jump: &actions::JumpRecent, w, cx| {
-                if let Some(row) = this.rows(w, cx).into_iter().nth(jump.0)
-                    && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
-                {
-                    this.choose_item(row.item, w, cx);
-                }
+                this.choose(jump.0, w, cx);
                 cx.stop_propagation();
             }))
             .on_modifiers_changed(cx.listener(
@@ -1444,6 +1696,7 @@ impl Render for Palette {
                 cx.stop_propagation();
             }))
             .child(head)
+            .children(sections_bar)
             .when_some(source, |d, source| {
                 d.child(
                     div()

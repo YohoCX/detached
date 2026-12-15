@@ -438,19 +438,33 @@ impl AskSheet {
             }
             return false;
         }
-        if m.control
-            || m.alt
-            || m.platform
-            || self
-                .picked
-                .values()
-                .flat_map(|answers| answers.values())
-                .any(|r| {
-                    r.other.as_ref().is_some_and(|(input, _)| {
-                        input.read(cx).focus_handle(cx).is_focused(window)
-                    })
-                })
-        {
+        let other_focused = self
+            .picked
+            .values()
+            .flat_map(|answers| answers.values())
+            .any(|r| {
+                r.other
+                    .as_ref()
+                    .is_some_and(|(input, _)| input.read(cx).focus_handle(cx).is_focused(window))
+            });
+        if !other_focused && m.control && !m.alt && !m.platform && !m.shift {
+            return match e.keystroke.key.as_str() {
+                "p" => {
+                    if !self.step_question(-1, cx) {
+                        self.step(-1, cx);
+                    }
+                    true
+                }
+                "n" => {
+                    if !self.step_question(1, cx) {
+                        self.step(1, cx);
+                    }
+                    true
+                }
+                _ => false,
+            };
+        }
+        if m.control || m.alt || m.platform || other_focused {
             return false;
         }
         match e.keystroke.key.as_str() {
@@ -485,8 +499,8 @@ impl AskSheet {
                 }
                 true
             }
-            "up" => self.step_question(-1, cx),
-            "down" => self.step_question(1, cx),
+            "up" | "k" => self.step_question(-1, cx),
+            "down" | "j" => self.step_question(1, cx),
             "left" => {
                 self.step(-1, cx);
                 true

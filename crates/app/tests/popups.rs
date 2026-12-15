@@ -160,6 +160,21 @@ fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut Te
     app.press("up");
     assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
 
+    app.press("j");
+    assert_eq!(
+        label(app, "mission.peek.title").as_deref(),
+        Some("Checkout")
+    );
+    app.press("k");
+    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
+    app.press("ctrl-n");
+    assert_eq!(
+        label(app, "mission.peek.title").as_deref(),
+        Some("Checkout")
+    );
+    app.press("ctrl-p");
+    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
+
     app.click("mission.peek.accept");
     assert!(app.find("mission.peek").is_none());
     assert!(app.find("review.page").is_some_and(|e| e.visible()));
@@ -401,6 +416,10 @@ fn ask_sheet_enter_works_over_review_and_multi_question_digits_handle_multi_and_
     assert!(app.find("review.page").is_some());
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    // Ctrl+N/P on a single-question ask must not leak to global Mod+N/Mod+P chords.
+    app.press("ctrl-n");
+    app.press("ctrl-p");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
     app.press("2");
     app.press("enter");
     wait_until(app, |app| {
@@ -428,15 +447,28 @@ fn ask_sheet_enter_works_over_review_and_multi_question_digits_handle_multi_and_
         app.find("ask.sheet.option.1.0").unwrap().selected(),
         Some(false)
     );
-    app.press("down");
+    app.press("j");
     app.press("2");
     assert_eq!(
         app.find("ask.sheet.option.1.1").unwrap().selected(),
         Some(true)
     );
+    app.press("k");
+    app.press("ctrl-n");
     app.press("1");
     assert_eq!(
         app.find("ask.sheet.option.1.0").unwrap().selected(),
+        Some(true)
+    );
+    app.press("ctrl-p");
+    app.press("1");
+    assert_eq!(
+        app.find("ask.sheet.option.0.0").unwrap().selected(),
+        Some(false)
+    );
+    app.press("1");
+    assert_eq!(
+        app.find("ask.sheet.option.0.0").unwrap().selected(),
         Some(true)
     );
     app.press("enter");
@@ -566,8 +598,24 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
             && cx.find("ql.image").is_some()
     });
 
-    // Step back to b_guide.md and press Enter to open it in a tab.
+    // Step back to b_guide.md with left, j/k and Ctrl+N/P, then Enter to open it in a tab.
     app.press("left");
+    wait_until(app, |cx| {
+        label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
+    });
+    app.press("j");
+    wait_until(app, |cx| {
+        label(cx, "ql.path").is_some_and(|p| p.ends_with("c_dot.png"))
+    });
+    app.press("k");
+    wait_until(app, |cx| {
+        label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
+    });
+    app.press("ctrl-n");
+    wait_until(app, |cx| {
+        label(cx, "ql.path").is_some_and(|p| p.ends_with("c_dot.png"))
+    });
+    app.press("ctrl-p");
     wait_until(app, |cx| {
         label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
     });
@@ -959,6 +1007,21 @@ fn ask_sheet_counts_and_steps_through_waiting_and_mission_attention(cx: &mut Tes
         Some("Needs you · 1 of 2")
     );
     assert!(app.find("ask.sheet.command").is_some());
+
+    app.press("ctrl-n");
+    settle(app);
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert_eq!(
+        label(app, "ask.sheet.kicker").as_deref(),
+        Some("Needs you · 2 of 2")
+    );
+    app.press("ctrl-p");
+    settle(app);
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert_eq!(
+        label(app, "ask.sheet.kicker").as_deref(),
+        Some("Needs you · 1 of 2")
+    );
 }
 
 #[gpui_kit::test]
