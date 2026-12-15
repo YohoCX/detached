@@ -3,13 +3,15 @@
 # The tests' sandboxes go on the RAM disk when `make ramdisk` made one: a quarter faster. The build
 # runs first without it, so the linker's temp files stay off it.
 TESTS = cargo test --no-run $(1) && $(if $(wildcard /Volumes/DetachedTests),TMPDIR=/Volumes/DetachedTests) cargo test $(1)
+# The relay is Linux's alone.
+WORKSPACE = --workspace $(if $(filter Windows_NT,$(OS)),--exclude detached-server)
 
 check:
 	cargo fmt --all --check
-	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy $(WORKSPACE) --all-targets -- -D warnings
 # The product as shipped: no tests, no test-only features.
-	cargo clippy --workspace -- -D warnings
-	$(call TESTS,--workspace --no-fail-fast)
+	cargo clippy $(WORKSPACE) -- -D warnings
+	$(call TESTS,$(WORKSPACE) --no-fail-fast)
 
 # Run the Linux merge gate and smoke in a disposable container, as an unprivileged user.
 check-linux-docker:

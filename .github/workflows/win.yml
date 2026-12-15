@@ -36,7 +36,7 @@ jobs:
       - run: command -v make || choco install make --no-progress -y
       - run: echo "RUST_TEST_THREADS=$(nproc)" >> "$GITHUB_ENV"
       # Every crate's warnings and errors in one pass, before make check stops at the first.
-      - run: cargo clippy --workspace --all-targets --keep-going
+      - run: cargo clippy --workspace --exclude detached-server --all-targets --keep-going
         if: hashFiles('WIN_TESTS') == ''
       - run: |
           if [ ! -f WIN_TESTS ]; then make check; make smoke; exit; fi
