@@ -1260,3 +1260,332 @@ fn event_popover_mission_peek_and_toasts_stay_reachable_at_720x480_with_large_te
     assert_reachable(app, "toast.action");
     assert_reachable(app, "overlay.toasts");
 }
+
+#[gpui_kit::test]
+fn screen_dispatch_order_ctrl_n_beats_mission_new_and_j_types_into_filter(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let app = &mut open_app(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let mission_hits = Rc::new(Cell::new(0u32));
+    let spy = mission_hits.clone();
+    let _reg = app.update(|_, cx| {
+        detached_app::actions::register(
+            cx,
+            "mission.new",
+            "New mission",
+            detached_app::actions::Group::View,
+            move |_, _| spy.set(spy.get() + 1),
+        )
+    });
+    app.activity(|a, cx| {
+        a.record(Level::Info, "jump third", cx);
+        a.record(Level::Warn, "jump second", cx);
+        a.record(Level::Error, "jump first", cx);
+    });
+
+    app.press("secondary-8");
+    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    assert_eq!(
+        app.find(("events.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+
+    // Ctrl+N moves down inside Screen and must beat global mission.new (Ctrl+N on Linux).
+    app.press("ctrl-n");
+    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    assert_eq!(
+        mission_hits.get(),
+        0,
+        "Ctrl+N in Screen must beat mission.new"
+    );
+    assert_eq!(
+        app.find(("events.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("ctrl-p");
+    assert_eq!(
+        app.find(("events.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+
+    // With filter focused, j types into the filter rather than moving selection, while Ctrl+N still moves.
+    app.press("/");
+    app.press("j");
+    assert_eq!(app.find("events.screen.filter").unwrap().value(), Some("j"));
+    assert_eq!(
+        app.find(("events.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("ctrl-n");
+    assert_eq!(
+        mission_hits.get(),
+        0,
+        "Ctrl+N in Screen filter must beat mission.new"
+    );
+    assert_eq!(
+        app.find(("events.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+
+    // Pressing the opening chord again closes the screen; outside the screen mission.new runs.
+    app.press("secondary-8");
+    assert!(app.find("events.screen").is_none());
+    app.press("secondary-n");
+    assert_eq!(mission_hits.get(), 1);
+}
+
+#[gpui_kit::test]
+fn events_screen_follows_the_popup_screen_key_contract(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.overview");
+    let trigger_focus = app.update(|w, cx| w.focused(cx));
+
+    app.activity(|a, cx| {
+        a.record(Level::Warn, "xeno warn", cx);
+        a.record(Level::Error, "xeno err", cx);
+        a.record(Level::Error, "alpha err", cx);
+    });
+
+    // Open by chord Mod+8: marks unread events read and avoids duplicate Copy chips.
+    assert!(app.activity(|a, _| a.unread) > 0);
+    app.press("secondary-8");
+    assert_eq!(app.activity(|a, _| a.unread), 0);
+    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    assert!(app.find("events.screen.key.c").is_none());
+    assert!(
+        app.find("events.screen.detail")
+            .is_some_and(|e| e.visible())
+    );
+    assert!(
+        app.find("events.screen.footer")
+            .is_some_and(|e| e.visible())
+    );
+    assert_eq!(
+        app.find(("events.screen.section", 0usize))
+            .unwrap()
+            .selected(),
+        Some(true)
+    );
+    assert_eq!(
+        app.find(("events.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+
+    // j, k, ctrl-n move selection.
+    app.press("j");
+    assert_eq!(
+        app.find(("events.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("k");
+    assert_eq!(
+        app.find(("events.screen.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("ctrl-n");
+    assert_eq!(
+        app.find(("events.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+
+    // 2 picks the 2nd visible row and runs Enter (copies message).
+    app.press("k");
+    app.press("2");
+    assert_eq!(
+        app.find(("events.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    assert_eq!(
+        app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("xeno err")
+    );
+
+    // Right arrow drills into the child screen; Left arrow returns via Overlay::back.
+    app.press("right");
+    assert!(app.find("events.detail").is_some_and(|e| e.visible()));
+    assert!(app.find("overlay.back").is_some_and(|e| e.visible()));
+    app.press("left");
+    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    assert!(app.find("overlay.back").is_none());
+
+    // Clicking a section tab switches sections (Errors: 2 rows) and keeps list focus for Enter/Space.
+    app.click(("events.screen.section", 1usize));
+    assert_eq!(
+        app.find(("events.screen.section", 1usize))
+            .unwrap()
+            .selected(),
+        Some(true)
+    );
+    assert!(app.find(("events.screen.row", 1usize)).is_some());
+    assert!(app.find(("events.screen.row", 2usize)).is_none());
+
+    // /x filters; Backspace empties the filter and returns to list mode.
+    app.press("/");
+    app.press("x");
+    assert_eq!(app.find("events.screen.filter").unwrap().value(), Some("x"));
+    assert_eq!(
+        label(app, ("events.screen.row", 0usize)).as_deref(),
+        Some("xeno err")
+    );
+    assert!(app.find(("events.screen.row", 1usize)).is_none());
+
+    app.press("backspace");
+    assert_eq!(app.find("events.screen.filter").unwrap().value(), Some(""));
+    assert!(app.find(("events.screen.row", 1usize)).is_some());
+    // Back in list mode: j moves selection, Enter copies row 1, Space peeks.
+    app.press("j");
+    assert_eq!(
+        app.find(("events.screen.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("enter");
+    assert_eq!(
+        app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("xeno err")
+    );
+
+    // Space opens Quick Look peek and closes back to Events.
+    app.press("space");
+    assert!(app.find("events.peek").is_some_and(|e| e.visible()));
+    app.press("space");
+    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+
+    // Shift+F10 opens the row's context menu.
+    app.press("shift-f10");
+    assert!(app.update(|w, cx| ui::menu::pick("Copy message", w, cx)));
+    settle(app);
+
+    // x in Errors clears only errors and leaves warnings intact.
+    app.press("x");
+    assert!(app.find(("events.screen.row", 0usize)).is_none());
+    app.press("tab");
+    assert_eq!(
+        label(app, ("events.screen.row", 0usize)).as_deref(),
+        Some("xeno warn")
+    );
+
+    // Escape closes the layer and returns focus to the trigger.
+    app.press("escape");
+    assert!(app.find("events.screen").is_none());
+    assert_eq!(app.update(|w, cx| w.focused(cx)), trigger_focus);
+
+    // Leader E opens Events screen and Shift+Enter opens the Events dock tab.
+    app.press("secondary-shift-space");
+    app.press("e");
+    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    app.press("shift-enter");
+    assert!(app.find("events.screen").is_none());
+    wait_until(app, |cx| cx.find("events.toolbar").is_some());
+}
+
+#[gpui_kit::test]
+fn screen_panel_bounds_stay_still_while_filtering(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.activity(|a, cx| {
+        for i in 0..6 {
+            a.record(Level::Info, format!("event item {i}"), cx);
+        }
+    });
+
+    app.press("secondary-8");
+    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    assert_reachable(app, "events.screen.footer");
+    let panel_before = app.find("overlay.panel").unwrap().bounds();
+    let screen_before = app.find("events.screen").unwrap().bounds();
+
+    // Typing a printable key directly from list mode starts filtering with zero layout shift.
+    app.press("z");
+    assert_eq!(app.find("events.screen.filter").unwrap().value(), Some("z"));
+    assert!(app.find(("events.screen.row", 0usize)).is_none());
+    assert_eq!(app.find("overlay.panel").unwrap().bounds(), panel_before);
+    assert_eq!(app.find("events.screen").unwrap().bounds(), screen_before);
+
+    app.press("backspace");
+    assert!(app.find(("events.screen.row", 0usize)).is_some());
+    assert_eq!(app.find("overlay.panel").unwrap().bounds(), panel_before);
+    assert_eq!(app.find("events.screen").unwrap().bounds(), screen_before);
+}
+
+#[gpui_kit::test]
+fn shortcuts_sheet_opens_on_mod_slash_and_question_mark_and_filters(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    app.press("secondary-/");
+    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
+    assert!(app.find("keymap.sheet.detail").is_some_and(|e| e.visible()));
+    assert_eq!(
+        label(app, ("keymap.sheet.section", 0usize)).as_deref(),
+        Some("All")
+    );
+    assert_eq!(
+        label(app, ("keymap.sheet.section", 1usize)).as_deref(),
+        Some("Pickers")
+    );
+    assert_eq!(
+        label(app, ("keymap.sheet.section", 2usize)).as_deref(),
+        Some("Screens")
+    );
+
+    // Filtering narrows the list to matching actions.
+    app.press("/");
+    app.input("Events");
+    assert_eq!(
+        label(app, ("keymap.sheet.row", 0usize)).as_deref(),
+        Some("Events")
+    );
+
+    // Mod+/ toggles the shortcuts sheet closed.
+    app.press("secondary-/");
+    assert!(app.find("keymap.sheet").is_none());
+
+    // ? from navigation opens the shortcuts sheet, Tab cycles sections, Mod+Enter opens Settings.
+    app.press("?");
+    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
+    app.press("tab");
+    assert_eq!(
+        app.find(("keymap.sheet.section", 1usize))
+            .unwrap()
+            .selected(),
+        Some(true)
+    );
+    app.press("secondary-enter");
+    assert!(app.find("keymap.sheet").is_none());
+    wait_until(app, |app| app.find("settings.keymap").is_some());
+}
+
+#[gpui_kit::test]
+fn screens_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.activity(|a, cx| {
+        a.record(Level::Error, "err event", cx);
+        a.record(Level::Warn, "warn event", cx);
+    });
+    compact_large_text(app);
+
+    app.press("secondary-8");
+    assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+    assert_reachable(app, "events.screen.footer");
+    assert_reachable(app, "events.screen.key.enter");
+    assert_reachable(app, "events.screen.key.openTab");
+    assert_reachable(app, "events.screen.key.x");
+    for i in 0..3usize {
+        assert_reachable(app, ("events.screen.section", i));
+    }
+    app.press("escape");
+    assert!(app.find("events.screen").is_none());
+
+    app.press("secondary-/");
+    assert!(app.find("keymap.sheet").is_some_and(|e| e.visible()));
+    assert_reachable(app, "keymap.sheet.footer");
+    assert_reachable(app, "keymap.sheet.key.primary");
+    for i in 0..6usize {
+        assert_reachable(app, ("keymap.sheet.section", i));
+    }
+    app.press("escape");
+    assert!(app.find("keymap.sheet").is_none());
+}

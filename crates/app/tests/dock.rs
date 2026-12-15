@@ -265,6 +265,11 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
             .find(|&row| app.find(row).is_some_and(|e| e.label() == Some(title)))
             .unwrap_or_else(|| panic!("missing palette action {title}"));
         app.click(row);
+        if title == "Events" {
+            assert!(app.find("events.screen").is_some_and(|e| e.visible()));
+            app.press("shift-enter");
+            assert!(app.find("events.screen").is_none());
+        }
         assert_center(app, title, id, kind);
     }
     run(app, "action.find");

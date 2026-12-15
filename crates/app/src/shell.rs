@@ -655,6 +655,8 @@ impl Shell {
         let side_sizes = SIDES.map(|side| cx.new(|cx| side.load_size(cx)));
         let overview_state = cx.new(|_| overview::OverviewState::default());
         let overlay_layer = cx.new(ui::Overlay::new);
+        ui::overlay::bind_window(window, &overlay_layer, cx);
+        ui::screen::init(cx);
         let scope = Workspace::get(cx).scope().clone();
         let plugin_scope = scope.id().clone();
         let plugins_interest = Interest::view(kernel::plugins::list(cx, scope.clone()), cx);

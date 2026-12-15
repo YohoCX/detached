@@ -345,6 +345,20 @@ pub mod review {
     }
 }
 
+pub mod screen {
+    use gpui_kit::{Pixels, px};
+
+    pub fn row() -> Pixels {
+        super::scale(px(34.))
+    }
+
+    pub fn filter_w() -> Pixels {
+        super::scale(px(220.))
+    }
+
+    pub const LIST_FRAC: f32 = 0.44;
+}
+
 pub mod council {
     use gpui_kit::{Pixels, px};
 

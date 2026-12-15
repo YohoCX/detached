@@ -15,6 +15,7 @@ pub mod page;
 pub mod popup;
 mod quota_meter;
 pub mod repo_picker;
+pub mod screen;
 pub mod segmented;
 pub mod step;
 pub mod suggest;
@@ -47,6 +48,7 @@ pub use overlay::{Layer, Overlay, pinned};
 pub use popup::{DrawnMenu, popup};
 pub use quota_meter::{QuotaLayout, quota_meter};
 pub use repo_picker::{RepoScope, repo_chip, repo_picker};
+pub use screen::{Row, Screen};
 pub use segmented::{segmented, segmented_fill, segmented_tips};
 pub use step::step;
 pub use suggest::Suggest;
@@ -59,6 +61,10 @@ use theme::control;
 /// How widgets look up action chords without `ui` depending on the app's keymap.
 pub trait KeyTips {
     fn chord_for(&self, id: &str, cx: &App) -> String;
+
+    fn keystroke_for(&self, _id: &str, _cx: &App) -> Option<String> {
+        None
+    }
 
     fn chord_for_in(&self, id: &str, _window: &Window, cx: &App) -> String {
         self.chord_for(id, cx)
@@ -88,6 +94,11 @@ pub fn set_key_tips(tips: impl KeyTips + 'static, cx: &mut App) {
 pub fn chord_for(id: &str, cx: &App) -> String {
     cx.try_global::<InstalledKeyTips>()
         .map_or_else(String::new, |t| t.0.chord_for(id, cx))
+}
+
+pub fn keystroke_for(id: &str, cx: &App) -> Option<String> {
+    cx.try_global::<InstalledKeyTips>()
+        .and_then(|t| t.0.keystroke_for(id, cx))
 }
 
 pub fn key_tip(title: &str, id: &str, cx: &App) -> String {

@@ -7,11 +7,14 @@ use gpui_kit::{
     Subscription, Window, div, px,
 };
 
-use crate::actions::Registration;
+use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
 use kernel::activity::{Activity, Level};
 use ui::key_hints::HintClick;
-use ui::{self, DrawnMenu, Icon, space, text, theme};
+use ui::overlay::{Kind, Layer};
+use ui::{self, DrawnMenu, Icon, Menu, Row, Screen, Signal, space, text, theme};
+
+pub const SCREEN_ID: &str = "events.screen";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let events = AppSpec {
@@ -24,7 +27,265 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         repo: None,
     };
     dock::register_app(cx, events);
-    vec![]
+    vec![actions::register(
+        cx,
+        "panel.events",
+        "Events",
+        Group::View,
+        open_screen,
+    )]
+}
+
+fn level_signal(level: Level) -> (Signal, &'static str) {
+    match level {
+        Level::Error => (Signal::Fail, "Error"),
+        Level::Warn => (Signal::Wait, "Warning"),
+        Level::Info => (Signal::Neutral, "Info"),
+    }
+}
+
+fn copy_event(text: String, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    Activity::global(cx).update(cx, |a, cx| a.say("Copied event", false, cx));
+}
+
+fn event_detail_screen(level: Level, body: String) -> Screen {
+    let (signal, level_name) = level_signal(level);
+    let copy_body = body.clone();
+    Screen::new("events.detail", format!("{level_name} event"))
+        .open_label("Copy")
+        .section("Actions", move |_| {
+            let text_all = copy_body.clone();
+            let mut rows = vec![
+                Row::new("Copy message")
+                    .signal(signal)
+                    .open(move |_, cx| copy_event(text_all.clone(), cx)),
+                Row::new("Open Events tab").open(|window, cx| {
+                    ui::overlay::close(window, cx);
+                    dock::open("events", window, cx);
+                }),
+            ];
+            for line in copy_body.lines().filter(|l| !l.trim().is_empty()) {
+                let text_line = line.to_owned();
+                rows.push(
+                    Row::new(text_line.clone())
+                        .open(move |_, cx| copy_event(text_line.clone(), cx)),
+                );
+            }
+            rows
+        })
+        .detail(move |_, _, cx| {
+            let t = theme(cx);
+            div()
+                .whitespace_normal()
+                .font_family(ui::theme::mono(cx))
+                .text_size(text::small())
+                .text_color(t.fg)
+                .child(body.clone())
+                .into_any_element()
+        })
+}
+
+fn peek_event(level: Level, body: String, window: &mut Window, cx: &mut App) {
+    let (signal, level_name) = level_signal(level);
+    let layer = Layer::new(
+        "events.peek",
+        format!("{level_name} event"),
+        Kind::peek(),
+        move |_, cx| {
+            let t = theme(cx);
+            div()
+                .id("events.peek")
+                .test_support()
+                .p(space::XL)
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(ui::signal_dot(signal, cx))
+                        .child(
+                            div()
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .child(level_name),
+                        ),
+                )
+                .child(
+                    div()
+                        .whitespace_normal()
+                        .font_family(ui::theme::mono(cx))
+                        .text_size(text::small())
+                        .text_color(t.fg)
+                        .child(body.clone()),
+                )
+                .into_any_element()
+        },
+    )
+    .on_key(|e, window, cx| {
+        if e.keystroke.key == "space" && !e.keystroke.modifiers.modified() {
+            ui::overlay::back(window, cx);
+            true
+        } else {
+            false
+        }
+    });
+    if let Some(overlay) = ui::overlay::of(window, cx) {
+        overlay.update(cx, |o, cx| o.open(layer, window, cx));
+    }
+}
+
+fn row_id(filter: Option<Level>, id: u64) -> String {
+    let prefix = match filter {
+        None => "all",
+        Some(Level::Error) => "error",
+        Some(Level::Warn) => "warn",
+        Some(Level::Info) => "info",
+    };
+    format!("{prefix}:{id}")
+}
+
+fn parse_row_id(raw: &str) -> (Option<Level>, Option<u64>) {
+    let (prefix, id) = raw.split_once(':').unwrap_or(("all", raw));
+    let filter = match prefix {
+        "error" => Some(Level::Error),
+        "warn" => Some(Level::Warn),
+        "info" => Some(Level::Info),
+        _ => None,
+    };
+    (filter, id.parse().ok())
+}
+
+fn screen_rows(filter: Option<Level>, cx: &App) -> Vec<Row> {
+    let s = Activity::global(cx).read(cx);
+    let now = crate::util::now();
+    s.log
+        .iter()
+        .rev()
+        .filter(|e| e.matches(filter))
+        .map(|e| {
+            let (signal, level_name) = level_signal(e.level);
+            let first = e.text.lines().next().unwrap_or(&e.text).trim().to_owned();
+            let full = e.text.clone();
+            let open_text = full.clone();
+            let peek_text = full.clone();
+            let drill_text = full.clone();
+            let menu_text = full.clone();
+            let level = e.level;
+            let last_id = s.log.last().map_or(e.id, |last| last.id);
+            Row::new(first)
+                .id(row_id(filter, e.id))
+                .meta(crate::util::age(now - e.at))
+                .search(format!("{level_name} {full}"))
+                .signal(signal)
+                .open(move |_, cx| copy_event(open_text.clone(), cx))
+                .peek(move |window, cx| peek_event(level, peek_text.clone(), window, cx))
+                .drill(move |_, _| event_detail_screen(level, drill_text.clone()))
+                .menu(move |_| {
+                    let copy = menu_text.clone();
+                    Menu::default()
+                        .item("Copy message", move |_, cx| copy_event(copy.clone(), cx))
+                        .item("Open Events tab", |window, cx| {
+                            ui::overlay::close(window, cx);
+                            dock::open("events", window, cx);
+                        })
+                        .separator()
+                        .item("Clear events", move |_, cx| {
+                            Activity::global(cx)
+                                .update(cx, |a, cx| a.clear_log_through(filter, last_id, cx));
+                        })
+                })
+        })
+        .collect()
+}
+
+pub fn open_screen(window: &mut Window, cx: &mut App) {
+    let activity = Activity::global(cx);
+    let screen = Screen::new(SCREEN_ID, "Events")
+        .action("panel.events")
+        .empty("The event log is empty. It shows events from the current run.")
+        .open_label("Copy")
+        .section("All", |cx| screen_rows(None, cx))
+        .section("Errors", |cx| screen_rows(Some(Level::Error), cx))
+        .section("Warnings", |cx| screen_rows(Some(Level::Warn), cx))
+        .detail(|row, _, cx| {
+            let t = theme(cx);
+            let now = crate::util::now();
+            let (filter, id) = parse_row_id(&row.id);
+            let activity = Activity::global(cx);
+            let (entry, unread_last) = {
+                let s = activity.read(cx);
+                let entry = id.and_then(|id| s.log.iter().find(|e| e.id == id).cloned());
+                let unread_last = (s.unread > 0).then(|| {
+                    s.log
+                        .iter()
+                        .rfind(|e| e.unread && e.matches(filter))
+                        .map(|e| e.id)
+                });
+                (entry, unread_last.flatten())
+            };
+            if let Some(last) = unread_last {
+                cx.defer(move |cx| {
+                    activity.update(cx, |a, cx| a.read_log_through(filter, last, cx));
+                });
+            }
+            let Some(e) = entry else {
+                return div()
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child(row.label.clone())
+                    .into_any_element();
+            };
+            let (signal, level_name) = level_signal(e.level);
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(ui::signal_dot(signal, cx))
+                        .child(level_name)
+                        .child("·")
+                        .child(crate::util::age(now - e.at)),
+                )
+                .child(
+                    div()
+                        .whitespace_normal()
+                        .font_family(ui::theme::mono(cx))
+                        .text_size(text::small())
+                        .text_color(t.fg)
+                        .child(e.text),
+                )
+                .into_any_element()
+        })
+        .key("x", "Clear", |row, _, cx| {
+            let (filter, _) = parse_row_id(&row.id);
+            Activity::global(cx).update(cx, |a, cx| {
+                if let Some(last) = a.log.last().map(|e| e.id) {
+                    a.clear_log_through(filter, last, cx);
+                }
+            });
+        })
+        .open_tab("Open as tab", |window, cx| {
+            ui::overlay::close(window, cx);
+            dock::open("events", window, cx);
+        })
+        .watch(&activity);
+    ui::screen::toggle(screen, window, cx);
+    if ui::overlay::of(window, cx).is_some_and(|o| o.read(cx).active() == Some(SCREEN_ID)) {
+        let last = activity.read(cx).log.last().map(|e| e.id);
+        if let Some(last) = last {
+            activity.update(cx, |a, cx| a.read_log_through(None, last, cx));
+        }
+    }
 }
 
 fn view(cx: &mut App) -> AnyView {

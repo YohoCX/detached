@@ -2,6 +2,7 @@
 //! its × button and its trigger key, restoring focus to the trigger. Toasts sit in a passive stack.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -12,7 +13,8 @@ use gpui_kit::{
     Entity, FocusHandle, Focusable, FontWeight, Global, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId, MouseButton,
     ParentElement, Pixels, Point, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    Styled, Subscription, WeakEntity, Window, WindowId, anchored, deferred, div, point,
+    prelude::FluentBuilder, px,
 };
 
 thread_local! {
@@ -99,6 +101,35 @@ gpui_kit::actions!(overlay, [Back]);
 struct KeyBindings;
 impl Global for KeyBindings {}
 
+#[derive(Default)]
+struct Hosts(HashMap<WindowId, WeakEntity<Overlay>>);
+impl Global for Hosts {}
+
+pub fn bind_window(window: &Window, overlay: &Entity<Overlay>, cx: &mut App) {
+    let hosts = &mut cx.default_global::<Hosts>().0;
+    hosts.retain(|_, v| v.upgrade().is_some());
+    hosts.insert(window.window_handle().window_id(), overlay.downgrade());
+}
+
+pub fn of(window: &Window, cx: &App) -> Option<Entity<Overlay>> {
+    cx.try_global::<Hosts>()?
+        .0
+        .get(&window.window_handle().window_id())?
+        .upgrade()
+}
+
+pub fn close(window: &mut Window, cx: &mut App) {
+    if let Some(overlay) = of(window, cx) {
+        overlay.update(cx, |o, cx| o.close(window, cx));
+    }
+}
+
+pub fn back(window: &mut Window, cx: &mut App) {
+    if let Some(overlay) = of(window, cx) {
+        overlay.update(cx, |o, cx| o.back(window, cx));
+    }
+}
+
 use super::key_hints::HintClick;
 use super::theme::{control, space};
 use super::{
@@ -112,6 +143,8 @@ pub mod size {
     pub const SHEET_WIDE: Pixels = px(820.);
     pub const SHEET_MAX_H: Pixels = px(780.);
     pub const SHEET: Pixels = px(590.);
+    pub const SCREEN_W: Pixels = px(1200.);
+    pub const SCREEN_H: Pixels = px(820.);
     pub const PEEK_W: Pixels = px(790.);
     pub const PEEK_H: Pixels = px(570.);
     pub const POPOVER: Pixels = px(416.);
@@ -125,6 +158,10 @@ pub enum Kind {
     Sheet {
         width: Pixels,
         max_height: Option<Pixels>,
+    },
+    Screen {
+        width: Pixels,
+        height: Pixels,
     },
     Peek {
         width: Pixels,
@@ -144,6 +181,20 @@ impl Kind {
         }
     }
 
+    pub fn screen() -> Self {
+        Self::Screen {
+            width: size::SCREEN_W,
+            height: size::SCREEN_H,
+        }
+    }
+
+    pub fn picker() -> Self {
+        Self::Screen {
+            width: size::SHEET,
+            height: size::SCREEN_H,
+        }
+    }
+
     pub fn peek() -> Self {
         Self::Peek {
             width: size::PEEK_W,
@@ -159,12 +210,12 @@ impl Kind {
     }
 
     fn default_scrim(self) -> bool {
-        matches!(self, Self::Sheet { .. })
+        matches!(self, Self::Sheet { .. } | Self::Screen { .. })
     }
 
     fn duration(self) -> Duration {
         match self {
-            Self::Sheet { .. } => motion::SHEET,
+            Self::Sheet { .. } | Self::Screen { .. } => motion::SHEET,
             Self::Peek { .. } => motion::PEEK,
             Self::Popover { .. } => motion::FAST,
         }
@@ -180,9 +231,11 @@ pub struct Layer {
     pub id: SharedString,
     pub title: SharedString,
     pub kind: Kind,
+    pub family: Option<SharedString>,
     pub scrim: bool,
     pub trigger_key: Option<SharedString>,
     pub trigger: Option<FocusHandle>,
+    focus: Option<FocusHandle>,
     backdrop_right: Pixels,
     header: Option<Body>,
     footer: Option<Body>,
@@ -206,9 +259,11 @@ impl Layer {
             id: id.into(),
             title: title.into(),
             kind,
+            family: None,
             scrim: kind.default_scrim(),
             trigger_key: None,
             trigger: None,
+            focus: None,
             backdrop_right: px(0.),
             header: None,
             footer: None,
@@ -220,6 +275,16 @@ impl Layer {
             watch: None,
             body: Rc::new(body),
         }
+    }
+
+    pub fn family(mut self, family: impl Into<SharedString>) -> Self {
+        self.family = Some(family.into());
+        self
+    }
+
+    pub fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
     }
 
     pub fn scrim(mut self, on: bool) -> Self {
@@ -329,6 +394,13 @@ impl Overlay {
         self.active.as_ref().map(|l| l.id.as_ref())
     }
 
+    pub(crate) fn matches_trigger(&self, keystroke: &Keystroke, cx: &App) -> bool {
+        self.active
+            .as_ref()
+            .and_then(|l| l.trigger_key.as_deref())
+            .is_some_and(|k| trigger_matches(k, keystroke, false, cx))
+    }
+
     pub fn popover_anchor(&self, id: &str) -> Option<(Point<Pixels>, Pixels)> {
         let layer = self.active.as_ref().filter(|l| l.id.as_ref() == id)?;
         match layer.kind {
@@ -367,6 +439,15 @@ impl Overlay {
             .map(|w| w(cx));
     }
 
+    fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        let target = self
+            .active
+            .as_ref()
+            .and_then(|l| l.focus.as_ref())
+            .unwrap_or(&self.focus);
+        window.focus(target, cx);
+    }
+
     /// Replaces any active layer (pushing it onto Back history) and focuses the overlay.
     pub fn open(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         if self.active.is_none() {
@@ -377,7 +458,7 @@ impl Overlay {
         self.active = Some(layer);
         self.generation += 1;
         self.install_watch(cx);
-        window.focus(&self.focus, cx);
+        self.focus_active(window, cx);
         cx.notify();
     }
 
@@ -389,14 +470,18 @@ impl Overlay {
         self.active = Some(layer);
         self.generation += 1;
         self.install_watch(cx);
-        window.focus(&self.focus, cx);
+        self.focus_active(window, cx);
         cx.notify();
     }
 
-    /// Closes if `layer.id` is already open; otherwise opens it.
+    /// Closes if `layer.id` is already open; replaces same-family siblings; otherwise opens it.
     pub fn toggle(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         if self.active.as_ref().is_some_and(|a| a.id == layer.id) {
             self.close(window, cx);
+        } else if layer.family.is_some()
+            && self.active.as_ref().and_then(|a| a.family.as_ref()) == layer.family.as_ref()
+        {
+            self.replace(layer, window, cx);
         } else {
             self.open(layer, window, cx);
         }
@@ -409,7 +494,7 @@ impl Overlay {
                 self.active = Some(prev);
                 self.generation += 1;
                 self.install_watch(cx);
-                window.focus(&self.focus, cx);
+                self.focus_active(window, cx);
                 cx.notify();
             }
             None => self.close(window, cx),
@@ -433,6 +518,10 @@ impl Overlay {
 
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let me_entity = cx.entity();
+        if of(window, cx).as_ref() != Some(&me_entity) {
+            bind_window(window, &me_entity, cx);
+        }
         let Some(layer) = &self.active else {
             return div().into_any_element();
         };
@@ -542,6 +631,7 @@ impl Render for Overlay {
             _ => None,
         };
 
+        let is_screen = matches!(kind, Kind::Screen { .. });
         let panel = glass(div(), cx)
             .id("overlay.panel")
             .test_support()
@@ -561,13 +651,15 @@ impl Render for Overlay {
                 Kind::Sheet { width, max_height } => p
                     .w(width.min(max_w))
                     .max_h(max_height.map_or(max_h, |h| h.min(max_h))),
-                Kind::Peek { width, height } => p.w(width.min(max_w)).h(height.min(max_h)),
+                Kind::Screen { width, height } | Kind::Peek { width, height } => {
+                    p.w(width.min(max_w)).h(height.min(max_h))
+                }
                 Kind::Popover { .. } => {
                     let (w, _, _, h) = popover_pos.unwrap();
                     p.w(w).max_h(h)
                 }
             })
-            .child(header)
+            .when(!is_screen, |p| p.child(header))
             .child(if fixed {
                 div()
                     .flex()
@@ -635,11 +727,10 @@ impl Render for Overlay {
                 }
             })
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
-                let is_trigger = trigger_key.as_deref().is_some_and(|k| {
-                    Keystroke::parse_with_os(k, cx.platform_info().os).is_ok_and(|target| {
-                        e.keystroke.key == target.key && e.keystroke.modifiers == target.modifiers
-                    })
-                });
+                let in_input = window.context_stack().iter().any(|c| c.contains("Input"));
+                let is_trigger = trigger_key
+                    .as_deref()
+                    .is_some_and(|k| trigger_matches(k, &e.keystroke, in_input, cx));
                 if e.keystroke.key == "escape" || is_trigger {
                     me.update(cx, |this, cx| this.close(window, cx));
                     cx.stop_propagation();
@@ -652,7 +743,7 @@ impl Render for Overlay {
                     cx.stop_propagation();
                 } else if e.keystroke.key == "backspace"
                     && !e.keystroke.modifiers.modified()
-                    && !window.context_stack().iter().any(|c| c.contains("Input"))
+                    && !in_input
                 {
                     me.update(cx, |this, cx| this.back(window, cx));
                     cx.stop_propagation();
@@ -672,6 +763,15 @@ impl Render for Overlay {
         .with_priority(POPUP_PRIORITY + 1)
         .into_any_element()
     }
+}
+
+fn trigger_matches(trigger: &str, keystroke: &Keystroke, in_input: bool, cx: &App) -> bool {
+    Keystroke::parse_with_os(trigger, cx.platform_info().os).is_ok_and(|target| {
+        let bare = !target.modifiers.control && !target.modifiers.alt && !target.modifiers.platform;
+        !(bare && in_input)
+            && keystroke.key == target.key
+            && keystroke.modifiers == target.modifiers
+    })
 }
 
 /// Scrollable body over an optional pinned footer bar.

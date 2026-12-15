@@ -36,7 +36,8 @@ Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux) to see the which-key hint. Fol
 Overview, R for Review, S for Switch Session or Tab, T for Terminal, F for navigation labels, H for
 Places, J for Needs you, N for New chat, C for Changes, E for Events, B for Branches, M for Merge
 Requests, G for Pipelines, U for Council, D for Docs, A for Session Archive, Space (or the leader
-again) for Find Action, Z to maximize the pane, or Right / Down to split. Esc dismisses the hint.
+again) for Find Action, Z to maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split.
+Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.review": "Ctrl+G R"`.
 Each override replaces all default chords for its action. The leader works everywhere, terminals and
 text fields included; a custom sequence starting with Cmd (Ctrl on Linux) works in text fields and
@@ -114,6 +115,7 @@ scrolling or a focus change dismisses the labels.
 | `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |
 | `session.switch` | Switch Session or Tab | Cmd+K, Cmd+Shift+Space S | Sessions | F |
 | `hints.open` | Show Navigation Labels | F, Cmd+Shift+Space F | 0.8.0 | X4 |
+| `keymap.sheet` | Keyboard shortcuts sheet | Cmd+/, ?, Cmd+Shift+Space ? | 0.9.0 | F |
 | `waiting.show` | Needs you across sessions and connected hosts | Cmd+J, Cmd+Shift+Space J | 0.8.0 | F |
 | `session.next` | Next Session | Alt+Down | Sessions | F |
 | `session.prev` | Previous Session | Alt+Up | Sessions | F |
@@ -156,3 +158,28 @@ either way (`"*"` in `shell` keeps only the leader).
 
 With an empty session switcher query, Cmd+1 through Cmd+6 on macOS (Ctrl+1 through Ctrl+6 on Linux)
 open the corresponding waiting entry or recent chat or terminal.
+
+## Popup screens
+
+Popup screens (such as Events on Mod+8 and Keyboard Shortcuts on Mod+/) and pickers share one fixed
+key contract. These keys are not rebindable. Esc always closes the whole overlay layer; leaving a
+screen's filter is Backspace, not Esc. Single-key `review.*` bindings keep working only in Review.
+
+| Key | Screen, list mode | Picker, or a screen while filtering |
+| --- | --- | --- |
+| ↑ ↓, Ctrl+P / Ctrl+N | Move selection | Move selection |
+| j / k | Move selection | Typed |
+| 1–9 | Pick the nth visible row (runs Enter) | Mod+1–9 picks in a picker |
+| Any other printable key, or / | Starts filtering with that character | Typed |
+| Backspace | Back (or close when there is no history) | Deletes; emptying a screen's filter returns to list mode, and Backspace on an empty picker filter goes Back |
+| Enter | Run the row's primary action | Same |
+| Shift+Enter | Open as a dock tab (screens with a dock app) | Same |
+| Mod+Enter | Run the screen's primary footer action | Same |
+| Space | Quick Look of the row | Typed |
+| → / l | Drill into a child screen or row actions | → when the caret is at the end |
+| ← / h, Mod+[ (Alt+← on Linux) | Back, or close when there is no history | ← when the caret is at 0 |
+| Tab / Shift+Tab | Next / previous section (or next control when there are no sections, trapped) | Same |
+| Shift+F10 / Menu | Open the row's context menu | Same |
+| F | Navigation labels | Typed |
+| Screen row action letters | Run the row action shown in the footer | Unavailable (dimmed in the footer) |
+| Esc, opening chord, outside click, × | Close the layer and return focus | Same |

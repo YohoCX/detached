@@ -33,6 +33,7 @@ pub fn register(cx: &mut App) {
     ui::set_key_tips(keymap::Tips, cx);
     let kept = [
         shell::register(cx),
+        keymap::register(cx),
         dock::register(cx),
         nav::register(cx),
         repos::register(cx),
