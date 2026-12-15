@@ -21,6 +21,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 use ui::key_hints::HintClick;
+use ui::menu::ContextMenu;
 use ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
 
 pub struct Skin {
@@ -390,7 +391,9 @@ impl TabGroupRenderer for Group {
                         .min_w(px(16.))
                         .px_0()
                         .when(!on && !l.unsaved, |b| {
-                            b.invisible().group_hover("tab", |s| s.visible())
+                            b.tab_stop(false)
+                                .invisible()
+                                .group_hover("tab", |s| s.visible())
                         })
                         .when(l.unsaved, |b| {
                             b.child(
@@ -447,13 +450,23 @@ impl TabGroupRenderer for Group {
                 });
                 let menu_closed = closed.clone();
                 let menu_select = select.clone();
+                let tab_focus = window
+                    .use_keyed_state(
+                        SharedString::from(format!("tab.focus.{id:?}")),
+                        cx,
+                        |_, cx| cx.focus_handle().tab_index(0).tab_stop(true),
+                    )
+                    .read(cx)
+                    .clone();
                 div()
                     .id(l.id.clone())
                     .test_support()
+                    .track_focus(&tab_focus)
                     .role(Role::Tab)
                     .aria_toggled(on.into())
                     .aria_selected(on && focused)
                     .aria_label(l.marked())
+                    .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
                     .group("tab")
                     .flex()
                     .map(|d| match sole {
@@ -505,10 +518,7 @@ impl TabGroupRenderer for Group {
                             d.update(cx, |d, cx| d.keep(cx));
                         }
                     })
-                    .on_aux_click(move |e, window, cx| {
-                        if !e.is_secondary() {
-                            return;
-                        }
+                    .on_context_menu(move |_| {
                         let mut menu = ui::Menu::default()
                             .item_if(closable, "Close", {
                                 let closed = menu_closed.clone();
@@ -546,7 +556,7 @@ impl TabGroupRenderer for Group {
                                 .separator()
                                 .item("Copy Path", ui::menu::copy_path(path));
                         }
-                        menu.show(e.position(), window, cx);
+                        menu
                     })
                     .when(closable, |d| {
                         d.on_mouse_down(MouseButton::Middle, move |_, window, cx| {

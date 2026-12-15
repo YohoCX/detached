@@ -17,6 +17,7 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
 use crate::terminal;
+use ui::key_hints::HintClick;
 use ui::page::{Tone, button, card, item, labeled, layout, path, primary, toggle};
 use ui::{self, text, theme};
 
@@ -366,7 +367,7 @@ impl Render for Page {
                 let (on, id) = (config.shows(p), format!("agents.{}.enabled", p.id));
                 let label = format!("Enable {}", p.name);
                 toggle(SharedString::from(id), on, label, window, cx)
-                    .on_click(cx.listener(move |page, _, _, cx| {
+                    .on_hint_click(cx.listener(move |page, _, _, cx| {
                         send(&page.scope, Edit::Enabled(p.id.into(), !on), cx);
                     }))
                     .into_any_element()

@@ -3144,3 +3144,33 @@ fn explorer_ref_picker_inline_reset_and_clicks_keep_current_repo(cx: &mut TestAp
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn shift_f10_opens_context_menu_on_focused_tree_row(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "app");
+        sb.commit(&r, "hello.txt", "hi\n", "add hello");
+    });
+    open_tree(cx, "app");
+    wait_until(cx, |cx| tree(cx).contains(&"hello.txt".into()));
+
+    click_row(cx, "hello.txt");
+    assert_eq!(cx.find("tree.rows").and_then(|e| e.focused()), Some(true));
+
+    cx.press("shift-f10");
+    assert!(cx.update(|w, cx| ui::menu::pick("Copy Relative Path", w, cx)));
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|c| c.text().map(|s| s.to_string()))
+            .as_deref(),
+        Some("hello.txt")
+    );
+
+    cx.press("menu");
+    assert!(cx.update(|w, cx| ui::menu::pick("Copy Absolute Path", w, cx)));
+    assert!(
+        cx.read_from_clipboard()
+            .and_then(|c| c.text().map(|s| s.to_string()))
+            .is_some_and(|p| p.ends_with("hello.txt"))
+    );
+}

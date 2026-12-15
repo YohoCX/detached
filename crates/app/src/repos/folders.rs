@@ -8,6 +8,7 @@ use kernel::calls::{Folders, Scope, WorkspaceEdit};
 
 use crate::shell;
 use crate::util::folder_name;
+use ui::key_hints::HintClick;
 use ui::{self, Layer, overlay, space, theme};
 
 pub(super) fn open(scope: Scope, window: &mut Window, cx: &mut App) {
@@ -152,7 +153,7 @@ impl Render for Picker {
                         ui::quiet_button("repos.browseHostFolder", "Browse", cx)
                             .test_support()
                             .when(!self.saving, |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| this.browse(cx)))
+                                b.on_hint_click(cx.listener(|this, _, _, cx| this.browse(cx)))
                             }),
                     ),
             )
@@ -188,7 +189,7 @@ impl Render for Picker {
                             ui::button(id.to_owned(), label.to_owned(), cx)
                                 .test_support()
                                 .when(!self.saving, |b| {
-                                    b.on_click(cx.listener(move |this, _, window, cx| {
+                                    b.on_hint_click(cx.listener(move |this, _, window, cx| {
                                         this.path.update(cx, |input, cx| {
                                             input.set_value(path.clone(), window, cx)
                                         });
@@ -209,7 +210,9 @@ impl Render for Picker {
                         ui::primary_button("repos.addHostFolder", title, cx)
                             .aria_label(format!("{title}: {folder}"))
                             .when(enabled, |b| {
-                                b.on_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
+                                b.on_hint_click(
+                                    cx.listener(|this, _, window, cx| this.add(window, cx)),
+                                )
                             })
                             .when(!enabled, |b| b.opacity(0.5)),
                         !enabled,

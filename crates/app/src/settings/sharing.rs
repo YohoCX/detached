@@ -14,6 +14,7 @@ use kernel::settings::Settings;
 use kernel::sharing::{RepoEdit, Sharing, SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
 
+use ui::key_hints::HintClick;
 use ui::page::{
     Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path, primary,
     refresh, state, tag, toggle,
@@ -422,7 +423,7 @@ impl Page {
             cx,
         )
         .when(!self.busy, |toggle| {
-            toggle.on_click(cx.listener(move |this, _, _, cx| {
+            toggle.on_hint_click(cx.listener(move |this, _, _, cx| {
                 this.write(
                     "marks",
                     cx,
@@ -916,7 +917,7 @@ impl Render for Page {
             item(kind.title(), None, cx).child(toggle(id, shared, label, window, cx).when(
                 !self.busy,
                 |t| {
-                    t.on_click(cx.listener(move |this, _, _, cx| {
+                    t.on_hint_click(cx.listener(move |this, _, _, cx| {
                         let to = if shared { Scope::Local } else { Scope::Shared };
                         this.edit_repo("defaults", cx, RepoEdit::Default(kind, to));
                     }))

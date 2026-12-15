@@ -389,6 +389,25 @@ impl Changes {
                 .as_ref()
                 .is_some_and(|(sr, sp)| sr == repo && sp == &c.path)
         });
+        if ui::menu::is_trigger(e) {
+            if let Some(i) = at {
+                let (row, repo, c) = files[i];
+                let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+                    rev: info.merge_base.clone(),
+                });
+                let doc = DiffDoc {
+                    repo: repo.to_owned(),
+                    path: c.path.clone(),
+                    orig_path: c.orig_path.clone(),
+                    left,
+                    right: Side::Worktree,
+                };
+                let pos = ui::menu::list_anchor(&self.scroll, row, ui::theme::control::height());
+                super::change_menu(doc, status_of(c)).show(pos, w, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let k = &e.keystroke;
         match k.key.as_str() {
             "space" if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {

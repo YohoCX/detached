@@ -21,6 +21,7 @@ use kernel::session::Item;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
+use ui::menu::ContextMenu;
 use ui::{self, GAP, segmented, text, theme};
 
 pub(super) struct ArchiveDocs;
@@ -460,14 +461,8 @@ fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
                         id: past.id.clone(),
                         archived: Some(!past.archived()),
                     };
-                    row.on_aux_click(move |event, window, cx| {
-                        if event.is_secondary() {
-                            crate::chat::history_menu(edit.clone(), None, true, cx).show(
-                                event.position(),
-                                window,
-                                cx,
-                            );
-                        }
+                    row.on_context_menu(move |cx| {
+                        crate::chat::history_menu(edit.clone(), None, true, cx)
                     })
                 })
                 .on_hint_click(move |_, window, cx| dock::show(doc.clone(), window, cx))
@@ -930,16 +925,32 @@ impl Render for Archive {
         }
         let no_tabs = tabs.is_empty();
         if !no_tabs {
-            let filters = dock::CATEGORIES.into_iter().map(|(id, title)| {
-                let on = self.category == Some(id);
-                let button = SharedString::from(format!("archive.filter.{id}"));
-                segmented::label(button, title, on, cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(move |view, _, _, cx| {
-                        view.category = (!on).then_some(id);
-                        cx.notify();
-                    }))
-            });
+            let count = dock::CATEGORIES.len();
+            let view = cx.entity();
+            let filters = dock::CATEGORIES
+                .into_iter()
+                .enumerate()
+                .map(|(i, (id, title))| {
+                    let on = self.category == Some(id);
+                    let button = SharedString::from(format!("archive.filter.{id}"));
+                    let view = view.clone();
+                    segmented::on_arrows(
+                        segmented::label(button, title, on, cx)
+                            .test_support()
+                            .on_hint_click(cx.listener(move |view, _, _, cx| {
+                                view.category = (!on).then_some(id);
+                                cx.notify();
+                            })),
+                        i,
+                        count,
+                        move |next, _, cx| {
+                            view.update(cx, |s, cx| {
+                                s.category = Some(dock::CATEGORIES[next].0);
+                                cx.notify();
+                            });
+                        },
+                    )
+                });
             page = page.child(
                 div()
                     .flex()

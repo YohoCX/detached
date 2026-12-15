@@ -29,7 +29,7 @@ use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
-use ui::menu::copy_path;
+use ui::menu::{ContextMenu, copy_path};
 use ui::tree::{chevron, nest, slot};
 use ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
 
@@ -306,13 +306,10 @@ impl Sidebar {
         let remove = edit(scope, WorkspaceEdit::RemoveFolder(path.clone()));
         let menu_remove = remove.clone();
         let (key, tip) = (path.clone(), SharedString::from(path.clone()));
-        let menu = move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
-            if e.is_secondary() {
-                folder_menu(this.clone(), &path, open, cx)
-                    .separator()
-                    .item("Remove Folder", menu_remove.clone())
-                    .show(e.position(), window, cx);
-            }
+        let menu = move |cx: &mut App| {
+            folder_menu(this.clone(), &path, open, cx)
+                .separator()
+                .item("Remove Folder", menu_remove.clone())
         };
         let t = theme(cx);
         let chat = folder.to_string();
@@ -327,13 +324,14 @@ impl Sidebar {
         line(ix, 0)
             .group(ui::HOVER)
             .hover(|s| s.bg(t.hover))
+            .focus_visible(|s| s.bg(t.hover).shadow(vec![ui::marker(cx)]))
             .role(Role::Button)
             .aria_expanded(open)
             .aria_label(folder_name(folder).to_string())
             .aria_description(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
-            .on_aux_click(menu)
+            .on_context_menu(menu)
             .child(slot().text_color(t.muted).child(chevron(open)))
             .child(
                 name_of(format!("{}/", folder_name(folder)))
@@ -372,17 +370,14 @@ impl Sidebar {
         let (key, menu, tip) = (path.to_string(), path.to_string(), SharedString::from(path));
         line(ix, depth)
             .hover(|s| s.bg(t.hover))
+            .focus_visible(|s| s.bg(t.hover).shadow(vec![ui::marker(cx)]))
             .role(Role::Button)
             .aria_expanded(open)
             .aria_label(name.to_string())
             .aria_description(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
-            .on_aux_click(move |e, window, cx| {
-                if e.is_secondary() {
-                    folder_menu(this.clone(), &menu, open, cx).show(e.position(), window, cx)
-                }
-            })
+            .on_context_menu(move |cx| folder_menu(this.clone(), &menu, open, cx))
             .child(slot().text_color(t.muted).child(chevron(open)))
             .child(name_of(name.to_string()))
             .children((changes > 0).then(|| changed(changes, &t)))
@@ -504,17 +499,14 @@ impl Sidebar {
                 true => d.bg(t.active_bg).shadow(vec![ui::marker(cx)]),
                 false => d.hover(|s| s.bg(t.hover)),
             })
+            .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
             .role(Role::ListItem)
             .aria_label(folder_name(&path).to_string())
             .aria_description(tip.clone())
             .aria_selected(selected)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(move |_, _, cx| select_repo(&select, cx))
-            .on_aux_click(move |e, window, cx| {
-                if e.is_secondary() {
-                    repo_menu(scope.clone(), &path, solo).show(e.position(), window, cx);
-                }
-            })
+            .on_context_menu(move |_| repo_menu(scope.clone(), &path, solo))
             .child(slot().children(toggle))
             .child(name)
             .children(
@@ -608,6 +600,7 @@ fn line(ix: usize, depth: usize) -> ObservedElement<Stateful<Div>> {
     let row = div()
         .id(("sidebar.row", ix))
         .test_support()
+        .tab_index(0)
         .flex()
         .items_center()
         .gap(ui::space::XS)

@@ -1071,3 +1071,120 @@ fn hud_header_footer_and_toast_hold_bounds_at_130_percent(cx: &mut TestAppContex
         "events toolbar clipped: warnings={warn_seg:?} clear={clear_b:?} bar={bar_warn:?}"
     );
 }
+
+#[gpui_kit::test]
+fn overlay_traps_tab_returns_focus_and_back_chord_pops_drilled_popup(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let tree = worktree(sb, "api", "renewal");
+        sb.commit(&tree, "work.txt", "done\n", "session work");
+        sessions::adopt(&sb.state, &ws, "Renewal", &[tree.display().to_string()]).unwrap();
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| app.find("overview.ready.0").is_some());
+
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo_path, "ask Bash {\"command\":\"echo hi\"}".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
+    });
+
+    app.click("rail.overview");
+    wait_until(app, |app| app.find("overview.ready.0").is_some());
+    let trigger_focus = app.update(|w, cx| w.focused(cx));
+
+    // Open MissionPeek and verify Tab stays trapped inside overlay.panel.
+    app.press("space");
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    for key in ["tab", "tab", "tab", "tab", "tab", "shift-tab", "shift-tab"] {
+        app.press(key);
+        let (focus, in_overlay) = app.update(|w, cx| {
+            (
+                w.focused(cx),
+                w.context_stack().iter().any(|c| c.contains("Overlay")),
+            )
+        });
+        assert!(focus.is_some(), "{key} must keep focus on a control");
+        assert_ne!(focus, trigger_focus, "{key} must not escape open overlay");
+        assert!(in_overlay, "{key} must stay inside overlay.panel");
+    }
+
+    // Drill into AskSheet on top of MissionPeek; Back chord returns to MissionPeek.
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert!(app.find("overlay.back").is_some_and(|e| e.visible()));
+
+    let back_key = if cfg!(target_os = "macos") {
+        "secondary-["
+    } else {
+        "alt-left"
+    };
+    app.press(back_key);
+    assert!(app.find("ask.sheet").is_none());
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    assert!(app.find("overlay.back").is_none());
+
+    // Closing via Escape returns focus to the trigger.
+    app.press("escape");
+    assert!(app.find("mission.peek").is_none());
+    assert_eq!(app.update(|w, cx| w.focused(cx)), trigger_focus);
+}
+
+#[gpui_kit::test]
+fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let tree = worktree(sb, "api", "renewal");
+        sb.commit(&tree, "work.txt", "done\n", "session work");
+        sessions::adopt(&sb.state, &ws, "Renewal", &[tree.display().to_string()]).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| app.find("overview.ready.0").is_some());
+
+    // Tab reaches overlay.close (ui::icon_button) inside an open sheet and Enter activates it
+    // without triggering MissionPeek's Enter shortcut (which would leave Overview for the room).
+    app.click("overview.ready.0");
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    let panel_focus = app.update(|w, cx| w.focused(cx));
+    app.press("tab");
+    let close_focus = app.update(|w, cx| w.focused(cx));
+    assert!(close_focus.is_some());
+    assert_ne!(
+        close_focus, panel_focus,
+        "Tab must advance focus from overlay.panel to overlay.close"
+    );
+    app.press("enter");
+    assert!(
+        app.find("mission.peek").is_none(),
+        "Enter on focused overlay.close must close the sheet"
+    );
+    assert!(
+        app.find("overview.ready.0").is_some_and(|e| e.visible()),
+        "activating overlay.close must stay on Overview rather than opening the session room"
+    );
+
+    // F labels a former plain-.on_click target (Settings nav row) and activates it.
+    app.press("secondary-,");
+    wait_until(app, |app| app.find("settings.nav.appearance").is_some());
+    app.press("f");
+    let code = app.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::snapshots(w)
+            .into_iter()
+            .find(|node| {
+                node.visible()
+                    && node.description() == Some("Appearance")
+                    && node
+                        .path()
+                        .last()
+                        .is_some_and(|id| id.to_string().starts_with("key-hint.label."))
+            })
+            .and_then(|node| node.label().map(str::to_owned))
+            .expect("F must label the Appearance settings nav row")
+    });
+    for ch in code.chars() {
+        app.press(&ch.to_string());
+    }
+    wait_until(app, |app| app.find("settings.appearance").is_some());
+}

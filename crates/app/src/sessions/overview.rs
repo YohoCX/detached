@@ -30,6 +30,7 @@ use crate::files::{DiffDoc, Side, show_diff};
 use crate::repos::status::CheckoutStatus;
 use crate::{actions, chat, forge, processes, search, shell, util};
 use ui::key_hints::HintClick;
+use ui::menu::ContextMenu;
 use ui::theme::{mono, room as room_size, segment};
 use ui::{self, GAP, radius, space, text, theme};
 
@@ -633,7 +634,7 @@ impl Overview {
                 "room.lens.changes",
                 "Changes",
                 "Changes",
-                Lens::Changes,
+                0,
                 lens,
                 right_compact,
                 cx,
@@ -642,7 +643,7 @@ impl Overview {
                 "room.lens.preview",
                 "Preview",
                 "Preview",
-                Lens::Preview,
+                1,
                 lens,
                 right_compact,
                 cx,
@@ -651,7 +652,7 @@ impl Overview {
                 "room.lens.council",
                 "Council & CI",
                 "Council",
-                Lens::Council,
+                2,
                 lens,
                 right_compact,
                 cx,
@@ -660,7 +661,7 @@ impl Overview {
                 "room.lens.processes",
                 "Processes & Files",
                 "Processes",
-                Lens::Processes,
+                3,
                 lens,
                 right_compact,
                 cx,
@@ -814,43 +815,61 @@ impl Overview {
     }
 }
 
+const LENSES: [Lens; 4] = [Lens::Changes, Lens::Preview, Lens::Council, Lens::Processes];
+
 fn lens_button(
     id: &'static str,
     full_label: &'static str,
     compact_label: &'static str,
-    target: Lens,
+    index: usize,
     current: Lens,
     compact: bool,
     cx: &Context<Overview>,
 ) -> impl IntoElement + use<> {
     let t = theme(cx);
+    let target = LENSES[index];
     let on = current == target;
     let shown = if compact { compact_label } else { full_label };
-    ui::pressable_shrink(id)
-        .test_support()
-        .role(Role::Tab)
-        .aria_label(full_label)
-        .aria_toggled(on.into())
-        .tooltip(move |w, cx| Tooltip::new(full_label).build(w, cx))
-        .h(segment::height())
-        .px(if compact { space::SM } else { segment::PAD })
-        .rounded(radius::SEGMENT)
-        .text_size(text::small())
-        .font_weight(if on {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(if on { t.fg } else { t.muted })
-        .when(on, |b| b.bg(t.segment_bg).shadow(vec![ui::marker(cx)]))
-        .when(!on, |b| b.hover(|s| s.text_color(t.fg)))
-        .on_hint_click(cx.listener(move |this, _, _, cx| {
-            if let Some(named) = this.named.as_mut() {
-                named.lens = target;
-                cx.notify();
-            }
-        }))
-        .child(div().min_w_0().truncate().child(shown))
+    let me = cx.entity();
+    ui::segmented::on_arrows(
+        ui::pressable_shrink(id)
+            .tab_index(0)
+            .test_support()
+            .role(Role::Tab)
+            .aria_label(full_label)
+            .aria_toggled(on.into())
+            .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+            .tooltip(move |w, cx| Tooltip::new(full_label).build(w, cx))
+            .h(segment::height())
+            .px(if compact { space::SM } else { segment::PAD })
+            .rounded(radius::SEGMENT)
+            .text_size(text::small())
+            .font_weight(if on {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(if on { t.fg } else { t.muted })
+            .when(on, |b| b.bg(t.segment_bg).shadow(vec![ui::marker(cx)]))
+            .when(!on, |b| b.hover(|s| s.text_color(t.fg)))
+            .on_hint_click(cx.listener(move |this, _, _, cx| {
+                if let Some(named) = this.named.as_mut() {
+                    named.lens = target;
+                    cx.notify();
+                }
+            }))
+            .child(div().min_w_0().truncate().child(shown)),
+        index,
+        LENSES.len(),
+        move |next, _, cx| {
+            me.update(cx, |this, cx| {
+                if let Some(named) = this.named.as_mut() {
+                    named.lens = LENSES[next];
+                    cx.notify();
+                }
+            });
+        },
+    )
 }
 
 fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
@@ -992,6 +1011,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
         change.path
     )))
     .test_support()
+    .tab_index(0)
     .role(Role::Button)
     .aria_label(change.path.clone())
     .h(room_size::row())
@@ -1002,6 +1022,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
     .pr(space::MD)
     .rounded(radius::BADGE)
     .hover(|d| d.bg(t.hover))
+    .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
     .child(ui::status(st, cx))
     .child(ui::change_label(
@@ -1010,11 +1031,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
         st,
         cx,
     ))
-    .on_aux_click(move |e, w, cx| {
-        if e.is_secondary() {
-            crate::files::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
-        }
-    })
+    .on_context_menu(move |_| crate::files::change_menu(menu_doc.clone(), st))
     .on_hint_click(move |e, w, cx| {
         if e.modifiers().alt {
             dock::open_beside(Doc::Diff(diff.clone()), true, true, w, cx);

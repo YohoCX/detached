@@ -561,17 +561,7 @@ impl Log {
             return;
         };
         let sha = row.sha.clone();
-        let at = {
-            let scroll = self.scroll.0.borrow();
-            let bounds = scroll.base_handle.bounds();
-            let height = theme::scale(px(ROW));
-            let center =
-                bounds.top() + scroll.base_handle.offset().y + height * (index as f32 + 0.5);
-            Point {
-                x: bounds.left() + space::MD,
-                y: center.clamp(bounds.top(), bounds.bottom()),
-            }
-        };
+        let at = ui::menu::list_anchor(&self.scroll, index, theme::scale(px(ROW)));
         self.menu(&sha, at, window, cx);
     }
 
@@ -1183,11 +1173,7 @@ impl Render for Log {
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                     let m = &e.keystroke.modifiers;
                     let key = e.keystroke.key.as_str();
-                    if (key == "menu" || (key == "f10" && m.shift))
-                        && !m.control
-                        && !m.alt
-                        && !m.platform
-                    {
+                    if ui::menu::is_trigger(e) {
                         this.keyboard_menu(w, cx);
                         cx.stop_propagation();
                         return;

@@ -1196,3 +1196,47 @@ fn narrow_tab_strip_keeps_close_and_more_visible_and_active_or_dirty_keeps_width
     assert!(tab_bounds.right() <= more_bounds.left() + px(1.));
     assert!(more_bounds.right() <= px(520.));
 }
+
+#[gpui_kit::test]
+fn shift_f10_opens_context_menu_on_focused_tab(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "only");
+        sb.commit(&r, "a.txt", "alpha\n", "a");
+        sb.commit(&r, "b.txt", "beta\n", "b");
+    });
+    let root = cx.sb.root().join("repos/only");
+    for name in ["a.txt", "b.txt"] {
+        cx.workspace(|w, cx| {
+            let scope = w.scope().id().clone();
+            let session = w.session_id().to_owned();
+            w.show_in_scope(scope, session, file(&root, name), true, cx);
+        });
+        settle(cx);
+    }
+    wait_until(cx, |cx| {
+        cx.find("doc.file.a.txt").is_some() && cx.find("doc.file.b.txt").is_some()
+    });
+
+    // Move focus out of the code editor (where Tab inserts a tab), then Tab onto `doc.file.a.txt`.
+    cx.click("sessions.row.main");
+    let mut visited = Vec::new();
+    while cx.find("doc.file.a.txt").unwrap().focused() != Some(true) {
+        let focus = cx.update(|w, cx| w.focused(cx));
+        assert!(!visited.contains(&focus), "Tab must reach doc.file.a.txt");
+        visited.push(focus);
+        cx.press("tab");
+    }
+
+    cx.press("shift-f10");
+    assert!(cx.update(|w, cx| ui::menu::pick("Copy Path", w, cx)));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(root.join("a.txt").to_string_lossy().as_ref())
+    );
+
+    cx.press("shift-f10");
+    assert!(cx.update(|w, cx| ui::menu::pick("Close Others", w, cx)));
+    settle(cx);
+    assert!(cx.find("doc.file.a.txt").is_some());
+    assert!(cx.find("doc.file.b.txt").is_none());
+}

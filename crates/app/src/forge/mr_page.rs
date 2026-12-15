@@ -1231,9 +1231,11 @@ impl MrPage {
                             cx,
                         )
                         .test_support()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.set_tab(Tab::Overview, window, cx);
-                        })),
+                        .on_hint_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.set_tab(Tab::Overview, window, cx);
+                            },
+                        )),
                     ),
                 )
             })

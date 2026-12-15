@@ -346,6 +346,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl IntoElement, cx: &App) -
     let t = theme(cx);
     let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
     pressable(id)
+        .tab_index(0)
         .justify_center()
         .gap(space::XS)
         .h(control::height())
@@ -361,7 +362,9 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl IntoElement, cx: &App) -
 
 fn button_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
-    b.border_color(transparent_black()).hover(|s| s.bg(t.hover))
+    b.border_color(transparent_black())
+        .hover(|s| s.bg(t.hover))
+        .focus_visible(|s| s.shadow(vec![marker(cx)]))
 }
 
 /// A ghost pill: a secondary action, filled only when hovered.
@@ -385,6 +388,7 @@ fn primary_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
         .border_color(t.primary)
         .text_color(t.primary_fg)
         .hover(|s| s.bg(t.primary.opacity(0.88)))
+        .focus_visible(|s| s.shadow(vec![marker(cx)]))
 }
 
 fn quiet_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
@@ -394,6 +398,7 @@ fn quiet_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
         .border_color(transparent_black())
         .text_color(t.muted)
         .hover(|s| s.bg(t.hover).text_color(t.fg))
+        .focus_visible(|s| s.shadow(vec![marker(cx)]))
 }
 
 /// A `button` the eye goes to first.
@@ -496,6 +501,7 @@ fn danger_style(b: Stateful<Div>, cx: &App) -> Stateful<Div> {
     b.border_color(t.error.opacity(0.5))
         .text_color(t.error)
         .hover(|s| s.bg(t.error.opacity(0.14)))
+        .focus_visible(|s| s.shadow(vec![marker(cx)]))
 }
 
 /// A `button` that deletes or discards: an `error` outline, filled faintly on hover.
@@ -518,7 +524,8 @@ pub fn danger_button_capped(
 }
 
 fn pill_box(p: Stateful<Div>) -> Stateful<Div> {
-    p.h(control::height())
+    p.tab_index(0)
+        .h(control::height())
         .px(control::TEXT_PAD)
         .border_1()
         .rounded(radius::PILL)

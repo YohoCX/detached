@@ -393,31 +393,39 @@ impl ChatView {
     fn worker_row(&self, id: &str, worker: &WorkerRow, cx: &Context<Self>) -> AnyElement {
         let conversation = worker.conversation.clone().map(|chat| {
             let label = format!("Open conversation for {}", worker.title);
-            button(
-                SharedString::from(format!("chat.workers.conversation.{id}")),
-                "Open chat",
-                cx,
+            ui::key_hints::hint_button(
+                button(
+                    SharedString::from(format!("chat.workers.conversation.{id}")),
+                    "Open chat",
+                    cx,
+                )
+                .accessibility_label(label.clone()),
+                &label,
+                true,
+                cx.listener(move |this, _, window, cx| {
+                    this.close_workers(window, cx);
+                    chat.open(cx);
+                }),
             )
-            .accessibility_label(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.close_workers(window, cx);
-                chat.open(cx);
-            }))
         });
         let report = worker.report.as_ref().map(|_| {
             let label = format!("Read report for {}", worker.title);
             let id = id.to_owned();
-            button(
-                SharedString::from(format!("chat.workers.report.{id}")),
-                "Read report",
-                cx,
+            ui::key_hints::hint_button(
+                button(
+                    SharedString::from(format!("chat.workers.report.{id}")),
+                    "Read report",
+                    cx,
+                )
+                .accessibility_label(label.clone()),
+                &label,
+                true,
+                cx.listener(move |this, _, window, cx| {
+                    this.workers.report = Some(id.clone());
+                    this.workers.close.focus(window, cx);
+                    cx.notify();
+                }),
             )
-            .accessibility_label(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.workers.report = Some(id.clone());
-                this.workers.close.focus(window, cx);
-                cx.notify();
-            }))
         });
         worker_card(id, &worker.title, &worker.status, conversation, report, cx)
     }

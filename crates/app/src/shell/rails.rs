@@ -28,6 +28,7 @@ use super::overview::OverviewState;
 use super::{ShellView, Side};
 use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, util, waiting};
 use ui::key_hints::HintClick;
+use ui::menu::ContextMenu;
 use ui::theme::{control, mono, rail, segment};
 use ui::{self, Icon, Signal, radius, space, text, theme};
 
@@ -1282,6 +1283,7 @@ fn session_row(
             let context = c.clone();
             ui::pressable(SharedString::from(row_id))
                 .test_support()
+                .tab_index(0)
                 .role(Role::ListItem)
                 .aria_label(title.clone())
                 .aria_description(format!("{state:?} · {}", c.tab.place))
@@ -1294,13 +1296,10 @@ fn session_row(
                 .text_size(text::small())
                 .when(active, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
                 .hover(|d| d.bg(t.hover))
+                .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
                 .child(chat::state_icon(state, cx))
                 .child(div().min_w_0().truncate().child(title))
-                .on_aux_click(move |e, window, cx| {
-                    if e.is_secondary() {
-                        context.menu(cx).show(e.position(), window, cx);
-                    }
-                })
+                .on_context_menu(move |cx| context.menu(cx))
                 .on_hint_click(move |_, w, cx| {
                     super::enter_session(w, cx);
                     c.open(cx);
@@ -1557,10 +1556,7 @@ fn session_row(
                     }
                 })
                 .on_hint_click(move |_, window, cx| sessions::select_from_rail(&id, window, cx))
-                .on_aux_click(move |e, window, cx| {
-                    if !e.is_secondary() {
-                        return;
-                    }
+                .on_context_menu(move |_| {
                     let mut menu = ui::Menu::default().item("New chat", menu_chat.clone());
                     if let Some(set) = operations.clone() {
                         let add = set.id.clone();
@@ -1592,7 +1588,7 @@ fn session_row(
                             });
                         }
                     }
-                    menu.show(e.position(), window, cx);
+                    menu
                 })
                 .child(
                     div()
@@ -1735,15 +1731,15 @@ fn member_row(
         .id(SharedString::from(format!("sessions.member.{path}")))
         .when_some(member, |d, (session, repo)| {
             let (session, repo) = (session.to_owned(), repo.to_owned());
-            d.on_aux_click(move |event, window, cx| {
-                let (session, repo) = (session.clone(), repo.clone());
-                ui::Menu::default()
-                    .item("Remove from session…", move |window, cx| {
+            d.tab_index(0)
+                .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                .on_context_menu(move |_| {
+                    let (session, repo) = (session.clone(), repo.clone());
+                    ui::Menu::default().item("Remove from session…", move |window, cx| {
                         sessions::select(&session, window, cx);
                         sessions::provision::remove_member(repo.clone(), window, cx);
                     })
-                    .show(event.position(), window, cx);
-            })
+                })
         })
         .test_support()
         .role(Role::ListItem)

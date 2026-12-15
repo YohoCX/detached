@@ -11,6 +11,7 @@ use kernel::workspace::Workspace;
 use super::{activity::MonitoredRepo, checkouts::branch_label};
 use crate::{forge, util};
 use ui::key_hints::HintClick;
+use ui::menu::ContextMenu;
 use ui::theme::segment;
 use ui::{self, page::labeled, radius, space, text, theme};
 
@@ -149,14 +150,14 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
     ui::card(div(), cx)
         .id(("overview.repo", index))
         .when_some(member, |d, repo| {
-            d.on_aux_click(move |event, window, cx| {
-                let repo = repo.clone();
-                ui::Menu::default()
-                    .item("Remove from session…", move |window, cx| {
+            d.tab_index(0)
+                .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                .on_context_menu(move |_| {
+                    let repo = repo.clone();
+                    ui::Menu::default().item("Remove from session…", move |window, cx| {
                         crate::sessions::provision::remove_member(repo.clone(), window, cx)
                     })
-                    .show(event.position(), window, cx);
-            })
+                })
         })
         .flex()
         .flex_col()

@@ -5,13 +5,14 @@ use detached_core::update::{Install, RELEASES};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{HostUpdateTarget, Machine, Scope, WriteOutcome};
 use kernel::update::{self, HostAction, HostStatus, State, Update};
 use kernel::workspace::Workspace;
 
 use crate::{dock, terminal};
+use ui::key_hints::HintClick;
 use ui::page::{button, card, item, labeled, layout, primary};
 use ui::{self, space, text, theme};
 
@@ -291,12 +292,12 @@ impl HostUpdates {
                             .child(
                                 ui::button("settings.hostUpdate.cancel", "Cancel", cx)
                                     .test_support()
-                                    .on_click(|_, w, cx| crate::shell::close_overlay(w, cx)),
+                                    .on_hint_click(|_, w, cx| crate::shell::close_overlay(w, cx)),
                             )
                             .child(
                                 ui::primary_button("settings.hostUpdate.accept", label, cx)
                                     .test_support()
-                                    .on_click(move |_, w, cx| {
+                                    .on_hint_click(move |_, w, cx| {
                                         crate::shell::close_overlay(w, cx);
                                         host.update(cx, |host, cx| {
                                             host.run(&target, action.clone(), cx);

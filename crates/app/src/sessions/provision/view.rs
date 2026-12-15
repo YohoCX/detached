@@ -205,26 +205,40 @@ impl Sheet {
         let name = self.name.read(cx).value();
         let branch = self.branch.read(cx).value();
         if !adding {
-            let adopt = segmented::label(
-                "sessions.mode.adopt",
-                "Worktrees I already have…",
-                false,
-                cx,
-            )
-            .when(self.busy, |b| b.opacity(0.5))
-            .when(!self.busy, |b| {
-                b.on_hint_click(move |_, window, cx| {
-                    crate::sessions::sheet::adopt_from_new(name.to_string(), window, cx)
-                })
-            });
+            let busy = self.busy;
+            let name_arrow = name.to_string();
+            let adopt = segmented::on_arrows(
+                segmented::label(
+                    "sessions.mode.adopt",
+                    "Worktrees I already have…",
+                    false,
+                    cx,
+                )
+                .when(busy, |b| b.opacity(0.5))
+                .when(!busy, |b| {
+                    b.on_hint_click(move |_, window, cx| {
+                        crate::sessions::sheet::adopt_from_new(name.to_string(), window, cx)
+                    })
+                }),
+                1,
+                2,
+                |_, _, _| {},
+            );
+            let branch_mode = segmented::on_arrows(
+                segmented::label("sessions.mode.branch", "A new branch", true, cx).test_support(),
+                0,
+                2,
+                move |next, window, cx| {
+                    if !busy && next == 1 {
+                        crate::sessions::sheet::adopt_from_new(name_arrow.clone(), window, cx);
+                    }
+                },
+            );
             d = d
                 .child(
                     segmented::group("sessions.mode", cx)
                         .self_start()
-                        .child(
-                            segmented::label("sessions.mode.branch", "A new branch", true, cx)
-                                .test_support(),
-                        )
+                        .child(branch_mode)
                         .child(ui::disabled(adopt, self.busy).test_support()),
                 )
                 .child(field("Session name", "sessions.new.name", &self.name, cx));

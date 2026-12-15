@@ -10,6 +10,7 @@ use gpui_kit::{
 use gpui_kit::base::TestSupportExt;
 use kernel::ui_state;
 
+use super::menu::ContextMenu;
 use super::theme::{self, radius, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,15 +234,11 @@ impl RenderOnce for Pane {
                 cx.stop_propagation();
                 set_size(&keyboard, &keyboard_key, width.clamp(min, max), cx);
             })
-            .on_aux_click(move |e, window, cx| {
-                if e.is_secondary() {
-                    let (menu, key) = (menu.clone(), menu_key.clone());
-                    super::Menu::default()
-                        .item("Reset pane size", move |_, cx| {
-                            set_size(&menu, &key, default.clamp(min, max), cx)
-                        })
-                        .show(e.position(), window, cx);
-                }
+            .on_context_menu(move |_| {
+                let (menu, key) = (menu.clone(), menu_key.clone());
+                super::Menu::default().item("Reset pane size", move |_, cx| {
+                    set_size(&menu, &key, default.clamp(min, max), cx)
+                })
             })
             .on_drag(Resize(id), move |_, _, _, cx| {
                 let view = cx.new(|_| Dragging);

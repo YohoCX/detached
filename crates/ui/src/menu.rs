@@ -1,11 +1,80 @@
 //! Context menus: drawn by the OS on macOS and Windows, by the kit elsewhere. Items run closures.
 //! The OS menu does not open in the headless tests, so they pick an item with `pick`.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::native_menu::NativeMenu;
-use gpui_kit::{AnyWindowHandle, App, ClipboardItem, Global, Pixels, Point, SharedString, Window};
+use gpui_kit::{
+    AnyWindowHandle, App, Bounds, ClipboardItem, Element, Global, KeyDownEvent, Modifiers,
+    ParentElement, Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, canvas,
+};
 use kernel::activity::Activity;
+
+use super::space;
+
+pub fn is_trigger(event: &KeyDownEvent) -> bool {
+    let key = &event.keystroke;
+    (key.key == "f10" && key.modifiers == Modifiers::shift())
+        || (key.key == "menu" && !key.modifiers.modified())
+}
+
+pub fn list_anchor(
+    scroll: &UniformListScrollHandle,
+    index: usize,
+    row_height: Pixels,
+) -> Point<Pixels> {
+    let scroll = scroll.0.borrow();
+    let bounds = scroll.base_handle.bounds();
+    let center = bounds.top() + scroll.base_handle.offset().y + row_height * (index as f32 + 0.5);
+    Point {
+        x: bounds.left() + space::MD,
+        y: center.clamp(bounds.top(), bounds.bottom()),
+    }
+}
+
+pub fn scroll_anchor(scroll: &ScrollHandle, index: usize) -> Point<Pixels> {
+    let b = scroll
+        .bounds_for_item(index)
+        .unwrap_or_else(|| scroll.bounds());
+    Point {
+        x: b.left() + space::MD,
+        y: b.bottom(),
+    }
+}
+
+pub trait ContextMenu: Element + StatefulInteractiveElement + ParentElement {
+    fn on_context_menu(self, build: impl Fn(&mut App) -> Menu + 'static) -> Self {
+        let build = Rc::new(build);
+        let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let record = bounds.clone();
+        let mouse = build.clone();
+        self.on_aux_click(move |e, window, cx| {
+            if e.is_secondary() {
+                mouse(cx).show(e.position(), window, cx);
+            }
+        })
+        .on_key_down(move |e, window, cx| {
+            if is_trigger(e) {
+                let b = bounds.get();
+                let at = Point {
+                    x: b.left() + space::MD,
+                    y: b.bottom(),
+                };
+                build(cx).show(at, window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(
+            canvas(move |b, _, _| record.set(b), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+    }
+}
+
+impl<E: Element + StatefulInteractiveElement + ParentElement> ContextMenu for E {}
 
 /// Git entries use slash-separated names. Keep the checkout owner's path syntax in Remote.
 pub fn checkout_path(repo: &str, path: &str) -> String {

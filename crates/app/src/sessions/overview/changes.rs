@@ -47,6 +47,7 @@ pub(super) struct WorkingChanges {
     auto: bool,
     diff: Option<Entity<DiffView>>,
     scroll: ScrollHandle,
+    header_items: usize,
     /// An arrow key moved the selection: the next render scrolls it into view.
     reveal: bool,
     review: Option<Review>,
@@ -83,6 +84,7 @@ impl WorkingChanges {
             auto: true,
             diff: None,
             scroll: ScrollHandle::new(),
+            header_items: 0,
             reveal: false,
             review,
             notes_open: false,
@@ -407,6 +409,13 @@ impl WorkingChanges {
             .as_ref()
             .and_then(|s| all.iter().position(|(d, _)| d == s))
             .unwrap_or(0);
+        if ui::menu::is_trigger(e) {
+            let (doc, st) = &all[idx];
+            let pos = ui::menu::scroll_anchor(&self.scroll, self.header_items + idx);
+            crate::files::change_menu(doc.clone(), *st).show(pos, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         match e.keystroke.key.as_str() {
             "space" => {
                 let docs: Vec<DiffDoc> = all.iter().map(|(d, _)| d.clone()).collect();
@@ -594,14 +603,14 @@ impl WorkingChanges {
         let state = shown
             .zip(group)
             .and_then(|(i, (_, status, branch, _))| self.state_line(i, status, branch, cx));
+        self.header_items = usize::from(notes.is_some()) + usize::from(state.is_some());
         if std::mem::take(&mut self.reveal)
             && let Some(i) = group.and_then(|g| {
                 g.3.iter()
                     .position(|(d, _)| Some(d) == self.selected.as_ref())
             })
         {
-            self.scroll
-                .scroll_to_item(usize::from(notes.is_some()) + usize::from(state.is_some()) + i);
+            self.scroll.scroll_to_item(self.header_items + i);
         }
         let rows = group.map(|(_, _, _, files)| {
             files

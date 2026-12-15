@@ -159,12 +159,14 @@ impl Listing {
     }
 }
 
+#[derive(Clone)]
 struct TreeRow {
     repo: String,
     index: usize,
     kind: TreeRowKind,
 }
 
+#[derive(Clone)]
 enum TreeRowKind {
     Root {
         name: String,
@@ -188,23 +190,17 @@ impl TreeRow {
         }
     }
 
-    fn context_menu(
-        &self,
-        cx: &App,
-    ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + use<> {
-        let change = match &self.kind {
-            TreeRowKind::Change(c) => Some((
-                DiffDoc {
-                    repo: self.repo.clone(),
-                    path: c.path.clone(),
-                    orig_path: c.orig_path.clone(),
-                    left: Side::Head,
-                    right: Side::Worktree,
-                },
-                status_of(c),
-            )),
-            _ => None,
-        };
+    fn menu(&self, cx: &App) -> ui::Menu {
+        if let TreeRowKind::Change(c) = &self.kind {
+            let doc = DiffDoc {
+                repo: self.repo.clone(),
+                path: c.path.clone(),
+                orig_path: c.orig_path.clone(),
+                left: Side::Head,
+                right: Side::Worktree,
+            };
+            return super::change_menu(doc, status_of(c));
+        }
         let repo = self.repo.clone();
         let rel = self.path().to_owned();
         let abs = ui::menu::checkout_path(&self.repo, &rel);
@@ -216,38 +212,36 @@ impl TreeRow {
             _ => None,
         }
         .map(|name| (name.to_owned(), Workspace::get(cx).scope().clone()));
+        let mut menu = ui::Menu::default();
+        if file {
+            let (repo, rel) = (repo.clone(), rel.clone());
+            menu = menu
+                .item("File History", move |w, cx| {
+                    crate::history::open_file_history(repo.clone(), rel.clone(), w, cx);
+                })
+                .separator();
+        }
+        if !rel.is_empty() {
+            menu = menu.item("Copy Relative Path", ui::menu::copy_path(&rel));
+        }
+        menu = menu.item("Copy Absolute Path", ui::menu::copy_path(&abs));
+        if let Some((name, scope)) = hidden {
+            menu = menu.item(
+                format!("Hide '{name}' in every repository"),
+                move |_, cx| {
+                    super::settings::hide(&scope, name.clone(), cx);
+                },
+            );
+        }
+        menu
+    }
 
+    fn context_menu(&self) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + use<> {
+        let row = self.clone();
         move |event, window, cx| {
-            if !event.is_secondary() {
-                return;
+            if event.is_secondary() {
+                row.menu(cx).show(event.position(), window, cx);
             }
-            if let Some((doc, status)) = &change {
-                super::change_menu(doc.clone(), *status).show(event.position(), window, cx);
-                return;
-            }
-            let mut menu = ui::Menu::default();
-            if file {
-                let (repo, rel) = (repo.clone(), rel.clone());
-                menu = menu
-                    .item("File History", move |w, cx| {
-                        crate::history::open_file_history(repo.clone(), rel.clone(), w, cx);
-                    })
-                    .separator();
-            }
-            if !rel.is_empty() {
-                menu = menu.item("Copy Relative Path", ui::menu::copy_path(&rel));
-            }
-            menu = menu.item("Copy Absolute Path", ui::menu::copy_path(&abs));
-            if let Some((name, scope)) = &hidden {
-                let (name, scope) = (name.clone(), scope.clone());
-                menu = menu.item(
-                    format!("Hide '{name}' in every repository"),
-                    move |_, cx| {
-                        super::settings::hide(&scope, name.clone(), cx);
-                    },
-                );
-            }
-            menu.show(event.position(), window, cx);
         }
     }
 
@@ -664,6 +658,14 @@ impl Tree {
         let at = selectable
             .iter()
             .position(|(_, r)| self.selected(&r.repo, r.path()));
+        if ui::menu::is_trigger(e) {
+            if let Some((index, row)) = at.map(|i| selectable[i]) {
+                let pos = ui::menu::list_anchor(&self.scroll, index, theme::scale(px(26.)));
+                row.menu(cx).show(pos, w, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let i = at.map_or(-1, |i| i as isize);
         let m = &e.keystroke.modifiers;
         match (e.keystroke.key.as_str(), at.map(|i| selectable[i].1)) {
@@ -808,15 +810,26 @@ impl Tree {
         let tip = |tip: &'static str| {
             move |window: &mut Window, cx: &mut App| Tooltip::new(tip).build(window, cx)
         };
-        let mode = |id, label, icon, value, count, action| {
-            segmented::icon(id, label, icon, count, action, current == value, cx)
-                .test_support()
-                .on_hint_click(cx.listener(move |this, _, _, cx| {
-                    ui_state::set(MODE, value, cx);
+        let mode_entity = cx.entity();
+        let mode = |index, id, label, icon, value, count, action| {
+            let entity = mode_entity.clone();
+            let set_mode = move |next: ExplorerMode, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    ui_state::set(MODE, next, cx);
                     this.sel = None;
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
-                }))
+                });
+            };
+            let on_click = set_mode.clone();
+            segmented::on_arrows(
+                segmented::icon(id, label, icon, count, action, current == value, cx)
+                    .test_support()
+                    .on_hint_click(move |_, _, cx| on_click(value, cx)),
+                index,
+                2,
+                move |next, _, cx| set_mode([Files, Changes][next], cx),
+            )
         };
         let changes = if self.live {
             let mut seen = HashSet::new();
@@ -891,6 +904,7 @@ impl Tree {
                 segmented::group("tree.modes", cx)
                     .flex_none()
                     .child(mode(
+                        0,
                         "tree.files",
                         "Files",
                         Icon::Folder,
@@ -899,6 +913,7 @@ impl Tree {
                         Some("panel.project"),
                     ))
                     .child(mode(
+                        1,
                         "tree.changes",
                         "Changes",
                         Icon::Changes,
@@ -1098,7 +1113,7 @@ impl Tree {
                         status,
                         cx,
                     ))
-                    .on_aux_click(entry.context_menu(cx))
+                    .on_aux_click(entry.context_menu())
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.open_change(&repo, &change, cx)),
                     )
@@ -1130,7 +1145,7 @@ impl Tree {
                     .min_w_0()
                     .aria_selected(on)
                     .when(available, |el| el.aria_expanded(open))
-                    .on_aux_click(entry.context_menu(cx))
+                    .on_aux_click(entry.context_menu())
                     .h(theme::scale(px(26.)))
                     .px(space::MD)
                     .gap(space::SM)
@@ -1264,7 +1279,7 @@ impl Tree {
                     d.on_drag(file, |file, _, _, cx| cx.new(|_| file.clone()))
                 },
             )
-            .on_aux_click(entry.context_menu(cx))
+            .on_aux_click(entry.context_menu())
             .aria_selected(on)
             .when(r.dir || r.kids, |d| d.aria_expanded(r.open))
             .relative()

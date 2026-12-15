@@ -297,7 +297,7 @@ impl EventPopover {
                     ui::quiet_button("event.popover.ciBrowser", "Browser", cx)
                         .test_support()
                         .h(segment::height())
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .on_hint_click(move |_, _, cx| cx.open_url(&url)),
                 )
             })
             .when_some(job_doc, |f, doc| {

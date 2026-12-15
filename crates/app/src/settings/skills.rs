@@ -12,6 +12,7 @@ use kernel::calls::{Machine, Scope};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
+use ui::key_hints::HintClick;
 use ui::page::{
     Tone, button, card, item, item_actions, labeled, layout, muted, refresh, state, tag, toggle,
 };
@@ -262,7 +263,7 @@ impl Render for Page {
                 let on = f.on;
                 let switch = toggle("skills.agents", on, "Read ~/.agents/skills", window, cx);
                 row = row.child(switch.when(!self.busy, |t| {
-                    t.on_click(cx.listener(move |this, _, _, cx| this.read_agents(!on, cx)))
+                    t.on_hint_click(cx.listener(move |this, _, _, cx| this.read_agents(!on, cx)))
                 }));
             }
             sources.push(row);

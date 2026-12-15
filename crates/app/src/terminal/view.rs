@@ -171,7 +171,7 @@ impl Render for Session {
                                 .text_size(text::label())
                                 .line_height(text::body())
                                 .child("Take terminal control")
-                                .on_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
+                                .on_hint_click(cx.listener(|s, _, _, cx| s.take_control(cx))),
                         )
                     })
             }))

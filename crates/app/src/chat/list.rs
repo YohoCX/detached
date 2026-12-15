@@ -856,6 +856,17 @@ impl ChatList {
             .clone()
             .filter(|k| self.conversation(k, cx).is_some());
         let k = &e.keystroke;
+        if self.deleting.is_none() && ui::menu::is_trigger(e) {
+            if let Some(at) = at {
+                let key = lines[at].key();
+                if matches!(key, Key::Open(..) | Key::Past(_)) {
+                    let pos = ui::menu::scroll_anchor(&self.scroll, at);
+                    self.context_menu(&key, pos, window, cx);
+                    cx.stop_propagation();
+                }
+            }
+            return;
+        }
         let go = |l: &mut Self, i: usize| {
             l.selected = Some(lines[i].key());
             l.scroll.scroll_to_item(i);

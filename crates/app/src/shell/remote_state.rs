@@ -11,6 +11,7 @@ use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Version};
 
 use crate::remote::{self, HostView};
+use ui::key_hints::HintClick;
 use ui::theme::{mono, segment};
 use ui::{self, Signal, radius, space, text, theme};
 
@@ -40,7 +41,7 @@ pub(super) fn host_chip(host: &HostView, cx: &App) -> AnyElement {
         .bg(t.card)
         .hover(|s| s.bg(t.card_hover))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .on_click(|_, _, cx| crate::settings::open(cx, "remote"))
+        .on_hint_click(|_, _, cx| crate::settings::open(cx, "remote"))
         .child(ui::signal_dot(host.signal(), cx))
         .child(
             div()
@@ -89,7 +90,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                     .role(Role::Button)
                     .aria_label("Retry now")
                     .h(segment::height())
-                    .on_click(move |_, _, cx| remote.read(cx).retry())
+                    .on_hint_click(move |_, _, cx| remote.read(cx).retry())
                     .into_any_element();
                 (
                     t.wait_bg,
@@ -106,7 +107,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                     .role(Role::Button)
                     .aria_label("Show status")
                     .h(segment::height())
-                    .on_click(move |_, _, cx| remote::set_browse_cached(&id, false, cx))
+                    .on_hint_click(move |_, _, cx| remote::set_browse_cached(&id, false, cx))
                     .into_any_element();
                 let remote = host.remote.clone();
                 let retry = ui::button("shell.linkBanner.retry", "Retry now", cx)
@@ -114,7 +115,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                     .role(Role::Button)
                     .aria_label("Retry now")
                     .h(segment::height())
-                    .on_click(move |_, _, cx| remote.read(cx).retry())
+                    .on_hint_click(move |_, _, cx| remote.read(cx).retry())
                     .into_any_element();
                 (
                     t.fail_bg,
@@ -328,7 +329,7 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Read cached chats")
-                                    .on_click(move |_, _, cx| {
+                                    .on_hint_click(move |_, _, cx| {
                                         remote::set_browse_cached(&cached_id, true, cx)
                                     }),
                             )
@@ -337,7 +338,7 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label(SWITCH_LOCAL)
-                                    .on_click(|_, _, cx| remote::switch_to_local(cx)),
+                                    .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
                             ),
                     )
                     .child(
@@ -345,7 +346,7 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Retry now")
-                            .on_click(move |_, _, cx| retry_remote.read(cx).retry()),
+                            .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry()),
                     ),
             ),
     )
@@ -416,7 +417,7 @@ fn revoked_view(host: &HostView, cx: &App) -> AnyElement {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label(SWITCH_LOCAL)
-                                    .on_click(|_, _, cx| remote::switch_to_local(cx)),
+                                    .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
                             )
                             .child(
                                 ui::quiet_button(
@@ -427,7 +428,7 @@ fn revoked_view(host: &HostView, cx: &App) -> AnyElement {
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label(remove_label)
-                                .on_click(move |_, window, cx| {
+                                .on_hint_click(move |_, window, cx| {
                                     remote::remove_host(&remove_id, window, cx)
                                 }),
                             ),
@@ -437,7 +438,7 @@ fn revoked_view(host: &HostView, cx: &App) -> AnyElement {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Pair again…")
-                            .on_click(|_, window, cx| remote::open_connect(window, cx)),
+                            .on_hint_click(|_, window, cx| remote::open_connect(window, cx)),
                     ),
             ),
     )
@@ -504,14 +505,14 @@ fn refused_view(host: &HostView, access: Access, cx: &App) -> AnyElement {
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label(SWITCH_LOCAL)
-                                .on_click(|_, _, cx| remote::switch_to_local(cx)),
+                                .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
                         )
                         .children((access == Access::Unknown).then(|| {
                             ui::quiet_button("shell.hostRefused.remove", remove_label.clone(), cx)
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label(remove_label)
-                                .on_click(move |_, window, cx| {
+                                .on_hint_click(move |_, window, cx| {
                                     remote::remove_host(&remove_id, window, cx)
                                 })
                         })),
@@ -521,14 +522,14 @@ fn refused_view(host: &HostView, access: Access, cx: &App) -> AnyElement {
                         .test_support()
                         .role(Role::Button)
                         .aria_label("Pair again…")
-                        .on_click(|_, window, cx| remote::open_connect(window, cx))
+                        .on_hint_click(|_, window, cx| remote::open_connect(window, cx))
                         .into_any_element()
                 } else {
                     ui::primary_button("shell.hostRefused.retry", "Retry now", cx)
                         .test_support()
                         .role(Role::Button)
                         .aria_label("Retry now")
-                        .on_click(move |_, _, cx| retry_remote.read(cx).retry())
+                        .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry())
                         .into_any_element()
                 }),
         ),
@@ -582,14 +583,14 @@ fn incompatible_view(
                             .test_support()
                             .role(Role::Button)
                             .aria_label(SWITCH_LOCAL)
-                            .on_click(|_, _, cx| remote::switch_to_local(cx)),
+                            .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
                     )
                     .child(
                         ui::primary_button("shell.hostIncompatible.retry", "Retry now", cx)
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Retry now")
-                            .on_click(move |_, _, cx| retry_remote.read(cx).retry()),
+                            .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry()),
                     ),
             ),
     )

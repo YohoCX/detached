@@ -28,6 +28,7 @@ use gpui_kit::{
 
 use crate::actions::Registration;
 use crate::{keymap, shell};
+use ui::key_hints::HintClick;
 use ui::{self, Edge, Icon, page, radius, text, theme};
 
 #[derive(Clone)]
@@ -511,7 +512,7 @@ impl Dialog {
                     .aria_label(title)
                     .aria_selected(on)
                     .when(on, |r| r.font_weight(FontWeight::SEMIBOLD))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(id, cx)))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| this.show(id, cx)))
                     .child(title),
             );
         }
@@ -569,7 +570,7 @@ impl Render for Dialog {
             .absolute()
             .top(px(14.))
             .right(px(14.))
-            .on_click(dismiss(cx));
+            .on_hint_click(dismiss(cx));
         let content = div().relative().flex_1().min_w_0().child(page).child(close);
         let scrim = div()
             .id("settings.scrim")

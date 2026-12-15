@@ -11,6 +11,7 @@ use super::Overview;
 use super::room::{self, SessionTurn};
 use crate::{chat, util};
 use ui::key_hints::HintClick;
+use ui::menu::ContextMenu;
 use ui::theme::segment;
 use ui::{self, space, text, theme, tree};
 
@@ -156,11 +157,9 @@ fn row(
                     .text_color(t.muted),
             )
         })
-        .on_aux_click(move |e, window, cx| {
-            if e.is_secondary() {
-                context.menu(cx).show(e.position(), window, cx);
-            }
-        })
+        .tab_index(0)
+        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+        .on_context_menu(move |cx| context.menu(cx))
         .on_hint_click(move |_, _, cx| item.open(cx));
     let toggle = key.filter(|_| !mine.is_empty()).map(|key| {
         let count = match mine.len() {

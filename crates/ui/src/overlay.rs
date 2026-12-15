@@ -4,14 +4,20 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::{ObservedElement, POPUP_PRIORITY, TestSupportExt};
-use gpui_kit::component::input::Escape;
+use gpui_kit::base::{FocusTrapElement, ObservedElement, POPUP_PRIORITY, TestSupportExt};
+use gpui_kit::component::input::{Escape, InputState};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
-    ParentElement, Pixels, Point, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    FocusHandle, Focusable, FontWeight, Global, InteractiveElement, IntoElement, KeyBinding,
+    KeyDownEvent, Keystroke, MouseButton, ParentElement, Pixels, Point, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div,
+    point, prelude::FluentBuilder, px,
 };
+
+gpui_kit::actions!(overlay, [Back]);
+
+struct KeyBindings;
+impl Global for KeyBindings {}
 
 use super::key_hints::HintClick;
 use super::theme::{control, space};
@@ -101,6 +107,7 @@ pub struct Layer {
     header: Option<Body>,
     on_key: Option<KeyHandler>,
     on_close: Option<CloseHandler>,
+    filter: Option<Entity<InputState>>,
     watch: Option<Watcher>,
     body: Body,
 }
@@ -123,6 +130,7 @@ impl Layer {
             header: None,
             on_key: None,
             on_close: None,
+            filter: None,
             watch: None,
             body: Rc::new(body),
         }
@@ -166,6 +174,11 @@ impl Layer {
         self
     }
 
+    pub fn filter(mut self, input: Entity<InputState>) -> Self {
+        self.filter = Some(input);
+        self
+    }
+
     pub fn watch<T: 'static>(mut self, entity: &Entity<T>) -> Self {
         let entity = entity.clone();
         self.watch = Some(Rc::new(move |cx| {
@@ -187,6 +200,18 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        if !cx.has_global::<KeyBindings>() {
+            cx.set_global(KeyBindings);
+            let chord = if cx.platform_info().is_mac() {
+                "cmd-["
+            } else {
+                "alt-left"
+            };
+            cx.bind_keys([
+                KeyBinding::new(chord, Back, Some("Overlay")),
+                KeyBinding::new(chord, Back, Some("Overlay > Input")),
+            ]);
+        }
         Self {
             active: None,
             history: vec![],
@@ -315,6 +340,7 @@ impl Render for Overlay {
         let backdrop_right = layer.backdrop_right;
         let trigger_key = layer.trigger_key.clone();
         let on_key = layer.on_key.clone();
+        let filter = layer.filter.clone();
         let can_back = self.can_back();
         let kind = layer.kind;
         let title_el = match &layer.header {
@@ -410,6 +436,13 @@ impl Render for Overlay {
         let panel = glass(div(), cx)
             .id("overlay.panel")
             .test_support()
+            .key_context("Overlay")
+            .track_focus(&self.focus)
+            .tab_group()
+            .capture_action(cx.listener(|this, _: &Back, window, cx| {
+                this.back(window, cx);
+                cx.stop_propagation();
+            }))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -436,6 +469,7 @@ impl Render for Overlay {
                     .child(body),
             );
         let panel = appear(("overlay.in", self.generation), panel, 6., duration);
+        let panel = div().child(panel).focus_trap("overlay", &self.focus);
 
         let positioned = match popover_pos {
             None => div()
@@ -449,14 +483,28 @@ impl Render for Overlay {
         };
 
         let me = cx.entity();
+        let cap_me = me.clone();
+        let panel_focus = self.focus.clone();
         let all = div()
             .id("overlay")
             .test_support()
-            .track_focus(&self.focus)
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.close(window, cx);
                 cx.stop_propagation();
             }))
+            .capture_key_down(move |e: &KeyDownEvent, window, cx| {
+                let empty_filter_backspace = e.keystroke.key == "backspace"
+                    && !e.keystroke.modifiers.modified()
+                    && filter.as_ref().is_some_and(|input| {
+                        input.read(cx).focus_handle(cx).is_focused(window)
+                            && input.read(cx).value().is_empty()
+                    });
+                if empty_filter_backspace {
+                    cap_me.update(cx, |this, cx| this.back(window, cx));
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 let is_trigger = trigger_key.as_deref().is_some_and(|k| {
                     Keystroke::parse_with_os(k, cx.platform_info().os).is_ok_and(|target| {
@@ -467,8 +515,17 @@ impl Render for Overlay {
                     me.update(cx, |this, cx| this.close(window, cx));
                     cx.stop_propagation();
                 } else if let Some(on_key) = &on_key
+                    && (panel_focus.is_focused(window)
+                        || !(matches!(e.keystroke.key.as_str(), "enter" | "space")
+                            && !e.keystroke.modifiers.modified()))
                     && on_key(e, window, cx)
                 {
+                    cx.stop_propagation();
+                } else if e.keystroke.key == "backspace"
+                    && !e.keystroke.modifiers.modified()
+                    && !window.context_stack().iter().any(|c| c.contains("Input"))
+                {
+                    me.update(cx, |this, cx| this.back(window, cx));
                     cx.stop_propagation();
                 }
             })
@@ -613,6 +670,7 @@ mod tests {
 
     struct Host {
         trigger: FocusHandle,
+        outside: FocusHandle,
         overlay: Entity<Overlay>,
         show_toast: bool,
     }
@@ -621,6 +679,7 @@ mod tests {
         fn new(cx: &mut Context<Self>) -> Self {
             Self {
                 trigger: cx.focus_handle(),
+                outside: cx.focus_handle().tab_index(0).tab_stop(true),
                 overlay: cx.new(Overlay::new),
                 show_toast: false,
             }
@@ -635,6 +694,12 @@ mod tests {
                 .track_focus(&self.trigger)
                 .size(px(40.))
                 .child("Trigger");
+            let outside = div()
+                .id("host.outside")
+                .test_support()
+                .track_focus(&self.outside)
+                .size(px(40.))
+                .child("Outside");
             let toasts = self
                 .show_toast
                 .then(|| toast("host.toast", Signal::Ready, "Merged cleanly", cx));
@@ -642,6 +707,7 @@ mod tests {
                 .relative()
                 .size_full()
                 .child(trigger)
+                .child(outside)
                 .child(self.overlay.clone())
                 .when_some(toasts, |d, t| d.child(toast_stack([t], window)))
         }
@@ -950,5 +1016,112 @@ mod tests {
                 "footer keeps full height: {footer:?}"
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn focus_trap_keeps_tab_inside_overlay_and_back_keys_pop_or_close(cx: &mut TestAppContext) {
+        let (mut cx, host, overlay) = setup(cx);
+        let filter = cx.update(|w, cx| cx.new(|cx| InputState::new(w, cx)));
+        let filter_b = filter.clone();
+        cx.update(|w, cx| {
+            let a = Layer::new("a", "Layer A", Kind::sheet(px(400.)), |_, cx| {
+                super::super::button("a.btn", "Action A", cx)
+                    .test_support()
+                    .into_any_element()
+            });
+            let b = Layer::new("b", "Layer B", Kind::sheet(px(400.)), move |_, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(super::super::input(&filter_b, cx).id("b.filter"))
+                    .child(super::super::primary_button("b.ok", "OK", cx).test_support())
+                    .into_any_element()
+            })
+            .filter(filter.clone());
+            overlay.update(cx, |o, cx| {
+                o.open(a, w, cx);
+                o.open(b, w, cx);
+            });
+            w.render_frame(cx);
+        });
+
+        // Repeated Tab and Shift+Tab never escape back to host.trigger or host.outside.
+        for key in ["tab", "tab", "tab", "tab", "tab", "shift-tab", "shift-tab"] {
+            cx.update(|w, cx| w.press(key, cx));
+            cx.run_until_parked();
+            assert!(
+                !cx.update(|w, cx| host.read(cx).trigger.is_focused(w)
+                    || host.read(cx).outside.is_focused(w)),
+                "{key} must not leave the overlay"
+            );
+            assert!(
+                cx.update(|w, cx| overlay.read(cx).focus.contains_focused(w, cx)),
+                "{key} must keep focus inside the overlay"
+            );
+        }
+
+        // Backspace on non-empty filter edits the filter instead of going Back.
+        cx.update(|w, cx| {
+            filter.update(cx, |f, cx| {
+                f.set_value("x", w, cx);
+                f.focus(w, cx);
+            });
+            w.render_frame(cx);
+            w.press("backspace", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            Some("b".into())
+        );
+        assert_eq!(cx.update(|_, cx| filter.read(cx).value().to_string()), "");
+
+        // Backspace on an empty filter goes Back to A.
+        cx.update(|w, cx| w.press("backspace", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            Some("a".into())
+        );
+
+        // Re-open B2 with a focused Input; Back chord still pops B2 -> A (beating Input's binding),
+        // and a second Back chord closes A and restores focus.
+        let back_key = if cfg!(target_os = "macos") {
+            "secondary-["
+        } else {
+            "alt-left"
+        };
+        let filter_b2 = filter.clone();
+        cx.update(|w, cx| {
+            let b2 = Layer::new("b2", "Layer B2", Kind::sheet(px(400.)), move |_, cx| {
+                super::super::input(&filter_b2, cx)
+                    .id("b2.filter")
+                    .into_any_element()
+            })
+            .filter(filter.clone());
+            overlay.update(cx, |o, cx| o.open(b2, w, cx));
+            filter.update(cx, |f, cx| {
+                f.set_value("hello", w, cx);
+                f.focus(w, cx);
+            });
+            w.render_frame(cx);
+            assert!(filter.read(cx).focus_handle(cx).is_focused(w));
+            w.press(back_key, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            Some("a".into())
+        );
+        cx.update(|w, cx| w.press(back_key, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            None
+        );
+        assert!(
+            cx.update(|w, cx| host.read(cx).trigger.is_focused(w)),
+            "closing via Back returns focus to trigger"
+        );
     }
 }
