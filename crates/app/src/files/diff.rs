@@ -420,12 +420,14 @@ impl DiffView {
         let t = theme(cx);
         let d = &self.doc;
         let pill: SharedString = format!("{} ↔ {}", side_name(&d.left), side_name(&d.right)).into();
-        let tip = |label: &str, id: &str| {
-            let tip: SharedString = format!("{label} {}", keymap::chord_for(id, cx))
-                .trim_end()
-                .to_string()
-                .into();
-            move |window: &mut Window, cx: &mut App| Tooltip::new(tip.clone()).build(window, cx)
+        let tip = |label: &'static str, id: &'static str| {
+            move |window: &mut Window, cx: &mut App| {
+                let tip: SharedString = format!("{label} {}", keymap::chord_for_in(id, window, cx))
+                    .trim_end()
+                    .to_string()
+                    .into();
+                Tooltip::new(tip).build(window, cx)
+            }
         };
         let positions = starts(&self.changes);
         let n = positions.len();
@@ -691,6 +693,7 @@ impl Render for DiffView {
             }),
         };
         div()
+            .key_context(keymap::DIFF)
             .flex()
             .flex_col()
             .size_full()

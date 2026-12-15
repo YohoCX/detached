@@ -68,7 +68,7 @@ fn labels_activate_the_visible_control_and_leave_text_input_alone(cx: &mut TestA
     assert!(app.find("review.page").is_some());
     assert!(labels(app).is_empty());
 
-    app.press("secondary-shift-o");
+    app.press("secondary-p");
     assert!(app.find("palette.query").is_some());
     app.press("f");
     assert_eq!(app.find("palette.query").unwrap().value(), Some("f"));
@@ -114,19 +114,20 @@ fn recording_rejects_a_conflict_and_replaces_the_active_shortcut(cx: &mut TestAp
     assert!(!app.sb.state.config_dir.join("keymap.json").exists());
 
     record(app);
-    app.press("secondary-shift-a");
+    app.press("secondary-shift-p");
     app.click("keymap.save");
     assert!(app.find("keymap.error").is_some());
     assert!(!app.sb.state.config_dir.join("keymap.json").exists());
 
     app.click("keymap.cancel");
+    assert!(app.find("keymap.terminal.panel.project").is_some());
     record(app);
     app.press("ctrl-f12");
     app.click("keymap.save");
     wait_until(app, |app| app.find("keymap.capture").is_none());
-    let overrides = app.sb.state.read_keymap().unwrap();
+    let keymap = app.sb.state.read_keymap().unwrap();
     assert_eq!(
-        overrides.get("file.goto").map(String::as_str),
+        keymap.overrides.get("file.goto").map(String::as_str),
         Some("Ctrl+f12")
     );
     assert!(app.find("keymap.reset.file.goto").is_some());
@@ -157,7 +158,7 @@ fn recording_rejects_a_conflict_and_replaces_the_active_shortcut(cx: &mut TestAp
 
     app.press("escape");
     assert!(app.find("settings.keymap").is_none());
-    app.press("secondary-shift-o");
+    app.press("secondary-p");
     assert!(app.find("palette.query").is_none());
     app.press("ctrl-f12");
     assert!(app.find("palette.query").is_some());
@@ -171,12 +172,13 @@ fn recording_rejects_a_conflict_and_replaces_the_active_shortcut(cx: &mut TestAp
             .state
             .read_keymap()
             .unwrap()
+            .overrides
             .contains_key("file.goto")
     );
     app.press("escape");
     app.press("ctrl-f12");
     assert!(app.find("palette.query").is_none());
-    app.press("secondary-shift-o");
+    app.press("secondary-p");
     assert!(app.find("palette.query").is_some());
 }
 
@@ -185,7 +187,7 @@ fn reset_conflict_cancels_other_row_recording_and_shows_error(cx: &mut TestAppCo
     let app = &mut open_app_with(cx, |sb| {
         std::fs::write(
             sb.state.config_dir.join("keymap.json"),
-            r#"{"file.goto": "Ctrl+F12", "file.recent": "Cmd+Shift+O"}"#,
+            r#"{"file.goto": "Ctrl+F12", "file.recent": "Cmd+P"}"#,
         )
         .unwrap();
     });
@@ -447,4 +449,92 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
         app.workspace(|w, _| w.current().map(String::from)),
         Some(api)
     );
+}
+
+#[gpui_kit::test]
+fn bare_override_stays_out_of_composer_leader_works_there_and_old_alias_runs_find_action(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"file.goto": "K"}"#,
+        )
+        .unwrap();
+    });
+    let repo = app.sb.path("repos/api");
+    app.update(|_, cx| detached_app::chat::new_chat(repo.display().to_string(), cx));
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+    app.click("chat.input");
+    app.input("k");
+    assert!(app.find("palette.query").is_none());
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let inputs = w
+            .within("chat.composer")
+            .find_all_by_role(gpui_kit::Role::MultilineTextInput);
+        assert!(inputs.iter().any(|input| input.value() == Some("k")));
+    });
+
+    // Leader works from the composer.
+    app.press("secondary-shift-space");
+    app.press("o");
+    wait_until(app, |cx| cx.find("overview.page").is_some());
+
+    // Leader + Space, leader twice, and hidden alias Cmd+Shift+A all open Find Action.
+    app.press("secondary-shift-space");
+    app.press("space");
+    assert!(app.find("palette.query").is_some());
+    app.press("escape");
+    assert!(app.find("palette.query").is_none());
+    app.press("secondary-shift-space");
+    app.press("secondary-shift-space");
+    assert!(app.find("palette.query").is_some());
+    app.press("escape");
+    assert!(app.find("palette.query").is_none());
+    app.press("secondary-shift-a");
+    assert!(app.find("palette.query").is_some());
+    app.press("escape");
+}
+
+#[gpui_kit::test]
+fn terminal_badge_toggles_between_terminal_and_shell_even_when_listed_in_app(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"terminal": {"app": ["panel.project"]}}"#,
+        )
+        .unwrap();
+    });
+    app.update(|_, cx| detached_app::settings::open(cx, "keymap"));
+    app.click("keymap.search");
+    app.input("panel.project");
+    wait_until(app, |app| {
+        app.find("keymap.terminal.panel.project").is_some()
+    });
+    let badge = app.find("keymap.terminal.panel.project").unwrap();
+    assert_eq!(badge.role(), Some(gpui_kit::Role::Button));
+    assert_eq!(badge.label(), Some("terminal"));
+
+    app.click("keymap.terminal.panel.project");
+    wait_until(app, |app| {
+        app.find("keymap.terminal.panel.project")
+            .is_some_and(|e| e.label() == Some("shell"))
+    });
+    let saved = app.sb.state.read_keymap().unwrap();
+    assert!(saved.terminal.app.is_empty());
+    assert_eq!(saved.terminal.shell, ["panel.project"]);
+
+    app.click("keymap.terminal.panel.project");
+    wait_until(app, |app| {
+        app.find("keymap.terminal.panel.project")
+            .is_some_and(|e| e.label() == Some("terminal"))
+    });
+    let saved = app.sb.state.read_keymap().unwrap();
+    assert!(saved.terminal.app.is_empty());
+    assert!(saved.terminal.shell.is_empty());
 }

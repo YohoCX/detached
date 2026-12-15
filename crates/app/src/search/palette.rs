@@ -121,6 +121,7 @@ pub struct Palette {
     history_selection: Option<history::Selection<history::ChatKey>>,
     history_page: Option<history::Page>,
     return_focus: Option<WeakFocusHandle>,
+    from_terminal: bool,
     history_action_focus: FocusHandle,
     files: Vec<Row>,
     asked: Ask,
@@ -199,6 +200,7 @@ impl Palette {
             history_selection: None,
             history_page: None,
             return_focus: None,
+            from_terminal: false,
             history_action_focus: cx.focus_handle().tab_stop(true),
             files: vec![],
             asked: None,
@@ -223,10 +225,12 @@ impl Palette {
         let mode = cx.global::<Search>().mode;
         if self.in_chat_history(cx) || (self.mode.is_none() && mode.is_some()) {
             self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
-        } else if mode.is_none()
-            && let Some(trigger) = self.return_focus.take().and_then(|focus| focus.upgrade())
-        {
-            window.focus(&trigger, cx);
+            self.from_terminal = keymap::in_terminal(window, cx);
+        } else if mode.is_none() {
+            self.from_terminal = false;
+            if let Some(trigger) = self.return_focus.take().and_then(|focus| focus.upgrade()) {
+                window.focus(&trigger, cx);
+            }
         }
         self.history_page = None;
         self.history_selection = None;
@@ -843,7 +847,7 @@ impl Palette {
             Item::Recent(tab) => (session_name(&tab.session, Workspace::get(cx)).into(), false),
             Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::NewSession { .. } => (String::new(), false),
-            Item::Action(a, on) => (keymap::chord_for(a.id, cx), !on),
+            Item::Action(a, on) => (keymap::chord_for_context(a.id, self.from_terminal, cx), !on),
         };
         let on = i == self.sel;
         let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring)

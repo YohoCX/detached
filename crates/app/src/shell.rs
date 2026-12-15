@@ -1078,16 +1078,16 @@ impl Shell {
     fn title_bar(
         &self,
         waiting_count: usize,
-        files_open: bool,
-        right_open: bool,
+        [files_open, right_open]: [bool; 2],
         live_turns: usize,
         active_host: Option<&crate::remote::HostView>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
         let host = active_host.map(|h| remote_state::host_chip(h, cx));
 
-        let jump_chord = keymap::chord_for("waiting.show", cx);
+        let jump_chord = keymap::chord_for_in("waiting.show", window, cx);
         let needs_label = if waiting_count > 0 {
             format!("Needs you · {waiting_count}")
         } else {
@@ -1139,7 +1139,7 @@ impl Shell {
                     }
                 },
             );
-            let files_chord = keymap::chord_for("panel.project", cx);
+            let files_chord = keymap::chord_for_in("panel.project", window, cx);
             let view = self.chat_only.as_ref().map(|(_, v)| v.clone());
             let (heading, can_continue) = view
                 .as_ref()
@@ -1307,7 +1307,7 @@ impl Shell {
         });
 
         let crumb = (self.view == ShellView::Session).then(|| breadcrumb(cx));
-        let new_chord = keymap::chord_for("mission.new", cx);
+        let new_chord = keymap::chord_for_in("mission.new", window, cx);
         let new_mission = ui::primary_button("title.newMission", "New mission", cx)
             .test_support()
             .role(Role::Button)
@@ -1770,10 +1770,10 @@ impl Render for Shell {
             .font_weight(FontWeight::NORMAL)
             .child(self.title_bar(
                 waiting_count,
-                files.is_some(),
-                right_col.is_some(),
+                [files.is_some(), right_col.is_some()],
                 turns.len(),
                 active_host.as_ref(),
+                window,
                 cx,
             ))
             .children(link_banner)

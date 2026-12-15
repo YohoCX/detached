@@ -650,9 +650,19 @@ fn go_to_line_moves_the_cursor_and_records_the_line(cx: &mut TestAppContext) {
     wait_until(cx, editor_focused);
     assert!(cx.find("viewer.goto.invalid").is_none());
     assert_eq!(rest_of_line(cx), "ne 12", "Escape keeps the valid address");
-    cx.press("secondary-[");
+    let back = if cfg!(target_os = "macos") {
+        "cmd-["
+    } else {
+        "alt-left"
+    };
+    let forward = if cfg!(target_os = "macos") {
+        "cmd-]"
+    } else {
+        "alt-right"
+    };
+    cx.press(back);
     cursor_at(cx, "line 1");
-    cx.press("secondary-]");
+    cx.press(forward);
     cursor_at(cx, "line 12");
 }
 
@@ -664,10 +674,20 @@ fn back_and_forward_reveal_the_line_again(cx: &mut TestAppContext) {
     shown(cx, "line 60");
     open(cx, &app, None, "src/index.ts", None);
     shown(cx, "export {}");
-    cx.press("secondary-[");
+    let back = if cfg!(target_os = "macos") {
+        "cmd-["
+    } else {
+        "alt-left"
+    };
+    let forward = if cfg!(target_os = "macos") {
+        "cmd-]"
+    } else {
+        "alt-right"
+    };
+    cx.press(back);
     shown(cx, "line 60");
     assert_eq!(rest_of_line(cx), "line 40");
-    cx.press("secondary-]");
+    cx.press(forward);
     shown(cx, "export {}");
     assert_eq!(label(cx, "viewer.name").as_deref(), Some("index.ts"));
 }
@@ -935,7 +955,12 @@ fn the_viewer_editor_leaves_the_apps_chords_to_the_app(cx: &mut TestAppContext) 
     }
     assert_eq!(*ran.borrow(), ids);
     assert_eq!(editors(cx).len(), 1, "Cmd+Shift+F opened no replace field");
-    cx.press("secondary-[");
+    let back = if cfg!(target_os = "macos") {
+        "cmd-["
+    } else {
+        "alt-left"
+    };
+    cx.press(back);
     shown(cx, "line 60");
     assert_eq!(label(cx, "viewer.name").as_deref(), Some("README.md"));
     cx.press("secondary-f");

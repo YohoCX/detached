@@ -23,12 +23,14 @@ pub fn run(core: &AppState) -> Result<()> {
             Ok(())
         })?;
     }
-    let file = core.config_dir.join("keymap.json");
-    if let Ok(mut keys) = core.read_keymap()
-        && let Some(chord) = keys.remove("panel.panels")
+    if let Ok(keymap) = core.read_keymap()
+        && let Some(chord) = keymap.overrides.get("panel.panels").cloned()
     {
-        keys.entry("panel.council".into()).or_insert(chord);
-        crate::store::atomic(&file, &serde_json::to_vec_pretty(&keys)?)?;
+        let mut cur = keymap;
+        if !cur.overrides.contains_key("panel.council") {
+            cur = core.write_keymap_override(&cur, "panel.council", Some(&chord))?;
+        }
+        core.write_keymap_override(&cur, "panel.panels", None)?;
     }
     Ok(())
 }

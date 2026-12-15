@@ -133,6 +133,7 @@ pub const ACTIONS: &[Action] = &[
     a("remote.connect", "Connect to a Host…", Group::View),
     a("hints.open", "Show Navigation Labels", Group::Navigate),
     a("chat.stop", "Stop Agent", Group::View),
+    a("app.quit", "Quit", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

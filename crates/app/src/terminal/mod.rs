@@ -58,25 +58,6 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use ui::{self, radius, space, text, theme};
 
-/// Chords that reach the app from inside a terminal; every other key goes to the shell.
-const PASS: &[&str] = &[
-    "panel.project",
-    "panel.chats",
-    "panel.sessions",
-    "panel.changes",
-    "panel.log",
-    "panel.rightRail",
-    "app.settings",
-    "panel.terminal",
-    "panel.terminalLocal",
-    "tabs.next",
-    "tabs.prev",
-    "session.next",
-    "session.prev",
-    "tabs.switcher",
-    "tabs.switcherBack",
-];
-
 #[derive(Default)]
 pub struct Terminals {
     pub docked: Vec<Entity<Session>>,
@@ -710,11 +691,26 @@ fn mb(bytes: u64) -> Option<String> {
     (bytes > 0).then(|| format!("{} MB", ((bytes + (1 << 19)) >> 20).max(1)))
 }
 
+pub(crate) fn is_focused(window: &Window, cx: &App) -> bool {
+    let Some(g) = cx.try_global::<Global_>() else {
+        return false;
+    };
+    let t = g.0.read(cx);
+    t.docked
+        .iter()
+        .cloned()
+        .chain(t.plugins.iter().filter_map(WeakEntity::upgrade))
+        .any(|s| s.read(cx).focus.is_focused(window))
+}
+
 /// Every keystroke into a focused terminal goes to its shell before the app's bindings see it.
 fn intercept(cx: &mut App) {
     let mac = cfg!(target_os = "macos");
     cx.intercept_keystrokes(move |e, window, cx| {
         if !e.context_stack.iter().any(|c| c.contains(view::CONTEXT)) {
+            return;
+        }
+        if window.pending_input_keystrokes().is_some() {
             return;
         }
         let Some(g) = cx.try_global::<Global_>() else {
@@ -731,26 +727,20 @@ fn intercept(cx: &mut App) {
             return;
         };
         let k = &e.keystroke;
-        let action = keymap::action_of(k, cx);
-        if action.is_some_and(|a| {
-            PASS.contains(&a)
-                || a.starts_with("text.")
-                || (!mac
-                    && matches!(
-                        a,
-                        "pane.splitRight"
-                            | "pane.splitDown"
-                            | "pane.next"
-                            | "pane.prev"
-                            | "session.switch"
-                    ))
-                || (mac
-                    && e.keystroke.modifiers.platform
-                    && (a.starts_with("pane.")
-                        || a.starts_with("tab.")
-                        || matches!(a, "session.switch" | "waiting.show")))
-        }) {
-            return;
+        match keymap::terminal_key(k, cx) {
+            keymap::TerminalKey::Pass => return,
+            keymap::TerminalKey::Dispatch(id) => {
+                keymap::DoubleShift::reset(cx);
+                cx.stop_propagation();
+                let window = window.window_handle();
+                cx.defer(move |cx| {
+                    window
+                        .update(cx, |_, window, cx| actions::dispatch(window, cx, id))
+                        .ok();
+                });
+                return;
+            }
+            keymap::TerminalKey::Shell => {}
         }
         let m = &k.modifiers;
         let clip = if mac {
@@ -759,7 +749,11 @@ fn intercept(cx: &mut App) {
             m.control && m.shift && !m.alt && !m.platform
         };
         // Cmd chords the app does not bind belong to the system: Cmd+Q, Cmd+H.
-        if mac && m.platform && action.is_none() && !(clip && matches!(k.key.as_str(), "c" | "v")) {
+        if mac
+            && m.platform
+            && keymap::action_of(k, cx).is_none()
+            && !(clip && matches!(k.key.as_str(), "c" | "v"))
+        {
             return;
         }
         keymap::DoubleShift::reset(cx);

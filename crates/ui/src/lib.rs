@@ -59,8 +59,18 @@ use theme::control;
 pub trait KeyTips {
     fn chord_for(&self, id: &str, cx: &App) -> String;
 
+    fn chord_for_in(&self, id: &str, _window: &Window, cx: &App) -> String {
+        self.chord_for(id, cx)
+    }
+
     fn tip(&self, title: &str, id: &str, cx: &App) -> String {
         format!("{title}  {}", self.chord_for(id, cx))
+            .trim_end()
+            .to_string()
+    }
+
+    fn tip_in(&self, title: &str, id: &str, window: &Window, cx: &App) -> String {
+        format!("{title}  {}", self.chord_for_in(id, window, cx))
             .trim_end()
             .to_string()
     }
@@ -82,6 +92,11 @@ pub fn chord_for(id: &str, cx: &App) -> String {
 pub fn key_tip(title: &str, id: &str, cx: &App) -> String {
     cx.try_global::<InstalledKeyTips>()
         .map_or_else(|| title.to_owned(), |t| t.0.tip(title, id, cx))
+}
+
+pub fn key_tip_in(title: &str, id: &str, window: &Window, cx: &App) -> String {
+    cx.try_global::<InstalledKeyTips>()
+        .map_or_else(|| title.to_owned(), |t| t.0.tip_in(title, id, window, cx))
 }
 
 /// How long motion takes: popovers, peeks, sheets and slower panel fades.
@@ -564,7 +579,7 @@ pub fn titled_action(
     b.role(Role::Button)
         .aria_label(title.clone())
         .tooltip(move |window, cx| {
-            let tip = SharedString::from(key_tip(&title, action, cx));
+            let tip = SharedString::from(key_tip_in(&title, action, window, cx));
             Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
         })
 }

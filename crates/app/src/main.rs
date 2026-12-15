@@ -383,7 +383,9 @@ mod mac {
     fn menus(cx: &mut App) {
         let all = actions::all(cx);
         let group = |name: &'static str, g: Group| {
-            let items = all.iter().filter(|(a, _)| a.group == g);
+            let items = all
+                .iter()
+                .filter(|(a, _)| a.group == g && a.id != "app.quit");
             Menu::new(name).items(items.map(|(a, available)| {
                 MenuItem::action(a.title, Run(a.id))
                     .disabled(matches!(a.id, "nav.back" | "nav.forward") && !available)

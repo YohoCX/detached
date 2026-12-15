@@ -122,7 +122,8 @@ fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
 
     let encoded = make_invite(&host, &host_key, &home);
 
-    app.press("secondary-shift-c");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(&app);
     assert!(app.find("remote.connect.sheet").is_some());
 
     app.click("remote.connect.code");
@@ -236,7 +237,8 @@ fn cancelling_a_pending_pairing_withdraws_it_from_the_issuing_host(cx: &mut Test
         pair::set_pipe_opener(move |_| pipe(), cx);
     });
 
-    client.press("secondary-shift-c");
+    client.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(&client);
     client.click("remote.connect.code");
     client.input(&make_invite(&host, &host_key, &workspace));
     client.click("remote.connect.continue");
@@ -289,7 +291,8 @@ fn re_pair_skips_approval_until_the_device_is_revoked(cx: &mut TestAppContext) {
         label(home, "remote.invite.code").unwrap()
     };
     let connect = |laptop: &mut VisualTestContext, code: &str, name: &str| {
-        laptop.press("secondary-shift-c");
+        laptop.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+        settle(laptop);
         laptop.click("remote.connect.code");
         laptop.input(code);
         laptop.click("remote.connect.continue");
@@ -376,7 +379,8 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
         .map(|addr| addr.to_string())
         .collect();
     let code = invite.encode().unwrap();
-    app.press("secondary-shift-c");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(&app);
     app.click("remote.connect.code");
     app.input(&code);
     app.click("remote.connect.continue");
@@ -798,7 +802,8 @@ fn deny_from_host_surfaces_on_connect_sheet(cx: &mut TestAppContext) {
     });
     let encoded = make_invite(&host, &host_key, &home);
 
-    app.press("secondary-shift-c");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(&app);
     app.click("remote.connect.code");
     app.input(&encoded);
     app.click("remote.connect.continue");
@@ -887,7 +892,8 @@ fn connect_sheet_expires_while_waiting_for_approval(cx: &mut TestAppContext) {
     });
     let encoded = make_invite(&host, &host_key, &home);
 
-    app.press("secondary-shift-c");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(&app);
     app.click("remote.connect.code");
     app.input(&encoded);
     app.click("remote.connect.continue");
@@ -915,7 +921,8 @@ fn escape_closes_pairing_sheets_with_one_sheet_even_when_inputs_are_focused(
     let joiner_key = SecretKey::generate().public().to_string();
 
     // Step 1 focused code input closes on Escape.
-    app.press("secondary-shift-c");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(&app);
     app.click("remote.connect.code");
     app.input("dtch-inv-1:partial");
     app.press("escape");
@@ -939,7 +946,8 @@ fn escape_closes_pairing_sheets_with_one_sheet_even_when_inputs_are_focused(
     }
     .encode()
     .unwrap();
-    app.press("secondary-shift-c");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(&app);
     app.click("remote.connect.code");
     app.input(&fresh);
     app.click("remote.connect.continue");

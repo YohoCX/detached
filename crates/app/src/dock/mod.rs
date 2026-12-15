@@ -104,6 +104,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         Group::View,
         |w, cx| choose_explorer(ExplorerMode::Changes, w, cx),
     ));
+    all.push(actions::register(
+        cx,
+        "app.quit",
+        "Quit",
+        Group::View,
+        |_, cx| quit(cx),
+    ));
     all
 }
 

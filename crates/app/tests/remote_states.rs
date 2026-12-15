@@ -287,6 +287,9 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     assert!(cx.find("remote.connect.sheet").is_none());
 
     cx.press("secondary-shift-c");
+    assert!(cx.find("remote.connect.sheet").is_none());
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(cx);
     assert!(cx.find("remote.connect.sheet").is_some());
     cx.press("escape");
     assert!(cx.find("remote.connect.sheet").is_none());

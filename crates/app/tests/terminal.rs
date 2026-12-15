@@ -235,22 +235,164 @@ fn the_session_outlives_the_panel_switching_to_the_log(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn app_chords_go_to_the_shell_except_the_short_list(cx: &mut TestAppContext) {
+fn terminal_passes_b5_chords_and_keeps_shell_keys(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
-    // Recent files and Go to Line stay in the terminal.
-    cx.press("secondary-e");
-    cx.press("secondary-l");
-    assert!(cx.find("palette").is_none());
-    // Right rail toggle reaches the app from the focused terminal.
-    assert!(cx.find("shell.right").is_none());
-    cx.press("secondary-alt-b");
-    assert!(cx.find("shell.right").is_some());
-    cx.press("secondary-alt-b");
-    assert!(cx.find("shell.right").is_none());
-    // Cmd+9 still reaches the app.
-    cx.press("secondary-9");
-    assert!(cx.find("doc.log").is_some());
+    if cfg!(target_os = "macos") {
+        // Split a pane so Option+Tab leaves the focused terminal for the next pane.
+        let first = session(cx, |s| s.focus.clone());
+        cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "pane.splitRight"));
+        cx.update(|w, cx| w.focus(&first, cx));
+        settle(cx);
+        assert!(cx.update(|w, _| first.is_focused(w)));
+        cx.press("alt-tab");
+        assert!(!cx.update(|w, _| first.is_focused(w)));
+        cx.update(|w, cx| w.focus(&first, cx));
+        settle(cx);
+
+        cx.press("ctrl-w");
+        assert_eq!(sessions(cx), 1);
+        cx.press("cmd-k");
+        assert!(cx.find("palette").is_some());
+        cx.press("escape");
+        cx.press("cmd-9");
+        assert!(cx.find("doc.log").is_some());
+    } else {
+        // Plain Ctrl+W and Ctrl+B stay the terminal's.
+        cx.press("ctrl-w");
+        cx.press("ctrl-b");
+        assert_eq!(sessions(cx), 1);
+        assert!(cx.find("branches.popup").is_none());
+
+        // Shift rule: Ctrl+Shift+K opens the session switcher from a terminal.
+        cx.press("ctrl-shift-k");
+        assert!(cx.find("palette").is_some());
+        cx.press("escape");
+
+        // Palette opened from a terminal shows the Shift form on Linux.
+        cx.press("ctrl-shift-p");
+        assert!(cx.find("palette.query").is_some());
+        cx.input("Switch Session or Tab");
+        wait_until(cx, |cx| {
+            cx.find(("palette.row", 0usize))
+                .is_some_and(|r| r.label() == Some("Switch Session or Tab"))
+        });
+        assert_eq!(
+            cx.find(("palette.row", 0usize))
+                .and_then(|r| r.description().map(str::to_owned))
+                .as_deref(),
+            Some("Ctrl+Shift+K")
+        );
+        cx.press("escape");
+
+        // Ctrl+digit reaches the app.
+        cx.press("ctrl-9");
+        assert!(cx.find("doc.log").is_some());
+    }
+}
+
+#[gpui_kit::test]
+fn leader_works_from_a_focused_terminal(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let term_focus = session(cx, |s| s.focus.clone());
+    assert!(cx.update(|w, _| term_focus.is_focused(w)));
+
+    cx.press("secondary-shift-space");
+    cx.press("space");
+    assert!(cx.find("palette.query").is_some());
+    cx.press("escape");
+    assert!(cx.update(|w, _| term_focus.is_focused(w)));
+
+    cx.press("secondary-shift-space");
+    cx.press("o");
+    wait_until(cx, |cx| cx.find("overview.page").is_some());
+}
+
+#[gpui_kit::test]
+fn terminal_shell_block_returns_a_chord_to_the_shell(cx: &mut TestAppContext) {
+    plain_shell();
+    let mut app = open_app_with(cx, |sb| {
+        layout(sb);
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"terminal": {"shell": ["session.switch"]}}"#,
+        )
+        .unwrap();
+    });
+    let solo = app.sb.solo().display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(solo), cx));
+    open_tab(&mut app, "tab.repos");
+    app.press("secondary-t");
+    assert!(app.find("terminal").is_some());
+
+    let switch = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-shift-k"
+    };
+    app.press(switch);
+    assert!(app.find("palette").is_none());
+
+    // The leader still reaches the app.
+    app.press("secondary-shift-space");
+    app.press("s");
+    assert!(app.find("palette").is_some());
+}
+
+fn tap_double_shift(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.simulate_modifiers_change(Modifiers::shift());
+        cx.simulate_modifiers_change(Modifiers::none());
+    }
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn double_shift_and_custom_sequence_pass_from_terminal(cx: &mut TestAppContext) {
+    plain_shell();
+    let mut app = open_app_with(cx, |sb| {
+        layout(sb);
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"panel.review": "Cmd+Shift+Y R"}"#,
+        )
+        .unwrap();
+    });
+    let solo = app.sb.solo().display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(solo), cx));
+    open_tab(&mut app, "tab.repos");
+    app.press("secondary-t");
+    let term_focus = session(&mut app, |s| s.focus.clone());
+    assert!(app.update(|w, _| term_focus.is_focused(w)));
+
+    tap_double_shift(&mut app);
+    assert!(app.find("palette.query").is_some());
+    app.press("escape");
+    assert!(app.update(|w, _| term_focus.is_focused(w)));
+
+    // Custom sequence whose first stroke passes the terminal rule opens Review from a terminal.
+    app.press("secondary-shift-y");
+    app.press("r");
+    wait_until(&mut app, |cx| cx.find("review.page").is_some());
+}
+
+#[gpui_kit::test]
+fn double_shift_stops_in_terminal_when_blocked_by_terminal_shell(cx: &mut TestAppContext) {
+    plain_shell();
+    let mut app = open_app_with(cx, |sb| {
+        layout(sb);
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"terminal": {"shell": ["search.everywhere"]}}"#,
+        )
+        .unwrap();
+    });
+    let solo = app.sb.solo().display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(solo), cx));
+    open_tab(&mut app, "tab.repos");
+    app.press("secondary-t");
+    tap_double_shift(&mut app);
+    assert!(app.find("palette.query").is_none());
 }
 
 #[gpui_kit::test]

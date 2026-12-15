@@ -115,7 +115,8 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     });
     wait_until(&mut home, |cx| cx.find("remote.invite.code").is_some());
     let code = label(&mut home, "remote.invite.code").unwrap();
-    client.press("secondary-shift-c");
+    client.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    settle(&client);
     client.click("remote.connect.code");
     client.input(&code);
     client.click("remote.connect.continue");

@@ -48,12 +48,12 @@ fn item(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
 fn tipped(
     b: Stateful<Div>,
     title: &'static str,
-    tip: impl Fn(&App) -> SharedString + 'static,
+    tip: impl Fn(&Window, &App) -> SharedString + 'static,
 ) -> Stateful<Div> {
     b.role(Role::Button)
         .aria_label(title)
         .tooltip(move |window, cx| {
-            let tip = tip(cx);
+            let tip = tip(window, cx);
             Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
                 .mt(segment::TIP_RISE)
                 .build(window, cx)
@@ -61,7 +61,7 @@ fn tipped(
 }
 
 pub fn label(id: impl Into<ElementId>, label: &'static str, on: bool, cx: &App) -> Stateful<Div> {
-    tipped(item(id, on, cx), label, move |_| label.into()).child(label)
+    tipped(item(id, on, cx), label, move |_, _| label.into()).child(label)
 }
 
 pub fn icon(
@@ -86,8 +86,8 @@ pub fn icon(
             b.aria_description(shown.clone())
                 .child(shown.clone().test_text(shown))
         });
-    tipped(b, label, move |cx| match action {
-        Some(action) => super::key_tip(label, action, cx).into(),
+    tipped(b, label, move |window, cx| match action {
+        Some(action) => super::key_tip_in(label, action, window, cx).into(),
         None => label.into(),
     })
 }
@@ -146,10 +146,12 @@ fn build<T: Copy + PartialEq + 'static>(
                     .overflow_hidden()
                     .justify_center()
                     .child(div().min_w_0().truncate().child(title));
-                tipped(b, title, move |_| tip.unwrap_or(title).into())
+                tipped(b, title, move |_, _| tip.unwrap_or(title).into())
             } else {
                 match tip {
-                    Some(tip) => tipped(item(i, on, cx), title, move |_| tip.into()).child(title),
+                    Some(tip) => {
+                        tipped(item(i, on, cx), title, move |_, _| tip.into()).child(title)
+                    }
                     None => label(i, title, on, cx),
                 }
             };

@@ -66,12 +66,7 @@ fn search(cx: &mut VisualTestContext, query: &str, first: &str) {
     });
 }
 
-/// Ctrl+V pastes off macOS.
-const VCS: &str = if cfg!(target_os = "macos") {
-    "ctrl-v"
-} else {
-    "alt-`"
-};
+const VCS: &str = "secondary-shift-g";
 
 /// Two lone Shift taps.
 fn double_shift(cx: &mut VisualTestContext) {
