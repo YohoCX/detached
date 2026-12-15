@@ -1,6 +1,7 @@
 //! The chats with the agent in the main area, any number per repo or folder, each on its own
 //! sessions.
 
+pub mod board;
 mod list;
 mod session;
 mod settings;

@@ -56,6 +56,7 @@ pub enum WorksetQuery {
     },
     Tasks,
     FinishDraft(String),
+    Mission(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,6 +133,7 @@ pub(crate) enum WorksetReply {
     Ran(WorksetRun),
     Tasks(workset::tasks::Tasks),
     FinishDraft(finish::Summary),
+    Mission(workset::MissionView),
 }
 
 impl Scope {
@@ -267,6 +269,17 @@ impl Scope {
         })
     }
 
+    pub(crate) fn session_mission(
+        &self,
+        cx: &App,
+        session: String,
+    ) -> Task<Result<workset::MissionView>> {
+        self.workset_query(cx, WorksetQuery::Mission(session), |reply| match reply {
+            WorksetReply::Mission(mission) => Some(mission),
+            _ => None,
+        })
+    }
+
     pub fn finish_draft(&self, cx: &App, session: String) -> Task<Result<finish::Summary>> {
         self.workset_query(
             cx,
@@ -342,6 +355,18 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
         }
         WorksetQuery::Tasks => WorksetReply::Tasks(tasks::all(core, ws)?),
         WorksetQuery::FinishDraft(id) => WorksetReply::FinishDraft(finish::draft(core, ws, &id)?),
+        WorksetQuery::Mission(id) => WorksetReply::Mission(if id == sessions::MAIN {
+            workset::MissionView::default()
+        } else {
+            let owner = (ws.to_owned(), id);
+            let mission = sessions::mission::get(core, &owner)?;
+            let launched = if mission.approved() {
+                sessions::mission::launched(core, &owner, mission.revision)?
+            } else {
+                vec![]
+            };
+            workset::MissionView::from_mission(&mission, &launched)
+        }),
     };
     Ok(Reply::Workset(reply))
 }

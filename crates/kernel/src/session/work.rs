@@ -15,9 +15,10 @@ use serde_json::{Value, json};
 
 use super::{End, Item, Session, State, Worker};
 use crate::activity::Activity;
-use crate::blocking;
-use crate::inbox;
+use crate::calls::ScopeId;
+use crate::resource::On;
 use crate::settings::Settings;
+use crate::{blocking, inbox, invalidate};
 
 pub const KIND: &str = "work";
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
@@ -289,6 +290,7 @@ pub(super) fn start(
             let path = repo.clone();
             blocking::run(cx, move || GitSnapshot::capture(&core, Path::new(&path)))
         }).await;
+        let workspace = owner.0.clone();
         let mut worker = cx.update(|cx| {
             policy(&me, cx)?;
             check_plan(cx, &repo)?;
@@ -341,11 +343,12 @@ pub(super) fn start(
             if act.scope.is_some() {
                 result["estimate"] = json!(estimate);
             }
-            if let Some(receipt) = receipt
-                && let Err(error) = receipt.save(result.clone())
-            {
-                inbox::forget(cx, id).detach();
-                return Err(error.to_string());
+            if let Some(receipt) = receipt {
+                if let Err(error) = receipt.save(result.clone()) {
+                    inbox::forget(cx, id).detach();
+                    return Err(error.to_string());
+                }
+                invalidate::publish(cx, &ScopeId::local(workspace), [On::Mission].into());
             }
             worker.begin(prompt, act.scope, cx);
             me.update(cx, |s, cx| s.acted(Act::Work(act), cx));

@@ -4460,3 +4460,177 @@ fn chat_checkouts_sync_when_session_scope_updates(cx: &mut TestAppContext) {
         vec![api, web]
     );
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn mission_reloads_on_proposal_and_approval_locally_and_on_mirror(cx: &mut TestAppContext) {
+    use crate::remote::{LinkState, Remote};
+    use crate::resource::Interest;
+    use crate::workset::{self, AssignmentKind, MissionStage};
+    use detached_core::host::WorkAct;
+    use detached_core::sessions::mission::{Brief, Proposal};
+
+    let _client = crate::boot(cx);
+    let mut host = cx.new_app();
+    let f = boot_fake(&mut host, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", &mut host);
+    let (ws, session) = chat.read_with(&host, |s, _| s.who.workset.clone().unwrap());
+
+    let remote =
+        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx)));
+    wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let remote_scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let host_scope = host.read(|cx| Workspace::get(cx).scope().clone());
+
+    let _host_held =
+        host.update(|cx| Interest::new(workset::mission(cx, host_scope.clone(), &session), cx));
+    let _mirror_held =
+        cx.update(|cx| Interest::new(workset::mission(cx, remote_scope.clone(), &session), cx));
+    wait_until(&mut host, |cx| {
+        workset::mission_view(cx, host_scope.id(), &session)
+            .is_some_and(|m| m.stage == MissionStage::Draft && m.goal.is_empty())
+    });
+    wait_until(cx, |cx| {
+        workset::mission_view(cx, remote_scope.id(), &session)
+            .is_some_and(|m| m.stage == MissionStage::Draft && m.goal.is_empty())
+    });
+
+    let draft_prompt = act_prompt(
+        &serde_json::to_value(Act::Mission(Proposal {
+            brief: Brief {
+                goal: "Draft goal".into(),
+                ..Brief::default()
+            },
+            request_approval: false,
+        }))
+        .unwrap(),
+    );
+    turn(&chat, &draft_prompt, &mut host);
+    wait_until(&mut host, |cx| {
+        workset::mission_view(cx, host_scope.id(), &session)
+            .is_some_and(|m| m.stage == MissionStage::Draft && m.goal == "Draft goal")
+    });
+    wait_until(cx, |cx| {
+        workset::mission_view(cx, remote_scope.id(), &session)
+            .is_some_and(|m| m.stage == MissionStage::Draft && m.goal == "Draft goal")
+    });
+
+    let full_prompt = act_prompt(
+        &serde_json::to_value(Act::Mission(Proposal {
+            brief: Brief {
+                goal: "Ship board data".into(),
+                limits: "Fixture checkout only".into(),
+                acceptance: "Board cards cover every lane".into(),
+                verification: "cargo test".into(),
+                workers: vec![WorkAct {
+                    repo: Some(checkout.clone()),
+                    brief: "Add retry".into(),
+                    request_id: None,
+                    scope: None,
+                    agent: Default::default(),
+                }],
+                ..Brief::default()
+            },
+            request_approval: true,
+        }))
+        .unwrap(),
+    );
+    chat.update(&mut host, |s, cx| s.prompt(full_prompt, cx));
+    wait_until(&mut host, |cx| !chat.read(cx).replies.is_empty());
+    wait_until(&mut host, |cx| {
+        workset::mission_view(cx, host_scope.id(), &session).is_some_and(|m| {
+            m.stage == MissionStage::Awaiting && m.goal == "Ship board data" && m.planned.is_empty()
+        })
+    });
+    wait_until(cx, |cx| {
+        workset::mission_view(cx, remote_scope.id(), &session).is_some_and(|m| {
+            m.stage == MissionStage::Awaiting && m.goal == "Ship board data" && m.planned.is_empty()
+        })
+    });
+
+    chat.update(&mut host, |s, cx| {
+        let ask = s.replies.keys().next().unwrap().clone();
+        s.answer(&ask, Answer::Once, cx).unwrap();
+    });
+    wait_until(&mut host, |cx| chat.read(cx).state == State::Idle);
+    let check_approved = |m: &workset::MissionView| {
+        matches!(m.stage, MissionStage::Approved(2))
+            && m.goal == "Ship board data"
+            && m.planned.len() == 1
+            && m.planned[0].kind == AssignmentKind::Worker
+            && m.planned[0].title == "Add retry"
+            && m.planned[0].repo.as_deref() == Some(checkout.as_str())
+    };
+    wait_until(&mut host, |cx| {
+        workset::mission_view(cx, host_scope.id(), &session).is_some_and(check_approved)
+    });
+    wait_until(cx, |cx| {
+        workset::mission_view(cx, remote_scope.id(), &session).is_some_and(check_approved)
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_mirrored_turn_carries_its_start_time(cx: &mut TestAppContext) {
+    use crate::chat::{self, State as ChatState};
+    use crate::remote::{LinkState, Remote};
+
+    let _client = crate::boot(cx);
+    let mut host = cx.new_app();
+    let f = boot_fake(&mut host, Fake::Claude);
+    f.list(&mut host);
+    let ws = host.read(|cx| Workspace::get(cx).id().unwrap().to_owned());
+    let local = host.update(|cx| {
+        chat::local(
+            ws.clone(),
+            sessions::MAIN.into(),
+            f.repo.clone(),
+            0,
+            vec![],
+            cx,
+        )
+    });
+
+    let remote =
+        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx)));
+    wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let scope = cx.read(|cx| remote.read(cx).scope().id().clone());
+
+    let input = json!({"command": "echo hi"});
+    assert!(local.update(&mut host, |c, cx| c.send(format!("ask Bash {input}"), cx)));
+    wait_until(&mut host, |cx| {
+        local.read(cx).state(cx) == ChatState::Waiting
+            && local
+                .read(cx)
+                .current()
+                .is_some_and(|s| s.read(cx).turn_began_ms().is_some())
+    });
+    let began = host.read(|cx| {
+        local
+            .read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .turn_began_ms()
+            .unwrap()
+    });
+    assert!(began > 0);
+    wait_until(cx, |cx| {
+        chat::find(&scope, sessions::MAIN, &f.repo, 0, cx)
+            .and_then(|c| c.read(cx).current().cloned())
+            .and_then(|s| s.read(cx).turn_began_ms())
+            == Some(began)
+    });
+
+    let run = host.read(|cx| local.read(cx).current().unwrap().clone());
+    run.update(&mut host, |s, cx| {
+        let ask = s.replies.keys().next().unwrap().clone();
+        s.answer(&ask, Answer::Once, cx).unwrap();
+    });
+    wait_until(&mut host, |cx| local.read(cx).state(cx) == ChatState::Done);
+    wait_until(cx, |cx| {
+        chat::find(&scope, sessions::MAIN, &f.repo, 0, cx)
+            .and_then(|c| c.read(cx).current().cloned())
+            .is_some_and(|s| s.read(cx).turn_began_ms().is_none())
+    });
+}

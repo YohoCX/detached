@@ -914,21 +914,28 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestAppContext) {
+    use detached_app::chat::board::{self, CardKind, Lane};
     use detached_core::adapters::{self, CouncilStart};
     use detached_core::chat_settings::Preset;
+    use detached_core::inbox::WorkerOutcome;
+    use kernel::resource::Interest;
     use kernel::session::plan_loop::{self, StepState};
+    use kernel::workset::{self, AssignmentKind, MissionStage};
 
     let mut session = String::new();
     let mut checkout = String::new();
+    let mut web = String::new();
     let app = &mut open_app_with(cx, |sb| {
         checkout = worktree(sb, "api", "topic").display().to_string();
+        web = worktree(sb, "web", "topic").display().to_string();
         let repo = detached_core::os::canonical(&sb.path("repos/api")).unwrap();
+        let web_repo = detached_core::os::canonical(&sb.path("repos/web")).unwrap();
         let ws = &sb.state.get_settings().workspaces[0].id;
         session = sessions::adopt(
             &sb.state,
             ws,
             "Plan mission",
-            std::slice::from_ref(&checkout),
+            &[checkout.clone(), web.clone()],
         )
         .unwrap()
         .id;
@@ -940,6 +947,7 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
             .unwrap();
         Preset::save(&sb.state, |p| p.choices("claude").mode = Some("ask".into())).unwrap();
         detached_core::council::marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        detached_core::council::marks::mark_repo(&sb.state, web_repo.to_str().unwrap()).unwrap();
         processes::save(
             &sb.state,
             &repo,
@@ -957,7 +965,35 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
     app.click(room.clone());
     let plan = serde_json::json!({"action":"loop","args":{"repo":checkout,"branch":"topic","budget":50,
         "steps":[{"item":"fake: wait tree-worker; fail fixture","check":"check result"}]}});
-    approve_mission_fixture(app, std::slice::from_ref(&plan));
+    let planned_work =
+        serde_json::json!({"action":"work","args":{"repo":web,"brief":"Build planned feature"}});
+    let reported_work = serde_json::json!({"action":"work","args":{"repo":web,
+        "brief":"fake: say Worker finished."}});
+    let failed_work = serde_json::json!({"action":"work","args":{"repo":web,
+        "brief":"fake: fail worker broke"}});
+    let waiting_work = serde_json::json!({"action":"work","args":{"repo":web,
+        "brief":"fake: question"}});
+    approve_mission_fixture(
+        app,
+        &[
+            plan.clone(),
+            planned_work,
+            reported_work.clone(),
+            failed_work.clone(),
+            waiting_work.clone(),
+        ],
+    );
+    let scope_handle = app.workspace(|w, _| w.scope().clone());
+    let scope = scope_handle.id().clone();
+    let _mission =
+        app.update(|_, cx| Interest::new(workset::mission(cx, scope_handle.clone(), &session), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            workset::mission_view(cx, &scope, &session)
+                .is_some_and(|m| matches!(m.stage, MissionStage::Approved(_)))
+        })
+    });
+
     app.click("room.prompt.input");
     app.input(&format!("act {}", plan.to_string().replace(';', r"\u003b")));
     app.click("room.prompt.send");
@@ -968,7 +1004,6 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
     wait_until(app, |app| approve(app).is_some());
     let i = approve(app).unwrap();
     app.click(("chat.loop.start", i));
-    let scope = app.workspace(|w, _| w.scope().id().clone());
     let step = |app: &mut VisualTestContext| {
         app.update(|_, cx| plan_loop::plans(&scope, cx).next().cloned())
     };
@@ -977,6 +1012,29 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
     });
     let p = step(app).unwrap();
     let worker = p.step.worker.unwrap();
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            !board::cards(&scope, &session, cx)
+                .iter()
+                .any(|c| matches!(c.kind, CardKind::Planned(AssignmentKind::Loop { .. })))
+        })
+    });
+    app.update(|_, cx| {
+        let cards = board::cards(&scope, &session, cx);
+        let running = cards.iter().find(|c| c.key == worker).unwrap();
+        assert_eq!(running.lane, Lane::Working);
+        assert_eq!(running.kind, CardKind::Loop { step: 1, total: 1 });
+        assert!(running.has_conversation());
+        assert!(running.conductor.is_some());
+        assert!(cards.iter().any(|c| c.lane == Lane::Planned
+            && c.kind == CardKind::Planned(AssignmentKind::Worker)
+            && c.title == "Build planned feature"));
+        assert!(
+            !cards
+                .iter()
+                .any(|c| matches!(c.kind, CardKind::Planned(AssignmentKind::Loop { .. })))
+        );
+    });
     app.click(SharedString::from(format!("sessions.expand.{session}")));
     assert!(
         app.find(SharedString::from(format!(
@@ -991,7 +1049,7 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
     wait_until(app, |app| {
         app.workspace(|w, _| w.shown().cloned()) != conductor
     });
-    app.click(room);
+    app.click(room.clone());
     let row = scope.ui_key("room.plan", &[&p.step.plan]);
     std::fs::write(app.sb.path("claude/tree-worker"), "").unwrap();
     wait_until(app, |app| {
@@ -1002,6 +1060,14 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
             .unwrap()
             .contains("budget")
     );
+    app.update(|_, cx| {
+        let cards = board::cards(&scope, &session, cx);
+        let paused = cards.iter().find(|c| c.key == worker).unwrap();
+        assert_eq!(paused.lane, Lane::NeedsYou);
+        assert_eq!(paused.kind, CardKind::Loop { step: 1, total: 1 });
+        assert!(paused.outcome.is_none());
+        assert!(paused.status.contains("budget"), "{}", paused.status);
+    });
     app.click("rail.overview");
     assert!(app.find("overview.needs").is_some());
     app.press("secondary-j");
@@ -1013,7 +1079,85 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
     wait_until(app, |app| {
         app.workspace(|w, _| w.shown().cloned()) == conductor
     });
-    app.click("chat.stop");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "chat.stop"));
+    settle(app);
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Stop group");
+    wait_until(app, |app| step(app).is_none());
+    app.update(|_, cx| {
+        let cards = board::cards(&scope, &session, cx);
+        assert!(
+            !cards
+                .iter()
+                .any(|c| matches!(c.kind, CardKind::Planned(AssignmentKind::Loop { .. }))),
+            "stopped plan loop must not reappear in Planned"
+        );
+    });
+    let conductor_chat = app.update(|_, cx| match conductor.as_ref() {
+        Some(Doc::Chat { repo, n }) => chat::find(repo, *n, cx).unwrap(),
+        other => panic!("expected conductor chat, got {other:?}"),
+    });
+    let conductor_idle =
+        |app: &mut VisualTestContext| app.update(|_, cx| !conductor_chat.read(cx).busy(cx));
+    let dispatch = |app: &mut VisualTestContext, act: &serde_json::Value| {
+        wait_until(app, conductor_idle);
+        let text = format!("act {act}");
+        let sent = app.update(|_, cx| conductor_chat.update(cx, |c, cx| c.send(text, cx)));
+        assert!(sent);
+    };
+    dispatch(app, &reported_work);
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx).iter().any(|c| {
+                c.title == "fake: say Worker finished."
+                    && c.lane == Lane::Done
+                    && c.outcome == Some(WorkerOutcome::Completed)
+                    && c.report
+                        .as_deref()
+                        .is_some_and(|r| r.contains("Worker finished."))
+            })
+        })
+    });
+    dispatch(app, &failed_work);
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx).iter().any(|c| {
+                c.title == "fake: fail worker broke"
+                    && c.lane == Lane::Done
+                    && c.outcome == Some(WorkerOutcome::Failed)
+                    && c.status == "Failed"
+                    && c.report.is_some()
+            })
+        })
+    });
+    dispatch(app, &waiting_work);
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx).iter().any(|c| {
+                c.title == "fake: question"
+                    && c.lane == Lane::NeedsYou
+                    && c.ask.as_deref() == Some("Which one?")
+                    && c.started.is_some()
+                    && c.conductor.is_some()
+            })
+        })
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            let cards = board::cards(&scope, &session, cx);
+            let planned: Vec<_> = cards
+                .iter()
+                .filter(|c| c.lane == Lane::Planned)
+                .map(|c| c.title.as_str())
+                .collect();
+            planned == vec!["Build planned feature"]
+        })
+    });
+    app.update(|_, cx| {
+        for s in kernel::session::all(cx).collect::<Vec<_>>() {
+            s.update(cx, |s, cx| s.cancel(cx));
+        }
+    });
 }
 
 #[gpui_kit::test]

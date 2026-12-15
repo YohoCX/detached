@@ -59,12 +59,15 @@ pub struct LaunchReceipt {
     lock: File,
     path: PathBuf,
     fingerprint: String,
+    action: Act,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SavedLaunch {
     fingerprint: String,
     result: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action: Option<Act>,
 }
 
 impl LaunchReceipt {
@@ -72,6 +75,7 @@ impl LaunchReceipt {
         let receipt = SavedLaunch {
             fingerprint: self.fingerprint.clone(),
             result,
+            action: Some(self.action.clone()),
         };
         crate::store::atomic(&self.path, &serde_json::to_vec(&receipt)?)
     }
@@ -142,6 +146,7 @@ pub fn reserve_launch(
         lock,
         path,
         fingerprint,
+        action: action.clone(),
     };
     match fs::read(&receipt.path) {
         Ok(bytes) => {
@@ -156,6 +161,33 @@ pub fn reserve_launch(
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Launch::Reserved(receipt)),
         Err(error) => Err(error.into()),
     }
+}
+
+pub fn launched(core: &AppState, owner: &(String, String), revision: u64) -> Result<Vec<Act>> {
+    let dir = file(core, owner)?.with_file_name("launches");
+    crate::store::no_links(&dir)?;
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(error.into()),
+    };
+    let prefix = format!("{revision}-");
+    let mut actions = vec![];
+    for entry in entries {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with(&prefix) || !name.ends_with(".json") {
+            continue;
+        }
+        crate::store::no_links(&path)?;
+        let saved: SavedLaunch = serde_json::from_slice(&fs::read(&path)?)?;
+        if let Some(action) = saved.action {
+            actions.push(action);
+        }
+    }
+    Ok(actions)
 }
 
 impl Mission {
@@ -429,5 +461,21 @@ mod tests {
         };
         assert_eq!(saved, result);
         drop((first_clone, retry_clone));
+    }
+
+    #[test]
+    fn launched_lists_only_saved_receipts_for_that_revision() {
+        let sb = Sandbox::new();
+        let (workspace, set) = super::super::new_mission(&sb.state, None).unwrap();
+        let owner = (workspace, set.id);
+        let first = work(None, "First");
+        let second = work(None, "Second");
+        if let Launch::Reserved(r) = reserve_launch(&sb.state, &owner, 1, &first).unwrap() {
+            r.save(json!({"worker": "w1"})).unwrap();
+        }
+        // Unsaved reservation must not appear as launched.
+        let _unsaved = reserve_launch(&sb.state, &owner, 1, &second).unwrap();
+        assert_eq!(launched(&sb.state, &owner, 1).unwrap(), vec![first]);
+        assert!(launched(&sb.state, &owner, 2).unwrap().is_empty());
     }
 }

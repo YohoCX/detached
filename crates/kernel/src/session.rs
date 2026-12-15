@@ -218,6 +218,7 @@ pub struct Seat {
 
 struct ActiveTurn {
     began: Instant,
+    began_ms: i64,
     starts: Vec<(String, String)>,
     limits: Vec<Limit>,
     metrics: Metrics,
@@ -284,6 +285,7 @@ pub struct Session {
     mirrored_revision: u64,
     mirrored_queue: Vec<(String, Vec<Chip>)>,
     mirrored_worker: bool,
+    mirrored_turn_began_ms: Option<i64>,
     mirrored_metrics: Option<Metrics>,
     mirrored_resources: Option<resources::Usage>,
     mirrored_limits_support: bool,
@@ -1358,6 +1360,7 @@ impl Session {
             mirrored_revision: 0,
             mirrored_queue: vec![],
             mirrored_worker: false,
+            mirrored_turn_began_ms: None,
             mirrored_metrics: None,
             mirrored_resources: None,
             mirrored_limits_support: false,
@@ -2406,6 +2409,7 @@ impl Session {
                 }
                 self.turn = Some(ActiveTurn {
                     began,
+                    began_ms: council_record::now(),
                     starts,
                     limits: ready.limits,
                     metrics: Metrics::default(),
@@ -2611,6 +2615,13 @@ impl Session {
     /// When the running turn began; the turn a Council launch belongs to.
     pub fn turn_at(&self) -> Option<Instant> {
         self.turn.as_ref().map(|t| t.began)
+    }
+
+    pub fn turn_began_ms(&self) -> Option<i64> {
+        self.turn
+            .as_ref()
+            .map(|t| t.began_ms)
+            .or(self.mirrored_turn_began_ms)
     }
 
     pub fn turn_metrics(&self) -> Option<&Metrics> {
@@ -3186,6 +3197,7 @@ impl Session {
         (self.resume_at, self.retry_at, self.hibernation) = (None, None, None);
         self.turn = Some(ActiveTurn {
             began: cx.background_executor().now(),
+            began_ms: council_record::now(),
             starts: vec![],
             limits: vec![],
             metrics: Metrics::default(),
@@ -3679,6 +3691,8 @@ pub(crate) struct Snapshot {
     limits_support: bool,
     #[serde(default)]
     recovering: bool,
+    #[serde(default)]
+    turn_began_ms: Option<i64>,
 }
 
 impl Snapshot {
@@ -3721,6 +3735,7 @@ impl Snapshot {
             resources: s.resources(cx),
             limits_support: s.supports_limits(),
             recovering: s.recovering(),
+            turn_began_ms: s.turn_began_ms(),
         }
     }
 
@@ -3791,6 +3806,7 @@ impl Snapshot {
         s.mirrored_resources = self.resources;
         s.mirrored_limits_support = self.limits_support;
         s.mirrored_recovering = self.recovering;
+        s.mirrored_turn_began_ms = self.turn_began_ms;
         s.who.session.clone_from(&s.id);
         Ok(())
     }

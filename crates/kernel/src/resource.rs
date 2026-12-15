@@ -50,6 +50,8 @@ pub enum On {
     RepoWatched(String),
     /// A session's task list changed.
     Tasks,
+    /// A session's mission brief or approval changed.
+    Mission,
 }
 
 impl On {
@@ -70,7 +72,8 @@ impl On {
             | Self::Plugins
             | Self::Skills
             | Self::Limits
-            | Self::Tasks => None,
+            | Self::Tasks
+            | Self::Mission => None,
         }
     }
 }

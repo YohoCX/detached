@@ -6,7 +6,9 @@ use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
 use super::Session;
-use crate::blocking;
+use crate::calls::ScopeId;
+use crate::resource::On;
+use crate::{blocking, invalidate};
 
 pub(super) fn propose(
     cx: &mut App,
@@ -26,6 +28,8 @@ pub(super) fn propose(
     });
     cx.spawn(async move |cx| {
         let saved = writing.await.map_err(|error| error.to_string())?;
+        let scope = ScopeId::local(owner.0.clone());
+        cx.update(|cx| invalidate::publish(cx, &scope, [On::Mission].into()));
         if !request || saved.approved() {
             return Ok(
                 json!({"mission": saved, "stage": saved.stage(), "nextStep": saved.next_step()}),
@@ -76,6 +80,7 @@ pub(super) fn propose(
             }))
         })?;
         let saved = committed.await.map_err(|e| e.to_string())?;
+        cx.update(|cx| invalidate::publish(cx, &scope, [On::Mission].into()));
         Ok(json!({"mission": saved, "stage": saved.stage(), "nextStep": saved.next_step()}))
     })
 }

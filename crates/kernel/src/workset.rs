@@ -1,13 +1,15 @@
 use std::time::Duration;
 
 use detached_core::api::SessionBase;
+use detached_core::host::{Act, WorkAct};
+use detached_core::sessions::mission::Mission;
 use detached_core::sessions::{Member, Overlap, Workset};
 use detached_core::types::CommitSummary;
 use gpui::{App, Entity, Global};
 use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
-use crate::calls::ScopeId;
+use crate::calls::{Scope, ScopeId};
 use crate::council::live;
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
@@ -17,6 +19,158 @@ pub mod assembly;
 pub mod tasks;
 
 const OVERLAP_POLL: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MissionStage {
+    #[default]
+    Draft,
+    Awaiting,
+    Approved(u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssignmentKind {
+    Worker,
+    Loop { steps: usize },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub kind: AssignmentKind,
+    pub title: String,
+    pub repo: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionView {
+    pub stage: MissionStage,
+    pub goal: String,
+    pub planned: Vec<Assignment>,
+}
+
+impl MissionView {
+    pub fn from_mission(mission: &Mission, launched: &[Act]) -> Self {
+        let stage = if mission.approved() {
+            MissionStage::Approved(mission.revision)
+        } else if mission.revision > 0 && mission.readiness().is_ok() {
+            MissionStage::Awaiting
+        } else {
+            MissionStage::Draft
+        };
+        let planned = if mission.approved() {
+            let mut worker_launched = vec![false; mission.brief.workers.len()];
+            let mut unmatched_workers = vec![];
+            let mut loop_launched = vec![false; mission.brief.loops.len()];
+            let same_worker = |a: &WorkAct, b: &WorkAct| {
+                a.brief == b.brief && a.scope == b.scope && a.agent == b.agent
+            };
+            for act in launched {
+                match act {
+                    Act::Work(work) => {
+                        if let Some((i, _)) =
+                            mission.brief.workers.iter().enumerate().find(|(i, w)| {
+                                !worker_launched[*i] && same_worker(w, work) && w.repo == work.repo
+                            })
+                        {
+                            worker_launched[i] = true;
+                        } else {
+                            unmatched_workers.push(work);
+                        }
+                    }
+                    Act::Loop(plan) => {
+                        if let Some((i, _)) =
+                            mission.brief.loops.iter().enumerate().find(|(i, p)| {
+                                !loop_launched[*i]
+                                    && p.repo == plan.repo
+                                    && p.branch == plan.branch
+                                    && p.steps == plan.steps
+                                    && p.budget == plan.budget
+                                    && p.agent == plan.agent
+                            })
+                        {
+                            loop_launched[i] = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for work in unmatched_workers {
+                if let Some((i, _)) =
+                    mission.brief.workers.iter().enumerate().find(|(i, w)| {
+                        !worker_launched[*i] && same_worker(w, work) && w.repo.is_none()
+                    })
+                {
+                    worker_launched[i] = true;
+                }
+            }
+            mission
+                .brief
+                .workers
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !worker_launched[*i])
+                .map(|(_, w)| Assignment {
+                    kind: AssignmentKind::Worker,
+                    title: w.brief.clone(),
+                    repo: w.repo.clone(),
+                })
+                .chain(
+                    mission
+                        .brief
+                        .loops
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !loop_launched[*i])
+                        .map(|(_, p)| Assignment {
+                            kind: AssignmentKind::Loop {
+                                steps: p.steps.len(),
+                            },
+                            title: p
+                                .steps
+                                .first()
+                                .map(|s| s.item.clone())
+                                .unwrap_or_else(|| p.branch.clone()),
+                            repo: Some(p.repo.clone()),
+                        }),
+                )
+                .collect()
+        } else {
+            vec![]
+        };
+        Self {
+            stage,
+            goal: mission.brief.goal.clone(),
+            planned,
+        }
+    }
+}
+
+fn mission_key(session: &str) -> String {
+    format!("session-mission:{session}")
+}
+
+pub fn mission(cx: &mut App, scope: Scope, session: &str) -> Entity<Resource<MissionView>> {
+    let key = mission_key(session);
+    let session = session.to_owned();
+    resource::named(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: Some(Duration::ZERO),
+            poll: None,
+        },
+        vec![On::Mission],
+        move |scope, cx| scope.session_mission(cx, session.clone()),
+    )
+}
+
+pub fn mission_view<'a>(cx: &'a App, scope: &ScopeId, session: &str) -> Option<&'a MissionView> {
+    resource::find_named::<MissionView>(cx, scope, &mission_key(session))?
+        .read(cx)
+        .value
+        .as_ref()
+}
 
 pub fn overlaps(cx: &mut App, session: &str) -> Entity<Resource<Vec<Overlap>>> {
     let scope = Workspace::get(cx).scope().clone();
@@ -466,5 +620,59 @@ mod tests {
                 .as_ref()
                 .is_some_and(|list| list.len() == 2 && list[0].subject == "second commit")
         });
+    }
+
+    #[test]
+    fn mission_view_planned_matches_launched_workers_by_repo_and_omits_launched_loops() {
+        use detached_core::sessions::mission::{Approval, Brief};
+        use detached_core::sessions::plan_loop::{Plan, Step};
+
+        let worker = |repo: Option<&str>, brief: &str| WorkAct {
+            repo: repo.map(str::to_owned),
+            brief: brief.into(),
+            request_id: None,
+            scope: None,
+            agent: Default::default(),
+        };
+        let plan = Plan {
+            repo: "/api".into(),
+            branch: "topic".into(),
+            steps: vec![Step {
+                item: "Ship step".into(),
+                check: "Check step".into(),
+                paths: vec![],
+            }],
+            budget: Some(50),
+            request_id: None,
+            agent: Default::default(),
+        };
+        let mission = Mission {
+            revision: 2,
+            brief: Brief {
+                goal: "Ship".into(),
+                limits: "Scope".into(),
+                acceptance: "Passes".into(),
+                verification: "cargo test".into(),
+                workers: vec![worker(Some("/api"), "Fix"), worker(Some("/web"), "Fix")],
+                loops: vec![plan.clone()],
+                ..Brief::default()
+            },
+            approval: Some(Approval {
+                revision: 2,
+                at: 1,
+                decision: "ok".into(),
+            }),
+        };
+        let launched = vec![Act::Work(worker(Some("/web"), "Fix")), Act::Loop(plan)];
+        let view = MissionView::from_mission(&mission, &launched);
+        assert_eq!(view.stage, MissionStage::Approved(2));
+        assert_eq!(
+            view.planned,
+            vec![Assignment {
+                kind: AssignmentKind::Worker,
+                title: "Fix".into(),
+                repo: Some("/api".into()),
+            }]
+        );
     }
 }

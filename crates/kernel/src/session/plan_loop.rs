@@ -21,8 +21,9 @@ use serde_json::{Value, json};
 use super::{End, Item, Session, Sessions, State, Worker, all, limits, work};
 use crate::activity::Activity;
 use crate::calls::ScopeId;
+use crate::resource::On;
 use crate::workset::tasks;
-use crate::{blocking, inbox};
+use crate::{blocking, inbox, invalidate};
 
 pub const KIND: &str = "loop";
 const STOPPED: &str = "The plan loop was stopped.";
@@ -387,6 +388,7 @@ fn launch_run(
     let (started, saved) = oneshot::channel();
     let task = cx.spawn(async move |cx| {
         let mut result = run.save(cx, &progress).await;
+        let mut receipt_saved = false;
         if result.is_ok()
             && let Some(receipt) = receipt
         {
@@ -404,6 +406,7 @@ fn launch_run(
                     })
                 })
                 .await;
+            receipt_saved = result.is_ok();
         } else if result.is_ok()
             && let Some(revision) = run.launch.mission_revision
         {
@@ -417,6 +420,11 @@ fn launch_run(
                     })
                 })
                 .await;
+            receipt_saved = result.is_ok();
+        }
+        if receipt_saved {
+            let scope = ScopeId::local(run.launch.owner.0.clone());
+            cx.update(|cx| invalidate::publish(cx, &scope, [On::Mission].into()));
         }
         _ = started.send(result.as_ref().map(|_| ()).map_err(ToString::to_string));
         let result = match result {

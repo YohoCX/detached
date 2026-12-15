@@ -1,9 +1,7 @@
-use detached_core::inbox::WorkerOutcome;
 use gpui_kit::ElementId;
-use kernel::session::plan_loop::{StepState, plans};
 
 use super::*;
-use crate::chat::{self, SessionChat};
+use crate::chat::board::{self, Card, CardKind, Lane};
 
 pub(super) struct Panel {
     open: bool,
@@ -48,139 +46,24 @@ impl Group {
     }
 }
 
-struct WorkerRow {
-    title: String,
-    group: Group,
-    status: String,
-    conversation: Option<SessionChat>,
-    report: Option<String>,
-}
-
-fn outcome_label(outcome: WorkerOutcome) -> &'static str {
-    match outcome {
-        WorkerOutcome::Completed => "Succeeded",
-        WorkerOutcome::Failed => "Failed",
-        WorkerOutcome::Cancelled => "Cancelled",
+fn group(lane: Lane) -> Option<Group> {
+    match lane {
+        Lane::Working => Some(Group::Running),
+        Lane::NeedsYou => Some(Group::Paused),
+        Lane::Done => Some(Group::Completed),
+        Lane::Planned => None,
     }
 }
 
-fn rows(chat: &Chat, cx: &App) -> BTreeMap<String, WorkerRow> {
+fn cards(chat: &Chat, cx: &App) -> Vec<Card> {
     let scope = chat.scope();
     let workset = chat
         .owner()
         .map_or_else(|| Workspace::get(cx).session_id_in(scope), |(_, id)| id);
-    let chats = chat::chats_of(scope, workset, cx);
-    let reports = chat::worker_reports(scope, &chats, cx);
-    let mut rows = BTreeMap::new();
-
-    for chat in &chats {
-        let id = chat.key(cx);
-        let Some(worker) = &chat.worker else { continue };
-        let worker = worker.read(cx);
-        let (group, status) = if worker.is_waiting() {
-            let reason = worker.items.iter().rev().find_map(|item| match item {
-                Item::Ask {
-                    tool,
-                    answer: Answer::Waiting,
-                    questions,
-                    ..
-                } => Some(
-                    questions
-                        .iter()
-                        .map(|question| question.question.trim())
-                        .find(|question| !question.is_empty())
-                        .or_else(|| {
-                            tool.title
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|title| !title.is_empty())
-                        })
-                        .unwrap_or("Waiting for approval"),
-                ),
-                _ => None,
-            });
-            (
-                Group::Paused,
-                reason.unwrap_or("Waiting for approval").to_owned(),
-            )
-        } else if worker.state == State::Starting {
-            (Group::Running, "Starting".into())
-        } else if worker.busy() && worker.state != State::Running {
-            let reason = worker
-                .failure
-                .as_ref()
-                .map_or("Waiting to resume", |failure| &failure.text);
-            (Group::Paused, reason.to_owned())
-        } else if worker.busy() {
-            (Group::Running, "Working".into())
-        } else {
-            (
-                Group::Completed,
-                outcome_label(worker.worker_outcome()).into(),
-            )
-        };
-        rows.insert(
-            id,
-            WorkerRow {
-                title: chat.title(cx),
-                group,
-                status,
-                conversation: Some(chat.clone()),
-                report: None,
-            },
-        );
-    }
-
-    for plan in plans(scope, cx).filter(|plan| plan.workset == workset) {
-        let Some(id) = &plan.step.worker else {
-            continue;
-        };
-        let (group, status) = match &plan.state {
-            StepState::Paused(reason) => (Group::Paused, reason.as_str()),
-            StepState::Sleeping(_) => (Group::Paused, "Waiting to retry"),
-            StepState::Checking => (Group::Running, "Checking changes"),
-            StepState::Stopping => (Group::Running, "Stopping"),
-            StepState::Settled(_) => continue,
-            _ if rows.contains_key(id) => continue,
-            _ => (Group::Running, "Working"),
-        };
-        let row = rows.entry(id.clone()).or_insert_with(|| WorkerRow {
-            title: plan.step.item.clone(),
-            group,
-            status: String::new(),
-            conversation: None,
-            report: None,
-        });
-        row.group = group;
-        row.status = status.into();
-    }
-
-    for (id, report) in reports {
-        let row = rows.entry(id.clone()).or_insert_with(|| {
-            let conversation = chats.iter().find(|chat| chat.key(cx) == id).cloned();
-            let title = conversation
-                .as_ref()
-                .map_or_else(|| format!("Worker {}", report.from), |chat| chat.title(cx));
-            WorkerRow {
-                title,
-                group: Group::Completed,
-                status: String::new(),
-                conversation,
-                report: None,
-            }
-        });
-        if let Some(worker) = &report.worker {
-            if !worker.brief.is_empty() {
-                row.title = worker.brief.clone();
-            }
-            row.status = outcome_label(worker.outcome).into();
-        } else if row.group != Group::Completed || row.status.is_empty() {
-            row.status = "Report ready".into();
-        }
-        row.group = Group::Completed;
-        row.report = Some(report.text.clone());
-    }
-    rows
+    board::cards(scope, workset, cx)
+        .into_iter()
+        .filter(|card| matches!(card.kind, CardKind::Worker | CardKind::Loop { .. }))
+        .collect()
 }
 
 fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
@@ -243,9 +126,9 @@ impl ChatView {
             return None;
         }
         let t = theme(cx);
-        let rows = rows(self.session.read(cx), cx);
+        let rows = cards(self.session.read(cx), cx);
         let live: HashMap<_, _> = rows
-            .values()
+            .iter()
             .filter_map(|row| row.conversation.as_ref()?.worker.as_ref())
             .map(|worker| (worker.entity_id(), worker))
             .collect();
@@ -290,7 +173,11 @@ impl ChatView {
             .overflow_y_scroll()
             .gap(space::MD)
             .p(space::MD);
-        let contents = if let Some(row) = self.workers.report.as_ref().and_then(|id| rows.get(id))
+        let contents = if let Some(row) = self
+            .workers
+            .report
+            .as_ref()
+            .and_then(|id| rows.iter().find(|r| &r.key == id))
             && let Some(report) = &row.report
         {
             contents
@@ -329,12 +216,14 @@ impl ChatView {
             )
         } else {
             contents.children(
-                [Group::Running, Group::Paused, Group::Completed].map(|group| {
-                    let members = rows.iter().filter(|(_, row)| row.group == group);
-                    let heading = format!("{} · {}", group.label(), members.clone().count());
-                    let expanded = group != Group::Completed || self.workers.completed;
+                [Group::Running, Group::Paused, Group::Completed].map(|target| {
+                    let members = rows
+                        .iter()
+                        .filter(move |row| group(row.lane) == Some(target));
+                    let heading = format!("{} · {}", target.label(), members.clone().count());
+                    let expanded = target != Group::Completed || self.workers.completed;
                     let section = div().flex().flex_col().flex_none().min_w_0().gap(space::XS);
-                    let section = if group == Group::Completed {
+                    let section = if target == Group::Completed {
                         section.child(ui::key_hints::hint_button(
                             button("chat.workers.completed", heading.clone(), cx)
                                 .aria_expanded(expanded),
@@ -354,8 +243,7 @@ impl ChatView {
                         )
                     };
                     section.when(expanded, |section| {
-                        section
-                            .children(members.map(|(id, worker)| self.worker_row(id, worker, cx)))
+                        section.children(members.map(|worker| self.worker_row(worker, cx)))
                     })
                 }),
             )
@@ -390,7 +278,8 @@ impl ChatView {
         )
     }
 
-    fn worker_row(&self, id: &str, worker: &WorkerRow, cx: &Context<Self>) -> AnyElement {
+    fn worker_row(&self, worker: &Card, cx: &Context<Self>) -> AnyElement {
+        let id = worker.key.as_str();
         let conversation = worker.conversation.clone().map(|chat| {
             let label = format!("Open conversation for {}", worker.title);
             ui::key_hints::hint_button(
