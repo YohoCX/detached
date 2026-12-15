@@ -1826,8 +1826,10 @@ fn the_start_form_has_four_steps_whose_modes_follow_the_subject_and_whose_start_
     });
     settle(&app);
     assert!(has(&mut app, "Dialectic") && !has(&mut app, "Gate"));
+    // The new subject's check reruns, so Access has a new height.
+    let access = app.find("council.form.step.4").unwrap().bounds();
     let start = app.find("council.form.start").unwrap().bounds();
-    assert!(start.top() >= steps[3].bottom(), "Start sits below Access");
+    assert!(start.top() >= access.bottom(), "Start sits below Access");
     assert!(app.find("council.form.check").is_none());
 }
 
