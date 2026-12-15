@@ -344,7 +344,7 @@ impl WorkingChanges {
                     .peek(move |window, cx| {
                         crate::shell::popups::open_quick_look(items.clone(), idx, None, window, cx);
                     })
-                    .menu(move |_| crate::files::change_menu(menu_doc.clone(), st));
+                    .menu(move |cx| crate::files::change_menu(menu_doc.clone(), st, cx));
                 if multi {
                     row = row.detail(repo_name);
                 }

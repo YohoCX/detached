@@ -190,6 +190,25 @@ impl TreeRow {
         }
     }
 
+    fn reveal_path(&self, cx: &App) -> Option<PathBuf> {
+        if !Workspace::get(cx).scope().id().is_local() {
+            return None;
+        }
+        match &self.kind {
+            TreeRowKind::Root {
+                available: true, ..
+            }
+            | TreeRowKind::File(_) => Some(PathBuf::from(ui::menu::checkout_path(
+                &self.repo,
+                self.path(),
+            ))),
+            TreeRowKind::Change(c) if status_of(c) != Status::Deleted => {
+                Some(PathBuf::from(ui::menu::checkout_path(&self.repo, &c.path)))
+            }
+            _ => None,
+        }
+    }
+
     fn menu(&self, cx: &App) -> ui::Menu {
         if let TreeRowKind::Change(c) = &self.kind {
             let doc = DiffDoc {
@@ -199,7 +218,7 @@ impl TreeRow {
                 left: Side::Head,
                 right: Side::Worktree,
             };
-            return super::change_menu(doc, status_of(c));
+            return super::change_menu(doc, status_of(c), cx);
         }
         let repo = self.repo.clone();
         let rel = self.path().to_owned();
@@ -219,6 +238,11 @@ impl TreeRow {
                 .item("File History", move |w, cx| {
                     crate::history::open_file_history(repo.clone(), rel.clone(), w, cx);
                 })
+                .separator();
+        }
+        if let Some(path) = self.reveal_path(cx) {
+            menu = menu
+                .item(super::REVEAL_LABEL, super::reveal_menu_item(path))
                 .separator();
         }
         if !rel.is_empty() {
@@ -1372,6 +1396,14 @@ impl Render for Tree {
             .pb(ui::GAP / 2.)
             .child(self.header(mode, window, cx));
         let rows = Rc::new(self.rows(cx));
+        let selected_reveal = rows
+            .iter()
+            .find(|r| self.selected(&r.repo, r.path()))
+            .and_then(|r| r.reveal_path(cx));
+        match selected_reveal {
+            Some(path) => super::bind_reveal(&self.focus, super::RevealTarget::Path(path), cx),
+            None => super::unbind_reveal(&self.focus, cx),
+        }
         for (repo, listing) in &mut self.roots {
             let visible = rows.iter().filter_map(|entry| match &entry.kind {
                 TreeRowKind::File(row) if entry.repo == *repo && row.lazy && row.open => {

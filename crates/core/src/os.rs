@@ -128,12 +128,87 @@ pub fn open_path(path: &Path) -> Result<()> {
     Ok(open::that_detached(path)?)
 }
 
-pub fn reveal_path(path: &Path) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        if Command::new("open").arg("-R").arg(path).status()?.success() {
-            return Ok(());
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn file_uri(path: &Path) -> Result<String> {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+
+    let abs = std::path::absolute(path)?;
+    let mut uri = String::from("file://");
+    for &b in abs.as_os_str().as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                uri.push(b as char);
+            }
+            // Encode every other byte (including `,` and `'`) so both dbus-send and gdbus take it verbatim.
+            _ => {
+                let _ = write!(uri, "%{b:02X}");
+            }
         }
+    }
+    Ok(uri)
+}
+
+#[cfg(target_os = "linux")]
+fn show_in_file_manager(path: &Path) -> bool {
+    use std::process::Stdio;
+
+    let Ok(uri) = file_uri(path) else {
+        return false;
+    };
+    let run = |cmd: &mut Command| {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    };
+    match run(Command::new("dbus-send").args([
+        "--session",
+        "--print-reply",
+        "--reply-timeout=2000",
+        "--dest=org.freedesktop.FileManager1",
+        "/org/freedesktop/FileManager1",
+        "org.freedesktop.FileManager1.ShowItems",
+        &format!("array:string:{uri}"),
+        "string:",
+    ])) {
+        Ok(status) => status.success(),
+        Err(_) => run(Command::new("gdbus").args([
+            "call",
+            "--session",
+            "--timeout",
+            "2",
+            "--dest",
+            "org.freedesktop.FileManager1",
+            "--object-path",
+            "/org/freedesktop/FileManager1",
+            "--method",
+            "org.freedesktop.FileManager1.ShowItems",
+            &format!("['{uri}']"),
+            "",
+        ]))
+        .is_ok_and(|s| s.success()),
+    }
+}
+
+pub fn reveal_path(path: &Path) -> Result<()> {
+    #[cfg(not(windows))]
+    let path = {
+        path.symlink_metadata()?;
+        std::path::absolute(path)?
+    };
+    #[cfg(target_os = "macos")]
+    if Command::new("open")
+        .arg("-R")
+        .arg(&path)
+        .status()?
+        .success()
+    {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if show_in_file_manager(&path) {
+        return Ok(());
     }
     #[cfg(windows)]
     {
@@ -145,7 +220,7 @@ pub fn reveal_path(path: &Path) -> Result<()> {
         Ok(())
     }
     #[cfg(not(windows))]
-    open_path(path.parent().unwrap_or(path))
+    open_path(path.parent().unwrap_or(&path))
 }
 
 /// The machine's name: $HOSTNAME, else the system's host name without a `.local` suffix.
@@ -197,6 +272,23 @@ fn choose_login_shell(
     env: impl FnOnce() -> Option<String>,
 ) -> String {
     account().or_else(env).unwrap_or_else(|| "/bin/sh".into())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn file_uri_percent_encodes_special_and_non_ascii_bytes() {
+    assert_eq!(
+        file_uri(Path::new("/tmp/a_b-c.d~e/main.rs")).unwrap(),
+        "file:///tmp/a_b-c.d~e/main.rs"
+    );
+    assert_eq!(
+        file_uri(Path::new("/tmp/my dir/a,b#1%2'3\"?.txt")).unwrap(),
+        "file:///tmp/my%20dir/a%2Cb%231%252%273%22%3F.txt"
+    );
+    assert_eq!(
+        file_uri(Path::new("/tmp/café/notes.md")).unwrap(),
+        "file:///tmp/caf%C3%A9/notes.md"
+    );
 }
 
 #[cfg(all(test, unix))]

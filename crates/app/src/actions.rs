@@ -139,6 +139,7 @@ pub const ACTIONS: &[Action] = &[
     a("hints.open", "Show Navigation Labels", Group::Navigate),
     a("keymap.sheet", "Keyboard Shortcuts", Group::View),
     a("chat.stop", "Stop Agent", Group::View),
+    a("file.reveal", crate::files::REVEAL_LABEL, Group::Navigate),
     a("app.quit", "Quit", Group::View),
 ];
 

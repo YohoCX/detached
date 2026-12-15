@@ -10,9 +10,11 @@ use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::files::{revision_file, slashed, working_file};
 use detached_core::os;
 use detached_core::state::AppState;
-use gpui_kit::{App, Image, Task, WeakEntity, Window};
+use gpui_kit::{App, Image, Pixels, Point, Task, WeakEntity, Window};
 use percent_encoding::percent_decode_str;
-use render::{Markdown, MarkdownMode, MarkdownOptions, data_image, has_scheme, is_secure_image};
+use render::{
+    Markdown, MarkdownMode, MarkdownOptions, data_image, has_scheme, is_secure_image, is_web,
+};
 use url::Url;
 
 use super::api::{Links, Location, open};
@@ -64,10 +66,19 @@ pub fn markdown_options_in(
         ) as render::ImageLoader
     });
     let on_link = (!matches!(links, Links::Forge { .. })).then(|| {
+        let (scope, links) = (scope.clone(), links.clone());
         let chat = mode == MarkdownMode::Chat;
         Rc::new(move |url: &str, window: &mut Window, cx: &mut App| {
             open_link(&scope, &links, chat, url, window, cx);
         }) as render::LinkHandler
+    });
+    let on_link_menu = (!matches!(links, Links::Forge { .. })).then(|| {
+        let chat = mode == MarkdownMode::Chat;
+        Rc::new(
+            move |url: &str, pos: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                link_menu(&scope, &links, chat, url, pos, window, cx);
+            },
+        ) as render::LinkMenuHandler
     });
     MarkdownOptions {
         mode,
@@ -77,6 +88,7 @@ pub fn markdown_options_in(
         allow_image,
         load_image,
         on_link,
+        on_link_menu,
     }
 }
 
@@ -196,6 +208,96 @@ fn open_link(
             },
         );
     }
+}
+
+pub(crate) fn agent_link_menu(
+    scope: Scope,
+    folder: PathBuf,
+    rev: Option<String>,
+    chat: bool,
+    url: String,
+    cx: &App,
+) -> Option<ui::Menu> {
+    if Workspace::get(cx).scope().id() != scope.id() || agent_path(&url).is_none() {
+        return None;
+    }
+    let reveal = scope.id().is_local() && rev.is_none();
+    let links = Links::Agent {
+        folder: folder.clone(),
+        rev,
+    };
+    let (s, u) = (scope, url.clone());
+    let mut menu = ui::Menu::default().item("Open", move |w, cx| {
+        open_link(&s, &links, chat, &u, w, cx);
+    });
+    if reveal {
+        menu = menu.item(super::REVEAL_LABEL, move |_, cx| {
+            reveal_agent_link(&url, &folder, cx).detach();
+        });
+    }
+    Some(menu)
+}
+
+fn link_menu(
+    scope: &Scope,
+    links: &Links,
+    chat: bool,
+    url: &str,
+    pos: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut menu = ui::Menu::default();
+    let local = scope.id().is_local();
+    match links {
+        Links::Agent { folder, rev } => {
+            if let Some(menu) = agent_link_menu(
+                scope.clone(),
+                folder.clone(),
+                rev.clone(),
+                chat,
+                url.to_owned(),
+                cx,
+            ) {
+                menu.show(pos, window, cx);
+            }
+            return;
+        }
+        Links::Loose { path } => {
+            let Some(file) = loose_path(url, path) else {
+                return;
+            };
+            let (s, l, u) = (scope.clone(), links.clone(), url.to_owned());
+            menu = menu.item("Open", move |w, cx| open_link(&s, &l, chat, &u, w, cx));
+            if local {
+                menu = menu.item(super::REVEAL_LABEL, super::reveal_menu_item(file));
+            }
+        }
+        Links::Repo { repo, rev, path } => {
+            if Workspace::get(cx).scope().id() != scope.id() || url.is_empty() || has_scheme(url) {
+                return;
+            }
+            let Some(rel) = repo_path(url, path) else {
+                return;
+            };
+            let (s, l, u) = (scope.clone(), links.clone(), url.to_owned());
+            menu = menu.item("Open", move |w, cx| open_link(&s, &l, chat, &u, w, cx));
+            if local && rev.is_none() {
+                let abs = PathBuf::from(ui::menu::checkout_path(repo, &rel));
+                menu = menu.item(super::REVEAL_LABEL, super::reveal_menu_item(abs));
+            }
+        }
+        Links::Forge { .. } => return,
+    }
+    menu.show(pos, window, cx);
+}
+
+/// First non-web, non-anchor file link URL in `links`, in document order.
+pub(crate) fn first_agent_file_link(links: &[String]) -> Option<&str> {
+    links
+        .iter()
+        .map(String::as_str)
+        .find(|url| !is_web(url) && !url.starts_with('#') && agent_path(url).is_some())
 }
 
 /// Where an image loads from: a data or https URL, or a path in the repo; None when it does not.
@@ -521,13 +623,11 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
             match result {
                 Ok(Some(AgentFile::Repo(loc))) => open(cx, loc),
                 Ok(Some(AgentFile::External(path))) => {
-                    return Some(blocking::run(cx, move || {
-                        if is_data(&path) {
-                            os::open_path(&path)
-                        } else {
-                            os::reveal_path(&path)
-                        }
-                    }));
+                    return Some(if is_data(&path) {
+                        blocking::run(cx, move || os::open_path(&path))
+                    } else {
+                        super::run_reveal(path, cx)
+                    });
                 }
                 Ok(None) => {}
                 Err(e) => link_error(e, cx),
@@ -538,6 +638,48 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
             && let Err(e) = job.await
         {
             cx.update(|cx| link_error(e, cx));
+        }
+    })
+}
+
+pub(crate) fn reveal_agent_link(url: &str, folder: &Path, cx: &mut App) -> Task<()> {
+    let workspace = Workspace::get(cx);
+    let origin = (
+        workspace.scope().id().clone(),
+        workspace.session_id().to_owned(),
+    );
+    let repos: Vec<_> = workspace
+        .session_repos()
+        .iter()
+        .chain(workspace.repos())
+        .map(|r| (Some(r.name.clone()), r.path.clone()))
+        .collect();
+    let (url, folder) = (url.to_owned(), folder.to_owned());
+    let job = blocking::run(cx, move || agent_file_in(&url, &folder, &repos, None));
+    cx.spawn(async move |cx| {
+        let result = job.await;
+        let reveal = cx.update(|cx| {
+            let current = Workspace::get(cx);
+            if (current.scope().id(), current.session_id()) != (&origin.0, origin.1.as_str()) {
+                return None;
+            }
+            match result {
+                Ok(Some(AgentFile::Repo(loc))) => {
+                    let path = PathBuf::from(ui::menu::checkout_path(&loc.repo, &loc.path));
+                    Some(super::run_reveal(path, cx))
+                }
+                Ok(Some(AgentFile::External(path))) => Some(super::run_reveal(path, cx)),
+                Ok(None) => None,
+                Err(e) => {
+                    super::reveal_error(e, cx);
+                    None
+                }
+            }
+        });
+        if let Some(job) = reveal
+            && let Err(e) = job.await
+        {
+            cx.update(|cx| super::reveal_error(e, cx));
         }
     })
 }

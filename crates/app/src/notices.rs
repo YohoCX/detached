@@ -209,16 +209,15 @@ fn toast(
         )
     } else if let Some(file) = n.reveal.clone() {
         Some(
-            ui::primary_button("reveal", "Show in folder", cx)
+            ui::primary_button("reveal", crate::files::REVEAL_LABEL, cx)
                 .test_support()
-                .aria_label("Show in folder")
+                .aria_label(crate::files::REVEAL_LABEL)
                 .tab_index(0)
                 .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {
                     Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
-                    let file = file.clone();
-                    say_error(blocking::run(cx, move || os::reveal_path(&file)), cx);
+                    crate::files::reveal_path(file.clone(), cx);
                 })
                 .into_any_element(),
         )

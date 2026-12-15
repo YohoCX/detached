@@ -458,6 +458,20 @@ impl TabGroupRenderer for Group {
                     )
                     .read(cx)
                     .clone();
+                if let Some(path) = copy_path.as_deref()
+                    && kernel::workspace::Workspace::get(cx)
+                        .scope()
+                        .id()
+                        .is_local()
+                {
+                    crate::files::bind_reveal(
+                        &tab_focus,
+                        crate::files::RevealTarget::Path(std::path::PathBuf::from(path)),
+                        cx,
+                    );
+                } else {
+                    crate::files::unbind_reveal(&tab_focus, cx);
+                }
                 div()
                     .id(l.id.clone())
                     .test_support()
@@ -518,7 +532,7 @@ impl TabGroupRenderer for Group {
                             d.update(cx, |d, cx| d.keep(cx));
                         }
                     })
-                    .on_context_menu(move |_| {
+                    .on_context_menu(move |cx| {
                         let mut menu = ui::Menu::default()
                             .item_if(closable, "Close", {
                                 let closed = menu_closed.clone();
@@ -555,6 +569,16 @@ impl TabGroupRenderer for Group {
                             menu = menu
                                 .separator()
                                 .item("Copy Path", ui::menu::copy_path(path));
+                            if kernel::workspace::Workspace::get(cx)
+                                .scope()
+                                .id()
+                                .is_local()
+                            {
+                                menu = menu.item(
+                                    crate::files::REVEAL_LABEL,
+                                    crate::files::reveal_menu_item(std::path::PathBuf::from(path)),
+                                );
+                            }
                         }
                         menu
                     })

@@ -58,6 +58,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("file.recent", "Cmd+E"),
     ("editor.gotoLine", "Cmd+L"),
     ("file.save", "Cmd+S"),
+    ("file.reveal", "Cmd+Shift+R"),
     ("nav.back", "Cmd+["),
     ("nav.forward", "Cmd+]"),
     ("panel.project", "Cmd+1"),

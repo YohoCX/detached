@@ -403,7 +403,7 @@ impl Changes {
                     right: Side::Worktree,
                 };
                 let pos = ui::menu::list_anchor(&self.scroll, row, ui::theme::control::height());
-                super::change_menu(doc, status_of(c)).show(pos, w, cx);
+                super::change_menu(doc, status_of(c), cx).show(pos, w, cx);
                 cx.stop_propagation();
             }
             return;
@@ -695,7 +695,7 @@ impl Changes {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_aux_click(move |e, w, cx| {
                 if e.is_secondary() {
-                    super::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
+                    super::change_menu(menu_doc.clone(), st, cx).show(e.position(), w, cx);
                 }
             })
             .on_hint_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
@@ -728,8 +728,25 @@ impl Render for Changes {
                 .text_color(if error { t.error } else { t.muted })
                 .child(text)
         });
+        let selected = self.selected(cx);
+        let selected_reveal = Workspace::get(cx)
+            .scope()
+            .id()
+            .is_local()
+            .then(|| {
+                let (repo, path) = selected.as_ref()?;
+                let deleted = rows.iter().any(|row| {
+                    matches!(row, Row::File { repo: r, change }
+                        if r == repo && &change.path == path && status_of(change) == ui::Status::Deleted)
+                });
+                (!deleted).then(|| std::path::PathBuf::from(ui::menu::checkout_path(repo, path)))
+            })
+            .flatten();
+        match selected_reveal {
+            Some(path) => super::bind_reveal(&self.focus, super::RevealTarget::Path(path), cx),
+            None => super::unbind_reveal(&self.focus, cx),
+        }
         let body = (!rows.is_empty()).then(|| {
-            let selected = self.selected(cx);
             let focused = self.focus.contains_focused(window, cx);
             let rows = Rc::new(rows);
             let n = rows.len();

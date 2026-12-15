@@ -57,6 +57,7 @@ scrolling or a focus change dismisses the labels.
 | `file.recent` | Recent files | Cmd+E | M1 | V3 |
 | `editor.gotoLine` | Go to line | Cmd+L | M1 | V2 |
 | `file.save` | Save the open file | Cmd+S | 0.7.2 | F |
+| `file.reveal` | Reveal focused file or chat row in Finder / Show in Folder | Cmd+Shift+R | 0.9.0 | F |
 | `nav.back` / `nav.forward` | Back / forward | Cmd+[ / Cmd+] (Alt+Left / Alt+Right on Linux) | M1 | F |
 | `panel.project` | Session files | Cmd+1 | M1 | F |
 | `panel.chats` | Chats app | — | 0.7.1 | H11 |

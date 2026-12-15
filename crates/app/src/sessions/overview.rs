@@ -1021,7 +1021,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
         st,
         cx,
     ))
-    .on_context_menu(move |_| crate::files::change_menu(menu_doc.clone(), st))
+    .on_context_menu(move |cx| crate::files::change_menu(menu_doc.clone(), st, cx))
     .on_hint_click(move |e, w, cx| {
         if e.modifiers().alt {
             dock::open_beside(Doc::Diff(diff.clone()), true, true, w, cx);

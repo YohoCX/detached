@@ -16,10 +16,10 @@ use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::base::{ElementExt, TestSupportExt, TextView, TextViewState, TextViewStyle};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, BoxShadow, ClipboardItem, Context, Entity, FontWeight, Global, HighlightStyle,
-    Image, ImageFormat, ImageSource, InteractiveElement, IntoElement, ListOffset, Overflow,
-    ParentElement, Pixels, Render, SharedString, SharedUri, StyleRefinement, Styled, Task,
-    WeakEntity, Window, div, px, relative,
+    App, AppContext, BoxShadow, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    FontWeight, Global, HighlightStyle, Image, ImageFormat, ImageSource, InteractiveElement,
+    IntoElement, ListOffset, Overflow, ParentElement, Pixels, Point, Render, SharedString,
+    SharedUri, StyleRefinement, Styled, Task, WeakEntity, Window, div, px, relative,
 };
 use kernel::blocking;
 use markdown::ParseOptions;
@@ -49,6 +49,9 @@ pub type UrlResolver = Arc<dyn Fn(&str) -> String + Send + Sync>;
 /// Handles clicks on non-web, non-`#anchor` links.
 pub type LinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
+/// Handles secondary clicks (context menu) on non-web, non-`#anchor` links.
+pub type LinkMenuHandler = Rc<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App)>;
+
 /// Loads a non-`https:`, non-`data:` inline image; returns an optional guard kept until drop.
 pub type ImageLoader =
     Rc<dyn Fn(String, String, WeakEntity<Markdown>, &mut App) -> Option<Box<dyn Any>>>;
@@ -72,11 +75,13 @@ pub struct MarkdownOptions {
     pub allow_image: Option<ImagePolicy>,
     pub load_image: Option<ImageLoader>,
     pub on_link: Option<LinkHandler>,
+    pub on_link_menu: Option<LinkMenuHandler>,
 }
 
 impl MarkdownOptions {
     pub fn prepare(&self, text: &str) -> (String, bool) {
-        prepare(text, &Prep::from(self))
+        let (out, wide, _) = prepare(text, &Prep::from(self));
+        (out, wide)
     }
 }
 
@@ -120,7 +125,9 @@ pub struct Markdown {
     prep: Prep,
     load_image: Option<ImageLoader>,
     on_link: Option<LinkHandler>,
+    on_link_menu: Option<LinkMenuHandler>,
     wide: bool,
+    links: Vec<String>,
     chat_width: Pixels,
     state: Entity<TextViewState>,
     /// By URL as written; None while loading, or when it is no image.
@@ -161,7 +168,9 @@ impl Markdown {
             prep,
             load_image: options.load_image,
             on_link: options.on_link,
+            on_link_menu: options.on_link_menu,
             wide: false,
+            links: vec![],
             chat_width: px(0.),
             state: cx.new(|cx| TextViewState::markdown("", cx)),
             images: Arc::default(),
@@ -191,19 +200,19 @@ impl Markdown {
         let prep = self.prep.clone();
         if text.len() < PIECE {
             self.preparing = None;
-            let (text, wide) = prepare(&text, &prep);
-            return self.show(vec![text], wide, cx);
+            let (text, wide, links) = prepare(&text, &prep);
+            return self.show(vec![text], wide, links, cx);
         }
         let first = self.fed == 0;
         let job = blocking::run(cx, move || {
-            let (text, wide) = prepare(&text, &prep);
-            (if first { pieces(text) } else { vec![text] }, wide)
+            let (text, wide, links) = prepare(&text, &prep);
+            (if first { pieces(text) } else { vec![text] }, wide, links)
         });
         self.preparing = Some(cx.spawn(async move |this, cx| {
-            let (pieces, wide) = job.await;
+            let (pieces, wide, links) = job.await;
             this.update(cx, |m, cx| {
                 m.preparing = None;
-                m.show(pieces, wide, cx);
+                m.show(pieces, wide, links, cx);
                 if let Some(text) = m.pending.take() {
                     m.set_text(text, cx);
                 }
@@ -213,13 +222,20 @@ impl Markdown {
     }
 
     // Bound initial layout work (https://github.com/longbridge/gpui-kit/issues/3695).
-    fn show(&mut self, mut pieces: Vec<String>, wide: bool, cx: &mut Context<Self>) {
+    fn show(
+        &mut self,
+        mut pieces: Vec<String>,
+        wide: bool,
+        links: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let text = pieces.remove(0);
         // A new reference definition can change blocks before the kit's incremental parse.
         let reparse = self.mode == MarkdownMode::Chat && self.fed != 0 && text.contains("]:");
         pieces.reverse();
         (self.rest, self.fed) = (pieces, text.len());
         self.wide = wide;
+        self.links = links;
         self.state.update(cx, |s, cx| {
             if reparse {
                 s.set_text("", cx);
@@ -242,6 +258,14 @@ impl Markdown {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.state.read(cx).focus_handle().clone().focus(window, cx);
+    }
+
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).focus_handle().clone()
+    }
+
+    pub fn links(&self) -> &[String] {
+        &self.links
     }
 
     pub fn set_image(&mut self, url: String, image: Option<Arc<Image>>, cx: &mut Context<Self>) {
@@ -300,8 +324,23 @@ impl Markdown {
         .detach();
     }
 
-    fn click(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn click(
+        &mut self,
+        url: &str,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let url = self.prep.resolve(url);
+        if event.is_secondary() {
+            if !is_web(&url)
+                && !url.starts_with('#')
+                && let Some(on_link_menu) = self.on_link_menu.clone()
+            {
+                on_link_menu(&url, event.position(), window, cx);
+            }
+            return;
+        }
         if is_web(&url) {
             cx.open_url(&url);
         } else if let Some(anchor) = url.strip_prefix('#') {
@@ -359,8 +398,10 @@ impl Render for Markdown {
             .style(style(self.mode, self.chat_width, cx))
             .image_source(self.image_source())
             .code_block_actions(|block, _, cx| copy_button(block.code(), cx))
-            .on_link_click(move |url, _, window, cx| {
-                click.update(cx, |m, cx| m.click(url, window, cx)).ok();
+            .on_link_click(move |url, event, window, cx| {
+                click
+                    .update(cx, |m, cx| m.click(url, event, window, cx))
+                    .ok();
             })
             .markdown_block_parser(|node, _| mermaid::block(node))
             .markdown_block_renderer("mermaid", move |node, _, cx| {
@@ -508,9 +549,9 @@ const HIDDEN: &[&str] = &[
     "audio", "noembed", "noframes", "xmp",
 ];
 
-fn prepare(text: &str, prep: &Prep) -> (String, bool) {
+fn prepare(text: &str, prep: &Prep) -> (String, bool, Vec<String>) {
     let Ok(root) = markdown::to_mdast(text, &ParseOptions::gfm()) else {
-        return (text.into(), false);
+        return (text.into(), false, vec![]);
     };
     let mut code = vec![];
     let mut wide = false;
@@ -539,7 +580,17 @@ fn prepare(text: &str, prep: &Prep) -> (String, bool) {
         }
     });
     let mut edits = vec![];
+    let mut links = vec![];
     visit(&root, &mut |n| {
+        match n {
+            Node::Link(l) => links.push(l.url.clone()),
+            Node::LinkReference(r) => {
+                if let Some(url) = defs.get(&r.identifier) {
+                    links.push(url.clone());
+                }
+            }
+            _ => {}
+        }
         let Some(p) = n.position() else { return };
         let span = p.start.offset..p.end.offset;
         match n {
@@ -572,7 +623,7 @@ fn prepare(text: &str, prep: &Prep) -> (String, bool) {
         out.push_str(&with);
         at = range.end;
     }
-    (out + &text[at..], wide)
+    (out + &text[at..], wide, links)
 }
 
 /// `HIDDEN` elements outside code, from their start tag to the end of their end tag.
@@ -1023,6 +1074,7 @@ mod tests {
             state.read_with(cx, |s, _| s.rendered_text().as_str().to_owned()),
             expected
         );
+        assert_eq!(md.read_with(cx, |m, _| m.links().to_vec()), ["README.md"]);
     }
 
     #[gpui_kit::test]

@@ -7388,3 +7388,257 @@ fn approval_with_200_line_command_question_card_and_composer_stay_reachable_at_7
     cx.click(("chat.deny", q));
     idle(cx);
 }
+
+fn right_click_agent_link(cx: &mut VisualTestContext, label: &str) {
+    let link = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .into_iter()
+                .find(|t| t.visible() && t.text() == label)
+                .map(|t| t.bounds())
+        })
+    };
+    wait_until(cx, |cx| link(cx).is_some());
+    let b = link(cx).unwrap();
+    let pos = point(b.left() + px(3.), b.center().y);
+    cx.simulate_mouse_down(
+        pos,
+        gpui_kit::MouseButton::Right,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        pos,
+        gpui_kit::MouseButton::Right,
+        gpui_kit::Modifiers::default(),
+    );
+}
+
+#[gpui_kit::test]
+fn reveal_in_chat_covers_tool_rows_file_links_attachments_and_chord(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex};
+
+    let cx = &mut open(cx);
+    let recorded: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let rec = recorded.clone();
+    cx.update(|_, cx| {
+        detached_app::files::set_reveal_runner(
+            move |path| {
+                rec.lock().unwrap().push(path.to_path_buf());
+                Ok(())
+            },
+            cx,
+        );
+    });
+    let take = |cx: &mut VisualTestContext| {
+        wait_until(cx, |_| !recorded.lock().unwrap().is_empty());
+        recorded.lock().unwrap().remove(0)
+    };
+    let solo = cx.sb.solo();
+    let readme = solo.join("README.md");
+    let outside = cx.sb.path("outside.txt");
+    std::fs::write(&outside, "external\n").unwrap();
+
+    // Agent replies with a repo file link and an external path link.
+    say(cx, "say [Open readme](README.md#L1)");
+    idle(cx);
+    say(cx, &format!("say [Open outside]({})", outside.display()));
+    idle(cx);
+
+    // Add a Read tool row for README.md to the session.
+    let solo_str = solo.display().to_string();
+    cx.update(|_, cx| {
+        let session = chat::find(&solo_str, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Tool(Tool {
+                id: "read-readme".into(),
+                kind: Some("Read".into()),
+                title: Some("README.md".into()),
+                status: Some("completed".into()),
+                input: Some(json!({"file_path": "README.md"})),
+                ..Tool::default()
+            }));
+            cx.notify();
+        });
+    });
+    wait_for_item(cx, "Read README.md");
+    let tool_idx = index_of(cx, "Read README.md");
+
+    // Tool row: right click.
+    cx.update(|w, cx| w.right_click(("chat.item", tool_idx), cx));
+    assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert_eq!(take(cx), readme);
+
+    // Tool row: focus via click, Shift+F10, and Mod+Shift+R.
+    cx.click(("chat.item", tool_idx));
+    cx.press("shift-f10");
+    assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert_eq!(take(cx), readme);
+
+    cx.press("secondary-shift-r");
+    assert_eq!(take(cx), readme);
+
+    // File links in agent message: repo link and external link.
+    right_click_agent_link(cx, "Open readme");
+    assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert_eq!(take(cx), readme);
+
+    right_click_agent_link(cx, "Open outside");
+    assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert_eq!(take(cx), outside.canonicalize().unwrap());
+
+    // Attachment chip in the composer, then in the sent message.
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("notes.txt");
+    std::fs::write(&note, "attached").unwrap();
+    focus_composer_field(cx);
+    paste_files(cx, &[&note]);
+    wait_until(cx, |cx| {
+        label(cx, "chat.attached.0")
+            .is_some_and(|l| l.contains("notes.txt") && !l.contains("reading"))
+    });
+    cx.update(|w, cx| w.right_click("chat.attached.0", cx));
+    assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert_eq!(take(cx), note);
+
+    focus_composer_field(cx);
+    say(cx, "parts");
+    wait_for_item(cx, "Attached: File 1 · notes.txt");
+    idle(cx);
+    let saved = cx.update(|_, cx| {
+        kernel::session::all(cx)
+            .find_map(|s| {
+                s.read(cx).items.iter().find_map(|i| match i {
+                    Item::Attached(c) => c[0].saved.clone(),
+                    _ => None,
+                })
+            })
+            .unwrap()
+    });
+    cx.update(|w, cx| w.right_click("chat.attachment.File 1 · notes.txt", cx));
+    assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert_eq!(take(cx), saved);
+}
+
+#[gpui_kit::test]
+fn reveal_is_absent_in_a_remote_chat(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex};
+
+    use kernel::chat as model;
+    use kernel::remote::{LinkState, Remote};
+    use kernel::workspace::Workspace;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let path = repo(&sb, "api")
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string();
+    sb.state.add_folder(None, path.clone()).unwrap();
+    claude(&sb, &detached_core::testutil::claude::fake());
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let app = &mut open_app(cx);
+    let recorded: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let rec = recorded.clone();
+    app.update(|_, cx| {
+        detached_app::files::set_reveal_runner(
+            move |path| {
+                rec.lock().unwrap().push(path.to_path_buf());
+                Ok(())
+            },
+            cx,
+        );
+    });
+    let remote = host
+        .read(|server| app.update(|_, cx| Remote::loopback("Home".into(), ws.clone(), server, cx)));
+    wait_until(app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let chat = host.update(|cx| {
+        let chat = model::local(
+            ws,
+            detached_core::sessions::MAIN.into(),
+            path.clone(),
+            0,
+            vec![],
+            cx,
+        );
+        chat.update(cx, |c, cx| {
+            assert!(c.send("say [Open host readme](README.md#L1)", cx));
+        });
+        chat
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            model::find(&scope, detached_core::sessions::MAIN, &path, 0, cx)
+                .is_some_and(|chat| chat.read(cx).state(cx) == model::State::Done)
+        })
+    });
+    host.update(|cx| {
+        let run = chat.read(cx).current().unwrap().clone();
+        run.update(cx, |s, cx| {
+            s.items.push(Item::Tool(Tool {
+                id: "host-read".into(),
+                kind: Some("Read".into()),
+                title: Some("README.md".into()),
+                status: Some("completed".into()),
+                input: Some(json!({"file_path": "README.md"})),
+                ..Tool::default()
+            }));
+            s.items
+                .push(Item::Attached(vec![detached_core::backend::Chip {
+                    name: "File 1 · host.txt".into(),
+                    kind: detached_core::backend::ChipKind::Text,
+                    saved: Some(PathBuf::from(&path).join("README.md")),
+                }]));
+            cx.notify();
+        });
+    });
+    app.update(|_, cx| {
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.show_in_scope(
+                scope.clone(),
+                detached_core::sessions::MAIN.into(),
+                Doc::Chat {
+                    repo: path.clone(),
+                    n: 0,
+                },
+                false,
+                cx,
+            )
+        })
+    });
+    wait_for_item(app, "Read README.md");
+    let tool_idx = index_of(app, "Read README.md");
+
+    // Tool row menu opens with Copy Path, without Reveal.
+    app.update(|w, cx| w.right_click(("chat.item", tool_idx), cx));
+    assert!(!app.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert!(app.update(|w, cx| menu::pick("Copy Path", w, cx)));
+
+    // File link menu opens with Open, without Reveal.
+    right_click_agent_link(app, "Open host readme");
+    assert!(!app.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert!(app.update(|w, cx| menu::pick("Open", w, cx)));
+
+    // Sent attachment menu opens with Copy Path, without Reveal.
+    app.update(|w, cx| w.right_click("chat.attachment.File 1 · host.txt", cx));
+    assert!(!app.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
+    assert!(app.update(|w, cx| menu::pick("Copy Path", w, cx)));
+
+    // Chord does nothing on a remote chat.
+    app.click(("chat.item", tool_idx));
+    app.press("secondary-shift-r");
+    settle(app);
+    assert!(recorded.lock().unwrap().is_empty());
+}

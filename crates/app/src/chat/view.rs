@@ -33,7 +33,7 @@ use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope, TurnRecord};
 use detached_core::types::Side;
 
 use super::Chat;
-use crate::files::{DragFile, Links, markdown_options_in};
+use crate::files::{self, DragFile, Links, RevealTarget, markdown_options_in};
 use crate::shell::popups::{QuickLookItem, open_quick_look};
 use crate::util::{age, folder_name, now, span, status_of};
 use detached_core::adapters::{LoginStatus, Provider, RepoTrust};
@@ -57,6 +57,7 @@ use kernel::workspace::Workspace;
 use render::{Markdown, MarkdownMode};
 use serde_json::Value;
 use ui::key_hints::HintClick;
+use ui::menu::ContextMenu;
 use ui::theme::{chat as size, control};
 use ui::{self, DrawnMenu, Icon, radius, space, text, theme};
 
@@ -86,6 +87,20 @@ const IMAGES: [ImageFormat; 4] = [
 fn next_id() -> usize {
     static ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn keyed_focus(key: String, tab: bool, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state(SharedString::from(key), cx, move |_, cx| {
+            let h = cx.focus_handle();
+            if tab {
+                h.tab_index(0).tab_stop(true)
+            } else {
+                h
+            }
+        })
+        .read(cx)
+        .clone()
 }
 
 /// A file or an image held beside the composer until Send.
@@ -620,7 +635,7 @@ impl ChatView {
         self.composer_changed(cx);
     }
 
-    fn chips(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn chips(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         const PREVIEW: usize = 12;
         let chips = self.pasted.iter().enumerate().map(|(i, text)| {
             let (open, remove) = (self.me.clone(), self.me.clone());
@@ -651,6 +666,7 @@ impl ChatView {
         });
         let chips = chips.collect::<Vec<_>>();
         let no_images = self.takes_no_images(cx);
+        let local = self.session.read(cx).scope().is_local();
         let first = self.session.read(cx).attachments(cx) + 1;
         let mut errors = Vec::new();
         let files: Vec<_> = self
@@ -659,6 +675,17 @@ impl ChatView {
             .enumerate()
             .map(|(i, a)| {
                 let remove = self.me.clone();
+                let remove_menu = self.me.clone();
+                let source = a.source.clone();
+                let reveal = local.then(|| source.clone()).flatten();
+                let chip_focus =
+                    keyed_focus(format!("chat.attached.focus.{}", a.id), false, window, cx);
+                match &reveal {
+                    Some(path) => {
+                        files::bind_reveal(&chip_focus, RevealTarget::Path(path.clone()), cx)
+                    }
+                    None => files::unbind_reveal(&chip_focus, cx),
+                }
                 let name = a.part.chip().numbered(first + i);
                 let open_name = name.clone();
                 let (label, tip, bad) = match &a.part {
@@ -694,7 +721,7 @@ impl ChatView {
                 .flatten()
                 .collect::<Vec<_>>()
                 .join("\n");
-                ui::chip(
+                let chip = ui::chip(
                     SharedString::from(format!("chat.attached.{i}")),
                     label,
                     Some(Icon::File),
@@ -718,7 +745,34 @@ impl ChatView {
                             .ok();
                     },
                     cx,
-                )
+                );
+                div()
+                    .id(("chat.attached.wrap", i))
+                    .relative()
+                    .flex_none()
+                    .max_w_full()
+                    .track_focus(&chip_focus)
+                    .on_context_menu(move |_| {
+                        let mut menu = ui::Menu::default();
+                        if let Some(path) = &reveal {
+                            menu = menu
+                                .item(files::REVEAL_LABEL, files::reveal_menu_item(path.clone()));
+                        }
+                        if let Some(path) = &source {
+                            let s = path.display().to_string();
+                            menu = menu.item("Copy Path", ui::menu::copy_path(&s));
+                        }
+                        if reveal.is_some() || source.is_some() {
+                            menu = menu.separator();
+                        }
+                        let remove = remove_menu.clone();
+                        menu.item("Remove", move |window, cx| {
+                            remove
+                                .update(cx, |this, cx| this.unattach(i, window, cx))
+                                .ok();
+                        })
+                    })
+                    .child(chip)
             })
             .collect();
         let row = div()
@@ -1800,27 +1854,34 @@ impl ChatView {
         row: Row,
         feed: &[At],
         pane_h: Pixels,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Row::Item(i) = row {
             self.markdown(feed[i], cx);
         }
-        let chat = self.session.read(cx);
-        let item = |i: usize| {
+        let item_of = |i: usize, cx: &App| -> Option<(At, Item)> {
             let &at = feed.get(i)?;
-            Some((at, chat.sessions.get(at.0)?.read(cx).items.get(at.1)?))
+            let chat = self.session.read(cx);
+            Some((
+                at,
+                chat.sessions.get(at.0)?.read(cx).items.get(at.1)?.clone(),
+            ))
         };
         let muted = theme(cx).muted;
-        let gap = |i: usize| match (
-            i.checked_sub(1).and_then(item).map(|f| f.1),
-            item(i).map(|f| f.1),
-        ) {
-            (None, _) => 0.,
-            (_, Some(Item::User(_)) | None) => 24.,
-            (Some(Item::Tool(_)), Some(Item::Tool(_)))
-            | (_, Some(Item::End { .. } | Item::PastTurn(_) | Item::Changes { .. })) => 8.,
-            _ => 16.,
+        let gap = |i: usize, cx: &App| {
+            let chat = self.session.read(cx);
+            let peek = |j: usize| {
+                let &at = feed.get(j)?;
+                chat.sessions.get(at.0)?.read(cx).items.get(at.1)
+            };
+            match (i.checked_sub(1).and_then(peek), peek(i)) {
+                (None, _) => 0.,
+                (_, Some(Item::User(_)) | None) => 24.,
+                (Some(Item::Tool(_)), Some(Item::Tool(_)))
+                | (_, Some(Item::End { .. } | Item::PastTurn(_) | Item::Changes { .. })) => 8.,
+                _ => 16.,
+            }
         };
         let (i, el) = match row {
             Row::Outgoing(i, entry) => return self.outgoing_row(i, &entry, cx),
@@ -1830,11 +1891,12 @@ impl ChatView {
             }
             Row::Divider(cut) => return self.divider(cut, cx),
             Row::Item(i) => {
-                let Some(entry) = item(i) else {
+                let Some((at, item)) = item_of(i, cx) else {
                     return div().into_any_element();
                 };
-                let el = self.item(i, entry, pane_h, window, cx);
-                let ((session, index), _) = entry;
+                let el = self.item(i, (at, &item), pane_h, window, cx);
+                let (session, index) = at;
+                let chat = self.session.read(cx);
                 let state = chat
                     .is_mirror()
                     .then(|| chat.sessions[session].read(cx).prompt_state_at(index))
@@ -1855,18 +1917,25 @@ impl ChatView {
                 };
                 (i, el)
             }
-            Row::Group(i, n) => (i, self.group(i..i + n, item, pane_h, window, cx)),
-            Row::Docs(i) => match item(i) {
-                Some((_, Item::Docs { repo, needs })) => (i, self.docs(i, repo, needs, cx)),
+            Row::Group(i, n) => {
+                let entries: Vec<_> = (i..i + n)
+                    .filter_map(|j| item_of(j, cx).map(|e| (j, e)))
+                    .collect();
+                (i, self.group(&entries, pane_h, window, cx))
+            }
+            Row::Docs(i) => match item_of(i, cx) {
+                Some((_, Item::Docs { repo, needs })) => (i, self.docs(i, &repo, &needs, cx)),
                 _ => return div().into_any_element(),
             },
             Row::Changes(from) => {
                 let session = feed[from].0;
                 let mut i = from;
                 let mut changes = Vec::new();
-                while let Some((at, item)) = item(i).filter(|(at, _)| at.0 == session) {
+                while let Some((at, item)) = item_of(i, cx).filter(|(at, _)| at.0 == session) {
                     match item {
-                        Item::Changes { .. } => changes.push(self.changes(i, at, item, cx)),
+                        Item::Changes { .. } => {
+                            changes.push(self.changes(i, at, &item, window, cx))
+                        }
                         Item::Docs { .. } => {}
                         _ => break,
                     }
@@ -1880,9 +1949,9 @@ impl ChatView {
                     .gap(size::GAP);
                 let mut separator = false;
                 if let Some((at, item @ Item::End { .. })) =
-                    item(i).filter(|(at, _)| at.0 == session)
+                    item_of(i, cx).filter(|(at, _)| at.0 == session)
                 {
-                    row = row.child(self.item(i, (at, item), pane_h, window, cx));
+                    row = row.child(self.item(i, (at, &item), pane_h, window, cx));
                     separator = true;
                 }
                 let mut details = Vec::new();
@@ -1904,7 +1973,7 @@ impl ChatView {
                 (from, el.into_any_element())
             }
         };
-        let el = div().flex().flex_col().pt(px(gap(i))).child(el);
+        let el = div().flex().flex_col().pt(px(gap(i, cx))).child(el);
         match i >= self.seen {
             true => ui::appear(("chat.in", i), el, 4., ui::motion::BASE).into_any_element(),
             false => el.into_any_element(),
@@ -1944,24 +2013,22 @@ impl ChatView {
     }
 
     /// Tool calls in a row: one line saying what ran, open while one runs or when one failed.
-    fn group<'a>(
+    fn group(
         &self,
-        range: std::ops::Range<usize>,
-        item: impl Fn(usize) -> Option<(At, &'a Item)>,
+        entries: &[(usize, (At, Item))],
         pane_h: Pixels,
-        window: &Window,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let first = range.start;
-        let n = range.len();
-        let t = theme(cx);
-        let Some((_, Item::Tool(tool))) = item(first) else {
+        let Some(&(first, (_, Item::Tool(ref tool)))) = entries.first() else {
             return div().into_any_element();
         };
+        let n = entries.len();
+        let t = theme(cx);
         let key = tool.id.clone();
         let mut status = ToolState::Done;
         let mut counts: Vec<(String, usize)> = vec![];
-        for (at, item) in range.clone().filter_map(&item) {
+        for &(_, (at, ref item)) in entries {
             let Item::Tool(tool) = item else { continue };
             status = status.max(self.tool_state(at, tool, cx));
             let name = kind(tool);
@@ -2013,6 +2080,10 @@ impl ChatView {
                 if open { Icon::Down } else { Icon::Chevron }.size(control::SMALL_ICON),
             ));
         let lines = open.then(|| {
+            let children: Vec<_> = entries
+                .iter()
+                .map(|&(i, (at, ref item))| self.item(i, (at, item), pane_h, window, cx))
+                .collect();
             div()
                 .flex()
                 .flex_col()
@@ -2021,7 +2092,7 @@ impl ChatView {
                 .pl(space::MD)
                 .border_l_1()
                 .border_color(t.line)
-                .children(range.filter_map(|i| Some(self.item(i, item(i)?, pane_h, window, cx))))
+                .children(children)
         });
         div()
             .flex()
@@ -2078,14 +2149,15 @@ impl ChatView {
         i: usize,
         (at, item): (At, &Item),
         pane_h: Pixels,
-        window: &Window,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
         let first_line = |text: String| match text.split_once('\n') {
             Some((first, _)) => format!("{}…", first.trim_end()),
             None => text,
         };
+        let mono_font = theme::mono(cx);
         let line = |label: String, icon: AnyElement, name: String, detail: String| {
             let detail = SharedString::from(detail);
             let name = SharedString::from(name);
@@ -2118,28 +2190,85 @@ impl ChatView {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme::mono(cx))
+                        .font_family(mono_font.clone())
                         .child(detail.clone().test_text(detail)),
                 )
         };
         let session = self.session.read(cx).sessions[at.0].entity_id();
+        let local = self.session.read(cx).scope().is_local();
         match item {
             Item::User(text) => self.user(i, text.clone(), cx),
             Item::Text(text) => {
-                let (label, body) = match self.texts.get(&(session, at.1)) {
-                    Some((source, md)) => (source.clone(), md.clone().into_any_element()),
+                let (label, md, body) = match self.texts.get(&(session, at.1)) {
+                    Some((source, md)) => (
+                        source.clone(),
+                        Some(md.clone()),
+                        md.clone().into_any_element(),
+                    ),
                     None => {
                         let source = SharedString::from(text.clone());
                         let body = div().max_w(size::PROSE).child(source.clone());
-                        (source, body.into_any_element())
+                        (source, None, body.into_any_element())
                     }
                 };
-                self.row(i, label)
+                let folder = PathBuf::from(&self.session.read(cx).repo);
+                let scope_id = self.session.read(cx).scope().clone();
+                if let Some(md) = &md {
+                    let md_focus = md.read(cx).focus_handle(cx);
+                    if local {
+                        files::bind_reveal(
+                            &md_focus,
+                            RevealTarget::AgentLink {
+                                md: md.downgrade(),
+                                folder: folder.clone(),
+                            },
+                            cx,
+                        );
+                    } else {
+                        files::unbind_reveal(&md_focus, cx);
+                    }
+                }
+                let mut row = self
+                    .row(i, label)
                     .text_size(theme::doc::body())
                     .line_height(relative(theme::doc::LINE_HEIGHT))
                     .text_color(t.fg)
-                    .child(body)
-                    .into_any_element()
+                    .child(body);
+                if let Some(md) = md {
+                    let bounds =
+                        Rc::new(std::cell::Cell::new(gpui_kit::Bounds::<Pixels>::default()));
+                    let record = bounds.clone();
+                    row = row
+                        .relative()
+                        .on_key_down(move |e, window, cx| {
+                            if ui::menu::is_trigger(e)
+                                && let Some(url) = files::first_agent_file_link(md.read(cx).links())
+                                && let Some(scope) = Workspace::get(cx).scope_in(&scope_id).cloned()
+                                && let Some(menu) = files::agent_link_menu(
+                                    scope,
+                                    folder.clone(),
+                                    None,
+                                    true,
+                                    url.to_owned(),
+                                    cx,
+                                )
+                            {
+                                let b = bounds.get();
+                                menu.show(
+                                    gpui_kit::point(b.left() + space::MD, b.bottom()),
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }
+                        })
+                        .child(
+                            canvas(move |b, _, _| record.set(b), |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        );
+                }
+                row.into_any_element()
             }
             Item::Thought(text) => {
                 let chat = self.session.read(cx);
@@ -2255,7 +2384,7 @@ impl ChatView {
                         .child(div().text_color(t.success).child(format!("+{add}")))
                         .child(div().text_color(t.error).child(format!("−{del}")))
                 });
-                let open = file.map(|loc| {
+                let open = file.clone().map(|loc| {
                     ui::quiet_button(("chat.tool.open", i), "Open", cx)
                         .test_support()
                         .role(Role::Button)
@@ -2269,8 +2398,33 @@ impl ChatView {
                             kernel::nav::open(cx, loc.clone());
                         })
                 });
-                let head = line(label, status.icon(cx), name, detail)
+                let row_focus = file.as_ref().map(|loc| {
+                    let focus = keyed_focus(
+                        format!("chat.tool.focus.{session:?}.{}", at.1),
+                        true,
+                        window,
+                        cx,
+                    );
+                    if local {
+                        let path = PathBuf::from(ui::menu::checkout_path(&loc.repo, &loc.path));
+                        files::bind_reveal(&focus, RevealTarget::Path(path), cx);
+                    } else {
+                        files::unbind_reveal(&focus, cx);
+                    }
+                    focus
+                });
+                let mut head = line(label, status.icon(cx), name, detail)
                     .children(stats)
+                    .when_some(row_focus.clone(), |d, focus| {
+                        d.relative()
+                            .track_focus(&focus)
+                            .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                if !window.default_prevented() {
+                                    window.focus(&focus, cx);
+                                }
+                            })
+                    })
                     .when(!output.is_empty(), |d| {
                         let me = self.me.clone();
                         d.child(ui::icon_slot(
@@ -2294,6 +2448,22 @@ impl ChatView {
                         })
                     })
                     .children(open);
+                if let Some(loc) = file {
+                    let abs = ui::menu::checkout_path(&loc.repo, &loc.path);
+                    let path = PathBuf::from(&abs);
+                    head = head.on_context_menu(move |_| {
+                        let mut menu = ui::Menu::default().item("Open", {
+                            let loc = loc.clone();
+                            move |_, cx| kernel::nav::open(cx, loc.clone())
+                        });
+                        if local {
+                            menu = menu
+                                .item(files::REVEAL_LABEL, files::reveal_menu_item(path.clone()));
+                        }
+                        menu.separator()
+                            .item("Copy Path", ui::menu::copy_path(&abs))
+                    });
+                }
                 let out = (shown && !output.is_empty()).then(|| {
                     div()
                         .id(("chat.output", i))
@@ -2378,42 +2548,87 @@ impl ChatView {
                         })
                         .collect(),
                 );
-                let mut at = 0;
-                let links = chips.iter().enumerate().map(|(j, c)| {
-                    let name = SharedString::from(c.name.clone());
-                    let tip = name.clone();
-                    match c.saved {
-                        None => div()
-                            .id(SharedString::from(format!("chat.attachment.{i}.{j}")))
-                            .min_w_0()
-                            .max_w_full()
-                            .truncate()
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                            .child(name)
-                            .into_any_element(),
-                        Some(_) => {
-                            let (k, looks) = (at, looks.clone());
-                            at += 1;
-                            ui::pressable_shrink(SharedString::from(format!(
-                                "chat.attachment.{}",
-                                c.name
-                            )))
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label(name.clone())
-                            .max_w_full()
-                            .cursor_pointer()
-                            .text_color(t.accent)
-                            .hover(|s| s.underline())
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                            .child(div().min_w_0().truncate().child(name))
-                            .on_hint_click(move |_, window, cx| {
-                                open_quick_look(looks.to_vec(), k, None, window, cx)
-                            })
-                            .into_any_element()
+                let mut look_index = 0;
+                let links: Vec<_> = chips
+                    .iter()
+                    .enumerate()
+                    .map(|(j, c)| {
+                        let name = SharedString::from(c.name.clone());
+                        let tip = name.clone();
+                        match &c.saved {
+                            None => div()
+                                .id(SharedString::from(format!("chat.attachment.{i}.{j}")))
+                                .min_w_0()
+                                .max_w_full()
+                                .truncate()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                })
+                                .child(name)
+                                .into_any_element(),
+                            Some(saved) => {
+                                let (k, looks) = (look_index, looks.clone());
+                                let menu_looks = looks.clone();
+                                look_index += 1;
+                                let saved = saved.clone();
+                                let saved_str = saved.display().to_string();
+                                let att_focus = keyed_focus(
+                                    format!("chat.attachment.focus.{session:?}.{}.{j}", at.1),
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                                if local {
+                                    files::bind_reveal(
+                                        &att_focus,
+                                        RevealTarget::Path(saved.clone()),
+                                        cx,
+                                    );
+                                } else {
+                                    files::unbind_reveal(&att_focus, cx);
+                                }
+                                ui::pressable_shrink(SharedString::from(format!(
+                                    "chat.attachment.{}",
+                                    c.name
+                                )))
+                                .test_support()
+                                .relative()
+                                .track_focus(&att_focus)
+                                .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                                .role(Role::Button)
+                                .aria_label(name.clone())
+                                .max_w_full()
+                                .cursor_pointer()
+                                .text_color(t.accent)
+                                .hover(|s| s.underline())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                })
+                                .child(div().min_w_0().truncate().child(name))
+                                .on_hint_click(move |_, window, cx| {
+                                    open_quick_look(looks.to_vec(), k, None, window, cx)
+                                })
+                                .on_context_menu(move |_| {
+                                    let mut menu = ui::Menu::default().item("Quick Look", {
+                                        let looks = menu_looks.clone();
+                                        move |window, cx| {
+                                            open_quick_look(looks.to_vec(), k, None, window, cx)
+                                        }
+                                    });
+                                    if local {
+                                        menu = menu.item(
+                                            files::REVEAL_LABEL,
+                                            files::reveal_menu_item(saved.clone()),
+                                        );
+                                    }
+                                    menu.separator()
+                                        .item("Copy Path", ui::menu::copy_path(&saved_str))
+                                })
+                                .into_any_element()
+                            }
                         }
-                    }
-                });
+                    })
+                    .collect();
                 self.row(i, format!("Attached: {}", names.join(", ")))
                     .flex()
                     .flex_wrap()
@@ -2423,7 +2638,7 @@ impl ChatView {
                     .text_size(text::small())
                     .text_color(t.muted)
                     .child(div().flex_none().child("Attached:"))
-                    .children(links.collect::<Vec<_>>())
+                    .children(links)
                     .into_any_element()
             }
             Item::Woken => self
@@ -2616,8 +2831,8 @@ impl ChatView {
         always: Option<&str>,
         questions: &[Question],
         pane_h: Pixels,
-        window: &Window,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
         let asking = questions.is_empty();
@@ -3248,7 +3463,9 @@ impl ChatView {
                 })
                 .into_any_element()
         });
-        div()
+        let ask_file = self.file_of(&kind(tool), &self::title(tool), tool, cx);
+        let local = self.session.read(cx).scope().is_local();
+        let mut card = div()
             .id(("chat.item", i))
             .test_support()
             .aria_label(SharedString::from(format!(
@@ -3261,8 +3478,33 @@ impl ChatView {
             .rounded(radius::FIELD)
             .bg(t.card)
             .child(header)
-            .child(ui::pinned(body, footer, cx))
-            .into_any_element()
+            .child(ui::pinned(body, footer, cx));
+        if let Some(loc) = ask_file {
+            let abs = ui::menu::checkout_path(&loc.repo, &loc.path);
+            let path = PathBuf::from(&abs);
+            let ask_focus = keyed_focus(format!("chat.ask.focus.{id}"), false, window, cx);
+            if local {
+                files::bind_reveal(&ask_focus, RevealTarget::Path(path.clone()), cx);
+            } else {
+                files::unbind_reveal(&ask_focus, cx);
+            }
+            card = card
+                .relative()
+                .track_focus(&ask_focus)
+                .on_context_menu(move |_| {
+                    let mut menu = ui::Menu::default().item("Open", {
+                        let loc = loc.clone();
+                        move |_, cx| kernel::nav::open(cx, loc.clone())
+                    });
+                    if local {
+                        menu =
+                            menu.item(files::REVEAL_LABEL, files::reveal_menu_item(path.clone()));
+                    }
+                    menu.separator()
+                        .item("Copy Path", ui::menu::copy_path(&abs))
+                });
+        }
+        card.into_any_element()
     }
 
     fn ask_place(&self, cx: &App) -> (String, String) {
@@ -3469,7 +3711,14 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn changes(&self, i: usize, at: At, item: &Item, cx: &App) -> (AnyElement, Option<AnyElement>) {
+    fn changes(
+        &self,
+        i: usize,
+        at: At,
+        item: &Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
         let Item::Changes {
             id: change,
             repo,
@@ -3486,6 +3735,9 @@ impl ChatView {
         let busy = chat.busy(cx);
         let online = super::connected(chat, cx);
         let scope = chat.scope().clone();
+        let local = scope.is_local();
+        let session = chat.sessions[at.0].entity_id();
+        let entry = chat.sessions[at.0].read(cx).entry_id().to_owned();
         let workset = chat
             .owner()
             .map_or(detached_core::sessions::MAIN, |(_, id)| id)
@@ -3495,31 +3747,41 @@ impl ChatView {
             1 => "1 file changed".to_string(),
             _ => format!("{n} files changed"),
         };
-        if self.session.read(cx).repo != *repo {
+        if chat.repo != *repo {
             title += &format!(" in {}", Workspace::get(cx).name_of(repo));
         }
         let expanded = self.changed_files.contains(&at);
         let mono = theme::mono(cx);
-        let rows = || {
-            files.iter().enumerate().map(|(j, f)| {
-                let doc = Doc::Diff(DiffDoc {
-                    repo: repo.to_string(),
-                    path: f.path.clone(),
-                    orig_path: f.orig_path.clone(),
-                    left: Side::Rev { rev: start.into() },
-                    right: Side::Rev { rev: end.into() },
-                });
-                let dir = f.path.rsplit_once('/').map(|(dir, _)| dir.to_string());
-                let path_tip = SharedString::from(f.path.clone());
-                ui::row(SharedString::from(format!("chat.file.{i}.{j}")), false, cx)
-                    .test_support()
-                    .aria_label(path_tip.clone())
-                    .tooltip(move |window, cx| Tooltip::new(path_tip.clone()).build(window, cx))
-                    .h(theme::scale(px(24.)))
-                    .gap(space::SM)
-                    .on_hint_click({
-                        let (scope, workset) = (scope.clone(), workset.clone());
-                        move |_, w, cx| {
+        let expanded_rows: Vec<_> = if expanded {
+            files
+                .iter()
+                .enumerate()
+                .map(|(j, f)| {
+                    let st = status_of(f);
+                    let doc = Doc::Diff(DiffDoc {
+                        repo: repo.to_string(),
+                        path: f.path.clone(),
+                        orig_path: f.orig_path.clone(),
+                        left: Side::Rev { rev: start.into() },
+                        right: Side::Rev { rev: end.into() },
+                    });
+                    let rel = f.path.clone();
+                    let abs = ui::menu::checkout_path(repo, &f.path);
+                    let abs_path = PathBuf::from(&abs);
+                    let row_focus = keyed_focus(
+                        format!("chat.file.focus.{session:?}.{}.{j}", at.1),
+                        true,
+                        window,
+                        cx,
+                    );
+                    if local && st != ui::Status::Deleted {
+                        files::bind_reveal(&row_focus, RevealTarget::Path(abs_path.clone()), cx);
+                    } else {
+                        files::unbind_reveal(&row_focus, cx);
+                    }
+                    let open_doc = {
+                        let (scope, workset, doc) = (scope.clone(), workset.clone(), doc.clone());
+                        Rc::new(move |w: &mut Window, cx: &mut App| {
                             if Workspace::get(cx).scope().id() == &scope
                                 && Workspace::get(cx).session_id() == workset
                             {
@@ -3531,33 +3793,69 @@ impl ChatView {
                                     }
                                 }
                             }
-                        }
-                    })
-                    .child(ui::status(status_of(f), cx))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("chat.file.name.{i}.{j}")))
-                            .test_support()
-                            .flex_shrink(1.)
-                            .when(dir.is_some(), |d| d.max_w(relative(0.65)))
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono.clone())
-                            .text_color(t.fg)
-                            .child(folder_name(&f.path).to_string()),
-                    )
-                    .children(dir.map(|d| {
-                        div()
-                            .id(SharedString::from(format!("chat.file.dir.{i}.{j}")))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(d)
-                    }))
-            })
+                        })
+                    };
+                    let menu_open = open_doc.clone();
+                    let click_focus = row_focus.clone();
+                    let dir = f.path.rsplit_once('/').map(|(dir, _)| dir.to_string());
+                    let path_tip = SharedString::from(f.path.clone());
+                    ui::row(SharedString::from(format!("chat.file.{i}.{j}")), false, cx)
+                        .test_support()
+                        .relative()
+                        .track_focus(&row_focus)
+                        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                        .aria_label(path_tip.clone())
+                        .tooltip(move |window, cx| Tooltip::new(path_tip.clone()).build(window, cx))
+                        .h(theme::scale(px(24.)))
+                        .gap(space::SM)
+                        .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                            if !w.default_prevented() {
+                                w.focus(&click_focus, cx);
+                            }
+                        })
+                        .on_hint_click(move |_, w, cx| open_doc(w, cx))
+                        .on_context_menu(move |_| {
+                            let mut menu = ui::Menu::default().item("Show Diff", {
+                                let open = menu_open.clone();
+                                move |w, cx| open(w, cx)
+                            });
+                            if local && st != ui::Status::Deleted {
+                                menu = menu.item(
+                                    files::REVEAL_LABEL,
+                                    files::reveal_menu_item(abs_path.clone()),
+                                );
+                            }
+                            menu.separator()
+                                .item("Copy Relative Path", ui::menu::copy_path(&rel))
+                                .item("Copy Absolute Path", ui::menu::copy_path(&abs))
+                        })
+                        .child(ui::status(st, cx))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("chat.file.name.{i}.{j}")))
+                                .test_support()
+                                .flex_shrink(1.)
+                                .when(dir.is_some(), |d| d.max_w(relative(0.65)))
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono.clone())
+                                .text_color(t.fg)
+                                .child(folder_name(&f.path).to_string()),
+                        )
+                        .children(dir.map(|d| {
+                            div()
+                                .id(SharedString::from(format!("chat.file.dir.{i}.{j}")))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(d)
+                        }))
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
-        let entry = chat.sessions[at.0].read(cx).entry_id().to_owned();
         let button = |id: &'static str, label: String, action: RestoreAction| {
             let (session, entry, change) = (self.session.clone(), entry.clone(), change.clone());
             let button = match id {
@@ -3712,7 +4010,7 @@ impl ChatView {
                 .gap(size::GAP)
                 .text_size(text::small())
                 .text_color(t.muted)
-                .when(expanded, |b| b.children(rows()))
+                .when(expanded, |b| b.children(expanded_rows))
                 .children(detail)
                 .into_any_element()
         });
@@ -4974,7 +5272,7 @@ impl Render for ChatView {
         let footer = self.footer(has_rows, cx);
         let suggestions = self.suggestions(cx);
         let queue_rows = self.queue_rows(cx);
-        let chips = self.chips(cx);
+        let chips = self.chips(window, cx);
         let only_review =
             has_review && footer.is_none() && suggestions.is_none() && queue_rows.is_none();
         let has_stack =

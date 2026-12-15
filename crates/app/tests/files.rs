@@ -3195,3 +3195,71 @@ fn save_report_sheet_pins_actions_at_720x480_with_large_text(cx: &mut TestAppCon
     );
     assert_reachable(cx, "report.save.choose");
 }
+
+#[gpui_kit::test]
+fn reveal_works_from_explorer_tree_tab_menu_chord_and_reports_errors(cx: &mut TestAppContext) {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "app");
+        sb.commit(&r, "hello.txt", "hi\n", "add hello");
+    });
+    let recorded: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let fail = Arc::new(AtomicBool::new(false));
+    let (rec, should_fail) = (recorded.clone(), fail.clone());
+    cx.update(|_, cx| {
+        files::set_reveal_runner(
+            move |path| {
+                if should_fail.load(Ordering::Relaxed) {
+                    return Err(detached_core::error::Error::Other("no file manager".into()));
+                }
+                rec.lock().unwrap().push(path.to_path_buf());
+                Ok(())
+            },
+            cx,
+        );
+    });
+    let take = |cx: &mut VisualTestContext| {
+        wait_until(cx, |_| !recorded.lock().unwrap().is_empty());
+        recorded.lock().unwrap().remove(0)
+    };
+    let hello = cx.sb.path("repos/app/hello.txt");
+
+    // Explorer tree: Shift+F10 and Mod+Shift+R reveal the selected file.
+    open_tree(cx, "app");
+    wait_until(cx, |cx| tree(cx).contains(&"hello.txt".into()));
+    click_row(cx, "hello.txt");
+    cx.press("shift-f10");
+    assert!(cx.update(|w, cx| ui::menu::pick(files::REVEAL_LABEL, w, cx)));
+    assert_eq!(take(cx), hello);
+
+    cx.press("secondary-shift-r");
+    assert_eq!(take(cx), hello);
+
+    // File viewer tab menu: right-click reveals the tab's file.
+    wait_until(cx, |cx| cx.find("doc.file.hello.txt").is_some());
+    cx.update(|w, cx| w.right_click("doc.file.hello.txt", cx));
+    assert!(cx.update(|w, cx| ui::menu::pick(files::REVEAL_LABEL, w, cx)));
+    assert_eq!(take(cx), hello);
+
+    // Errors from reveal surface as an error notice.
+    fail.store(true, Ordering::Relaxed);
+    cx.press("secondary-shift-r");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            kernel::activity::Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .any(|n| {
+                    n.level == kernel::activity::Level::Error
+                        && n.body
+                            .as_deref()
+                            .is_some_and(|b| b.contains("no file manager"))
+                })
+        })
+    });
+}
