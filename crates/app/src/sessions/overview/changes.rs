@@ -22,12 +22,12 @@ use kernel::{
 
 use crate::files::{Compared, DiffDoc, DiffView, Side, compared, show_diff};
 use crate::repos::status::CheckoutStatus;
-use crate::ui::theme::{mono, room, segment};
-use crate::ui::{self, radius, space, text, theme};
 use crate::{dock, keymap, util};
+use ui::theme::{mono, room, segment};
+use ui::{self, radius, space, text, theme};
 
 use super::sync_line;
-use crate::ui::key_hints::HintClick;
+use ui::key_hints::HintClick;
 
 struct Comparison {
     base: String,
@@ -372,7 +372,7 @@ impl WorkingChanges {
         .children(stats)
         .on_aux_click(move |e, w, cx| {
             if e.is_secondary() {
-                ui::menu::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
+                crate::files::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
             }
         })
         .on_hint_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {

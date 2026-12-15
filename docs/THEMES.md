@@ -32,7 +32,7 @@ puts `my-theme.json` there, an editable copy of Stillness that extends it.
 | [Catppuccin](../crates/app/themes/catppuccin.json) | Latte, mauve accent | Mocha, mauve accent |
 
 Catppuccin uses the MIT-licensed [Catppuccin palette](https://github.com/catppuccin/palette) with
-darker Latte status colors. A unit test in `ui/theme.rs` checks at least 4.5:1 contrast for text
+darker Latte status colors. A unit test in `crates/ui/src/theme.rs` checks at least 4.5:1 contrast for text
 and status colors in every bundled theme. The bundled files hold every token with its value.
 
 | Tokens | What they color |
@@ -53,7 +53,7 @@ and status colors in every bundled theme. The bundled files hold every token wit
 
 The window, panes, their edges, tab strips and menus are derived from `ground`, `panel`,
 `panel_line`, `popup`, `fg`, `selected` and `accent` after a file's tokens apply, so a theme gets
-them without naming them and cannot set them: `Theme::derive` in `ui/theme.rs`.
+them without naming them and cannot set them: `Theme::derive` in `crates/ui/src/theme.rs`.
 
 Enabled global folder plugins can add theme files listed in their manifests. Your files win over
 bundled themes, then plugin themes in plugin id order.

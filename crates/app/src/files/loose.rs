@@ -21,14 +21,14 @@ use super::open::{OpenFrom, open_in};
 use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::dock::DocKind;
-use crate::ui;
-use crate::ui::key_hints::HintClick;
 use crate::util::folder_name;
 use kernel::calls::{FileSource, Scope, WorkspaceEdit};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use ui;
+use ui::key_hints::HintClick;
 
 enum Body {
     Loading,

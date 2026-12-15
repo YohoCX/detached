@@ -3,7 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use detached_app::{actions, chat, dock, ui::menu};
+use detached_app::{actions, chat, dock};
 use detached_core::sessions;
 use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
@@ -13,6 +13,7 @@ use kernel::doc::Doc;
 use kernel::session::Item;
 use kernel::ui_state;
 use serde_json::json;
+use ui::menu;
 
 fn switcher(cx: &mut VisualTestContext) {
     cx.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
@@ -1088,8 +1089,8 @@ fn switcher_reopens_host_history_in_the_host_workset(cx: &mut TestAppContext) {
 fn chat_list_keeps_controls_confirm_state_and_menu_stable_in_188px_rail_at_130_percent(
     cx: &mut TestAppContext,
 ) {
-    use detached_app::ui::theme;
     use gpui_kit::{px, size};
+    use ui::theme;
 
     let long_branch = "feature/very-long-branch-name-for-new-chat-menu-hint-truncation-0123456789";
     let app = &mut open_app_with(cx, |sb| {

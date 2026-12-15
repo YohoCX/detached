@@ -12,7 +12,7 @@ use kernel::council::live;
 use kernel::doc::Location;
 
 use super::*;
-use crate::ui::key_hints::HintClick;
+use ui::key_hints::HintClick;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sure {

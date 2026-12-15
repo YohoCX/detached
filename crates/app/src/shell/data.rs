@@ -25,8 +25,8 @@ use kernel::workspace::Workspace;
 
 use super::readiness;
 use crate::repos::status::{CheckoutStatus, listing_note};
-use crate::ui::Signal;
 use crate::{chat, dock, sessions, util, waiting};
+use ui::Signal;
 
 /// Counts sessions ready for review without borrowing `Chat` entities.
 pub(crate) fn ready_count(cx: &App) -> usize {

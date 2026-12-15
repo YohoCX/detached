@@ -911,7 +911,7 @@ pub(super) struct Colors {
 
 impl Colors {
     pub(super) fn get(cx: &gpui_kit::App) -> Self {
-        use crate::ui::theme::{is_dark, theme};
+        use ui::theme::{is_dark, theme};
 
         let t = theme(cx);
         let rgb = super::view::rgb_of;

@@ -10,7 +10,7 @@ covers:
 file nesting, and every module's block under its own top-level key. `AppState::update` is its only
 writer; the kernel reads it through a snapshot that reloads when `revision()` moved
 (docs/decisions/2026-12-07-kernel.md, [kernel::workspace](../../kernel/src/workspace.md)).
-Text size is read here too; see [appearance](../../app/src/ui/appearance.md).
+Text size is read here too; see [appearance](../../app/src/appearance.md).
 
 ## Public API
 - `Settings`: the known fields plus `other`, the blocks and keys this build does not know.

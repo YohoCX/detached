@@ -50,13 +50,13 @@ fn track_plugin(session: &Entity<Session>, cx: &mut App) {
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
 use crate::keymap;
-use crate::ui::{self, radius, space, text, theme};
 use kernel::activity::Activity;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use ui::{self, radius, space, text, theme};
 
 /// Chords that reach the app from inside a terminal; every other key goes to the shell.
 const PASS: &[&str] = &[

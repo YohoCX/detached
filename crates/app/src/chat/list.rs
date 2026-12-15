@@ -19,9 +19,6 @@ use gpui_kit::{
 };
 
 use super::{State, label};
-use crate::ui::key_hints::HintClick;
-use crate::ui::tree::chevron;
-use crate::ui::{self, DrawnMenu, Icon, Menu, space, text, theme};
 use crate::util::{age, clip, in_folder, now};
 use kernel::activity::Activity;
 use kernel::calls::{ChatAction, ChatQuery, HistoryEdit, ScopeId};
@@ -32,6 +29,9 @@ use kernel::session::Item;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::tree::chevron;
+use ui::{self, DrawnMenu, Icon, Menu, space, text, theme};
 
 /// Past conversations shown per place before its Show more.
 const PER_PLACE: usize = 5;

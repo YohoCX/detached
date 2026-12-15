@@ -2,14 +2,14 @@
 checked: 2026-12-09
 covers:
   - crates/app/src/keymap.rs
-  - crates/app/src/ui/key_hints.rs
+  - crates/ui/src/key_hints.rs
 ---
 # crates/app/src/keymap.rs
 
 ## Purpose
 
 Binds the default chords, leader sequences and per-action overrides from `keymap.json`, and
-draws which-key and the two-letter navigation labels (`ui/key_hints.rs`).
+draws which-key and the two-letter navigation labels (`crates/ui/src/key_hints.rs`).
 
 ## Public API
 

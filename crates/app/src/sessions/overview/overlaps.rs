@@ -9,8 +9,8 @@ use gpui_kit::{
 use kernel::workspace::Workspace;
 
 use super::Overview;
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, space, text, theme, tree};
+use ui::key_hints::HintClick;
+use ui::{self, space, text, theme, tree};
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })

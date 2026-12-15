@@ -2,11 +2,11 @@ mod common;
 
 use common::*;
 use detached_app::settings;
-use detached_app::ui::{text, theme};
 use detached_core::settings::Settings;
 use gpui_kit::component::Theme as Kit;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Hsla, TestAppContext, VisualTestContext, WindowAppearance, px, rgb};
+use ui::{text, theme};
 
 const MINE: &str = "themes/mine.json";
 

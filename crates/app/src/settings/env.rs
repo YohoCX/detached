@@ -15,7 +15,7 @@ use kernel::secrets::EnvEdit;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
-use crate::ui::{
+use ui::{
     self,
     page::{button, card, error, item, item_actions, labeled, layout, muted, primary},
     text,

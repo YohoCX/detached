@@ -28,10 +28,10 @@ use kernel::{
 use crate::dock::{self, DocKind};
 use crate::files::{DiffDoc, Side, show_diff};
 use crate::repos::status::CheckoutStatus;
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{mono, room as room_size, segment};
-use crate::ui::{self, GAP, radius, space, text, theme};
 use crate::{actions, chat, forge, processes, search, shell, util};
+use ui::key_hints::HintClick;
+use ui::theme::{mono, room as room_size, segment};
+use ui::{self, GAP, radius, space, text, theme};
 
 use activity::OverviewActivity;
 use changes::WorkingChanges;
@@ -1012,7 +1012,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
     ))
     .on_aux_click(move |e, w, cx| {
         if e.is_secondary() {
-            ui::menu::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
+            crate::files::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
         }
     })
     .on_hint_click(move |e, w, cx| {

@@ -12,10 +12,10 @@ use kernel::calls::{Machine, Scope};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
-use crate::ui::page::{
+use ui::page::{
     Tone, button, card, item, item_actions, labeled, layout, muted, refresh, state, tag, toggle,
 };
-use crate::ui::{self, theme};
+use ui::{self, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     let scope = Workspace::get(cx).scope().clone();

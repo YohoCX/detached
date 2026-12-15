@@ -21,10 +21,6 @@ use gpui_kit::{
 use super::branches::{self, Intent};
 use super::sync::{Kind, preview_batch, prune_in, sync_one_in};
 use super::{State, add_folders, say, workspace_then};
-use crate::ui::key_hints::HintClick;
-use crate::ui::menu::copy_path;
-use crate::ui::tree::{chevron, nest, slot};
-use crate::ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
 use crate::util::{folder_name, in_folder};
 use kernel::blocking;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
@@ -32,6 +28,10 @@ use kernel::repo::Repo;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::menu::copy_path;
+use ui::tree::{chevron, nest, slot};
+use ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
 
 const COLLAPSED: &str = "sidebar.collapsed";
 

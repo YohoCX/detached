@@ -14,7 +14,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
-use crate::ui::page::{button, card, error, item, item_actions, layout, muted, tag};
+use ui::page::{button, card, error, item, item_actions, layout, muted, tag};
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     let scope = Workspace::get(cx).scope().clone();
@@ -408,34 +408,30 @@ impl gpui_kit::Render for Page {
             page = page.child(tag("settings.plugins.host", host.clone(), cx));
         }
         page.children(self.source.as_ref().map(|_| {
-            item(
-                crate::ui::input(&self.path, cx).id("plugins.hostPath"),
-                None,
-                cx,
-            )
-            .child(button(
-                "plugins.useHostPath",
-                "Use folder",
-                !self.busy,
-                cx,
-                |p, w, cx| {
-                    if let Some(change) = p.source.clone() {
-                        let folder = PathBuf::from(p.path.read(cx).value().trim());
-                        p.apply(change, Some(folder), w, cx);
-                    }
-                },
-            ))
-            .child(button(
-                "plugins.cancelHostPath",
-                "Cancel",
-                !self.busy,
-                cx,
-                |p, _, cx| {
-                    p.source = None;
-                    p.error = None;
-                    cx.notify();
-                },
-            ))
+            item(ui::input(&self.path, cx).id("plugins.hostPath"), None, cx)
+                .child(button(
+                    "plugins.useHostPath",
+                    "Use folder",
+                    !self.busy,
+                    cx,
+                    |p, w, cx| {
+                        if let Some(change) = p.source.clone() {
+                            let folder = PathBuf::from(p.path.read(cx).value().trim());
+                            p.apply(change, Some(folder), w, cx);
+                        }
+                    },
+                ))
+                .child(button(
+                    "plugins.cancelHostPath",
+                    "Cancel",
+                    !self.busy,
+                    cx,
+                    |p, _, cx| {
+                        p.source = None;
+                        p.error = None;
+                        cx.notify();
+                    },
+                ))
         }))
         .child(self.section("Global", Scope::Global, cx))
         .children(self.ws.as_ref().map(|ws| {

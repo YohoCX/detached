@@ -36,11 +36,11 @@ use kernel::{forge as kernel_forge, invalidate, proc, session, ui_state};
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
 use crate::status_bar::StatusBar;
-use crate::ui::grip::{Pane, Size};
-use crate::ui::key_hints::{self, HintClick, Labels};
-use crate::ui::theme::{mono, rail, segment};
-use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{chat, dock, keymap, sessions};
+use ui::grip::{Pane, Size};
+use ui::key_hints::{self, HintClick, Labels};
+use ui::theme::{mono, rail, segment};
+use ui::{self, Icon, Signal, radius, space, text, theme};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -341,7 +341,7 @@ pub(crate) fn label_key(key: &gpui_kit::Keystroke, w: &mut Window, cx: &mut App)
     if let Some(shell) = shell(w, cx)
         && shell.read(cx).labels.is_open()
     {
-        shell.update(cx, |s, cx| s.labels.key(key, w, cx));
+        shell.update(cx, |s, cx| s.labels.key(key, keymap::navigating(w), w, cx));
     }
 }
 
@@ -1805,7 +1805,7 @@ impl Render for Shell {
             .child(self.overlay_layer.clone())
             .child(self.notices.clone())
             .children(labels)
-            .children(key_hints::which_key(window, cx))
+            .children(key_hints::which_key(keymap::continuations(window, cx), cx))
     }
 }
 

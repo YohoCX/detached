@@ -162,7 +162,7 @@ fn main() {
         cx.set_app_identity("com.w-devs.detached", "Detached");
         actions::init(cx);
         ui_state::install(ui, cx);
-        detached_app::ui::theme::seed_text_size(text_size, cx);
+        ui::theme::seed_text_size(text_size, cx);
         kernel::init(core.clone(), cx);
         #[cfg(target_os = "linux")]
         match terminal_broker {
@@ -182,8 +182,8 @@ fn main() {
         let keys = keymap::load(core, cx);
         kernel::invalidate::watch(cx);
         if headless {
-            detached_app::ui::theme::init(&kernel::core(cx).config_dir.clone(), cx);
-            detached_app::ui::theme::sync_headless(cx);
+            ui::theme::init(&kernel::core(cx).config_dir.clone(), cx);
+            ui::theme::sync_headless(cx);
         }
         detached_app::register(cx);
         if !smoke {

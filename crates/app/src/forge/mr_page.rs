@@ -20,9 +20,6 @@ use super::thread::{DraftKey, Thread};
 use super::{Pipelines, action_notice, color, glyph, labeled, labelled, name, note, now};
 use crate::files::{Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, Markdown};
 use crate::history::CommitDetails;
-use crate::ui::key_hints::HintClick;
-use crate::ui::page::{self, button};
-use crate::ui::{self, Edge, Icon, radius, text, theme};
 use crate::util::{ago, ago_text, base_name, dir_name, status_of, when};
 use kernel::activity::{Activity, Level};
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, Scope};
@@ -32,6 +29,9 @@ use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use serde::{Deserialize, Serialize};
+use ui::key_hints::HintClick;
+use ui::page::{self, button};
+use ui::{self, Edge, Icon, radius, text, theme};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {

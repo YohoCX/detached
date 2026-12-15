@@ -17,8 +17,8 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
 use crate::terminal;
-use crate::ui::page::{Tone, button, card, item, labeled, layout, path, primary, toggle};
-use crate::ui::{self, text, theme};
+use ui::page::{Tone, button, card, item, labeled, layout, path, primary, toggle};
+use ui::{self, text, theme};
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     provider_page(Workspace::get(cx).scope().clone(), None, window, cx)

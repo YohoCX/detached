@@ -22,10 +22,10 @@ use kernel::session;
 use kernel::workspace::Workspace;
 
 use crate::dock::{self, DocTab};
-use crate::ui::key_hints::HintClick;
-use crate::ui::overlay::{Kind, Layer};
-use crate::ui::page::{button, error, muted, primary};
-use crate::ui::{self, space, text};
+use ui::key_hints::HintClick;
+use ui::overlay::{Kind, Layer};
+use ui::page::{button, error, muted, primary};
+use ui::{self, space, text};
 
 pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
     let target = session.map_or(Target::Workspace, Target::Session);

@@ -2,8 +2,6 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::files::{Links, Markdown};
-use crate::ui::Edge;
-use crate::ui::key_hints::HintClick;
 use detached_core::council::record::{Disposition, End, Gate, Of, State};
 use detached_core::council::track::{self, Fate, Track};
 use detached_core::council::{Finding, Run};
@@ -11,6 +9,8 @@ use gpui_kit::component::input::{Enter, Escape, InputState};
 use gpui_kit::{AnyElement, ClipboardItem, FocusHandle, KeyDownEvent, component::tooltip::Tooltip};
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::live;
+use ui::Edge;
+use ui::key_hints::HintClick;
 
 pub(super) struct CouncilDocs;
 impl DocKind for CouncilDocs {

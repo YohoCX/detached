@@ -26,7 +26,7 @@ use kernel::workspace::Workspace;
 use kernel::{blocking, chat as kernel_chat, core, proc};
 use serde::{Deserialize, Serialize};
 
-use crate::ui::Signal;
+use ui::Signal;
 
 pub const RELAY_BLOCK: &str = "remote_relays";
 const HOSTS_BLOCK: &str = "remote_hosts";

@@ -7,8 +7,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{DocTab, DragDoc, Missing, missing, panes};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
 use crate::{actions, keymap};
 use gpui_kit::base::dock::{
     DockArea, DockAreaRenderer, DropIndicator, NodeId, PanelId, PanelState, PanelView,
@@ -22,6 +20,8 @@ use gpui_kit::{
     Role, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
+use ui::key_hints::HintClick;
+use ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
 
 pub struct Skin {
     area: WeakEntity<DockArea>,

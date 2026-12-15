@@ -10,9 +10,9 @@ use gpui_kit::{
 use kernel::blocking;
 use std::path::PathBuf;
 
-use crate::ui::key_hints::HintClick;
-use crate::ui::page::{card, item, labeled, layout};
-use crate::ui::{self, text, theme};
+use ui::key_hints::HintClick;
+use ui::page::{card, item, labeled, layout};
+use ui::{self, text, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     let target = app_folder().and_then(|dir| owner::install_path(&dir, &kernel::core(cx).env()));

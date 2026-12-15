@@ -11,13 +11,13 @@ use gpui_kit::{
 use super::{Pipelines, color, glyph, name};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, radius, space, theme};
 use kernel::calls::ScopeId;
 use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, radius, space, theme};
 
 fn severity(s: &PipelineStatus) -> Option<u8> {
     match s {

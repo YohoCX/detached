@@ -9,8 +9,8 @@ use gpui_kit::{AnyView, App, AppContext, Global, Window};
 
 use crate::actions::Registration;
 use crate::shell;
-use crate::ui::RepoScope;
 use kernel::workspace::Workspace;
+use ui::RepoScope;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {

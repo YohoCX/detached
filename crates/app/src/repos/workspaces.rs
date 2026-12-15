@@ -13,9 +13,6 @@ use gpui_kit::{
 
 use super::{State, caret, select_local, select_workspace, widget, workspace_then};
 use crate::remote::{self, HostView, Hosts};
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::mono;
-use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{actions, keymap};
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::remote::LinkState;
@@ -23,6 +20,9 @@ use kernel::remote::devices::Access;
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::theme::mono;
+use ui::{self, Icon, Signal, radius, space, text, theme};
 
 const LOCAL_HEADER: &str = if cfg!(target_os = "macos") {
     "Local · This Mac"

@@ -13,13 +13,13 @@ use detached_core::update::Install;
 
 use crate::dock;
 use crate::settings;
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, Icon, radius, space, text, theme};
 use kernel::activity::{Activity, Level};
 use kernel::calls::WriteOutcome;
 use kernel::doc::Doc;
 use kernel::update::{State, Update};
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, Icon, radius, space, text, theme};
 
 pub struct StatusBar {
     _workspace: Subscription,

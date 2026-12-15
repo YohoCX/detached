@@ -21,14 +21,14 @@ use gpui_kit::{
 
 use super::api::{branch_before, checkout_in, finish_checkout};
 use super::{CheckoutTarget, State, caret, say, sync, widget};
-use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, Icon, RepoScope, radius, text, theme, theme::mono};
 use crate::util::fuzzy;
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
+use ui::key_hints::{HintChange, HintClick};
+use ui::{self, Icon, RepoScope, radius, text, theme, theme::mono};
 
 /// What the popup was opened for; a new intent mounts a new popup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -31,13 +31,13 @@ use crate::actions::Registration;
 use crate::dock::{self, AppSpec, DocKind};
 use crate::settings;
 use crate::shell::{self, TopBar};
-use crate::ui::key_hints::HintClick;
-use crate::ui::page::labeled;
-use crate::ui::{self, theme};
 use crate::util::{first_line, now};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::page::labeled;
+use ui::{self, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let mrs = AppSpec {

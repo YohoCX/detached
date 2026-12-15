@@ -14,8 +14,8 @@ use kernel::workspace::Workspace;
 
 use super::section_label;
 use crate::chat;
-use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, Icon, space, text, theme};
+use ui::key_hints::{HintChange, HintClick};
+use ui::{self, Icon, space, text, theme};
 
 pub(super) struct TaskList {
     scope: Scope,

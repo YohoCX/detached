@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use common::*;
 use detached_app::chat;
-use detached_app::ui::theme::rail;
 use detached_core::host::{SendAct, WatchAct};
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
@@ -16,6 +15,7 @@ use kernel::host::Identity;
 use kernel::inbox;
 use kernel::proc;
 use kernel::session::{self, Item, State};
+use ui::theme::rail;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
@@ -1020,8 +1020,8 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
 
 #[gpui_kit::test]
 fn the_room_splitters_resize_clamp_persist_per_session_and_reset(cx: &mut TestAppContext) {
-    use detached_app::ui::theme::room;
     use gpui_kit::point;
+    use ui::theme::room;
     let (mut ws, mut a, mut b) = (String::new(), String::new(), String::new());
     let app = &mut open_app_with(cx, |sb| {
         ws = sb.state.get_settings().workspaces[0].id.clone();
@@ -1152,7 +1152,7 @@ fn session_room_change_rows_share_the_context_menu(cx: &mut TestAppContext) {
     app.click(SharedString::from(format!("sessions.row.{session}")));
     wait_until(app, |app| app.find(row.clone()).is_some());
     app.update(|w, cx| w.right_click(row.clone(), cx));
-    assert!(app.update(|w, cx| detached_app::ui::menu::pick("Copy Relative Path", w, cx)));
+    assert!(app.update(|w, cx| ui::menu::pick("Copy Relative Path", w, cx)));
     assert_eq!(
         app.read_from_clipboard()
             .and_then(|c| c.text().map(|s| s.to_string()))
@@ -1160,15 +1160,15 @@ fn session_room_change_rows_share_the_context_menu(cx: &mut TestAppContext) {
         Some("src/item.rs")
     );
     app.update(|w, cx| w.right_click(row, cx));
-    assert!(app.update(|w, cx| detached_app::ui::menu::pick("Show Diff", w, cx)));
+    assert!(app.update(|w, cx| ui::menu::pick("Show Diff", w, cx)));
     wait_until(app, |app| app.find("doc.diff.src/item.rs").is_some());
 }
 
 #[gpui_kit::test]
 fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut TestAppContext) {
-    use detached_app::ui::theme::room;
     use gpui_kit::point;
     use kernel::{inbox, proc};
+    use ui::theme::room;
 
     let (mut ws, mut session_id) = (String::new(), String::new());
     let mut paths = Vec::new();

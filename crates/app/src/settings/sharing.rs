@@ -14,11 +14,11 @@ use kernel::settings::Settings;
 use kernel::sharing::{RepoEdit, Sharing, SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
 
-use crate::ui::page::{
+use ui::page::{
     Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path, primary,
     refresh, state, tag, toggle,
 };
-use crate::ui::{self, DrawnMenu, text, theme};
+use ui::{self, DrawnMenu, text, theme};
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {

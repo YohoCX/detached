@@ -359,8 +359,8 @@ impl Render for DocTab {
             .when_some(archive, |d, message| {
                 d.child(
                     div()
-                        .p(crate::ui::GAP)
-                        .text_color(crate::ui::theme(cx).muted)
+                        .p(ui::GAP)
+                        .text_color(ui::theme(cx).muted)
                         .child(message),
                 )
             })

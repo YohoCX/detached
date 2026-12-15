@@ -1,8 +1,6 @@
 mod common;
 
 use common::*;
-use detached_app::ui::theme::{control, rail};
-use detached_app::ui::{radius, space, theme};
 use detached_app::{actions, dock, shell};
 use gpui_kit::base::dock::{DockPlacement, PaneRef};
 use gpui_kit::test::TestWindowExt;
@@ -10,6 +8,8 @@ use gpui_kit::{
     Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px, size,
 };
 use kernel::ui_state;
+use ui::theme::{control, rail};
+use ui::{radius, space, theme};
 
 /// The app with the explorer at a saved 288 px, which these layouts were measured at.
 fn open_wide(cx: &mut TestAppContext) -> TestApp {
@@ -384,7 +384,6 @@ fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut TestAppContext) {
     use detached_app::dock::AppSpec;
-    use detached_app::ui::{self, RepoScope};
     use gpui_kit::base::TestSupportExt;
     use gpui_kit::{
         AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
@@ -392,6 +391,7 @@ fn repo_picker_follows_current_until_pinned_and_reports_active_repo(cx: &mut Tes
     };
     use kernel::doc::Doc;
     use kernel::workspace::Workspace;
+    use ui::{self, RepoScope};
 
     struct Probe {
         scope: RepoScope,

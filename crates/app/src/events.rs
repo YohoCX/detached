@@ -9,9 +9,9 @@ use gpui_kit::{
 
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, DrawnMenu, Icon, space, text, theme};
 use kernel::activity::{Activity, Level};
+use ui::key_hints::HintClick;
+use ui::{self, DrawnMenu, Icon, space, text, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let events = AppSpec {

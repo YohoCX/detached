@@ -24,11 +24,11 @@ use crate::files::{
     DiffOptions, DiffView, Links, Markdown, data_image, image_format, is_markdown, language_for,
 };
 use crate::shell::rails::section_label;
-use crate::ui::key_hints::HintClick;
-use crate::ui::overlay::{Kind, Layer};
-use crate::ui::theme::{mono, segment};
-use crate::ui::{self, radius, space, text, theme};
 use crate::util::{self, Status, status_of};
+use ui::key_hints::HintClick;
+use ui::overlay::{Kind, Layer};
+use ui::theme::{mono, segment};
+use ui::{self, radius, space, text, theme};
 
 pub(crate) const ID: &str = "popup.quickLook";
 

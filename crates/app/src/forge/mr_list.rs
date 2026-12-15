@@ -15,8 +15,6 @@ use gpui_kit::{
 
 use super::mr::{bare_title, location, number};
 use super::{color, glyph, name, note, now, setup_note};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, Icon, RepoScope, radius, text, theme};
 use crate::util::{ago, fuzzy};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -24,6 +22,8 @@ use kernel::forge::{self, Listed};
 use kernel::nav;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, Icon, RepoScope, radius, text, theme};
 
 const FILTERS: [(MrFilter, &str); 5] = [
     (MrFilter::Open, "Open"),

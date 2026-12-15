@@ -18,8 +18,6 @@ use gpui_kit::{
 
 use super::{action_notice, color, glyph, name, note, now, setup_note, took};
 use crate::settings;
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, DrawnMenu, Icon, Menu, RepoScope, radius, text, theme};
 use crate::util;
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, PipelineHosts, PipelineRunOptions, Scope};
 use kernel::doc::{DocRef, Location};
@@ -29,6 +27,8 @@ use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, DrawnMenu, Icon, Menu, RepoScope, radius, text, theme};
 
 const PREFETCH_JOBS: usize = 3;
 

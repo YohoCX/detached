@@ -18,8 +18,8 @@ use gpui_kit::{
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
-use crate::ui::space;
 use kernel::{doc::Doc, workspace::Workspace};
+use ui::space;
 
 pub(crate) fn open_commit(repo: &str, sha: &str, window: &mut Window, cx: &mut App) {
     let doc = Doc::Log { repo: repo.into() };

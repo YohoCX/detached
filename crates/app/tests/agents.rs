@@ -140,7 +140,12 @@ fn found(dirs: &[&str], needle: &str) -> Vec<String> {
 #[test]
 fn the_ui_never_says_claude_code() {
     let name = ["Claude", " Code"].concat();
-    let dirs = ["crates/app/src", "crates/kernel/src", "crates/core/src"];
+    let dirs = [
+        "crates/app/src",
+        "crates/ui/src",
+        "crates/kernel/src",
+        "crates/core/src",
+    ];
     assert_eq!(found(&dirs, &name), Vec::<String>::new());
 }
 

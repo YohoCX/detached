@@ -12,12 +12,12 @@ use gpui_kit::{
 use kernel::calls::Machine;
 use kernel::remote::LinkState;
 
-use crate::ui::key_hints::HintClick;
+use ui::key_hints::HintClick;
 
 use super::ghostty::{Cell, Gesture, Rgb, Term};
 use super::session::{Grid, Session};
-use crate::ui::theme::{Theme, mono};
-use crate::ui::{radius, space, text, theme};
+use ui::theme::{Theme, mono};
+use ui::{radius, space, text, theme};
 
 pub const CONTEXT: &str = "Terminal";
 
@@ -69,8 +69,8 @@ impl Render for Session {
         });
         let cwd = self.cwd.display().to_string();
         let title = format!("Terminal started in {cwd}. Copy folder path.");
-        let path = crate::ui::titled(
-            crate::ui::quiet_button("terminal.cwd", cwd.clone(), cx)
+        let path = ui::titled(
+            ui::quiet_button("terminal.cwd", cwd.clone(), cx)
                 .max_w_full()
                 .justify_start()
                 .truncate()

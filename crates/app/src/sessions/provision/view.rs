@@ -9,10 +9,10 @@ use gpui_kit::{
 };
 use kernel::doc::Doc;
 
-use crate::ui::{self, GAP, segmented, text, theme};
+use ui::{self, GAP, segmented, text, theme};
 
 use super::*;
-use crate::ui::key_hints::{HintChange, HintClick};
+use ui::key_hints::{HintChange, HintClick};
 
 impl Render for Sheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

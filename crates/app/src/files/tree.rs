@@ -23,10 +23,6 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{DiffDoc, Location, Side, show_diff};
 use crate::shell::{self, Side as Column};
-use crate::ui::key_hints::HintClick;
-use crate::ui::suggest::{Commit, Focused};
-use crate::ui::theme::control::ICON;
-use crate::ui::{self, Icon, RepoScope, Suggest, segmented, space, text, theme};
 use crate::util::{Status, base_name, dir_name, letter, status_of};
 use crate::{actions, chat};
 use kernel::blocking;
@@ -36,6 +32,10 @@ use kernel::resource::{self, Interest, On, Policy, Resource};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::{Event, Workspace};
+use ui::key_hints::HintClick;
+use ui::suggest::{Commit, Focused};
+use ui::theme::control::ICON;
+use ui::{self, Icon, RepoScope, Suggest, segmented, space, text, theme};
 
 const MODE: &str = "tree.mode";
 
@@ -222,7 +222,7 @@ impl TreeRow {
                 return;
             }
             if let Some((doc, status)) = &change {
-                ui::menu::change_menu(doc.clone(), *status).show(event.position(), window, cx);
+                super::change_menu(doc.clone(), *status).show(event.position(), window, cx);
                 return;
             }
             let mut menu = ui::Menu::default();
@@ -1732,7 +1732,7 @@ mod tests {
 
     #[test]
     fn copied_paths_keep_the_checkout_owners_separators() {
-        use crate::ui::menu::checkout_path;
+        use ui::menu::checkout_path;
         assert_eq!(checkout_path("/", "a/b.txt"), "/a/b.txt");
         assert_eq!(checkout_path(r"/work/a\b", "c/d"), r"/work/a\b/c/d");
         assert_eq!(checkout_path(r"C:\", "a/b.txt"), r"C:\a\b.txt");

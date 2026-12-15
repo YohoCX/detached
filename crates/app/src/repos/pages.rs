@@ -17,14 +17,14 @@ use gpui_kit::{
 
 use super::{say, workspace_then};
 use crate::settings::{Group, register_page};
-use crate::ui::page::{
-    Opt, Pick, Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path,
-    primary, select, tag,
-};
-use crate::ui::{self, radius, text, theme, theme::mono};
 use kernel::calls::{Machine, Scope, ScopeId, SettingsEdit, SettingsPage, WorkspaceEdit};
 use kernel::settings::Settings as Snapshot;
 use kernel::workspace::Workspace;
+use ui::page::{
+    Opt, Pick, Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path,
+    primary, select, tag,
+};
+use ui::{self, radius, text, theme, theme::mono};
 
 #[derive(Clone, Copy)]
 enum Kind {

@@ -1093,14 +1093,14 @@ fn split_panes_dim_unfocused_tab_and_tab_context_menu_closes_others_and_copies_p
 
     // Tab context menu: Copy Path and Close Others.
     cx.update(|w, cx| w.right_click("doc.file.a.txt", cx));
-    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("Copy Path", w, cx)));
+    assert!(cx.update(|w, cx| ui::menu::pick("Copy Path", w, cx)));
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
         Some(root.join("a.txt").to_string_lossy().as_ref())
     );
 
     cx.update(|w, cx| w.right_click("doc.file.a.txt", cx));
-    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("Close Others", w, cx)));
+    assert!(cx.update(|w, cx| ui::menu::pick("Close Others", w, cx)));
     settle(cx);
     assert!(cx.find("doc.file.a.txt").is_some());
     assert!(cx.find("doc.file.b.txt").is_none());

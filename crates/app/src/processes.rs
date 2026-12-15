@@ -27,10 +27,10 @@ use kernel::workspace::Workspace;
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
-use crate::ui::key_hints::HintClick;
-use crate::ui::page::{Opt, Pick, button, labeled, muted, primary, row, select};
-use crate::ui::{self, Edge, space, text, theme};
 use kernel::doc::Doc;
+use ui::key_hints::HintClick;
+use ui::page::{Opt, Pick, button, labeled, muted, primary, row, select};
+use ui::{self, Edge, space, text, theme};
 
 /// The lines of the log drawn.
 const SHOWN: usize = 500;

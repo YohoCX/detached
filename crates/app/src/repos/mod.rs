@@ -29,7 +29,6 @@ use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec};
 use crate::settings;
 use crate::shell::{self, TopBar};
-use crate::ui::{self, Icon, radius, theme};
 use branches::Intent;
 use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
@@ -37,6 +36,7 @@ use kernel::remote::{LinkState, Remote};
 use kernel::workspace::Workspace;
 pub(crate) use sync::pull as pull_repo;
 use sync::{Bulk, Kind};
+use ui::{self, Icon, radius, theme};
 
 struct State {
     sync: HashMap<ScopeId, Bulk>,

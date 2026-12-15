@@ -17,11 +17,11 @@ use kernel::workspace::Workspace;
 
 use crate::shell::data::{self, CiFailureEvent, CouncilFindingEvent, RailEvent, RailEventKind};
 use crate::shell::rails::section_label;
-use crate::ui::key_hints::HintClick;
-use crate::ui::overlay::{Kind, Layer};
-use crate::ui::theme::{mono, popup, segment};
-use crate::ui::{self, space, text, theme};
 use crate::{chat, council, dock, util};
+use ui::key_hints::HintClick;
+use ui::overlay::{Kind, Layer};
+use ui::theme::{mono, popup, segment};
+use ui::{self, space, text, theme};
 
 pub(crate) const ID: &str = "popup.event";
 

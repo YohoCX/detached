@@ -11,13 +11,11 @@ use gpui_kit::{
     Pixels, Point, PromptLevel, Render, SharedString, Styled, Window, div, px,
 };
 use kernel::{activity::Activity, doc::Doc, workspace::Workspace};
+use ui::{self, DrawnMenu, theme};
 
 use super::{DocKind, DocTab};
+use crate::actions::{self, Group, Registration};
 use crate::shell::{self, Side::Explorer};
-use crate::{
-    actions::{self, Group, Registration},
-    ui::{self, DrawnMenu, theme},
-};
 
 #[derive(Default)]
 struct Panes {

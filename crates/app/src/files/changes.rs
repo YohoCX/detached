@@ -16,9 +16,6 @@ use gpui_kit::{
 
 use super::api::{DiffDoc, Location, Side, show_companion_diff};
 use crate::repos::status::{CheckoutStatus, listing_note};
-use crate::ui::key_hints::HintClick;
-use crate::ui::suggest::Commit;
-use crate::ui::{self, Icon, RepoScope, Suggest, space, text, theme};
 use crate::util::{base_name, status_of};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -26,6 +23,9 @@ use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy, Resource};
 use kernel::workspace::{Event, Workspace};
+use ui::key_hints::HintClick;
+use ui::suggest::Commit;
+use ui::{self, Icon, RepoScope, Suggest, space, text, theme};
 
 /// Around the tool; Show Diff takes the selected change while focus is inside.
 const CONTEXT: &str = "Changes";
@@ -676,7 +676,7 @@ impl Changes {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_aux_click(move |e, w, cx| {
                 if e.is_secondary() {
-                    ui::menu::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
+                    super::change_menu(menu_doc.clone(), st).show(e.position(), w, cx);
                 }
             })
             .on_hint_click(cx.listener(move |this, e: &ClickEvent, w, cx| {

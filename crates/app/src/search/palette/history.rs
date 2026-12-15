@@ -8,8 +8,8 @@ use gpui_kit::{
 
 use super::{Item, Mode, Palette, Row, Search, Workspace};
 use crate::chat::SessionChat;
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, radius, space, text};
+use ui::key_hints::HintClick;
+use ui::{self, radius, space, text};
 
 use state::Command;
 pub(super) use state::Selection;

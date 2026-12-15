@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod appearance;
 pub mod chat;
 pub mod council;
 pub mod dock;
@@ -21,7 +22,6 @@ pub mod settings;
 pub mod shell;
 pub mod status_bar;
 pub mod terminal;
-pub mod ui;
 pub mod util;
 mod waiting;
 
@@ -30,6 +30,7 @@ use gpui_kit::{App, Global};
 /// Registers what each feature adds to the window, before it opens. A zone lists its apps in
 /// this order.
 pub fn register(cx: &mut App) {
+    ui::set_key_tips(keymap::Tips, cx);
     let kept = [
         shell::register(cx),
         dock::register(cx),

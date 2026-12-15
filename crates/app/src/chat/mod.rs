@@ -23,7 +23,6 @@ pub(crate) use view::{ChatView, ask_diff, ask_input, diff_text, render_diff, too
 
 use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec, DocKind};
-use crate::ui::{self, Icon, theme};
 use crate::util::first_line;
 use detached_core::adapters::{CLAUDE, PROVIDERS, Provider};
 use detached_core::error::{Error, Result};
@@ -37,6 +36,7 @@ use kernel::chat::{self as model, Chats};
 use kernel::doc::Doc;
 use kernel::session::{PromptState, Session};
 use kernel::workspace::Workspace;
+use ui::{self, Icon, theme};
 
 struct CreatingMission;
 

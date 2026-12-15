@@ -11,8 +11,8 @@ use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Version};
 
 use crate::remote::{self, HostView};
-use crate::ui::theme::{mono, segment};
-use crate::ui::{self, Signal, radius, space, text, theme};
+use ui::theme::{mono, segment};
+use ui::{self, Signal, radius, space, text, theme};
 
 const SWITCH_LOCAL: &str = if cfg!(target_os = "macos") {
     "Switch to Mac workspace"

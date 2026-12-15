@@ -18,9 +18,9 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Run};
-use crate::ui::page::{button, card, item, layout, path};
-use crate::ui::{self, space, text, theme, theme::mono};
 use kernel::blocking;
+use ui::page::{button, card, item, layout, path};
+use ui::{self, space, text, theme, theme::mono};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -391,9 +391,12 @@ pub(crate) fn continuations(
     rows
 }
 
-pub(crate) fn label(index: usize) -> Option<String> {
-    let letter = |i| char::from(b'a' + i as u8);
-    (index < 26 * 26).then(|| format!("{}{}", letter(index % 26), letter(index / 26)))
+pub struct Tips;
+
+impl ui::KeyTips for Tips {
+    fn chord_for(&self, id: &str, cx: &App) -> String {
+        chord_for(id, cx)
+    }
 }
 
 /// Reads `keymap.json` on the pool, then binds; menus showing chords are built once it resolves.
@@ -413,6 +416,7 @@ pub fn load(core: Arc<AppState>, cx: &mut App) -> Task<()> {
 
 /// Replaces Detached's bindings and keeps the kit's and the switcher's.
 pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
+    ui::set_key_tips(Tips, cx);
     let bound = bindings(overrides, MAC);
     let reloading = cx.try_global::<Bound>().is_some();
     if reloading {
@@ -1273,14 +1277,6 @@ mod tests {
                 .collect();
             assert_eq!(increase, [parse("Cmd+Alt+=", mac).unwrap()]);
         }
-    }
-
-    #[test]
-    fn labels_are_unique_pairs() {
-        let labels: std::collections::HashSet<_> = (0..).map_while(label).collect();
-        assert_eq!(labels.len(), 26 * 26);
-        assert!(labels.contains("aa") && labels.contains("zz"));
-        assert!(labels.iter().all(|s| s.len() == 2));
     }
 
     fn shift() -> Keystroke {

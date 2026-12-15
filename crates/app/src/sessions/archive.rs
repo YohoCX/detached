@@ -13,8 +13,6 @@ use gpui_kit::{
 };
 
 use crate::dock::{self, DocKind};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, GAP, segmented, text, theme};
 use kernel::activity::Activity;
 use kernel::calls::{ArchiveHistory, EditSession, InspectWorktrees, Scope};
 use kernel::doc::Doc;
@@ -22,6 +20,8 @@ use kernel::resource::Interest;
 use kernel::session::Item;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, GAP, segmented, text, theme};
 
 pub(super) struct ArchiveDocs;
 

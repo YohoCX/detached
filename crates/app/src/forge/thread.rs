@@ -10,10 +10,10 @@ use gpui_kit::{
 use super::mr_page::MrPage;
 use super::now;
 use crate::files::{Links, Markdown};
-use crate::ui::key_hints::HintClick;
-use crate::ui::page::button;
-use crate::ui::{self, radius, space, text, theme};
 use crate::util::ago;
+use ui::key_hints::HintClick;
+use ui::page::button;
+use ui::{self, radius, space, text, theme};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum DraftKey {

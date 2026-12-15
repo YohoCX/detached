@@ -14,10 +14,10 @@ use kernel::workspace::Workspace;
 
 use super::data::{self, MissionCard};
 use super::rails::section_label;
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{control, mono, rail, segment};
-use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{actions, chat, keymap, sessions, util, waiting};
+use ui::key_hints::HintClick;
+use ui::theme::{control, mono, rail, segment};
+use ui::{self, Icon, Signal, space, text, theme};
 
 #[derive(Default)]
 pub(super) struct OverviewState {

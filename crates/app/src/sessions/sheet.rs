@@ -11,11 +11,11 @@ use gpui_kit::{
     px,
 };
 
-use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, GAP, text, theme};
 use kernel::activity::Activity;
 use kernel::calls::{EditSession, Scope};
 use kernel::workspace::Workspace;
+use ui::key_hints::{HintChange, HintClick};
+use ui::{self, GAP, text, theme};
 
 struct Controller(WeakEntity<Sheet>);
 impl Global for Controller {}

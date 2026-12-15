@@ -18,13 +18,13 @@ use gpui_kit::{
 use super::content::{self, Loaded, TabContent};
 use crate::dock::ViewPosition;
 use crate::keymap;
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, theme};
 use crate::util::base_name;
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
 use kernel::resource::Resource;
+use ui::key_hints::HintClick;
+use ui::{self, theme};
 
 const SAVE_CONFLICT: &str =
     "The file changed on disk. Choose which version to keep in the file tab.";

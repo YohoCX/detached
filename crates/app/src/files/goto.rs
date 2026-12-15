@@ -7,7 +7,7 @@ use gpui_kit::{
     Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
-use crate::ui::{radius, theme};
+use ui::{radius, theme};
 
 #[derive(Clone, Copy)]
 pub(super) enum Goto {
@@ -85,10 +85,10 @@ impl Render for GotoLine {
                             .test_support()
                             .role(Role::Alert)
                             .aria_label(hint)
-                            .p(crate::ui::space::SM)
+                            .p(ui::space::SM)
                             .bg(t.panel_bg)
                             .text_color(t.error)
-                            .text_size(crate::ui::text::small())
+                            .text_size(ui::text::small())
                             .child(hint)
                     })),
             )

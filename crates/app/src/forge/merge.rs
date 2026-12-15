@@ -8,9 +8,9 @@ use gpui_kit::{
 
 use super::mr::is_gitlab;
 use super::mr_page::MrPage;
-use crate::ui::key_hints::HintChange;
-use crate::ui::{self, radius, space, theme};
 use kernel::forge::active;
+use ui::key_hints::HintChange;
+use ui::{self, radius, space, theme};
 
 /// The merge status and controls of an open MR; its choices last while its Overview shows.
 #[derive(Default)]

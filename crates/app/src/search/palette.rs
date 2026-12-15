@@ -20,8 +20,6 @@ use super::{Mode, Search, close, open, open_tabs};
 use crate::actions::{self, Action, Group, Registration};
 use crate::dock::{self, RecentTab};
 use crate::repos::{self, CheckoutTarget};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, Icon, RepoScope, radius, space, text, theme};
 use crate::util::fuzzy;
 use crate::{files, keymap};
 use kernel::activity::Activity;
@@ -30,6 +28,8 @@ use kernel::doc::{Doc, Location};
 use kernel::nav;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
+use ui::key_hints::HintClick;
+use ui::{self, Icon, RepoScope, radius, space, text, theme};
 
 #[derive(Clone)]
 enum Item {

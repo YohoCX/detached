@@ -10,8 +10,8 @@ use kernel::{ui_state, waiting::Waiting};
 
 use super::ask_sheet::{self, AskSheet};
 use crate::shell::main_window;
-use crate::ui::{overlay::size as popup, space};
 use crate::{owner, waiting};
+use ui::{overlay::size as popup, space};
 
 const ENABLED: &str = "waiting.desktopAlerts";
 const NOTIFICATION: &str = "needs-you";

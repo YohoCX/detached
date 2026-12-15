@@ -484,7 +484,7 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
 
     let qr_bounds = app.find("remote.invite.qr").unwrap().bounds();
     let qr_quads = app.update(|w, cx| {
-        let fg = detached_app::ui::theme(cx).fg;
+        let fg = ui::theme(cx).fg;
         let qr_bounds = qr_bounds.scale(w.scale_factor());
         w.painted_quads()
             .iter()

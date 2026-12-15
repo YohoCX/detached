@@ -35,14 +35,14 @@ use super::api::{Links, Location, open};
 use super::code::fence_language;
 use super::content::{file_input, repo_inputs};
 use super::open::{OpenFrom, open_in};
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{self, doc, radius, space, text, theme};
-use crate::ui::{self, Icon};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::resource::{self, Interest, Policy};
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::theme::{self, doc, radius, space, text, theme};
+use ui::{self, Icon};
 
 type Diagram = Result<Arc<Image>, SharedString>;
 type Fetched = Option<Arc<Image>>;

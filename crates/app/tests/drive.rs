@@ -23,7 +23,6 @@ mod drive {
     use std::time::Duration;
 
     use crate::common;
-    use detached_app::ui::theme::{self, Mode};
     use detached_core::api;
     use detached_core::git::testutil::Sandbox;
     use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
@@ -32,6 +31,7 @@ mod drive {
         ScrollDelta, ScrollEvent, Window, point, px, size,
     };
     use serde_json::{Value, json};
+    use ui::theme::{self, Mode};
 
     pub fn main() {
         let Some(dir) = std::env::var_os("DRIVE").map(PathBuf::from) else {

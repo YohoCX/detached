@@ -843,8 +843,8 @@ fn flow_layout_anchors_edges_in_adjacent_gutters_and_aligns_verdicts() {
 #[test]
 fn timeline_layout_shares_stages_and_keeps_marks_inside_lanes() {
     use detached_app::council::timeline::layout;
-    use detached_app::ui::theme::graph::{row, timeline_mark};
     use detached_core::council::{self, Event};
+    use ui::theme::graph::{row, timeline_mark};
 
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/revmux");
     let mut run = council::import(&fixtures.join("agent-host-plan/16-codex")).unwrap();
@@ -2313,7 +2313,7 @@ fn non_code_outcome_takes_full_height_without_empty_findings(cx: &mut TestAppCon
     assert!(app.find("council.findings").is_none());
     let h = app.find("council.outcome").unwrap().bounds().size.height;
     assert!(
-        h > detached_app::ui::theme::graph::CHART * 2.,
+        h > ui::theme::graph::CHART * 2.,
         "expected full height, got {h:?}"
     );
 
@@ -2569,7 +2569,7 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
     let title = app.find("council.title").unwrap().bounds();
     let state = app.find("council.state").unwrap().bounds();
     let modes = app.find("council.modes").unwrap().bounds();
-    assert!(title.size.width <= detached_app::ui::theme::council::title_max() + px(1.));
+    assert!(title.size.width <= ui::theme::council::title_max() + px(1.));
     assert!(
         modes.right() <= header.right() + px(1.),
         "{modes:?} vs {header:?}"

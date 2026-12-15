@@ -15,7 +15,7 @@ use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy};
 use kernel::workspace::Workspace;
 
-use crate::ui::{
+use ui::{
     self,
     page::{
         Tone, button, card, danger, error, item, item_actions, layout, muted, path, primary, state,

@@ -1,9 +1,9 @@
 use super::*;
-use crate::ui::graph::{self, Edge};
-use crate::ui::key_hints::HintClick;
 use detached_core::council::{Finding, Run};
 use gpui_kit::{AnyElement, AvailableSpace, canvas, component::tooltip::Tooltip, px, size};
 use theme::graph::{FLOW_COLUMN, FLOW_GUTTER, flow_card, flow_header, row as row_height};
+use ui::graph::{self, Edge};
+use ui::key_hints::HintClick;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {

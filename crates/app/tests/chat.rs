@@ -7,8 +7,6 @@ use std::time::{Duration, SystemTime};
 
 use common::*;
 use detached_app::chat;
-use detached_app::ui::menu;
-use detached_app::ui::theme::chat::{CONVERSATION, PROSE};
 use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config, CouncilStart};
 use detached_core::backend::{Model, Tool};
 use detached_core::chat_settings::{self, Preset};
@@ -24,6 +22,8 @@ use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::session::{Answer, Item, State as Run};
 use serde_json::json;
+use ui::menu;
+use ui::theme::chat::{CONVERSATION, PROSE};
 
 /// A turn that runs until it is stopped.
 const HANG: &str = "say Working; wait never";
@@ -866,7 +866,7 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
                 .painted_quads()
                 .into_iter()
                 .find(|q| {
-                    q.border_color == detached_app::ui::theme(cx).line
+                    q.border_color == ui::theme(cx).line
                         && q.border_widths.left.as_f32() > 0.
                         && q.border_widths.right.as_f32() > 0.
                         && q.bounds.top() <= heading.top()
@@ -3588,7 +3588,7 @@ fn a_chat_s_title_takes_the_row_s_width_and_keeps_it_on_hover(cx: &mut TestAppCo
         |cx: &mut VisualTestContext| cx.find(("chats.past.title", 0usize)).unwrap().bounds();
     let row = cx.find(("chats.past", 0usize)).unwrap().bounds();
     let rest = title(cx);
-    let padding = detached_app::ui::space::MD;
+    let padding = ui::space::MD;
     assert_eq!(rest.left() - row.left(), padding);
     assert_eq!(row.right() - rest.right(), padding);
     cx.update(|w, cx| w.hover(("chats.past", 0usize), cx));
@@ -6083,7 +6083,7 @@ fn composer_bar_holds_one_row_with_long_model_narrow_split_and_130_text(cx: &mut
     let more = cx.find("chat.more").unwrap().bounds();
     let send = cx.find("chat.send").unwrap().bounds();
     assert!(
-        model.size.width <= detached_app::ui::theme::chat::model_max() + px(1.),
+        model.size.width <= ui::theme::chat::model_max() + px(1.),
         "long model name is capped: {model:?}"
     );
     for (name, b) in [("model", model), ("mode", mode), ("more", more)] {
@@ -6128,11 +6128,11 @@ fn composer_bar_holds_one_row_with_long_model_narrow_split_and_130_text(cx: &mut
     let menu = cx.find("chat.provider.options").unwrap().bounds();
     let row0 = cx.find(("chat.agent", 0usize)).unwrap().bounds();
     assert!(
-        menu.size.width >= detached_app::ui::theme::chat::menu() - px(1.),
+        menu.size.width >= ui::theme::chat::menu() - px(1.),
         "agent menu scales with text size: {menu:?}"
     );
     assert!(
-        (row0.size.height - detached_app::ui::theme::chat::option()).abs() <= px(1.),
+        (row0.size.height - ui::theme::chat::option()).abs() <= px(1.),
         "agent row stays single-line at 130%: {row0:?}"
     );
     cx.update(|w, cx| {
@@ -6495,7 +6495,7 @@ fn more_menu_usage_and_stale_quota_stay_inside_menu_at_130_text(cx: &mut TestApp
         "usage fits inside menu at 130%: {usage:?} vs {menu:?}"
     );
     assert!(
-        usage.size.height <= detached_app::ui::theme::chat::control() + px(1.),
+        usage.size.height <= ui::theme::chat::control() + px(1.),
         "usage header stays single-line: {usage:?}"
     );
     for id in [
@@ -6583,7 +6583,7 @@ fn narrow_approval_and_expanded_diff_stay_inside_card_and_keep_title_aligned(
     });
     let diff_box = cx.find(("chat.ask.input", i)).unwrap().bounds();
     assert!(
-        diff_box.size.height <= detached_app::ui::theme::chat::ask_input_max() + px(1.),
+        diff_box.size.height <= ui::theme::chat::ask_input_max() + px(1.),
         "expanded diff is height-capped: {diff_box:?}"
     );
     let allow = cx.find(("chat.allow", i)).unwrap().bounds();
@@ -6642,7 +6642,7 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
     let card = cx.find(("chat.item", i)).unwrap().bounds();
     let tab0_before = cx.find(tab0_id.clone()).unwrap().bounds();
     assert!(
-        tab0_before.size.width <= detached_app::ui::theme::chat::page_tab_max() + px(1.),
+        tab0_before.size.width <= ui::theme::chat::page_tab_max() + px(1.),
         "long question header tab is capped: {tab0_before:?}"
     );
     let next_before = cx.find(("chat.next", i)).unwrap().bounds();
@@ -6668,7 +6668,7 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
 
     let tab1_before = cx.find(tab1_id.clone()).unwrap().bounds();
     assert!(
-        tab1_before.size.width < detached_app::ui::theme::chat::page_tab_max() - px(1.),
+        tab1_before.size.width < ui::theme::chat::page_tab_max() - px(1.),
         "short header tab should not saturate page_tab_max: {tab1_before:?}"
     );
     // Answering question 1 shows check icon in tab1 and swaps Next -> Send answer without shifting Skip all.
@@ -6779,7 +6779,7 @@ fn transcript_tool_rows_thought_end_attached_and_tab_badge_stay_stable(cx: &mut 
     let mcp_row = cx.find(("chat.item", mcp_i)).unwrap().bounds();
     let mcp_name = cx.find(("chat.tool.name", mcp_i)).unwrap().bounds();
     assert!(
-        mcp_name.size.width <= detached_app::ui::theme::chat::tool_name_max() + px(1.),
+        mcp_name.size.width <= ui::theme::chat::tool_name_max() + px(1.),
         "long MCP tool name is capped: {mcp_name:?}"
     );
     assert!(
@@ -6846,7 +6846,7 @@ fn transcript_tool_rows_thought_end_attached_and_tab_badge_stay_stable(cx: &mut 
     let end_i = index_of(cx, "Stopped after");
     let end_bounds = cx.find(("chat.item", end_i)).unwrap().bounds();
     assert!(
-        end_bounds.size.height >= detached_app::ui::theme::chat::control() - px(1.),
+        end_bounds.size.height >= ui::theme::chat::control() - px(1.),
         "turn end holds control height: {end_bounds:?}"
     );
 }
@@ -6884,7 +6884,7 @@ fn changes_back_planned_files_docs_and_trust_stay_stable_in_narrow_pane(cx: &mut
     let trust = cx.find("chat.trust").unwrap().bounds();
     let trust_items = cx.find("chat.trust.items").unwrap().bounds();
     assert!(
-        trust_items.size.height <= detached_app::ui::theme::chat::TRUST_ITEMS_MAX + px(1.),
+        trust_items.size.height <= ui::theme::chat::TRUST_ITEMS_MAX + px(1.),
         "trust items list is height-capped: {trust_items:?}"
     );
     for id in ["chat.trust.later", "chat.trust.accept"] {
@@ -6975,7 +6975,7 @@ fn changes_back_planned_files_docs_and_trust_stay_stable_in_narrow_pane(cx: &mut
 fn queue_editor_removed_toast_and_workers_drawer_stay_stable_in_narrow_pane(
     cx: &mut TestAppContext,
 ) {
-    use detached_app::ui::theme;
+    use ui::theme;
 
     let cx = &mut open_seeded(cx, |sb| {
         sb.state.change_text_size(|_| 130).unwrap();

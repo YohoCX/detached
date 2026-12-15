@@ -14,13 +14,13 @@ use gpui_kit::{
 };
 
 use super::State;
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::control;
-use crate::ui::{self, Icon, theme};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{Scope, ScopeId, SyncOp};
 use kernel::repo::{Outcome, Repo};
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::theme::control;
+use ui::{self, Icon, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

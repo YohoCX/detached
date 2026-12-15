@@ -38,10 +38,10 @@ use super::{
 };
 use crate::keymap;
 use crate::shell;
-use crate::ui::key_hints::HintClick;
-use crate::ui::overlay::{Kind, Layer};
-use crate::ui::theme::mono;
-use crate::ui::{self, Signal, radius, space, text, theme};
+use ui::key_hints::HintClick;
+use ui::overlay::{Kind, Layer};
+use ui::theme::mono;
+use ui::{self, Signal, radius, space, text, theme};
 
 pub const CONNECT_ID: &str = "remote.connect";
 pub const INVITE_ID: &str = "remote.invite";

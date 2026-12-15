@@ -16,14 +16,14 @@ use super::action_notice;
 use super::mr::show_mr;
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, Icon, RepoScope, text, theme};
 use kernel::activity::{Activity, Notice, ToastAction, ToastSignal};
 use kernel::calls::{ForgeRead, ForgeView, Scope};
 use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
+use ui::key_hints::{HintChange, HintClick};
+use ui::{self, Icon, RepoScope, text, theme};
 
 #[derive(Default)]
 struct ActiveChips(HashMap<WindowId, WeakEntity<MrChip>>);

@@ -9,10 +9,10 @@ use kernel::session::Item;
 
 use super::Overview;
 use super::room::{self, SessionTurn};
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::segment;
-use crate::ui::{self, space, text, theme, tree};
 use crate::{chat, util};
+use ui::key_hints::HintClick;
+use ui::theme::segment;
+use ui::{self, space, text, theme, tree};
 
 pub(super) fn block(
     chats: Vec<chat::SessionChat>,

@@ -11,9 +11,9 @@ use kernel::doc::{DiffDoc, Doc};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 
-use crate::ui::theme::mono;
-use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{chat, council};
+use ui::theme::mono;
+use ui::{self, Signal, radius, space, text, theme};
 
 pub(crate) const LOCAL_MACHINE: &str = if cfg!(target_os = "macos") {
     "Mac · local"
@@ -441,4 +441,66 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
         }
     };
     show_doc(entry, doc, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AppContext, Context, Render, TestAppContext, VisualTestContext, Window, WindowBounds,
+        WindowOptions, size as win_size,
+    };
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn machine_pill_caps_width_for_long_host_names(cx: &mut TestAppContext) {
+        struct Probe;
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let long = "a-very-long-host-name-that-must-truncate-cleanly-without-overflowing-the-pill-1234567890";
+                let entry = Entry {
+                    repo: String::new(),
+                    kind: Kind::Fix {
+                        task: String::new(),
+                        round: String::new(),
+                        finding: String::new(),
+                        title: String::new(),
+                        review: kernel::waiting::FixReview {
+                            branch: String::new(),
+                            head: String::new(),
+                            mergeable: true,
+                            oldest: None,
+                            file: None,
+                        },
+                    },
+                    scope: Some(ScopeId {
+                        machine: Machine::Host(long.into()),
+                        workspace: String::new(),
+                    }),
+                    worksets: Vec::new(),
+                };
+                div().child(machine_pill("pill.machine", &entry, cx))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let options = cx.update(|cx| WindowOptions {
+            window_bounds: Some(WindowBounds::centered(win_size(px(400.), px(200.)), cx)),
+            ..WindowOptions::default()
+        });
+        let (window, _) = cx
+            .update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Probe)))
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let bounds = cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find("pill.machine").bounds()
+        });
+        assert!(
+            bounds.size.width <= theme::control::machine_pill_max() + px(1.),
+            "machine_pill must cap at machine_pill_max: {bounds:?}"
+        );
+    }
 }

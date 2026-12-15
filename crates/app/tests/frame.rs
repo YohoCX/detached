@@ -389,10 +389,10 @@ fn the_overview_opens_branches_for_its_repository_beside_a_status_message(cx: &m
 
 #[gpui_kit::test]
 fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestAppContext) {
-    use detached_app::ui::space;
     use gpui_kit::base::test_support::snapshots;
     use gpui_kit::point;
     use kernel::doc::Doc;
+    use ui::space;
 
     let app = &mut open_app_with(cx, layout);
     app.simulate_resize(size(px(1440.), px(900.)));

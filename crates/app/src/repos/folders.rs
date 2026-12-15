@@ -7,8 +7,8 @@ use gpui_kit::{
 use kernel::calls::{Folders, Scope, WorkspaceEdit};
 
 use crate::shell;
-use crate::ui::{self, Layer, overlay, space, theme};
 use crate::util::folder_name;
+use ui::{self, Layer, overlay, space, theme};
 
 pub(super) fn open(scope: Scope, window: &mut Window, cx: &mut App) {
     let picker = cx.new(|cx| {

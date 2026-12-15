@@ -9,9 +9,9 @@ use kernel::calls::{ChatAction, ScopeId};
 use kernel::session::plan_loop::{self, StepState, StepView};
 use kernel::workspace::Workspace;
 
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, space, text};
 use crate::{chat, util};
+use ui::key_hints::HintClick;
+use ui::{self, space, text};
 
 enum Attention {
     Failed(Entity<chat::Chat>),

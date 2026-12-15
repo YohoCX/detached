@@ -36,9 +36,6 @@ use detached_core::types::Side;
 use super::Chat;
 use crate::files::{DragFile, Links, Markdown};
 use crate::shell::popups::{QuickLookItem, open_quick_look};
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{chat as size, control};
-use crate::ui::{self, DrawnMenu, Icon, radius, space, text, theme};
 use crate::util::{age, folder_name, now, span, status_of};
 use detached_core::adapters::{LoginStatus, Provider, RepoTrust};
 use detached_core::chat_settings::Preset;
@@ -59,6 +56,9 @@ use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
 use serde_json::Value;
+use ui::key_hints::HintClick;
+use ui::theme::{chat as size, control};
+use ui::{self, DrawnMenu, Icon, radius, space, text, theme};
 
 /// How close to the end still counts as following it.
 const SUGGESTIONS: u32 = 8;

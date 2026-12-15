@@ -14,9 +14,9 @@ use kernel::{doc::Doc, repo::Repo, workspace::Workspace};
 
 use super::{Overview, file_row, heading, sync_line};
 use crate::repos::status::{CheckoutStatus, listing_note};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, GAP, Icon, radius, text, theme};
 use crate::{dock, repos};
+use ui::key_hints::HintClick;
+use ui::{self, GAP, Icon, radius, text, theme};
 
 struct Checkout<'a> {
     index: usize,

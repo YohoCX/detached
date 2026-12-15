@@ -3,7 +3,7 @@ checked: 2026-12-07
 covers:
   - crates/kernel/src/session/resources.rs
   - crates/core/src/os/process.rs
-  - crates/app/src/ui/agent_resources.rs
+  - crates/ui/src/agent_resources.rs
   - crates/app/src/sessions/overview/activity.rs
   - crates/app/src/shell/rails.rs
 ---

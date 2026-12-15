@@ -16,11 +16,11 @@ use super::changes;
 use super::file::FileView;
 use crate::actions::{Group, Registration, register};
 use crate::dock::{DocKind, ViewPosition};
-use crate::ui::{self, text, theme};
 use crate::util::{base_name, dir_name};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
+use ui::{self, text, theme};
 
 /// Set by `show_diff`, read by the next show.
 pub(super) struct FocusDiff(pub(super) bool);

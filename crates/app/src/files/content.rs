@@ -9,10 +9,10 @@ use gpui_kit::{
     RenderImage, StatefulInteractiveElement, Styled, StyledImage, div, img,
 };
 
-use crate::ui::{space, theme};
 use kernel::blocking;
 use kernel::calls::{FileData, FileSource, Scope};
 use kernel::resource::{self, On, Policy, Resource};
+use ui::{space, theme};
 
 #[derive(Clone)]
 pub(super) enum Loaded {

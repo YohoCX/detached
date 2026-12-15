@@ -3,7 +3,6 @@ mod common;
 use std::path::PathBuf;
 
 use common::*;
-use detached_app::ui::theme::rail;
 use detached_app::{actions, chat};
 use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config};
 use detached_core::backend::Limit;
@@ -16,6 +15,7 @@ use gpui_kit::{
 };
 use kernel::activity::Level;
 use kernel::doc::Doc;
+use ui::theme::rail;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
@@ -61,11 +61,8 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
             .contains("Data from 35 min ago")
     );
     assert!(app.find("rail.limit.codex.Week").is_none());
-    for mode in [
-        detached_app::ui::theme::Mode::Light,
-        detached_app::ui::theme::Mode::Dark,
-    ] {
-        app.update(|w, cx| detached_app::ui::theme::set_mode(mode, w, cx));
+    for mode in [ui::theme::Mode::Light, ui::theme::Mode::Dark] {
+        app.update(|w, cx| ui::theme::set_mode(mode, w, cx));
         let age = app.find("rail.limit.claude.Week.age").unwrap();
         assert_eq!(age.label(), Some("Data from 35 min ago"));
         assert!(age.visible());

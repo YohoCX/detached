@@ -16,7 +16,6 @@ use std::time::Duration;
 use common::*;
 use detached_app::actions;
 use detached_app::history::CommitDetails;
-use detached_app::ui::menu;
 use detached_app::util::when;
 use detached_core::types::Side;
 use gpui_kit::test::TestWindowExt;
@@ -28,6 +27,7 @@ use kernel::activity::Level;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
 use kernel::ui_state;
+use ui::menu;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))

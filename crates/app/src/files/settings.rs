@@ -1,9 +1,3 @@
-use crate::ui::key_hints::HintClick;
-use crate::ui::{
-    self,
-    page::{button, card, error, item, item_actions, layout},
-    text, theme,
-};
 use detached_core::git::files::{self, TreeSettings};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -16,6 +10,12 @@ use kernel::activity::{Activity, Notice, ToastAction};
 use kernel::calls::{FileSettingsEdit, Scope, ScopeId, WriteOutcome};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{
+    self,
+    page::{button, card, error, item, item_actions, layout},
+    text, theme,
+};
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {

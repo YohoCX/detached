@@ -27,7 +27,7 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
    **Copy Absolute Path** uses the row under the pointer, even if a file in another checkout is
    selected. It works for files, folders and checkout roots. The client writes the full path
    to its clipboard using the host's path separators (`crates/app/src/files/tree.rs:233`,
-   `crates/app/src/ui/menu.rs:11`).
+   `crates/ui/src/menu.rs`).
 3. Tabs capture their scope when created. Working-tree files reload on status and file watches,
    diffs on status and refs, loose tabs on file watches and window activation, revisions on refs.
    Held views reload after reconnect.

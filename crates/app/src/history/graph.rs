@@ -3,7 +3,7 @@
 use detached_core::types::{Edge, LogRow};
 use gpui_kit::{Bounds, IntoElement, PathBuilder, Styled, canvas, fill, point, px, size};
 
-use crate::ui::theme::theme;
+use ui::theme::theme;
 
 pub const LANE: f32 = 14.;
 pub const ROW: f32 = 28.;

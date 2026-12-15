@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use detached_app::ui::menu;
 use detached_app::{actions, settings, shell};
 use detached_core::api;
 use detached_core::sessions;
@@ -23,6 +22,7 @@ use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use ui::menu;
 
 /// A sidebar row as drawn: a repo's path (None for a header or folder), its label, its branch and
 /// where its name starts.
@@ -1943,7 +1943,7 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     assert!(title.right() <= popup.right() + px(1.));
     assert!(commit.right() <= popup.right() + px(1.));
     assert!(subject.size.width > px(40.));
-    assert!(author.size.width <= detached_app::ui::theme::repos::author_max() + px(1.));
+    assert!(author.size.width <= ui::theme::repos::author_max() + px(1.));
     assert!(author.right() <= commit.right() + px(1.));
     cx.press("escape");
     cx.press("escape");

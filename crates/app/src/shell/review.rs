@@ -20,10 +20,10 @@ use kernel::workspace::Workspace;
 
 use super::{data, readiness};
 use crate::files::{Compared, DiffOptions, DiffView, compared};
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{mono, review, room};
-use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{keymap, sessions, util};
+use ui::key_hints::HintClick;
+use ui::theme::{mono, review, room};
+use ui::{self, Signal, radius, space, text, theme};
 
 pub(super) struct Review {
     selected: Option<String>,

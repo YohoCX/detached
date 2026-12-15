@@ -695,7 +695,7 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
     app.click(("sessions.customize", 0usize));
     wait_until(app, |cx| cx.find(("sessions.basePicker", 0usize)).is_some());
     app.click(("sessions.basePicker", 0usize));
-    assert!(app.update(|w, cx| detached_app::ui::menu::pick("origin/release", w, cx)));
+    assert!(app.update(|w, cx| ui::menu::pick("origin/release", w, cx)));
     wait_until(app, |cx| {
         label(cx, ("sessions.basePicker", 0usize)).as_deref() == Some("origin/release · chosen")
     });
@@ -2407,8 +2407,8 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
-    use detached_app::ui::theme::control;
     use gpui_kit::{px, size};
+    use ui::theme::control;
 
     let long_repo = "extremely-long-backend-microservices-repository-identifier-alpha";
     let long_session = "Extremely Long Archived Session Name That Should Truncate Cleanly Without Shifting Actions";

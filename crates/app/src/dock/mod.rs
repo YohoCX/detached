@@ -27,11 +27,11 @@ use gpui_kit::{
 
 use crate::actions::{self, Group, Registration};
 use crate::files::{ExplorerMode, choose_explorer};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, space, theme};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, space, theme};
 
 const VERSION: usize = 2;
 

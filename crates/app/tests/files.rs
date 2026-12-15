@@ -1732,7 +1732,7 @@ fn click_row(cx: &mut VisualTestContext, name: &str) {
 fn copy_tree_path(cx: &mut VisualTestContext, row: (&'static str, usize)) -> String {
     cx.update(|w, cx| {
         w.right_click(row, cx);
-        assert!(detached_app::ui::menu::pick("Copy Absolute Path", w, cx));
+        assert!(ui::menu::pick("Copy Absolute Path", w, cx));
         cx.read_from_clipboard().unwrap().text().unwrap()
     })
 }
@@ -2315,13 +2315,7 @@ fn ignored_dot_folders_expand_lazily_refresh_and_hide_in_every_repo(cx: &mut Tes
     wait_until(cx, |cx| described(cx, ".claude", "ignored"));
     let i = tree_row(cx, ".claude").0;
     cx.update(|w, cx| w.right_click(("tree.row", i), cx));
-    cx.update(|w, cx| {
-        assert!(detached_app::ui::menu::pick(
-            "Hide '.claude' in every repository",
-            w,
-            cx
-        ))
-    });
+    cx.update(|w, cx| assert!(ui::menu::pick("Hide '.claude' in every repository", w, cx)));
     wait_until(cx, |cx| !tree(cx).contains(&".claude".into()));
     let lib = cx.sb.repo("lib");
     make_current(cx, &lib);
@@ -2717,7 +2711,7 @@ fn change_rows_share_context_menu_and_tree_shows_file_status(cx: &mut TestAppCon
     cx.click("tree.changes");
     wait_until(cx, |cx| cx.find(("tree.change", 0usize)).is_some());
     cx.update(|w, cx| w.right_click(("tree.change", 0usize), cx));
-    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("Copy Relative Path", w, cx)));
+    assert!(cx.update(|w, cx| ui::menu::pick("Copy Relative Path", w, cx)));
     assert_eq!(
         cx.read_from_clipboard()
             .and_then(|c| c.text().map(|s| s.to_string()))
@@ -2725,14 +2719,14 @@ fn change_rows_share_context_menu_and_tree_shows_file_status(cx: &mut TestAppCon
         Some("src/deep/widget.rs")
     );
     cx.update(|w, cx| w.right_click(("tree.change", 0usize), cx));
-    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("Open File", w, cx)));
+    assert!(cx.update(|w, cx| ui::menu::pick("Open File", w, cx)));
     wait_until(cx, |cx| cx.find("doc.file.src/deep/widget.rs").is_some());
 
     make_current(cx, &app_path);
     open_changes(cx);
     wait_until(cx, |cx| cx.find(("changes.row", 1usize)).is_some());
     cx.update(|w, cx| w.right_click(("changes.row", 1usize), cx));
-    assert!(cx.update(|w, cx| detached_app::ui::menu::pick("File History", w, cx)));
+    assert!(cx.update(|w, cx| ui::menu::pick("File History", w, cx)));
     wait_until(cx, |cx| {
         cx.find("log.path")
             .and_then(|e| e.value().map(str::to_owned))
@@ -2912,7 +2906,7 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     let group = cx.find(("changes.group", 0usize)).unwrap().bounds();
     let title = cx.find(("changes.group.title", 0usize)).unwrap().bounds();
     let count = cx.find(("changes.group.count", 0usize)).unwrap().bounds();
-    assert!((group.size.height - detached_app::ui::theme::control::height()).abs() < px(1.));
+    assert!((group.size.height - ui::theme::control::height()).abs() < px(1.));
     assert!((title.center().y - group.center().y).abs() < px(2.));
     assert!((count.center().y - group.center().y).abs() < px(2.));
     assert!(title.size.height <= group.size.height + px(1.));

@@ -33,11 +33,11 @@ use crate::remote::{
     set_start_at_login,
 };
 use crate::shell;
-use crate::ui::key_hints::HintClick;
-use crate::ui::overlay::{Kind, Layer};
-use crate::ui::page::{button, card, item, labeled, layout, primary};
-use crate::ui::theme::mono;
-use crate::ui::{self, Signal, space, text, theme};
+use ui::key_hints::HintClick;
+use ui::overlay::{Kind, Layer};
+use ui::page::{button, card, item, labeled, layout, primary};
+use ui::theme::mono;
+use ui::{self, Signal, space, text, theme};
 
 const DANGER_ID: &str = "remote.danger";
 const ADD_SERVER_ID: &str = "remote.addServer";

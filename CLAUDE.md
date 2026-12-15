@@ -17,6 +17,7 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
   inside, and `fake_acp`, the scripted agent the tests run.
 - `crates/kernel`: the app's live state and its exchange as GPUI entities (`blocking`, `ui_state`,
   `Activity`, `Doc`, `Session`, the `Settings` snapshot), on gpui-pre alone; it draws nothing. See [the kernel decision](docs/decisions/2026-12-07-kernel.md).
+- `crates/ui`: the theme and shared widgets (`detached-ui`, lib `ui`) on GPUI (gpui-kit); knows no feature.
 - `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [the native client decision](docs/decisions/2026-12-07-native-client.md).
 - `crates/remote`: the iroh link between desktop and host, on its own Tokio runtime.
 - `crates/server`: `detached-server`, the self-hosted relay.
@@ -111,7 +112,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
   in; its policy, not the view, decides when it reloads. A Refresh button calls `refresh()`; a write
   outside a job declares the repo's status stale with `kernel::invalidate::status`.
 - Colors, radii, spacing and fonts come from `ui::theme` tokens, never literals in views.
-- Shared widgets live in `ui/`; a vertical adds one there in its own commit.
+- Shared widgets live in `crates/ui` (`ui::`); a vertical adds one there in its own commit.
 - Live sessions own their pane tree, focus and tabs. Switching sessions preserves running work.
   The Archive page filters archived tabs by category and opens them read-only in the live center.
 - Keys: built-in ids live in `actions.rs`. Plugins register namespaced ids at runtime without
@@ -144,7 +145,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - One vertical per worktree and branch (`native/v1-repos`, ...); `make warm` first. Touch only
   your directory, your test file, and the append-only registration points (`actions.rs`,
   `keymap.rs`, your feature's `register(cx)` with its apps, document kinds, shell slots and Settings pages, its
-  line in `lib.rs`'s `register`, `ui/` additions). A vertical's `api.rs` is a contract: its owner fills in the
+  line in `lib.rs`'s `register`, `crates/ui/` additions). A vertical's `api.rs` is a contract: its owner fills in the
   bodies; others only add to it, as below. Need a change elsewhere? Ask the foundation owner, or make it a
   separate commit with a reason.
 - Contracts ([decision](docs/decisions/2026-12-07-vertical-contracts.md)): changing an existing

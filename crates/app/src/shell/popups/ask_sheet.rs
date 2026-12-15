@@ -18,11 +18,11 @@ use kernel::workspace::Workspace;
 use super::{mission_peek::kbd_on_primary, waiting_hud};
 use crate::shell::rails::section_label;
 use crate::shell::{self, data};
-use crate::ui::key_hints::HintClick;
-use crate::ui::overlay::{Kind, Layer, size};
-use crate::ui::theme::{mono, scale, segment};
-use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, waiting};
+use ui::key_hints::HintClick;
+use ui::overlay::{Kind, Layer, size};
+use ui::theme::{mono, scale, segment};
+use ui::{self, Icon, Signal, space, text, theme};
 
 use crate::sessions::attention;
 

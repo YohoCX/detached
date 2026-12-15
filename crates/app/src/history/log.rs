@@ -25,8 +25,6 @@ use super::graph::{self, LANE, ROW};
 use super::{Chip, CommitDetails, Pick, chip, lanes, message, pick};
 use crate::actions::{self, Group, Registration};
 use crate::repos::{self, CheckoutTarget};
-use crate::ui::key_hints::{HintChange, HintClick};
-use crate::ui::{self, Edge, Icon, RepoScope, radius, space, text, theme};
 use crate::util::{ago, now, when};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking::QueryId;
@@ -35,6 +33,8 @@ use kernel::doc::Doc;
 use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::{Event, Workspace};
+use ui::key_hints::{HintChange, HintClick};
+use ui::{self, Edge, Icon, RepoScope, radius, space, text, theme};
 
 /// Filters kept while the panel is closed.
 #[derive(Clone, PartialEq)]

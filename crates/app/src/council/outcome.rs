@@ -11,9 +11,9 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{GAP, text};
-use crate::ui::{self, theme};
+use ui::key_hints::HintClick;
+use ui::theme::{GAP, text};
+use ui::{self, theme};
 
 pub(super) fn has(state: &State) -> bool {
     let Some(started) = &state.started else {

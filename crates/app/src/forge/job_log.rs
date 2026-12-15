@@ -13,13 +13,13 @@ use gpui_kit::{
 use super::ansi::{Color, LogParser, Span, visible};
 use super::pipelines::status;
 use super::{glyph, labeled, note};
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{Theme, mono};
-use crate::ui::{self, Icon, text, theme};
 use kernel::calls::Scope;
 use kernel::doc::Doc;
 use kernel::forge;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::theme::{Theme, mono};
+use ui::{self, Icon, text, theme};
 
 const MB: usize = 1 << 20;
 

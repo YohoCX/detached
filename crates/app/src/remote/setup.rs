@@ -30,10 +30,10 @@ use super::{
     relay_display_name, set_start_at_login,
 };
 use crate::shell;
-use crate::ui::key_hints::HintClick;
-use crate::ui::overlay::{Kind, Layer};
-use crate::ui::theme::mono;
-use crate::ui::{self, Signal, radius, space, text, theme};
+use ui::key_hints::HintClick;
+use ui::overlay::{Kind, Layer};
+use ui::theme::mono;
+use ui::{self, Signal, radius, space, text, theme};
 
 pub const SETUP_ID: &str = "remote.setup";
 const SHEET_WIDTH: gpui_kit::Pixels = px(540.);

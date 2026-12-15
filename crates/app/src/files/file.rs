@@ -20,13 +20,13 @@ use super::goto::{Goto, GotoLine};
 use super::markdown::is_markdown;
 use super::viewer;
 use crate::actions::{self, Group, Registration};
-use crate::ui;
-use crate::ui::key_hints::HintClick;
 use kernel::calls::{FileSource, Scope};
 use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use ui;
+use ui::key_hints::HintClick;
 
 enum Body {
     Loading,

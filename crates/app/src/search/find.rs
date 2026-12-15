@@ -19,13 +19,13 @@ use gpui_kit::{
 use super::Search;
 use crate::actions::{self, Group, Registration};
 use crate::files;
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, radius, space, text, theme};
 use crate::util::{base_name, dir_name};
 use kernel::blocking::QueryId;
 use kernel::calls::{FindMatch, ScopeId};
 use kernel::doc::Location;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, radius, space, text, theme};
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const TRUNCATED: &str = "Results truncated at 10,000 matches. Narrow the search.";

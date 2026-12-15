@@ -26,9 +26,9 @@ use kernel::workspace::Workspace;
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec, DocKind};
 use crate::files::{DiffOptions, DiffView, Side};
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{GAP, space, text};
-use crate::ui::{self, theme};
+use ui::key_hints::HintClick;
+use ui::theme::{GAP, space, text};
+use ui::{self, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_app(

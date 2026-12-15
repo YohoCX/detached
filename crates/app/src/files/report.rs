@@ -17,9 +17,9 @@ use kernel::calls::Scope;
 use kernel::workspace::Workspace;
 use tempfile::{TempDir, TempPath};
 
-use crate::ui::overlay::{Kind, Layer};
-use crate::ui::page::{button, muted, primary};
-use crate::ui::{self, space};
+use ui::overlay::{Kind, Layer};
+use ui::page::{button, muted, primary};
+use ui::{self, space};
 
 pub(super) fn open(scope: Scope, path: PathBuf, window: &mut Window, cx: &mut App) {
     let session = Workspace::get(cx).session_id_in(scope.id()).into();

@@ -466,7 +466,7 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
         cx.set_app_identity("com.w-devs.detached", "Detached");
         actions::init(cx);
         ui_state::install(ui, cx);
-        detached_app::ui::theme::seed_text_size(text_size, cx);
+        ui::theme::seed_text_size(text_size, cx);
         kernel::init(core.clone(), cx);
         if let Some(problem) = ui_problem {
             kernel::activity::Activity::config_problem(&problem, cx);

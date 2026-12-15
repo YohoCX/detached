@@ -14,11 +14,11 @@ use gpui_kit::{
 
 use super::message;
 use crate::files::{self, DiffDoc};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, space, text, theme};
 use crate::util::{self, Status, base_name, dir_name, status_of, when};
 use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, space, text, theme};
 
 const BRANCHES: &str = "Show branches containing this commit";
 

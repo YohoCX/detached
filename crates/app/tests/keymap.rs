@@ -437,7 +437,7 @@ fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current
             .expect("web row in sidebar")
     });
     app.update(|w, cx| w.right_click(("sidebar.row", web_row), cx));
-    app.update(|w, cx| assert!(detached_app::ui::menu::pick("Prune Remote Branches", w, cx)));
+    app.update(|w, cx| assert!(ui::menu::pick("Prune Remote Branches", w, cx)));
     wait_until(app, |cx| {
         cx.activity(|a, _| {
             a.message

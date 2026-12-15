@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 use kernel::{blocking, settings::Settings};
 
-use crate::ui::TAB_TITLE;
-use crate::ui::page::{Opt, Pick, card, error, item, layout, muted, primary, select};
+use ui::TAB_TITLE;
+use ui::page::{Opt, Pick, card, error, item, layout, muted, primary, select};
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page::new(window, cx)).into()

@@ -27,8 +27,8 @@ use gpui_kit::{
 };
 
 use crate::actions::Registration;
-use crate::ui::{self, Edge, Icon, page, radius, text, theme};
 use crate::{keymap, shell};
+use ui::{self, Edge, Icon, page, radius, text, theme};
 
 #[derive(Clone)]
 struct Page {
@@ -147,7 +147,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "appearance",
         "Appearance",
         Group::App,
-        ui::appearance::page,
+        crate::appearance::page,
     );
     register_page(cx, "keymap", "Keymap", Group::App, keymap::page);
     register_page(cx, "updates", "Updates", Group::App, updates::page);
@@ -158,7 +158,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_page(cx, "sharing", "Sharing", Group::Repo, sharing::page);
     register_page(cx, "skills", "Skills", Group::Repo, skills::page);
     register_page(cx, "worktrees", "Worktrees", Group::Repo, worktrees::page);
-    ui::appearance::register(cx)
+    crate::appearance::register(cx)
 }
 
 /// Holds the dialog while it is open; it takes no room.

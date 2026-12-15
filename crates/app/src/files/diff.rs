@@ -23,13 +23,13 @@ use super::goto::{Goto, GotoLine};
 use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::keymap;
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, Icon, radius, text, theme};
 use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::resource::{self, Interest, On, Policy};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use ui::key_hints::HintClick;
+use ui::{self, Icon, radius, text, theme};
 
 /// A run of changed lines as Monaco reports it: a side without lines has end 0 and the line
 /// before the change as start.

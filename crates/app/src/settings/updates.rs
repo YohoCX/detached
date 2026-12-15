@@ -11,9 +11,9 @@ use kernel::calls::{HostUpdateTarget, Machine, Scope, WriteOutcome};
 use kernel::update::{self, HostAction, HostStatus, State, Update};
 use kernel::workspace::Workspace;
 
-use crate::ui::page::{button, card, item, labeled, layout, primary};
-use crate::ui::{self, space, text, theme};
 use crate::{dock, terminal};
+use ui::page::{button, card, item, labeled, layout, primary};
+use ui::{self, space, text, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {

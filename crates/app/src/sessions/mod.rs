@@ -14,9 +14,9 @@ use gpui_kit::{App, IntoElement, Window};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::shell::{self, Side};
-use crate::ui::{self, Icon};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
+use ui::{self, Icon};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     kernel::workset::register_shell_blocker(cx, crate::terminal::live_in);

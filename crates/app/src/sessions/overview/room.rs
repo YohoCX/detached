@@ -30,10 +30,10 @@ use kernel::workspace::Workspace;
 use super::activity::MonitoredRepo;
 use super::{Overview, section_label};
 use crate::files::{Links, Markdown, is_markdown, show_diff};
-use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{mono, room, segment};
-use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{actions, chat, council, dock, forge, processes, util};
+use ui::key_hints::HintClick;
+use ui::theme::{mono, room, segment};
+use ui::{self, Signal, radius, space, text, theme};
 
 pub(super) struct TurnSnapshot {
     pub at: (usize, usize),
