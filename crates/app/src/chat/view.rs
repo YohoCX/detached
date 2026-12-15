@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use detached_core::backend::{
-    Chip, Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label,
-    tool_label,
+    AgentChoice, Chip, Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig,
+    effort_label, tool_label,
 };
 use gpui_kit::base::{Button, ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{
@@ -30,6 +30,7 @@ use detached_core::git::snapshot::Skip;
 use detached_core::host::Act;
 use detached_core::limits::Snapshot;
 use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope, TurnRecord};
+use detached_core::sessions::mission::Brief;
 use detached_core::types::Side;
 
 use super::Chat;
@@ -2856,6 +2857,11 @@ impl ChatView {
                 .as_ref()
                 .is_some_and(|i| i["resume_reason"].is_string());
         let blocked = tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true);
+        let brief = tool
+            .input
+            .as_ref()
+            .filter(|_| tool.kind.as_deref() == Some("mission"))
+            .and_then(|i| serde_json::from_value::<Brief>(i["brief"].clone()).ok());
         let state = match (council, assembly, answer) {
             (true, _, Answer::Once) => "started",
             (true, _, Answer::Always) => {
@@ -2873,6 +2879,7 @@ impl ChatView {
             _ if define => format!("{name} asks to define a process"),
             _ if resume_plan => format!("{name} asks to continue the plan loop"),
             _ if plan => format!("{name} asks to start a plan loop"),
+            _ if brief.is_some() => format!("{name} asks to approve the mission scope"),
             (_, _, true) => format!("{name} asks to use {}", kind(tool)),
             _ => format!("{name} asks"),
         };
@@ -2933,7 +2940,7 @@ impl ChatView {
         let diff = (asking && !council && !assembly)
             .then(|| ask_diff(tool))
             .flatten();
-        let body = (asking && !council && !assembly && diff.is_none())
+        let body = (asking && !council && !assembly && brief.is_none() && diff.is_none())
             .then(|| ask_input(tool))
             .flatten();
         let diff_has_file_header = diff.as_ref().and_then(|d| d.first()).is_some_and(|(k, s)| {
@@ -2959,6 +2966,25 @@ impl ChatView {
                 .min(size::ask_input_max())
         } else {
             size::ask_input_max()
+        };
+        let more = |label: String| {
+            let (me, ask_id) = (self.me.clone(), id.to_string());
+            div().flex().child(
+                ui::quiet_button(("chat.ask.more", i), label.clone(), cx)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label))
+                    .aria_expanded(expanded)
+                    .test_support()
+                    .on_hint_click(move |_, _, cx| {
+                        me.update(cx, |this, cx| {
+                            if !this.expanded_asks.remove(&ask_id) {
+                                this.expanded_asks.insert(ask_id.clone());
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+            )
         };
         let input_block = if let Some(lines) = diff {
             let (shown, toggle) = match fold_diff(&lines) {
@@ -3004,30 +3030,60 @@ impl ChatView {
                 .line_height(theme::scale(px(18.)))
                 .font_family(theme::mono(cx))
                 .child(content);
-            let toggle = toggle.map(|label| {
-                let (me, ask_id) = (self.me.clone(), id.to_string());
-                div().flex().child(
-                    ui::quiet_button(("chat.ask.more", i), label.clone(), cx)
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(label))
-                        .aria_expanded(expanded)
-                        .test_support()
-                        .on_hint_click(move |_, _, cx| {
-                            me.update(cx, |this, cx| {
-                                if !this.expanded_asks.remove(&ask_id) {
-                                    this.expanded_asks.insert(ask_id.clone());
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        }),
-                )
-            });
             div()
                 .flex()
                 .flex_col()
                 .gap(space::XS)
                 .child(code)
+                .children(toggle.map(&more))
+        });
+        let mission_block = brief.map(|brief| {
+            let (summary, mut sections) = mission_sections(&brief);
+            let toggle = (sections.len() > 1)
+                .then(|| more(if expanded { "Show less" } else { "Show more" }.into()));
+            if !expanded {
+                sections.truncate(1);
+            }
+            let summary = (!expanded && !summary.is_empty()).then_some(summary);
+            let aria = sections
+                .iter()
+                .map(|(label, value)| format!("{label}\n{value}"))
+                .chain(summary.clone())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let sections = sections.into_iter().map(|(label, value)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .child(
+                        div()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .child(div().whitespace_normal().child(value))
+            });
+            let summary =
+                summary.map(|s| div().text_size(text::small()).text_color(t.muted).child(s));
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .child(
+                    div()
+                        .id(("chat.ask.input", i))
+                        .test_support()
+                        .aria_label(SharedString::from(aria))
+                        .max_h(input_max_h)
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(space::SM)
+                        .children(sections)
+                        .children(summary),
+                )
                 .children(toggle)
         });
         let open = answer == Answer::Waiting;
@@ -3424,6 +3480,7 @@ impl ChatView {
             .child(place_row)
             .children(header_detail)
             .children(input_block)
+            .children(mission_block)
             .children(lines)
             .when(paged, |d| {
                 d.child(
@@ -4994,6 +5051,77 @@ fn format_field(k: &str, v: &Value) -> String {
 }
 
 /// Folds long non-command ask inputs into a preview and expand label.
+/// The mission brief as labelled sections, non-empty only, and a summary of its counts.
+fn mission_sections(b: &Brief) -> (String, Vec<(String, String)>) {
+    let count = |n: usize, unit| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    let agent = |a: &AgentChoice| {
+        [&a.provider, &a.model, &a.effort]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let workers = b.workers.iter().map(|w| {
+        let line = format!(
+            "{} — {}",
+            folder_name(&w.repo),
+            w.brief.lines().next().unwrap_or_default()
+        );
+        match agent(&w.agent) {
+            a if a.is_empty() => line,
+            a => format!("{line} · {a}"),
+        }
+    });
+    let loops = b.loops.iter().map(|p| {
+        let line = format!(
+            "{} · {} — {}",
+            folder_name(&p.repo),
+            p.branch,
+            count(p.steps.len(), "step")
+        );
+        match p.budget {
+            Some(budget) => format!("{line}, budget {budget} tokens"),
+            None => line,
+        }
+    });
+    let summary = [
+        (b.workers.len(), "worker"),
+        (b.loops.len(), "plan loop"),
+        (b.decisions.len(), "decision"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, unit)| count(n, unit))
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let lines = |l: Vec<String>| l.join("\n");
+    let sections = [
+        ("Goal".into(), b.goal.clone()),
+        ("Limits".into(), b.limits.clone()),
+        ("Done when".into(), b.acceptance.clone()),
+        ("Checked by".into(), b.verification.clone()),
+        ("Playbook".into(), b.playbook.clone().unwrap_or_default()),
+        (
+            "Decisions".into(),
+            lines(b.decisions.iter().map(|d| format!("• {d}")).collect()),
+        ),
+        (
+            format!("Workers · {}", b.workers.len()),
+            lines(workers.collect()),
+        ),
+        (
+            format!("Plan loops · {}", b.loops.len()),
+            lines(loops.collect()),
+        ),
+    ];
+    let sections = sections
+        .into_iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .collect();
+    (summary, sections)
+}
+
 fn fold_input(text: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() > ASK_FOLD_LINES {
@@ -5639,6 +5767,34 @@ mod tests {
             ..Tool::default()
         };
         assert_eq!(ask_input(&bare), None);
+    }
+
+    #[test]
+    fn a_mission_brief_reads_as_sections_without_empty_ones() {
+        let brief = serde_json::from_value(json!({
+            "goal": "Ship it",
+            "limits": "",
+            "acceptance": "Tests pass",
+            "verification": "CI",
+            "decisions": ["Keep the API"],
+            "workers": [{"repo": "/src/app", "brief": "Fix the bug\nmore", "agent": {"model": "opus"}}],
+            "loops": [{"repo": "/src/api", "branch": "loop", "steps": [], "budget": 900}]
+        }))
+        .unwrap();
+        let (summary, sections) = super::mission_sections(&brief);
+        assert_eq!(summary, "1 worker · 1 plan loop · 1 decision");
+        let s = |label: &str, value: &str| (label.to_string(), value.to_string());
+        assert_eq!(
+            sections,
+            [
+                s("Goal", "Ship it"),
+                s("Done when", "Tests pass"),
+                s("Checked by", "CI"),
+                s("Decisions", "• Keep the API"),
+                s("Workers · 1", "app — Fix the bug · opus"),
+                s("Plan loops · 1", "api · loop — 0 steps, budget 900 tokens"),
+            ]
+        );
     }
 
     #[test]
