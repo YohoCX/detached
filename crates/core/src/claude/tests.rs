@@ -594,6 +594,14 @@ exit 37"#;
             "/bin/sh",
         ]);
     }
+    // sh cannot trap a signal ignored on entry, as a runner that ignores SIGHUP passes on.
+    // SAFETY: signal() is async-signal-safe between fork and exec.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
+            Ok(())
+        })
+    };
     let mut host = command
         .args([
             "-c",
