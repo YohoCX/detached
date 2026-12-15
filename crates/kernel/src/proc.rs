@@ -47,6 +47,7 @@ pub struct Proc {
     pub name: String,
     pub state: State,
     pub ready: bool,
+    pub ready_line: Option<String>,
     pub log: VecDeque<String>,
     workspace: String,
     log_revision: u64,
@@ -69,6 +70,7 @@ impl Proc {
             name,
             state: State::Stopped,
             ready: false,
+            ready_line: None,
             log: VecDeque::new(),
             workspace: String::new(),
             log_revision: 0,
@@ -104,7 +106,10 @@ impl Proc {
                     }
                     self.log.push_back(l);
                 }
-                Output::Ready => self.ready = true,
+                Output::Ready => {
+                    self.ready = true;
+                    self.ready_line = self.log.back().cloned();
+                }
                 Output::Exit(code) => {
                     self.state = State::Exited(code);
                     self.run = None;
@@ -135,6 +140,13 @@ pub(crate) fn observe_host(cx: &mut App, mut wake: impl FnMut() + 'static) -> Su
 
 pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
     cx.observe_global::<Procs>(|_, cx| cx.notify())
+}
+
+pub fn observe_all<V: 'static>(
+    cx: &mut Context<V>,
+    mut on_change: impl FnMut(&mut V, &mut Context<V>) + 'static,
+) -> Subscription {
+    cx.observe_global::<Procs>(move |this, cx| on_change(this, cx))
 }
 
 /// `repo`'s definitions.
@@ -248,6 +260,8 @@ pub(crate) struct RunView {
     state: State,
     running: bool,
     ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ready_line: Option<String>,
     log_revision: u64,
 }
 
@@ -276,6 +290,7 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Vec<RunView> {
             state: p.state.clone(),
             running: p.running(),
             ready: p.ready,
+            ready_line: p.ready_line.clone(),
             log_revision: p.log_revision,
         })
         .collect()
@@ -291,6 +306,7 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
         .collect();
     let mut runs = Vec::with_capacity(views.len());
     let mut added = false;
+    let mut any_changed = false;
     for view in views {
         let key = (view.repo, view.name);
         let p = previous.remove(&key).unwrap_or_else(|| {
@@ -302,11 +318,14 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
         if log_changed
             || run.state != view.state
             || run.ready != view.ready
+            || run.ready_line != view.ready_line
             || run.mirrored_running != Some(view.running)
         {
+            any_changed = true;
             p.update(cx, |run, cx| {
                 run.state = view.state;
                 run.ready = view.ready;
+                run.ready_line = view.ready_line;
                 run.mirrored_running = Some(view.running);
                 run.log_revision = view.log_revision;
                 cx.notify();
@@ -324,6 +343,8 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
         for (repo, name) in previous.into_keys() {
             refresh_log(scope, &repo, &name, cx);
         }
+    } else if any_changed {
+        let _ = cx.default_global::<Procs>();
     }
 }
 
@@ -570,7 +591,7 @@ fn run(
         return Task::ready(Err(e));
     }
     p.update(cx, |p, cx| {
-        (p.state, p.ready) = (State::Starting, false);
+        (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
         p.busy += 1;
         p.log.clear();
         p.log_revision += 1;

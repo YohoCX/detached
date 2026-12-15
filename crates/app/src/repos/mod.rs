@@ -21,6 +21,7 @@ use gpui_kit::{
 
 pub use api::*;
 use branches::branches;
+pub(crate) use places::LOCAL_NAME;
 use places::pill as workspaces;
 use sidebar::sidebar;
 use sync::sync_buttons;

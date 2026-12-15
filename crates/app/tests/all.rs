@@ -16,6 +16,7 @@ mod open_files;
 mod panels;
 mod plugins;
 mod popups;
+mod ports;
 mod processes;
 mod remote;
 mod remote_pair;

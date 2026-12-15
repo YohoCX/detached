@@ -1,4 +1,5 @@
 pub mod pair;
+pub mod ports;
 pub mod setup;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -39,6 +40,8 @@ struct SavedHost {
     last_seen_at: Option<i64>,
     #[serde(default)]
     workspaces: Vec<(String, String)>,
+    #[serde(default)]
+    forwards: Vec<(u16, u16)>,
 }
 
 type SavedHosts = BTreeMap<String, SavedHost>;
@@ -180,6 +183,7 @@ struct HostRecord {
     last_work: Vec<LastWork>,
     revoked_at: Option<i64>,
     workspaces: Vec<(String, String)>,
+    forwards: Vec<(u16, u16)>,
     _sub: Subscription,
     settings_sub: Option<Subscription>,
 }
@@ -217,6 +221,7 @@ impl HostRecord {
             workspace: self.remote.read(cx).scope().id().workspace.clone(),
             last_seen_at: self.last_seen_at,
             workspaces: self.workspaces.clone(),
+            forwards: self.forwards.clone(),
         })
     }
 
@@ -407,6 +412,7 @@ impl Hosts {
                 }
                 rec.last_work.clear();
                 rec.workspaces.clear();
+                rec.forwards.clear();
                 self.browse_cached.remove(host_id);
             }
             _ => {}
@@ -421,10 +427,10 @@ impl Hosts {
 }
 
 pub fn register_host(name: String, remote: Entity<Remote>, cx: &mut App) {
-    register(name, remote, None, true, cx);
+    register_inner(name, remote, None, true, cx);
 }
 
-fn register(
+fn register_inner(
     name: String,
     remote: Entity<Remote>,
     saved: Option<SavedHost>,
@@ -455,6 +461,7 @@ fn register(
             mut last_work,
             mut revoked_at,
             prev_workspaces,
+            prev_forwards,
         ) = match prev {
             Some(p) => (
                 p.path_override,
@@ -463,14 +470,20 @@ fn register(
                 p.last_work,
                 p.revoked_at,
                 p.workspaces,
+                p.forwards,
             ),
-            None => (None, None, None, Vec::new(), None, Vec::new()),
+            None => (None, None, None, Vec::new(), None, Vec::new(), Vec::new()),
         };
         let saved_workspaces = saved
             .as_ref()
             .map(|h| h.workspaces.clone())
             .filter(|w| !w.is_empty());
         let workspaces = saved_workspaces.unwrap_or(prev_workspaces);
+        let saved_forwards = saved
+            .as_ref()
+            .map(|h| h.forwards.clone())
+            .filter(|f| !f.is_empty());
+        let forwards = saved_forwards.unwrap_or(prev_forwards);
         let last_seen_at = last_seen_at.max(saved.and_then(|host| host.last_seen_at));
         if state == LinkState::Online {
             revoked_at = None;
@@ -496,6 +509,7 @@ fn register(
             last_work,
             revoked_at,
             workspaces,
+            forwards,
             _sub: sub,
             settings_sub: None,
         };
@@ -511,7 +525,7 @@ fn register(
     });
 }
 
-fn remember_host(name: String, addr: EndpointAddr, remote: Entity<Remote>, cx: &mut App) {
+pub fn remember_host(name: String, addr: EndpointAddr, remote: Entity<Remote>, cx: &mut App) {
     let scope = remote.read(cx).scope().id().clone();
     let saved = SavedHost {
         name: name.clone(),
@@ -519,8 +533,55 @@ fn remember_host(name: String, addr: EndpointAddr, remote: Entity<Remote>, cx: &
         workspace: scope.workspace.clone(),
         last_seen_at: Some(crate::util::now()),
         workspaces: host_workspaces(&scope, cx).unwrap_or_default(),
+        forwards: Vec::new(),
     };
-    register(name, remote, Some(saved), true, cx);
+    register_inner(name, remote, Some(saved), true, cx);
+}
+
+pub(crate) fn host_addr(host_id: &str, cx: &App) -> Option<EndpointAddr> {
+    let g = cx.try_global::<GlobalHosts>()?;
+    let hosts = g.0.read(cx);
+    let rec = hosts.entries.get(host_id)?;
+    let mut addr = rec.addr.clone()?;
+    update_relays(&mut addr, rec.remote.read(cx).scope().id(), cx);
+    Some(addr)
+}
+
+pub(crate) fn set_host_forwards(host_id: &str, forwards: Vec<(u16, u16)>, cx: &mut App) {
+    let Some(g) = cx.try_global::<GlobalHosts>() else {
+        return;
+    };
+    g.0.clone().update(cx, |hosts, cx| {
+        let Some(rec) = hosts.entries.get_mut(host_id) else {
+            return;
+        };
+        if rec.forwards == forwards {
+            return;
+        }
+        let previous = rec.saved(cx);
+        rec.forwards = forwards;
+        let next = rec.saved(cx);
+        if next != previous {
+            hosts.save(host_id.to_owned(), next, cx);
+        }
+    });
+}
+
+pub(crate) fn is_host_removed(host_id: &str, cx: &App) -> bool {
+    cx.try_global::<GlobalHosts>()
+        .is_some_and(|g| g.0.read(cx).removed.contains(host_id))
+}
+
+pub fn register(cx: &mut App) -> Vec<crate::actions::Registration> {
+    let _ = ports::Forwards::global(cx);
+    crate::shell::top_bar(cx, crate::shell::TopBar::Workspace, 1, ports::pill);
+    vec![crate::actions::register(
+        cx,
+        "ports.open",
+        "Ports",
+        crate::actions::Group::View,
+        ports::toggle_active,
+    )]
 }
 
 pub(crate) fn forget_saved_host(id: &str, cx: &mut App) {
@@ -816,6 +877,7 @@ pub fn switch_to_local(cx: &mut App) {
 }
 
 pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
+    ports::drop_host(host_id, cx);
     forget_saved_host(host_id, cx);
     let mut scopes = Vec::new();
     let entity = Hosts::global(cx);
@@ -1263,7 +1325,7 @@ pub fn install(service: bool, cx: &mut App) {
     .detach();
 }
 
-fn restore_hosts(cx: &mut App) {
+pub fn restore_hosts(cx: &mut App) {
     let state = core(cx).clone();
     let saved = blocking::run(cx, move || {
         state.get_settings().block::<SavedHosts>(HOSTS_BLOCK)
@@ -1292,8 +1354,10 @@ fn restore_hosts(cx: &mut App) {
                 {
                     return;
                 }
+                let forwards = host.forwards.clone();
                 let remote = connect(host.addr.clone(), host.workspace.clone(), cx);
-                register(host.name.clone(), remote, Some(host), false, cx);
+                register_inner(host.name.clone(), remote, Some(host), false, cx);
+                ports::restore_host(&id, forwards, cx);
             });
         }
         loop {
@@ -1517,6 +1581,7 @@ mod tests {
             addr: addr.clone(),
             last_seen_at: Some(1_800_000_000),
             workspaces: vec![("dev".into(), "Dev".into()), ("ops".into(), "Ops".into())],
+            forwards: vec![(5432, 5433), (5173, 5173)],
         };
         sb.state.set_block("future_settings", "retained").unwrap();
         sb.state
@@ -1529,7 +1594,7 @@ mod tests {
             reloaded.block::<SavedHosts>(HOSTS_BLOCK).unwrap(),
             BTreeMap::from([(id, host)])
         );
-        // Old saves without `workspaces` still load with an empty cache.
+        // Old saves without `workspaces` or `forwards` still load with empty defaults.
         let legacy: SavedHost = serde_json::from_value(serde_json::json!({
             "name": "Legacy",
             "addr": addr,
@@ -1538,6 +1603,7 @@ mod tests {
         }))
         .unwrap();
         assert!(legacy.workspaces.is_empty());
+        assert!(legacy.forwards.is_empty());
         assert_eq!(
             reloaded.block::<String>("future_settings").as_deref(),
             Some("retained")

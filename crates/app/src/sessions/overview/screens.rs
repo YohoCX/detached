@@ -15,10 +15,11 @@ use gpui_kit::{
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder,
 };
-use kernel::calls::{FileData, FileSource, PreviewDocs};
+use kernel::calls::{FileData, FileSource, Machine, PreviewDocs};
 use kernel::council::{self, live};
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::forge as kforge;
+use kernel::ports::{self as kports, Owner as PortOwner, Port};
 use kernel::proc::{self as procs};
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy};
@@ -27,6 +28,7 @@ use kernel::workspace::Workspace;
 use super::changes::{WorkingChanges, status_code, status_signal};
 use super::room;
 use crate::files::{Links, markdown_options_in, show_diff};
+use crate::remote::ports::{self as remote_ports, ForwardState};
 use crate::{chat, council as app_council, dock, forge, processes, util};
 use render::{Markdown, MarkdownMode, is_markdown};
 use ui::key_hints::HintClick;
@@ -973,17 +975,21 @@ pub(crate) fn toggle_checks(window: &mut Window, cx: &mut App) {
 
 struct ProcessesState {
     defs: HashMap<String, Interest<Vec<ProcEntry>>>,
-    _subs: [Subscription; 2],
+    ports: Option<(kernel::calls::ScopeId, Interest<Vec<Port>>)>,
+    _subs: [Subscription; 3],
 }
 
 impl ProcessesState {
     fn new(cx: &mut Context<Self>) -> Self {
+        let forwards = crate::remote::ports::Forwards::global(cx);
         let _subs = [
             Workspace::observe(cx, |this: &mut Self, cx| this.sync(cx)),
             procs::observe_runs(cx),
+            cx.observe(&forwards, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
             defs: HashMap::new(),
+            ports: None,
             _subs,
         };
         this.sync(cx);
@@ -1000,7 +1006,42 @@ impl ProcessesState {
                 Interest::view(procs::definitions_in(cx, scope.clone(), &r.path), cx)
             });
         }
+        if self.ports.as_ref().map(|(id, _)| id) != Some(scope.id()) {
+            let id = scope.id().clone();
+            let interest = Interest::view(kports::listening(cx, scope), cx);
+            self.ports = Some((id, interest));
+        }
         cx.notify();
+    }
+
+    fn port_for(&self, repo: &str, name: &str, cx: &App) -> Option<Port> {
+        let (_, interest) = self.ports.as_ref()?;
+        let list = interest.loaded(cx)?.value.as_ref()?;
+        list.iter()
+            .find(|p| {
+                matches!(
+                    &p.owner,
+                    PortOwner::Process { repo: r, name: n, .. } if r == repo && n == name
+                )
+            })
+            .cloned()
+    }
+
+    fn port_column(&self, repo: &str, name: &str, cx: &App) -> Option<String> {
+        let port = self.port_for(repo, name, cx)?;
+        let machine = &Workspace::get(cx).scope().id().machine;
+        match machine {
+            Machine::Host(host_id) => {
+                if let Some(fwd) = remote_ports::get(host_id, port.port, cx)
+                    && matches!(fwd.state, ForwardState::Listening | ForwardState::Offline)
+                {
+                    Some(format!(":{} → :{}", port.port, fwd.local))
+                } else {
+                    Some(format!(":{}", port.port))
+                }
+            }
+            Machine::Local => Some(format!(":{}", port.port)),
+        }
     }
 
     fn process_rows(&self, cx: &App) -> Vec<Row> {
@@ -1015,11 +1056,21 @@ impl ProcessesState {
                 } else {
                     p.detail
                 };
+                let port_col = self.port_column(&p.repo, &p.name, cx);
+                let meta = match &port_col {
+                    Some(col) => format!("{col} · {}", p.state_text),
+                    None => p.state_text,
+                };
+                let mut search = format!("{} {}", p.repo_name, p.name);
+                if let Some(col) = &port_col {
+                    search.push(' ');
+                    search.push_str(col);
+                }
                 Row::new(p.name.clone())
                     .id(format!("proc\0{}\0{}", p.repo, p.name))
                     .detail(detail)
-                    .meta(p.state_text)
-                    .search(format!("{} {}", p.repo_name, p.name))
+                    .meta(meta)
+                    .search(search)
                     .signal(p.signal)
                     .open(move |window, cx| {
                         ui::overlay::close(window, cx);
@@ -1123,6 +1174,76 @@ impl ProcessesState {
                         Workspace::get(cx).name_of(repo).to_string(),
                     ),
                 };
+                let port_info = self.port_for(repo, name, cx);
+                let port_col = self.port_column(repo, name, cx);
+                let port_button: Option<AnyElement> = port_info.as_ref().and_then(|p| {
+                    let remote_port = p.port;
+                    match &scope.id().machine {
+                        Machine::Local => Some(
+                            ui::quiet_button(
+                                "room.proc.openPort",
+                                format!("Open :{remote_port}"),
+                                cx,
+                            )
+                            .test_support()
+                            .aria_label(format!("Open :{remote_port}"))
+                            .h(segment::height())
+                            .on_hint_click(move |_, _, cx| {
+                                cx.open_url(&format!("http://localhost:{remote_port}"));
+                            })
+                            .into_any_element(),
+                        ),
+                        Machine::Host(host_id) => match remote_ports::get(host_id, remote_port, cx)
+                        {
+                            Some(fwd) if fwd.state == ForwardState::Listening => {
+                                let local = fwd.local;
+                                Some(
+                                    ui::quiet_button(
+                                        "room.proc.openPort",
+                                        format!("Open :{local}"),
+                                        cx,
+                                    )
+                                    .test_support()
+                                    .aria_label(format!("Open :{local}"))
+                                    .h(segment::height())
+                                    .on_hint_click(move |_, _, cx| {
+                                        cx.open_url(&format!("http://localhost:{local}"));
+                                    })
+                                    .into_any_element(),
+                                )
+                            }
+                            Some(fwd) if !matches!(fwd.state, ForwardState::Failed(_)) => None,
+                            _ if p.forwardable => {
+                                let host_id = host_id.clone();
+                                Some(
+                                    ui::quiet_button(
+                                        "room.proc.forward",
+                                        format!("Forward :{remote_port}"),
+                                        cx,
+                                    )
+                                    .test_support()
+                                    .aria_label(format!("Forward :{remote_port}"))
+                                    .h(segment::height())
+                                    .on_hint_click(move |_, _, cx| {
+                                        remote_ports::start(
+                                            host_id.clone(),
+                                            remote_port,
+                                            remote_port,
+                                            false,
+                                            cx,
+                                        );
+                                    })
+                                    .into_any_element(),
+                                )
+                            }
+                            _ => None,
+                        },
+                    }
+                });
+                let meta_line = match &port_col {
+                    Some(col) => format!("{repo_name} · {state_text} · {col} · {detail_text}"),
+                    None => format!("{repo_name} · {state_text} · {detail_text}"),
+                };
                 div()
                     .flex()
                     .flex_col()
@@ -1146,7 +1267,7 @@ impl ProcessesState {
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.muted)
-                            .child(format!("{repo_name} · {state_text} · {detail_text}")),
+                            .child(meta_line),
                     )
                     .child(
                         div()
@@ -1183,6 +1304,7 @@ impl ProcessesState {
                                     })
                                     .into_any_element()
                             })
+                            .children(port_button)
                             .child(
                                 ui::quiet_button("room.proc.log", "Log", cx)
                                     .test_support()
@@ -1305,6 +1427,7 @@ pub(crate) fn toggle_processes(window: &mut Window, cx: &mut App) {
             let proc_state = state.clone();
             let file_state = state.clone();
             let detail_state = state.clone();
+            let port_state = state.clone();
             Screen::new("room.processes", "Processes & Files")
                 .action("room.processes")
                 .family(FAMILY)
@@ -1321,6 +1444,33 @@ pub(crate) fn toggle_processes(window: &mut Window, cx: &mut App) {
                         .is_some_and(|p| p.read(cx).running());
                     let op = if running { ProcOp::Stop } else { ProcOp::Start };
                     processes::control(&scope, repo.to_owned(), name.to_owned(), op, cx);
+                })
+                .section_key(0, "p", "Forward port", move |row, _, cx| {
+                    let Some((repo, name)) = parse_proc_id(&row.id) else {
+                        return;
+                    };
+                    let Some(port) = port_state.read(cx).port_for(repo, name, cx) else {
+                        return;
+                    };
+                    match &Workspace::get(cx).scope().id().machine {
+                        Machine::Local => cx.open_url(&format!("http://localhost:{}", port.port)),
+                        Machine::Host(host_id) => match remote_ports::get(host_id, port.port, cx) {
+                            Some(fwd) if fwd.state == ForwardState::Listening => {
+                                cx.open_url(&format!("http://localhost:{}", fwd.local));
+                            }
+                            Some(fwd) if !matches!(fwd.state, ForwardState::Failed(_)) => {}
+                            _ if port.forwardable => {
+                                remote_ports::start(
+                                    host_id.clone(),
+                                    port.port,
+                                    port.port,
+                                    false,
+                                    cx,
+                                );
+                            }
+                            _ => {}
+                        },
+                    }
                 })
                 .section_key(0, "l", "Log", |row, window, cx| {
                     let Some((repo, name)) = parse_proc_id(&row.id) else {

@@ -59,6 +59,11 @@ pub enum ToastAction {
         endpoint: String,
         name: String,
     },
+    ForwardPort {
+        host: String,
+        port: u16,
+        open: bool,
+    },
 }
 
 /// `files` lists `repo`'s files a checkout left in conflict; `open` is a file an Open button shows

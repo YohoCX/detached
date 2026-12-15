@@ -37,6 +37,7 @@ pub fn register(cx: &mut App) {
         dock::register(cx),
         nav::register(cx),
         repos::register(cx),
+        remote::register(cx),
         settings::register(cx),
         chat::register(cx),
         files::register(cx),

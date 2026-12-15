@@ -317,6 +317,9 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
         ToastAction::ShowHiddenFile { scope, name } => {
             crate::files::restore_hidden(&scope, name, cx);
         }
+        ToastAction::ForwardPort { host, port, open } => {
+            crate::remote::ports::start(host, port, port, open, cx);
+        }
         ToastAction::RevokeDevice {
             host,
             endpoint,

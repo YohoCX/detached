@@ -388,6 +388,7 @@ fn base_screen(title: impl Into<SharedString>, cx: &mut App) -> Screen {
         .action("workspace.switch")
         .search_rows(all_places_rows)
         .watch(&Hosts::global(cx))
+        .watch(&remote::ports::Forwards::global(cx))
         .watch(&Settings::global(cx))
         .watch(&Workspace::global(cx))
         .watch(&Waiting::global(cx))
@@ -404,6 +405,9 @@ fn machines_screen(cx: &mut App) -> Screen {
         .selected(selected)
         .open_label("Open")
         .section("Machines", machine_rows)
+        .key("p", "Ports", |row, w, cx| {
+            open_machine_ports(&row.id, w, cx);
+        })
         .screen_key("c", "Connect", |w, cx| {
             overlay::close(w, cx);
             actions::dispatch(w, cx, "remote.connect");
@@ -448,9 +452,13 @@ fn machine_rows(cx: &App) -> Vec<Row> {
                 }
             })
             .menu(|_| {
-                Menu::default().item("Open terminal", |w, cx| {
-                    open_machine_terminal("machine:local", w, cx);
-                })
+                Menu::default()
+                    .item("Ports", |w, cx| {
+                        open_machine_ports("machine:local", w, cx);
+                    })
+                    .item("Open terminal", |w, cx| {
+                        open_machine_terminal("machine:local", w, cx);
+                    })
             }),
     ];
 
@@ -459,7 +467,8 @@ fn machine_rows(cx: &App) -> Vec<Row> {
         let host_name = host.name.clone();
         let ws = host_workspaces(&host, cx);
         let asks = asks_for_machine(&host.scope.machine, cx);
-        let detail = host_machine_detail(&host, ws.len(), asks, now);
+        let forwards = remote::ports::host_count(&host_id, cx);
+        let detail = host_machine_detail(&host, ws.len(), asks, forwards, now);
         let remote = host.remote.clone();
         let state = host.state.clone();
         let single_ws = (state == LinkState::Online && ws.len() == 1).then(|| ws[0].0.clone());
@@ -510,10 +519,15 @@ fn machine_rows(cx: &App) -> Vec<Row> {
         let menu_name = host_name.clone();
         let menu_online = state == LinkState::Online;
         row = row.menu(move |_| {
-            let mut m = Menu::default().item("Remote settings", |w, cx| {
-                overlay::close(w, cx);
-                settings::open(cx, "remote");
-            });
+            let pid = format!("machine:host:{menu_id}");
+            let mut m = Menu::default()
+                .item("Ports", move |w, cx| {
+                    open_machine_ports(&pid, w, cx);
+                })
+                .item("Remote settings", |w, cx| {
+                    overlay::close(w, cx);
+                    settings::open(cx, "remote");
+                });
             if menu_online {
                 let tid = format!("machine:host:{menu_id}");
                 m = m.item("Host terminal", move |w, cx| {
@@ -541,7 +555,13 @@ fn machine_rows(cx: &App) -> Vec<Row> {
     rows
 }
 
-fn host_machine_detail(host: &HostView, ws_count: usize, asks: usize, now: i64) -> String {
+fn host_machine_detail(
+    host: &HostView,
+    ws_count: usize,
+    asks: usize,
+    forwards: usize,
+    now: i64,
+) -> String {
     let mut parts = Vec::new();
     match &host.state {
         LinkState::Online => {
@@ -574,6 +594,9 @@ fn host_machine_detail(host: &HostView, ws_count: usize, asks: usize, now: i64) 
         LinkState::Refused(Access::Off) => parts.push("remote off".into()),
         LinkState::Refused(Access::Unknown) => parts.push("not paired".into()),
         LinkState::Incompatible { .. } => parts.push("version mismatch".into()),
+    }
+    if forwards > 0 {
+        parts.push(format!("⇄{forwards}"));
     }
     parts.join(" · ")
 }
@@ -1043,6 +1066,17 @@ fn all_places_rows(cx: &App) -> Vec<Row> {
         }
     }
     rows
+}
+
+fn open_machine_ports(row_id: &str, window: &mut Window, cx: &mut App) {
+    let machine = if row_id == "machine:local" {
+        Machine::Local
+    } else if let Some(host_id) = row_id.strip_prefix("machine:host:") {
+        Machine::Host(host_id.to_owned())
+    } else {
+        return;
+    };
+    remote::ports::open_for(machine, window, cx);
 }
 
 fn open_machine_terminal(row_id: &str, window: &mut Window, cx: &mut App) {

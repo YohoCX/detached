@@ -135,6 +135,7 @@ pub const ACTIONS: &[Action] = &[
     a("review.skip", "Skip in Review", Group::Navigate),
     a("workspace.switch", "Switch Workspace or Host", Group::View),
     a("remote.connect", "Connect to a Host…", Group::View),
+    a("ports.open", "Ports", Group::View),
     a("hints.open", "Show Navigation Labels", Group::Navigate),
     a("keymap.sheet", "Keyboard Shortcuts", Group::View),
     a("chat.stop", "Stop Agent", Group::View),

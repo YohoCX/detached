@@ -152,6 +152,7 @@ const LEADER_DEFAULTS: &[(&str, &str)] = &[
     ("panel.council", "U"),
     ("panel.docs", "D"),
     ("session.archive", "A"),
+    ("ports.open", "P"),
     ("action.find", "Space"),
     ("pane.maximize", "Z"),
     ("keymap.sheet", "?"),

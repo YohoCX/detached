@@ -82,8 +82,8 @@ the app’s installed location and the config, data and cache directories select
    If a standalone window is already running, quit it and start the service with
    `systemctl --user start detached.service`. A desktop launch opens the host's window on request.
 2. Choose **Invite device** and copy the one-time invitation. It expires in five minutes.
-3. On the other desktop, choose **Connect to a host…** in the workspace switcher
-   (Cmd+Shift+H, or Ctrl+Shift+H on Linux) or press Cmd+Shift+C. Paste the invite, compare the
+3. On the other desktop, open **Places** (Cmd+O, or Ctrl+O on Linux) and press `c` to choose
+   **Connect a host…**. Paste the invite, compare the
    host fingerprint and name the device. Compare the new device's fingerprint on the inviting
    desktop and approve it.
 
@@ -94,7 +94,10 @@ Use **Remove** in the switcher to forget a host on this desktop.
 and pipelines, chats, missions, Council, the plan loop, processes, plugins, Settings and terminals.
 This includes credentials, environment values and device management. In a host workspace, Cmd+T
 opens a host terminal and Cmd+Shift+T opens a local one. Host work and shells keep running through
-a dropped connection. The desktop keeps drafts and pauses new writes until it reconnects.
+a dropped connection. The desktop keeps drafts and pauses new writes until it reconnects. Forward
+a host's loopback ports to your desktop from **Ports** (Cmd+Shift+Space P, or `p` on a machine in
+Places); saved forwards come back on startup, and a toast offers to forward when a host process
+becomes ready.
 
 Direct connections use iroh. Public relays from n0 are enabled by default and carry encrypted
 traffic over TCP 443 when a direct path is unavailable. Add one or more of your own relays in
