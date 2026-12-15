@@ -4846,6 +4846,70 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
 }
 
 #[gpui_kit::test]
+fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+
+    let cx = &mut open_seeded(cx, |sb| {
+        councils_per(CouncilStart::Ask)(sb);
+        Preset::save(&sb.state, |p| {
+            p.choices(CLAUDE.id).mode = Some("ask".into());
+        })
+        .unwrap();
+        marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
+    });
+    cx.press("secondary-n");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
+    });
+    let repo = cx.sb.repo("app").display().to_string();
+    let assemble = json!({"action": "assemble", "args": {"branch": "brief-test", "repos": [
+        {"repo": repo, "base": "HEAD"}
+    ]}});
+    say(cx, &format!("act {assemble}"));
+    let i = index_of(cx, "asks to assemble this session");
+    cx.click(("chat.assemble", i));
+    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    idle(cx);
+    let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
+    let work = json!({"action": "work", "args": {"repo": checkout, "brief": "Tidy the readme"}});
+    let proposal = json!({"action": "mission", "args": {
+        "brief": mission_fixture(&[work]),
+        "requestApproval": true
+    }});
+    say(cx, &format!("act {proposal}"));
+    let i = index_of(cx, "asks to approve the mission scope");
+    assert!(items(cx)[i].contains("Approve mission scope, version"));
+    let shown = |cx: &mut VisualTestContext| {
+        cx.find(("chat.ask.input", i))
+            .unwrap()
+            .label()
+            .unwrap()
+            .to_string()
+    };
+    let folded = shown(cx);
+    assert!(
+        folded.contains("Exercise the synthetic assignment"),
+        "{folded}"
+    );
+    assert!(folded.contains("1 worker"), "{folded}");
+    assert!(
+        !folded.contains("\"goal\"") && !folded.contains("Limits"),
+        "{folded}"
+    );
+    cx.click(("chat.ask.more", i));
+    let full = shown(cx);
+    assert!(
+        full.contains("Limits\nOnly use the attached fixture checkout"),
+        "{full}"
+    );
+    assert!(
+        full.contains("Workers · 1") && full.contains("Tidy the readme"),
+        "{full}"
+    );
+    assert!(cx.find(("chat.allow", i)).is_some());
+}
+
+#[gpui_kit::test]
 fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut TestAppContext) {
     use detached_core::backend::StopReason;
     use detached_core::council::marks;
