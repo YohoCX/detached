@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use detached_core::accounts::store::KeyringStatus;
 use detached_core::error::{Error, Result};
 
