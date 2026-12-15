@@ -7,9 +7,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, WindowId, anchored, deferred, div, point,
-    prelude::FluentBuilder, px,
+    IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, WindowId, div, prelude::FluentBuilder, px,
 };
 
 use super::action_notice;
@@ -24,6 +23,8 @@ use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use ui::key_hints::{HintChange, HintClick};
 use ui::{self, Icon, RepoScope, text, theme};
+
+const CREATE_MR_ID: &str = "mr.create";
 
 #[derive(Default)]
 struct ActiveChips(HashMap<WindowId, WeakEntity<MrChip>>);
@@ -166,6 +167,7 @@ impl MrChip {
             && (form.pending.is_some() || repo.as_deref() == Some(form.repo.as_str()))
         {
             form.hidden = false;
+            self.open_sheet(window, cx);
             cx.notify();
             return;
         }
@@ -231,6 +233,7 @@ impl MrChip {
                 match new {
                     Ok(Ok(new)) => {
                         this.form = Some(Form::new(repo, new, window, cx));
+                        this.open_sheet(window, cx);
                         cx.notify();
                     }
                     Ok(Err(hint)) => {
@@ -256,16 +259,52 @@ impl MrChip {
         .detach();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
-        self.form_seq += 1;
-        if let Some(form) = &mut self.form
-            && form.pending.is_some()
+    fn open_sheet(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::shell::overlay_active(window, cx).as_deref() != Some(CREATE_MR_ID) {
+            let chip = cx.entity();
+            let header_chip = chip.clone();
+            let body_chip = chip.clone();
+            let footer_chip = chip.clone();
+            let primary_chip = chip.clone();
+            let close_chip = chip.clone();
+            let layer = ui::Layer::new(
+                CREATE_MR_ID,
+                "New merge request",
+                ui::overlay::Kind::sheet(theme::forge::MR_FORM),
+                move |w, cx| body_chip.update(cx, |this, cx| this.render_sheet_body(w, cx)),
+            )
+            .watch(&chip)
+            .header(move |w, cx| header_chip.update(cx, |this, cx| this.render_sheet_header(w, cx)))
+            .footer(move |w, cx| footer_chip.update(cx, |this, cx| this.render_sheet_footer(w, cx)))
+            .primary(move |w, cx| primary_chip.update(cx, |this, cx| this.create(w, cx)))
+            .on_close(move |_, cx| close_chip.update(cx, |this, cx| this.on_sheet_closed(cx)));
+            crate::shell::open_overlay(layer, window, cx);
+        }
+        if let Some(f) = &self.form
+            && f.pending.is_none()
         {
+            f.title.update(cx, |title, cx| title.focus(window, cx));
+        }
+    }
+
+    fn on_sheet_closed(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        self.form_seq += 1;
+        if form.pending.is_some() {
             form.hidden = true;
         } else {
             self.form = None;
         }
         cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_sheet_closed(cx);
+        if crate::shell::overlay_active(window, cx).as_deref() == Some(CREATE_MR_ID) {
+            crate::shell::close_overlay(window, cx);
+        }
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -277,10 +316,15 @@ impl MrChip {
         }
         let repo = f.repo.clone();
         let value = |s: &Entity<InputState>| s.read(cx).value().trim().to_string();
+        let title = value(&f.title);
+        let target_branch = value(&f.target);
+        if title.is_empty() || target_branch.is_empty() {
+            return;
+        }
         let input = CreateMr {
-            title: value(&f.title),
+            title,
             description: f.description.read(cx).value().to_string(),
-            target_branch: value(&f.target),
+            target_branch,
             draft: f.draft,
         };
         let scope = self.scope.id().clone();
@@ -330,6 +374,10 @@ impl MrChip {
                     Ok(m) => {
                         let visible = !f.hidden;
                         this.form = None;
+                        if crate::shell::overlay_active(window, cx).as_deref() == Some(CREATE_MR_ID)
+                        {
+                            crate::shell::close_overlay(window, cx);
+                        }
                         if visible {
                             show_mr(cx, window, repo, m.number);
                         }
@@ -338,7 +386,7 @@ impl MrChip {
                         f.pending = None;
                         f.error = Some(e.to_string());
                         f.hidden = false;
-                        f.title.update(cx, |title, cx| title.focus(window, cx));
+                        this.open_sheet(window, cx);
                     }
                 }
                 cx.notify();
@@ -348,36 +396,63 @@ impl MrChip {
         .detach();
     }
 
-    fn popup(&self, f: &Form, window: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 2] {
+    fn render_sheet_header(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let blank = |s: &Entity<InputState>| s.read(cx).value().trim().is_empty();
+        let repo_control: Option<AnyElement> = self.form.as_ref().and_then(|f| {
+            if f.pending.is_none() {
+                let chip = cx.entity();
+                let repo_scope = RepoScope::Pinned(f.repo.clone());
+                ui::repo_picker(
+                    "mr.repo",
+                    &repo_scope,
+                    false,
+                    move |next, window, cx| {
+                        if let RepoScope::Pinned(repo) = next {
+                            chip.update(cx, |this, cx| this.switch_form_repo(repo, window, cx));
+                        }
+                    },
+                    window,
+                    cx,
+                )
+                .map(IntoElement::into_any_element)
+            } else {
+                let w = Workspace::get(cx);
+                (w.session_repos().len() >= 2)
+                    .then(|| ui::repo_chip(w.name_of(&f.repo).to_string(), cx).into_any_element())
+            }
+        });
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(ui::space::SM)
+            .child(
+                div()
+                    .truncate()
+                    .text_size(text::title())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.fg)
+                    .child("New merge request"),
+            )
+            .children(repo_control)
+            .into_any_element()
+    }
+
+    fn render_sheet_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(f) = &self.form else {
+            window.defer(cx, |w, cx| {
+                if crate::shell::overlay_active(w, cx).as_deref() == Some(CREATE_MR_ID) {
+                    crate::shell::close_overlay(w, cx);
+                }
+            });
+            return div().into_any_element();
+        };
+        let t = theme(cx);
         let pending = f.pending.as_ref();
-        let can = pending.is_none() && !blank(&f.title) && !blank(&f.target);
         let n = &f.new;
         let from = format!("{}:{}", n.source_project.path, n.source_branch);
         let into = n.target_project.path.clone();
         let (from_tip, into_tip) = (from.clone(), into.clone());
-        let chip = cx.entity();
-        let repo_scope = RepoScope::Pinned(f.repo.clone());
-        let repo_control: Option<AnyElement> = if pending.is_none() {
-            ui::repo_picker(
-                "mr.repo",
-                &repo_scope,
-                false,
-                move |next, window, cx| {
-                    if let RepoScope::Pinned(repo) = next {
-                        chip.update(cx, |this, cx| this.switch_form_repo(repo, window, cx));
-                    }
-                },
-                window,
-                cx,
-            )
-            .map(IntoElement::into_any_element)
-        } else {
-            let w = Workspace::get(cx);
-            (w.session_repos().len() >= 2)
-                .then(|| ui::repo_chip(w.name_of(&f.repo).to_string(), cx).into_any_element())
-        };
         let field = |label: &'static str, input: AnyElement| {
             div()
                 .flex()
@@ -389,37 +464,16 @@ impl MrChip {
                 .child(label)
                 .child(div().text_color(t.fg).child(input))
         };
-        let form = div()
+        div()
             .id("mr.form")
             .test_support()
             .role(Role::Dialog)
             .aria_label("Create Merge Request")
-            .occlude()
             .flex()
             .flex_col()
             .gap(ui::space::MD)
-            .w(theme::forge::MR_FORM)
-            .overflow_hidden()
             .px(ui::space::XL)
             .py(ui::space::LG)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" {
-                    this.close(cx);
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(ui::space::SM)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .child("New merge request"),
-                    )
-                    .children(repo_control),
-            )
             .child(
                 div()
                     .id("mr.from")
@@ -524,60 +578,45 @@ impl MrChip {
                     .text_color(t.error)
                     .child(e)
             }))
+            .into_any_element()
+    }
+
+    fn render_sheet_footer(&self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(f) = &self.form else {
+            return div().into_any_element();
+        };
+        let blank = |s: &Entity<InputState>| s.read(cx).value().trim().is_empty();
+        let pending = f.pending.is_some();
+        let can = !pending && !blank(&f.title) && !blank(&f.target);
+        div()
+            .px(ui::space::XL)
+            .py(ui::space::LG)
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(ui::space::MD)
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(ui::space::MD)
-                    .child(
-                        ui::button(
-                            "mr.cancel",
-                            if pending.is_some() { "Hide" } else { "Cancel" },
-                            cx,
-                        )
-                        .test_support()
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                    )
-                    .child(
-                        ui::button(
-                            "mr.submit",
-                            if pending.is_some() {
-                                "Creating merge request…"
-                            } else {
-                                "Create"
-                            },
-                            cx,
-                        )
-                        .test_support()
-                        .bg(t.primary)
-                        .text_color(t.primary_fg)
-                        .when(!can, |b| b.opacity(0.5))
-                        .when(can, |b| {
-                            b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
-                        }),
-                    ),
-            );
-        let size = window.viewport_size();
-        let backdrop = div()
-            .id("mr.backdrop")
-            .test_support()
-            .occlude()
-            .w(size.width)
-            .h(size.height)
-            .on_hint_click(cx.listener(|this, _, _, cx| this.close(cx)));
-        [
-            deferred(anchored().position(point(px(0.), px(0.))).child(backdrop)).into_any_element(),
-            // Our overlay rather than the kit's Dialog, which restores focus to a dead element:
-            // https://github.com/longbridge/gpui-kit/issues/3760
-            deferred(
-                anchored()
-                    .offset(point(px(0.), px(8.)))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(ui::glass(form, cx)),
+                ui::button("mr.cancel", if pending { "Hide" } else { "Cancel" }, cx)
+                    .test_support()
+                    .on_hint_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
             )
-            .with_priority(1)
-            .into_any_element(),
-        ]
+            .child(
+                ui::primary_button(
+                    "mr.submit",
+                    if pending {
+                        "Creating merge request…"
+                    } else {
+                        "Create"
+                    },
+                    cx,
+                )
+                .test_support()
+                .when(!can, |b| b.opacity(0.5))
+                .when(can, |b| {
+                    b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
+                }),
+            )
+            .into_any_element()
     }
 }
 
@@ -609,24 +648,7 @@ impl Form {
 }
 
 impl Render for MrChip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(form) = self.form.as_ref().filter(|f| !f.hidden) {
-            return div()
-                .relative()
-                .min_w_0()
-                .child(
-                    ui::icon_button("mr.new", Icon::Mr.size(theme::control::ICON), cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Create Merge Request")
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Create Merge Request").build(window, cx)
-                        })
-                        .child(Icon::Plus.size(theme::control::SMALL_ICON)),
-                )
-                .children(self.popup(form, window, cx))
-                .into_any_element();
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (Some(repo), Some(Some(mr))) = (self.repo.clone(), self.mr(cx)) else {
             return div().hidden().into_any_element();
         };

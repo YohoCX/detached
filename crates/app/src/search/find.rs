@@ -631,6 +631,8 @@ impl Render for Find {
             .aria_label("Find in Files")
             .flex()
             .flex_col()
+            .min_h_0()
+            .overflow_hidden()
             .h(px(580.).min(size.height * 0.8))
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
                 show(false, cx);
@@ -668,6 +670,8 @@ impl Render for Find {
             radius::DIALOG,
             |_, cx| show(false, cx),
             dialog,
+            None,
+            window,
             cx,
         )
     }

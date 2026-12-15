@@ -1,18 +1,98 @@
 //! In-window popup layers: one active layer at a time with Back, closing on Esc, outside click,
 //! its × button and its trigger key, restoring focus to the trigger. Toasts sit in a passive stack.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{FocusTrapElement, ObservedElement, POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::component::input::{Escape, InputState};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity,
-    FocusHandle, Focusable, FontWeight, Global, InteractiveElement, IntoElement, KeyBinding,
-    KeyDownEvent, Keystroke, MouseButton, ParentElement, Pixels, Point, Render, Role, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div,
-    point, prelude::FluentBuilder, px,
+    Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, Element, ElementId,
+    Entity, FocusHandle, Focusable, FontWeight, Global, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId, MouseButton,
+    ParentElement, Pixels, Point, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
+
+thread_local! {
+    static IN_OVERLAY: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn in_overlay() -> bool {
+    IN_OVERLAY.with(Cell::get)
+}
+
+fn with_overlay_scope<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            IN_OVERLAY.with(|c| c.set(self.0));
+        }
+    }
+    let prev = IN_OVERLAY.with(|c| c.replace(true));
+    let _guard = Guard(prev);
+    f()
+}
+
+struct OverlayScope(AnyElement);
+
+impl Element for OverlayScope {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let id = with_overlay_scope(|| self.0.request_layout(window, cx));
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
+
+impl IntoElement for OverlayScope {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
 
 gpui_kit::actions!(overlay, [Back]);
 
@@ -105,6 +185,9 @@ pub struct Layer {
     pub trigger: Option<FocusHandle>,
     backdrop_right: Pixels,
     header: Option<Body>,
+    footer: Option<Body>,
+    primary: Option<CloseHandler>,
+    fixed: bool,
     on_key: Option<KeyHandler>,
     on_close: Option<CloseHandler>,
     filter: Option<Entity<InputState>>,
@@ -128,6 +211,9 @@ impl Layer {
             trigger: None,
             backdrop_right: px(0.),
             header: None,
+            footer: None,
+            primary: None,
+            fixed: false,
             on_key: None,
             on_close: None,
             filter: None,
@@ -158,6 +244,23 @@ impl Layer {
 
     pub fn header(mut self, f: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
         self.header = Some(Rc::new(f));
+        self
+    }
+
+    pub fn footer(mut self, f: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.footer = Some(Rc::new(f));
+        self
+    }
+
+    /// Action triggered by Mod+Enter anywhere in this layer.
+    pub fn primary(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.primary = Some(Rc::new(f));
+        self
+    }
+
+    /// Opts out of default body scrolling for views that manage their own scroll containers.
+    pub fn fixed(mut self) -> Self {
+        self.fixed = true;
         self
     }
 
@@ -343,17 +446,23 @@ impl Render for Overlay {
         let filter = layer.filter.clone();
         let can_back = self.can_back();
         let kind = layer.kind;
-        let title_el = match &layer.header {
-            Some(h) => (h)(window, cx),
-            None => div()
-                .truncate()
-                .text_size(text::title())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg)
-                .child(layer.title.clone())
-                .into_any_element(),
-        };
-        let body = (layer.body)(window, cx);
+        let (title_el, body, footer) = with_overlay_scope(|| {
+            let title_el = match &layer.header {
+                Some(h) => (h)(window, cx),
+                None => div()
+                    .truncate()
+                    .text_size(text::title())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.fg)
+                    .child(layer.title.clone())
+                    .into_any_element(),
+            };
+            let body = (layer.body)(window, cx);
+            let footer = layer.footer.as_ref().map(|f| (f)(window, cx));
+            (title_el, body, footer)
+        });
+        let primary = layer.primary.clone();
+        let fixed = layer.fixed;
 
         let backdrop = div()
             .id("overlay.backdrop")
@@ -459,15 +568,20 @@ impl Render for Overlay {
                 }
             })
             .child(header)
-            .child(
+            .child(if fixed {
                 div()
+                    .flex()
                     .flex_1()
+                    .flex_col()
                     .min_h_0()
                     .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(body),
-            );
+                    .child(body)
+                    .when_some(footer, |d, f| {
+                        d.child(div().flex_none().border_t_1().border_color(t.line).child(f))
+                    })
+            } else {
+                pinned(body, footer, cx)
+            });
         let panel = appear(("overlay.in", self.generation), panel, 6., duration);
         let panel = div().child(panel).focus_trap("overlay", &self.focus);
 
@@ -493,6 +607,21 @@ impl Render for Overlay {
                 cx.stop_propagation();
             }))
             .capture_key_down(move |e: &KeyDownEvent, window, cx| {
+                let m = &e.keystroke.modifiers;
+                let secondary_only = m.secondary(cx)
+                    && !m.alt
+                    && !m.shift
+                    && !m.function
+                    && (m.control ^ m.platform);
+                if let Some(primary) = &primary
+                    && e.keystroke.key == "enter"
+                    && secondary_only
+                {
+                    primary(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 let empty_filter_backspace = e.keystroke.key == "backspace"
                     && !e.keystroke.modifiers.modified()
                     && filter.as_ref().is_some_and(|input| {
@@ -535,14 +664,18 @@ impl Render for Overlay {
             .child(backdrop)
             .child(positioned);
         // Above Settings (`POPUP_PRIORITY`) so confirmation and setup sheets opened from Settings draw on top.
-        deferred(anchored().position(point(px(0.), px(0.))).child(all))
-            .with_priority(POPUP_PRIORITY + 1)
-            .into_any_element()
+        deferred(
+            anchored()
+                .position(point(px(0.), px(0.)))
+                .child(OverlayScope(all.into_any_element())),
+        )
+        .with_priority(POPUP_PRIORITY + 1)
+        .into_any_element()
     }
 }
 
-/// Scrollable sheet body over an optional pinned footer bar.
-pub fn sheet_body(body: impl IntoElement, footer: impl Into<Option<AnyElement>>, cx: &App) -> Div {
+/// Scrollable body over an optional pinned footer bar.
+pub fn pinned(body: impl IntoElement, footer: impl Into<Option<AnyElement>>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .flex()
@@ -576,6 +709,7 @@ pub fn toast_stack<E: IntoElement>(
     window: &Window,
 ) -> AnyElement {
     let vp = window.viewport_size();
+    let max_h = (vp.height - space::XL * 2.).max(space::PAGE * 4.);
     let stack = div()
         .id("overlay.toasts")
         .test_support()
@@ -583,13 +717,16 @@ pub fn toast_stack<E: IntoElement>(
         .right(space::XL)
         .bottom(space::XL)
         .w(size::TOAST)
+        .max_w((vp.width - space::XL * 2.).max(space::PAGE * 4.))
+        .max_h(max_h)
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(space::MD)
         .children(toasts);
     let layer = div().relative().w(vp.width).h(vp.height).child(stack);
     deferred(anchored().position(point(px(0.), px(0.))).child(layer))
-        .with_priority(POPUP_PRIORITY + 2)
+        .with_priority(POPUP_PRIORITY + 4)
         .into_any_element()
 }
 
@@ -623,6 +760,7 @@ pub fn toast_card(
         .id(id)
         .test_support()
         .relative()
+        .flex_none()
         .overflow_hidden()
         .rounded(radius::PANEL)
         .p(space::LG)
@@ -633,6 +771,7 @@ pub fn toast_card(
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_start()
                 .justify_between()
                 .gap(space::MD)
@@ -648,6 +787,8 @@ pub fn toast_card(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .line_clamp(2)
+                                .text_ellipsis()
                                 .text_size(text::body())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
@@ -969,7 +1110,11 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn sheet_body_scrolls_tall_content_and_pins_footer_inside_panel(cx: &mut TestAppContext) {
+    fn layer_scrolls_body_by_default_pins_footer_and_runs_primary_on_mod_enter(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::Cell;
+
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
@@ -983,17 +1128,21 @@ mod tests {
             .unwrap();
         let overlay = cx.update(|cx| host.read(cx).overlay.clone());
         let mut cx = VisualTestContext::from_window(window, cx);
+        let hits = Rc::new(Cell::new(0u32));
+        let h = hits.clone();
         cx.update(|w, cx| {
-            let layer = Layer::new("tall", "Tall sheet", Kind::sheet(px(500.)), |_, cx| {
-                let body = div().h(px(2000.)).child("Tall content");
-                let footer = div()
+            let layer = Layer::new("tall", "Tall sheet", Kind::sheet(px(500.)), |_, _| {
+                div().h(px(2000.)).child("Tall content").into_any_element()
+            })
+            .footer(|_, _| {
+                div()
                     .id("sheet.footer")
                     .test_support()
                     .h(px(40.))
                     .child("Footer")
-                    .into_any_element();
-                sheet_body(body, footer, cx).into_any_element()
-            });
+                    .into_any_element()
+            })
+            .primary(move |_, _| h.set(h.get() + 1));
             overlay.update(cx, |o, cx| o.open(layer, w, cx));
             w.render_frame(cx);
             let panel = w.find("overlay.panel").bounds();
@@ -1015,7 +1164,10 @@ mod tests {
                 footer.size.height >= px(39.),
                 "footer keeps full height: {footer:?}"
             );
+            w.press("secondary-enter", cx);
         });
+        cx.run_until_parked();
+        assert_eq!(hits.get(), 1, "Mod+Enter invokes Layer::primary");
     }
 
     #[gpui_kit::test]

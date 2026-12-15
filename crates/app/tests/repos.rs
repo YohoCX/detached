@@ -2065,3 +2065,62 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn host_folders_and_branches_not_merged_pin_actions_at_720x480_with_large_text(
+    cx: &mut TestAppContext,
+) {
+    let host = cx.new_app();
+
+    // 1. Branches not-merged popup with many unmerged commits pins Cancel / Delete anyway.
+    let cx = &mut open_app_with(cx, |sb| {
+        let app = repo(sb, "app");
+        sb.git(&app, &["checkout", "-qb", "many-commits"]);
+        for i in 0..20 {
+            sb.commit(
+                &app,
+                &format!("f{i}.txt"),
+                &format!("{i}\n"),
+                &format!("unmerged commit {i}"),
+            );
+        }
+        sb.git(&app, &["checkout", "-q", "main"]);
+    });
+    compact_large_text(cx);
+    assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.deleteBranch")));
+    settle(cx);
+    search(cx, "many-commits", "many-commits");
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        label(cx, "branches.title") == "many-commits is not fully merged"
+    });
+    assert_reachable(cx, "branches.cancel");
+    assert_reachable(cx, "branches.force");
+    cx.press("escape");
+
+    // 2. Host folder picker sheet with many folders pins Add this folder.
+    let host_sb = Sandbox::new();
+    let host_home = host_sb.root().join("home");
+    for i in 0..20 {
+        std::fs::create_dir_all(host_home.join(format!("folder-{i:02}"))).unwrap();
+    }
+    let home = api::save_workspace(&host_sb.state, "Home".into(), None).unwrap();
+    let Sandbox {
+        dir: _host_dir,
+        state,
+    } = host_sb;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("host".into(), home.clone(), server, cx))
+    });
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    open_repositories(cx);
+    cx.click("sidebar.add");
+    wait_until(cx, |cx| cx.find("repos.addHostFolder").is_some());
+    assert_reachable(cx, "repos.addHostFolder");
+}

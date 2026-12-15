@@ -269,12 +269,13 @@ impl HostUpdates {
             "Restarting disconnects this client until the host returns. Active turns and host \
              terminal sessions end."
         };
+        let (footer_target, footer_action, footer_host) =
+            (target.clone(), action.clone(), host.clone());
         let layer = ui::Layer::new(
             "settings.hostUpdate.confirm",
             title,
             ui::overlay::Kind::sheet(ui::overlay::size::SHEET),
-            move |_, cx| {
-                let (target, action, host) = (target.clone(), action.clone(), host.clone());
+            move |_, _| {
                 div()
                     .p(space::LG)
                     .flex()
@@ -284,31 +285,47 @@ impl HostUpdates {
                     .when(client_update, |sheet| {
                         sheet.child("This client will need a matching version to reconnect.")
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(space::SM)
-                            .child(
-                                ui::button("settings.hostUpdate.cancel", "Cancel", cx)
-                                    .test_support()
-                                    .on_hint_click(|_, w, cx| crate::shell::close_overlay(w, cx)),
-                            )
-                            .child(
-                                ui::primary_button("settings.hostUpdate.accept", label, cx)
-                                    .test_support()
-                                    .on_hint_click(move |_, w, cx| {
-                                        crate::shell::close_overlay(w, cx);
-                                        host.update(cx, |host, cx| {
-                                            host.run(&target, action.clone(), cx);
-                                        })
-                                        .ok();
-                                    }),
-                            ),
-                    )
                     .into_any_element()
             },
-        );
+        )
+        .footer(move |_, cx| {
+            let (target, action, host) = (
+                footer_target.clone(),
+                footer_action.clone(),
+                footer_host.clone(),
+            );
+            div()
+                .px(space::LG)
+                .py(space::MD)
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap(space::SM)
+                .child(
+                    ui::button("settings.hostUpdate.cancel", "Cancel", cx)
+                        .test_support()
+                        .on_hint_click(|_, w, cx| crate::shell::close_overlay(w, cx)),
+                )
+                .child(
+                    ui::primary_button("settings.hostUpdate.accept", label, cx)
+                        .test_support()
+                        .on_hint_click(move |_, w, cx| {
+                            crate::shell::close_overlay(w, cx);
+                            host.update(cx, |host, cx| {
+                                host.run(&target, action.clone(), cx);
+                            })
+                            .ok();
+                        }),
+                )
+                .into_any_element()
+        })
+        .primary(move |w, cx| {
+            crate::shell::close_overlay(w, cx);
+            host.update(cx, |host, cx| {
+                host.run(&target, action.clone(), cx);
+            })
+            .ok();
+        });
         crate::shell::open_overlay(layer, window, cx);
     }
 

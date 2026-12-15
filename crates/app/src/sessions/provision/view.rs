@@ -41,7 +41,7 @@ impl Render for Sheet {
             .map(|d| match dialog {
                 Dialog::Form(form) => self.render_form(d, form, cx),
                 Dialog::Manage(m) => self.render_management(d, m, cx),
-                Dialog::Result(ws, set, open) => self.render_result(d, ws, set, *open, cx),
+                Dialog::Result(ws, set, _) => self.render_result(d, ws, set, cx),
             })
             .when_some(self.error.clone(), |d, error| {
                 d.child(warning("sessions.provision.error", error, cx))
@@ -133,6 +133,7 @@ impl Render for Sheet {
                             div()
                                 .flex()
                                 .flex_none()
+                                .flex_wrap()
                                 .justify_end()
                                 .px(GAP * 2.)
                                 .py(GAP)
@@ -143,17 +144,19 @@ impl Render for Sheet {
                 )
                 .into_any_element();
         }
+        let footer = self
+            .dialog_footer(dialog, cx)
+            .map(|f| div().px(GAP * 2.).py(GAP).child(f).into_any_element());
         let content = frame
-            .gap(GAP)
-            .p(GAP * 2.)
-            .max_h(window.viewport_size().height * 0.78)
-            .overflow_y_scroll()
-            .child(header)
-            .child(body)
-            .map(|d| match dialog {
-                Dialog::Form(form) => d.child(self.footer(self.form_button(form, cx), cx)),
-                _ => d,
-            });
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(header.px(GAP * 2.).pt(GAP * 2.).pb(GAP))
+            .child(ui::pinned(
+                body.test_support().px(GAP * 2.).pb(GAP),
+                footer,
+                cx,
+            ));
         if self.page_mode() {
             return div()
                 .size_full()
@@ -172,6 +175,8 @@ impl Render for Sheet {
                 _ = handle.update(cx, |s, cx| s.close(cx));
             },
             content,
+            None,
+            window,
             cx,
         )
         .into_any_element()
@@ -577,24 +582,11 @@ impl Sheet {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let t = theme(cx);
-        let run = self.command(Self::commit_manage, cx);
         match &m.mode {
-            Manage::Archive => d
-                .child(format!(
-                    "Hides {}. Keeps its worktrees, changes, branches, chats and tabs.",
-                    m.set.name
-                ))
-                .child(self.footer(
-                    button(
-                        "sessions.archive.confirm",
-                        "Archive",
-                        Kind::Primary,
-                        !self.busy,
-                        run,
-                        cx,
-                    ),
-                    cx,
-                )),
+            Manage::Archive => d.child(format!(
+                "Hides {}. Keeps its worktrees, changes, branches, chats and tabs.",
+                m.set.name
+            )),
             Manage::Resume(_) => {
                 for member in &m.set.members {
                     if !member.state.usable() && member.stage != Stage::Pending {
@@ -608,17 +600,7 @@ impl Sheet {
                         ));
                     }
                 }
-                d.child(self.footer(
-                    button(
-                        "sessions.resume.confirm",
-                        "Recreate and resume",
-                        Kind::Primary,
-                        !self.busy,
-                        run,
-                        cx,
-                    ),
-                    cx,
-                ))
+                d
             }
             Manage::Cleanup(scope) => {
                 if let Some(repo) = scope {
@@ -631,29 +613,17 @@ impl Sheet {
                 if let Some(repo) = &m.confirm {
                     let row = m.rows.iter().find(|(member, _)| &member.repo == repo);
                     if let Some((member, preview)) = row {
-                        return d
-                            .child(warning(
-                                "sessions.remove.discard",
-                                format!(
-                                    "Discards {} in {}. Uncommitted files cannot be recovered.",
-                                    preview
-                                        .as_ref()
-                                        .map_or_else(|_| "worktree contents".into(), cleanup_text),
-                                    member.path
-                                ),
-                                cx,
-                            ))
-                            .child(self.footer(
-                                button(
-                                    "sessions.remove.discard.confirm",
-                                    "Discard and remove",
-                                    Kind::Danger,
-                                    !self.busy,
-                                    run,
-                                    cx,
-                                ),
-                                cx,
-                            ));
+                        return d.child(warning(
+                            "sessions.remove.discard",
+                            format!(
+                                "Discards {} in {}. Uncommitted files cannot be recovered.",
+                                preview
+                                    .as_ref()
+                                    .map_or_else(|_| "worktree contents".into(), cleanup_text),
+                                member.path
+                            ),
+                            cx,
+                        ));
                     }
                 }
                 if self.loading.is_some() {
@@ -794,11 +764,6 @@ impl Sheet {
                         cx,
                     ));
                 }
-                let label = match clean {
-                    0 => "Remove clean worktrees".into(),
-                    1 => "Remove 1 clean worktree".into(),
-                    n => format!("Remove {n} clean worktrees"),
-                };
                 d.child(detail(
                     "A kept branch does not bring back an uncommitted file.",
                     cx,
@@ -806,19 +771,98 @@ impl Sheet {
                 .when(clean == 0 && self.loading.is_none(), |d| {
                     d.child(detail("None is clean.", cx))
                 })
-                .child(self.footer(
-                    button(
-                        "sessions.remove.clean",
-                        label,
-                        Kind::Danger,
-                        clean > 0 && !self.busy,
+            }
+        }
+    }
+
+    fn dialog_footer(&self, dialog: &Dialog, cx: &Context<Self>) -> Option<gpui_kit::Div> {
+        let primary = match dialog {
+            Dialog::Form(form) => self.form_button(form, cx),
+            Dialog::Manage(m) => {
+                let run = self.command(Self::commit_manage, cx);
+                match &m.mode {
+                    Manage::Archive => button(
+                        "sessions.archive.confirm",
+                        "Archive",
+                        Kind::Primary,
+                        !self.busy,
                         run,
                         cx,
                     ),
-                    cx,
-                ))
+                    Manage::Resume(_) => button(
+                        "sessions.resume.confirm",
+                        "Recreate and resume",
+                        Kind::Primary,
+                        !self.busy,
+                        run,
+                        cx,
+                    ),
+                    Manage::Cleanup(scope) => {
+                        if let Some(repo) = &m.confirm
+                            && m.rows.iter().any(|(member, _)| &member.repo == repo)
+                        {
+                            button(
+                                "sessions.remove.discard.confirm",
+                                "Discard and remove",
+                                Kind::Danger,
+                                !self.busy,
+                                run,
+                                cx,
+                            )
+                        } else {
+                            let clean = m
+                                .rows
+                                .iter()
+                                .filter(|(member, preview)| {
+                                    scope.as_ref().is_none_or(|r| r == &member.repo)
+                                        && preview.as_ref().is_ok_and(Cleanup::clean)
+                                })
+                                .count();
+                            let label = match clean {
+                                0 => "Remove clean worktrees".into(),
+                                1 => "Remove 1 clean worktree".into(),
+                                n => format!("Remove {n} clean worktrees"),
+                            };
+                            button(
+                                "sessions.remove.clean",
+                                label,
+                                Kind::Danger,
+                                clean > 0 && !self.busy,
+                                run,
+                                cx,
+                            )
+                        }
+                    }
+                }
             }
-        }
+            Dialog::Result(scope, set, open) => {
+                let count = set.members.iter().filter(|m| m.state.usable()).count();
+                let enabled = !self.busy && *open && count > 0;
+                let (id, scope) = (set.id.clone(), scope.clone());
+                let title = format!("Open {}", set.name);
+                button_capped(
+                    "sessions.openCreated",
+                    title,
+                    Kind::Primary,
+                    ui::theme::control::action_button_max(),
+                    enabled,
+                    {
+                        let handle = cx.weak_entity();
+                        move |window, cx| {
+                            select(&scope, &id, cx);
+                            _ = handle.update(cx, |s, cx| s.close(cx));
+                            crate::files::choose_explorer(
+                                crate::files::ExplorerMode::Files,
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                    cx,
+                )
+            }
+        };
+        Some(self.footer(primary, cx))
     }
 
     fn render_result(
@@ -826,7 +870,6 @@ impl Sheet {
         mut d: gpui_kit::Stateful<gpui_kit::Div>,
         scope: &Scope,
         set: &Workset,
-        open: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let count = set.members.iter().filter(|m| m.state.usable()).count();
@@ -1009,37 +1052,13 @@ impl Sheet {
                     ),
             );
         }
-        let enabled = !self.busy && open && count > 0;
-        let (id, scope) = (set.id.clone(), scope.clone());
-        let title = format!("Open {}", set.name);
-        d.child(self.footer(
-            button_capped(
-                "sessions.openCreated",
-                title,
-                Kind::Primary,
-                ui::theme::control::action_button_max(),
-                enabled,
-                {
-                    let handle = cx.weak_entity();
-                    move |window, cx| {
-                        select(&scope, &id, cx);
-                        _ = handle.update(cx, |s, cx| s.close(cx));
-                        crate::files::choose_explorer(
-                            crate::files::ExplorerMode::Files,
-                            window,
-                            cx,
-                        );
-                    }
-                },
-                cx,
-            ),
-            cx,
-        ))
+        d
     }
 
     fn footer(&self, button: AnyElement, cx: &Context<Self>) -> gpui_kit::Div {
         div()
             .flex()
+            .flex_wrap()
             .min_w_0()
             .justify_end()
             .gap(GAP)

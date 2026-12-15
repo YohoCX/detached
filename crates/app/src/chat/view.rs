@@ -1584,7 +1584,10 @@ impl ChatView {
                     .test_support()
                     .role(Role::Menu)
                     .flex()
+                    .flex_1()
                     .flex_col()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .px(size::GAP)
                     .min_w(size::menu())
                     .children(

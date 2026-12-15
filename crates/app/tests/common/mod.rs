@@ -16,7 +16,7 @@ use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Job, Kind, Mr, MrState, Pipeline, Project, Seed, Status};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::platform::{current_headless_renderer, current_platform};
-use gpui_kit::test::{ElementSnapshot, TestWindowExt};
+use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, ScrollDelta, TestAppContext,
     VisualTestContext, point, px,
@@ -568,6 +568,84 @@ fn app_name(cx: &mut VisualTestContext, id: &str) -> &'static str {
         .find(|a| a.id == id)
         .expect("an app's tab id")
         .name
+}
+
+/// Shrinks the window to 720×480 and raises text size three times.
+pub fn compact_large_text(cx: &mut VisualTestContext) {
+    cx.simulate_resize(gpui_kit::size(px(720.), px(480.)));
+    let start = cx.settings(|s| s.text_size());
+    let target = (start + 3 * detached_core::settings::TEXT_SIZE_STEP)
+        .min(detached_core::settings::MAX_TEXT_SIZE);
+    for _ in 0..3 {
+        cx.update(|w, cx| actions::dispatch(w, cx, "text.increase"));
+    }
+    wait_until(cx, |cx| cx.settings(|s| s.text_size() == target));
+}
+
+/// Asserts that `id` is drawn, visible, non-empty, inside the viewport, and inside every
+/// enclosing container/scroll parent at or below its nearest floating surface.
+#[track_caller]
+pub fn assert_reachable(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    let (el, vp, ancestors) = cx.update(|w, cx| {
+        w.render_frame(cx);
+        let el = w
+            .try_find(id.clone())
+            .unwrap_or_else(|| panic!("element {id:?} not found"));
+        let vp = w.viewport_size();
+        let path = el.path();
+        let floating = |seg: &ElementId| {
+            matches!(
+                seg,
+                ElementId::Name(name)
+                    if matches!(
+                        name.as_ref(),
+                        "overlay"
+                            | "overlay.panel"
+                            | "overlay.toasts"
+                            | "modal.panel"
+                            | "popup.panel"
+                    )
+            )
+        };
+        let min_len = path.iter().rposition(floating).map_or(0, |i| i + 1);
+        let ancestors: Vec<_> = w
+            .elements()
+            .into_iter()
+            .filter(|a| {
+                let ap = a.path();
+                ap.len() >= min_len && ap.len() < path.len() && path.starts_with(ap)
+            })
+            .map(|a| (a.path().last().cloned(), a.bounds()))
+            .collect();
+        (el, vp, ancestors)
+    });
+    assert!(el.visible(), "element {id:?} is not visible");
+    let b = el.bounds();
+    assert!(
+        b.size.width > px(0.) && b.size.height > px(0.),
+        "element {id:?} has empty bounds: {b:?}"
+    );
+    let tol = px(1.);
+    assert!(
+        b.left() >= -tol
+            && b.top() >= -tol
+            && b.right() <= vp.width + tol
+            && b.bottom() <= vp.height + tol,
+        "element {id:?} ({b:?}) lies outside viewport ({vp:?})"
+    );
+    for (aid, ab) in ancestors {
+        if ab.size.width <= px(0.) || ab.size.height <= px(0.) {
+            continue;
+        }
+        assert!(
+            b.left() >= ab.left() - tol
+                && b.top() >= ab.top() - tol
+                && b.right() <= ab.right() + tol
+                && b.bottom() <= ab.bottom() + tol,
+            "element {id:?} ({b:?}) lies outside ancestor {aid:?} ({ab:?})"
+        );
+    }
 }
 
 /// Runs what is ready on the executor; core's threads go on meanwhile.

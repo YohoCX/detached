@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::base::{POPUP_PRIORITY, Popup, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, point,
     prelude::FluentBuilder, px,
@@ -26,17 +26,34 @@ pub fn popup(
     window: &Window,
     cx: &App,
 ) -> Popup {
-    let content = content.map(|c| glass(div(), cx).py(space::MD).child(c));
+    let max_h = window.viewport_size().height * 0.7;
+    let content = content.map(|c| {
+        glass(div(), cx)
+            .id("popup.panel")
+            .test_support()
+            .max_h(max_h)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .py(space::MD)
+            .child(c)
+    });
     host(id, trigger, content, close, window)
 }
 
-fn host(
+fn host<E: Styled + InteractiveElement + IntoElement + 'static>(
     id: impl Into<ElementId>,
     trigger: impl IntoElement,
-    content: Option<Div>,
+    content: Option<E>,
     close: impl Fn(&mut Window, &mut App) + 'static,
     window: &Window,
 ) -> Popup {
+    let over_overlay = super::overlay::in_overlay();
+    let backdrop_priority = if over_overlay {
+        POPUP_PRIORITY + 2
+    } else {
+        POPUP_PRIORITY - 1
+    };
     let backdrop = content.is_some().then(|| {
         let backdrop = pressable("backdrop")
             .w(window.viewport_size().width)
@@ -44,7 +61,7 @@ fn host(
             .occlude()
             .on_click(move |_, window, cx| close(window, cx));
         deferred(anchored().position(point(px(0.), px(0.))).child(backdrop))
-            .with_priority(POPUP_PRIORITY - 1)
+            .with_priority(backdrop_priority)
     });
     let trigger = div().flex().min_w_0().child(trigger).children(backdrop);
     Popup::new(id, trigger)
@@ -52,7 +69,12 @@ fn host(
         .flex()
         .min_w_0()
         .when_some(content, |p, content| {
-            p.content(appear("popup.in", content, -4., motion::FAST))
+            let panel = appear("popup.in", content.occlude(), -4., motion::FAST);
+            if over_overlay {
+                p.content(deferred(panel).with_priority(POPUP_PRIORITY + 3))
+            } else {
+                p.content(panel)
+            }
         })
 }
 

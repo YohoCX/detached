@@ -402,3 +402,52 @@ fn downloading_update_percent_keeps_stable_width_at_130_percent(cx: &mut TestApp
         assert!(now.right() <= bar.right() + px(1.));
     }
 }
+
+#[gpui_kit::test]
+fn host_update_confirm_sheet_pins_footer_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    use detached_core::error::Result;
+    use detached_core::state::Cancel;
+    use kernel::update::{HostInstaller, serve_host};
+
+    struct Installer;
+    impl HostInstaller for Installer {
+        fn install(&self, _: &str, _: &Cancel) -> Result<()> {
+            Ok(())
+        }
+        fn restart(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let cx = &mut open_app(cx);
+    compact_large_text(cx);
+    cx.update(|_, cx| {
+        Update::global(cx).update(cx, |update, _| {
+            update.install = Some(Install::Deb);
+            update.feed.base = server.base.clone();
+            update.feed.key = key;
+        });
+        serve_host(Installer, cx);
+        settings::open(cx, "updates");
+    });
+    wait_until(cx, |cx| cx.find("settings.hostUpdate.install").is_some());
+    if let (Some(body), Some(el)) = (
+        cx.find("settings.body"),
+        cx.find("settings.hostUpdate.install"),
+    ) {
+        let dy = body.bounds().center().y - el.bounds().center().y;
+        cx.update(|w, cx| {
+            w.scroll(
+                "settings.body",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), dy)),
+                cx,
+            );
+        });
+    }
+    cx.click("settings.hostUpdate.install");
+    wait_until(cx, |cx| cx.find("settings.hostUpdate.accept").is_some());
+    assert_reachable(cx, "settings.hostUpdate.cancel");
+    assert_reachable(cx, "settings.hostUpdate.accept");
+}

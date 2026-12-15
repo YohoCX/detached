@@ -1,4 +1,5 @@
 use crate::common::*;
+use detached_app::actions;
 use detached_core::sessions;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Modifiers, SharedString, TestAppContext, VisualTestContext};
@@ -2574,4 +2575,75 @@ fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestApp
         submit.size.width <= control::action_button_max() + px(1.),
         "provision submit button capped: submit={submit:?}"
     );
+}
+
+#[gpui_kit::test]
+fn session_modals_and_archive_delete_sheet_pin_footers_at_720x480_with_large_text(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = workspace(sb);
+        for i in 0..8 {
+            let tree = checkout(sb, &format!("repo-{i}"));
+            if i < 4 {
+                let set = sessions::adopt(
+                    &sb.state,
+                    &ws,
+                    &format!("Archived {i}"),
+                    &[tree.display().to_string()],
+                )
+                .unwrap();
+                sessions::archive(&sb.state, &ws, &set.id).unwrap();
+            } else if i == 4 {
+                sessions::adopt(
+                    &sb.state,
+                    &ws,
+                    "Active session",
+                    &[tree.display().to_string()],
+                )
+                .unwrap();
+            }
+        }
+    });
+    compact_large_text(app);
+
+    // 1. Adopt worktrees modal (sessions/sheet.rs) with multiple candidates pins footer.
+    app.update(|w, cx| actions::dispatch(w, cx, "session.adopt"));
+    wait_until(app, |cx| cx.find("sessions.submit").is_some());
+    assert_reachable(app, "sessions.cancel");
+    assert_reachable(app, "sessions.submit");
+    app.click("sessions.cancel");
+    wait_until(app, |cx| cx.find("sessions.sheet").is_none());
+
+    // 2. Non-New provision modal (Add repository with multiple repos) pins Cancel / Add.
+    let active_id = app.workspace(|w, _| {
+        w.sessions()
+            .iter()
+            .find(|s| s.name == "Active session")
+            .unwrap()
+            .id
+            .clone()
+    });
+    app.click(SharedString::from(format!("rail.session.{active_id}")));
+    wait_until(app, |cx| cx.find("room.leftCol").is_some());
+    session_menu(app, "Add repository…");
+    wait_until(app, |cx| cx.find(("sessions.repository", 0usize)).is_some());
+    assert_reachable(app, "sessions.provision.cancel");
+    assert_reachable(app, "sessions.create.submit");
+    app.click("sessions.provision.cancel");
+    wait_until(app, |cx| cx.find("sessions.provision").is_none());
+
+    // 3. Archive bulk delete overlay sheet pins Cancel / Delete above scrolling plans.
+    app.click("sessions.archive");
+    wait_until(app, |cx| cx.find("sessions.archive.cleanup").is_some());
+    app.click("archive.days");
+    app.press("secondary-a");
+    app.input("0");
+    app.click("sessions.archive.cleanup");
+    wait_until(app, |cx| {
+        cx.find("sessions.archive.delete.confirm").is_some()
+    });
+    assert!(app.find("overlay.panel").is_some());
+    assert_reachable(app, "sessions.archive.delete.cancel");
+    assert_reachable(app, "sessions.archive.delete.confirm");
 }

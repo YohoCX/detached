@@ -105,7 +105,6 @@ struct Archive {
 }
 
 struct Deletion {
-    title: String,
     plans: Option<Vec<Plan>>,
     _task: gpui_kit::Task<()>,
 }
@@ -246,18 +245,29 @@ impl Archive {
         cx.notify();
     }
 
-    fn preview_delete(&mut self, title: String, ids: Vec<String>, cx: &mut Context<Self>) {
+    fn preview_delete(
+        &mut self,
+        title: String,
+        ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.scope.is_connected() {
             return;
         }
         let task = self.scope.preview_delete(cx, ids);
-        let _task = cx.spawn(async move |this, cx| {
+        let _task = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            _ = this.update(cx, |s, cx| {
+            _ = this.update_in(cx, |s, window, cx| {
                 match (result, &mut s.delete) {
                     (Ok(plans), Some(d)) => d.plans = Some(plans),
                     (Err(e), _) => {
                         s.delete = None;
+                        if crate::shell::overlay_active(window, cx).as_deref()
+                            == Some("archive.delete")
+                        {
+                            crate::shell::close_overlay(window, cx);
+                        }
                         Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
                     }
                     _ => {}
@@ -265,15 +275,105 @@ impl Archive {
                 cx.notify();
             });
         });
-        self.delete = Some(Deletion {
+        self.delete = Some(Deletion { plans: None, _task });
+        let archive = cx.entity();
+        let body_archive = archive.clone();
+        let footer_archive = archive.clone();
+        let primary_archive = archive.clone();
+        let close_archive = archive.clone();
+        let layer = ui::Layer::new(
+            "archive.delete",
             title,
-            plans: None,
-            _task,
+            ui::overlay::Kind::sheet(ui::overlay::size::SHEET),
+            move |_, cx| body_archive.read(cx).render_delete_body(cx),
+        )
+        .watch(&archive)
+        .footer(move |_, cx| footer_archive.update(cx, |this, cx| this.render_delete_footer(cx)))
+        .primary(move |w, cx| primary_archive.update(cx, |this, cx| this.confirm_delete(w, cx)))
+        .on_close(move |_, cx| {
+            close_archive.update(cx, |this, cx| {
+                this.delete = None;
+                cx.notify();
+            })
         });
+        if crate::shell::overlay_active(window, cx).as_deref() == Some("archive.delete") {
+            crate::shell::replace_overlay(layer, window, cx);
+        } else {
+            crate::shell::open_overlay(layer, window, cx);
+        }
         cx.notify();
     }
 
-    fn older_than(&mut self, cx: &mut Context<Self>) {
+    fn render_delete_body(&self, cx: &App) -> gpui_kit::AnyElement {
+        let t = theme(cx);
+        let Some(d) = &self.delete else {
+            return div().into_any_element();
+        };
+        let empty = d.plans.as_ref().is_some_and(Vec::is_empty);
+        let mut panel = div()
+            .id("archive.delete")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(GAP)
+            .p(ui::space::XL);
+        panel = match &d.plans {
+            None => panel.child(div().text_color(t.muted).child("Checking worktrees…")),
+            Some(_) if empty => panel.child(div().text_color(t.muted).child("Nothing to delete.")),
+            Some(plans) => panel.children(plans.iter().map(|p| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(p.name.clone()),
+                    )
+                    .children(
+                        plan_lines(p)
+                            .into_iter()
+                            .map(|l| div().text_color(t.muted).text_size(text::small()).child(l)),
+                    )
+            })),
+        };
+        panel.into_any_element()
+    }
+
+    fn render_delete_footer(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let can_delete = self
+            .delete
+            .as_ref()
+            .and_then(|d| d.plans.as_ref())
+            .is_some_and(|p| !p.is_empty());
+        div()
+            .px(ui::space::XL)
+            .py(ui::space::LG)
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(GAP)
+            .child(
+                ui::quiet_button("sessions.archive.delete.cancel", "Cancel", cx)
+                    .test_support()
+                    .on_hint_click(cx.listener(|s, _, window, cx| {
+                        s.delete = None;
+                        crate::shell::close_overlay(window, cx);
+                        cx.notify();
+                    })),
+            )
+            .when(can_delete, |row| {
+                row.child(
+                    ui::danger_button("sessions.archive.delete.confirm", "Delete", cx)
+                        .test_support()
+                        .on_hint_click(
+                            cx.listener(|s, _, window, cx| s.confirm_delete(window, cx)),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn older_than(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(n) = self.days.read(cx).value().trim().parse::<i64>() else {
             return;
         };
@@ -281,17 +381,29 @@ impl Archive {
         self.preview_delete(
             format!("Delete archived sessions older than {n} days?"),
             ids,
+            window,
             cx,
         );
     }
 
-    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .delete
+            .as_ref()
+            .and_then(|d| d.plans.as_ref())
+            .is_some_and(|p| !p.is_empty())
+        {
+            return;
+        }
         let Some(Deletion {
             plans: Some(plans), ..
         }) = self.delete.take()
         else {
             return;
         };
+        if crate::shell::overlay_active(window, cx).as_deref() == Some("archive.delete") {
+            crate::shell::close_overlay(window, cx);
+        }
         let task = self.scope.edit_session(
             cx,
             EditSession::Delete(plans.into_iter().map(|p| p.id).collect()),
@@ -575,65 +687,6 @@ impl Render for Archive {
                     .test_support()
                     .child(ui::input(&self.filter, cx)),
             );
-        if let Some(d) = &self.delete {
-            let mut panel = div()
-                .id("archive.delete")
-                .test_support()
-                .flex()
-                .flex_col()
-                .gap(GAP)
-                .p(GAP)
-                .bg(t.popover_bg)
-                .rounded(ui::radius::WIDGET)
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(d.title.clone()),
-                );
-            let empty = d.plans.as_ref().is_some_and(Vec::is_empty);
-            panel =
-                match &d.plans {
-                    None => panel.child(div().text_color(t.muted).child("Checking worktrees…")),
-                    Some(_) if empty => {
-                        panel.child(div().text_color(t.muted).child("Nothing to delete."))
-                    }
-                    Some(plans) => panel.children(plans.iter().map(|p| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(p.name.clone()),
-                            )
-                            .children(plan_lines(p).into_iter().map(|l| {
-                                div().text_color(t.muted).text_size(text::small()).child(l)
-                            }))
-                    })),
-                };
-            page = page.child(
-                panel.child(
-                    div()
-                        .flex()
-                        .gap(GAP)
-                        .child(
-                            ui::quiet_button("sessions.archive.delete.cancel", "Cancel", cx)
-                                .test_support()
-                                .on_hint_click(cx.listener(|s, _, _, cx| {
-                                    s.delete = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .when(d.plans.as_ref().is_some_and(|p| !p.is_empty()), |row| {
-                            row.child(
-                                ui::danger_button("sessions.archive.delete.confirm", "Delete", cx)
-                                    .test_support()
-                                    .on_hint_click(cx.listener(|s, _, _, cx| s.confirm_delete(cx))),
-                            )
-                        }),
-                ),
-            );
-        }
         let mut showed_session = false;
         for (i, set) in self.archived.iter().enumerate() {
             let chats = groups.remove(&Some(set.id.as_str())).unwrap_or_default();
@@ -679,7 +732,11 @@ impl Render for Archive {
                                 .child(
                                     ui::quiet_button("sessions.archive.cleanup", cleanup_label, cx)
                                         .test_support()
-                                        .on_hint_click(cx.listener(|s, _, _, cx| s.older_than(cx))),
+                                        .on_hint_click(
+                                            cx.listener(|s, _, window, cx| {
+                                                s.older_than(window, cx)
+                                            }),
+                                        ),
                                 ),
                         ),
                 );
@@ -813,10 +870,11 @@ impl Render for Archive {
                                         )
                                         .test_support()
                                         .on_hint_click(
-                                            cx.listener(move |s, _, _, cx| {
+                                            cx.listener(move |s, _, window, cx| {
                                                 s.preview_delete(
                                                     format!("Delete {name}?"),
                                                     vec![delete_id.clone()],
+                                                    window,
                                                     cx,
                                                 )
                                             }),

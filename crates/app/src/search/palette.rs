@@ -1266,6 +1266,7 @@ impl Render for Palette {
             .flatten();
         let head = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(space::LG)
             .pt(space::LG)
@@ -1315,8 +1316,8 @@ impl Render for Palette {
         )
         .track_scroll(&self.scroll)
         .test_support()
-        .h(theme::scale(ROW) * n as f32 + space::MD)
-        .max_h(px(420.))
+        .flex_initial()
+        .h((theme::scale(ROW) * n as f32 + space::MD).min(px(420.)))
         .min_h_0()
         .px(space::MD)
         .pb(space::MD);
@@ -1366,8 +1367,10 @@ impl Render for Palette {
             .role(Role::Dialog)
             .aria_label(title)
             .flex()
+            .flex_1()
             .flex_col()
-            .max_h(window.viewport_size().height * 0.8)
+            .min_h_0()
+            .overflow_hidden()
             .when(scoped, |d| {
                 d.capture_key_down(cx.listener(
                     |this, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -1425,6 +1428,7 @@ impl Render for Palette {
                     div()
                         .id("palette.source")
                         .test_support()
+                        .flex_none()
                         .aria_label(source.clone())
                         .px(space::XL)
                         .text_color(t.muted)
@@ -1432,7 +1436,14 @@ impl Render for Palette {
                         .child(source),
                 )
             })
-            .child(div().pt(space::XS).px(space::MD).pb(space::MD).child(query))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(space::XS)
+                    .px(space::MD)
+                    .pb(space::MD)
+                    .child(query),
+            )
             .map(|d| {
                 if n == 0 {
                     d.child(empty)
@@ -1475,6 +1486,8 @@ impl Render for Palette {
             radius::PALETTE,
             |_, cx| close(cx),
             dialog,
+            None,
+            window,
             cx,
         )
     }

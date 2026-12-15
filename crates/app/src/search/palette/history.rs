@@ -2,8 +2,9 @@ mod state;
 
 use gpui_kit::base::{FocusTrapElement, TestSupportExt};
 use gpui_kit::{
-    App, Context, Div, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, Modifiers,
-    ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    Modifiers, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use super::{Item, Mode, Palette, Row, Search, Workspace};
@@ -258,17 +259,7 @@ impl Palette {
                     cx.listener(move |this, _, w, cx| this.history_command(&key, command, w, cx)),
                 )
         });
-        let mut dialog = div()
-            .id("palette.history")
-            .test_support()
-            .role(if page.confirming {
-                Role::AlertDialog
-            } else {
-                Role::Dialog
-            })
-            .aria_label(title.clone())
-            .track_focus(&page.focus)
-            .tab_group()
+        let mut body = div()
             .flex()
             .flex_col()
             .gap(space::SM)
@@ -285,16 +276,14 @@ impl Palette {
                     .id("palette.history.title")
                     .test_support()
                     .aria_label(title.clone())
-                    .max_h(window.viewport_size().height * 0.25)
-                    .overflow_y_scroll()
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .child(title.clone()),
             );
         if page.confirming
             && let Some(note) = chat.history(cx).and_then(|h| h.delete_note())
         {
-            dialog = dialog.child(
+            body = body.child(
                 div()
                     .id("palette.history.note")
                     .test_support()
@@ -303,18 +292,37 @@ impl Palette {
             );
         }
         let choices = div()
+            .px(space::LG)
+            .py(space::MD)
             .flex()
             .gap(space::XS)
             .map(|d| {
                 if page.confirming {
-                    d.justify_end()
+                    d.flex_wrap().justify_end()
                 } else {
                     d.flex_col()
                 }
             })
-            .children(buttons);
-        let dialog = dialog.child(choices).capture_key_down(cx.listener(
-            move |this, event: &KeyDownEvent, w, cx| {
+            .children(buttons)
+            .into_any_element();
+        let dialog = div()
+            .id("palette.history")
+            .test_support()
+            .role(if page.confirming {
+                Role::AlertDialog
+            } else {
+                Role::Dialog
+            })
+            .aria_label(title)
+            .track_focus(&page.focus)
+            .tab_group()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .overflow_hidden()
+            .child(ui::pinned(body, choices, cx))
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 if key == "escape" || menu_key(event) {
                     this.back_to_history(w, cx);
@@ -334,8 +342,7 @@ impl Palette {
                 }
                 w.prevent_default();
                 cx.stop_propagation();
-            },
-        ));
+            }));
         let palette = cx.weak_entity();
         ui::modal(
             ui::overlay::size::SHEET.min(window.viewport_size().width * 0.9),
@@ -345,6 +352,8 @@ impl Palette {
                 _ = palette.update(cx, |this, cx| this.back_to_history(w, cx));
             },
             dialog.focus_trap("palette.history", &page.focus),
+            None,
+            window,
             cx,
         )
     }

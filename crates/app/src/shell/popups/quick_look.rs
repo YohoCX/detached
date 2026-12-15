@@ -801,6 +801,7 @@ pub(crate) fn open(
     let layer = Layer::new(ID, "Quick Look", Kind::peek(), move |_, _| {
         body_view.clone().into_any_element()
     })
+    .fixed()
     .trigger_key("space")
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(header_view.clone(), cx))

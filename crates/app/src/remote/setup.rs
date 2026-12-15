@@ -122,6 +122,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         Kind::sheet(SHEET_WIDTH),
         move |_, _| body_view.clone().into_any_element(),
     )
+    .fixed()
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx));
     show_single(layer, window, cx);
@@ -1007,6 +1008,7 @@ impl Render for SetupSheet {
                     .into_any_element();
                 let footer = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(space::MD)
@@ -1248,6 +1250,7 @@ impl Render for SetupSheet {
                     .into_any_element();
                 let footer = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(space::MD)
@@ -1494,6 +1497,7 @@ impl Render for SetupSheet {
                     .into_any_element();
                 let footer = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(space::MD)
@@ -1798,6 +1802,7 @@ impl Render for SetupSheet {
                 };
                 let footer = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(space::MD)
@@ -1967,6 +1972,7 @@ impl Render for SetupSheet {
                     .into_any_element();
                 let footer = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(space::MD)
@@ -1992,7 +1998,7 @@ impl Render for SetupSheet {
             }
         };
 
-        ui::overlay::sheet_body(
+        ui::pinned(
             div().p(space::XL).child(body),
             div()
                 .px(space::XL)

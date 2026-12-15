@@ -34,12 +34,15 @@ pub(super) fn open(scope: Scope, window: &mut Window, cx: &mut App) {
         picker.load(None, cx);
         picker
     });
+    let body_picker = picker.clone();
     let layer = Layer::new(
         "repos.hostFolders",
         "Add a host folder",
         overlay::Kind::sheet(overlay::size::SHEET),
-        move |_, _| picker.clone().into_any_element(),
-    );
+        move |_, _| body_picker.clone().into_any_element(),
+    )
+    .fixed()
+    .primary(move |w, cx| picker.update(cx, |this, cx| this.add(w, cx)));
     shell::open_overlay(layer, window, cx);
 }
 
@@ -137,18 +140,18 @@ impl Picker {
 
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .p(space::LG)
+        let top = div()
+            .flex_none()
+            .px(space::LG)
+            .pt(space::LG)
+            .pb(space::SM)
             .child(
                 div()
                     .id("repos.folderPath")
                     .test_support()
                     .flex()
                     .gap(space::SM)
-                    .child(div().flex_1().child(ui::input(&self.path, cx)))
+                    .child(div().flex_1().min_w_0().child(ui::input(&self.path, cx)))
                     .child(
                         ui::quiet_button("repos.browseHostFolder", "Browse", cx)
                             .test_support()
@@ -156,7 +159,13 @@ impl Render for Picker {
                                 b.on_hint_click(cx.listener(|this, _, _, cx| this.browse(cx)))
                             }),
                     ),
-            )
+            );
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .px(space::LG)
+            .pb(space::LG)
             .children(
                 self.error
                     .iter()
@@ -164,6 +173,7 @@ impl Render for Picker {
                     .map(|error| div().text_color(theme(cx).error).child(error.clone())),
             )
             .children(self.loading.then(|| ui::loading(cx)));
+        let mut footer = None;
         if let Some(folders) = &self.folders {
             let folder = folders.path.clone();
             body = body
@@ -171,8 +181,10 @@ impl Render for Picker {
                 .child(
                     div()
                         .id("repos.folderChildren")
-                        .max_h(overlay::size::PEEK_H / 2.)
-                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(space::XS)
                         .children(folders.parent.iter().chain(&folders.children).map(|path| {
                             let parent = folders.parent.as_ref() == Some(path);
                             let label = if parent {
@@ -205,25 +217,44 @@ impl Render for Picker {
                 "Add this folder"
             };
             if !self.loading && self.error.is_none() {
-                body = body.child(
-                    ui::disabled(
-                        ui::primary_button("repos.addHostFolder", title, cx)
-                            .aria_label(format!("{title}: {folder}"))
-                            .when(enabled, |b| {
-                                b.on_hint_click(
-                                    cx.listener(|this, _, window, cx| this.add(window, cx)),
-                                )
-                            })
-                            .when(!enabled, |b| b.opacity(0.5)),
-                        !enabled,
-                    )
-                    .test_support(),
+                footer = Some(
+                    div()
+                        .px(space::LG)
+                        .py(space::MD)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(space::SM)
+                        .when(
+                            !self.saving && self.path.read(cx).value().trim() != self.browsed,
+                            |d| d.child("Browse the entered path before adding it."),
+                        )
+                        .child(
+                            ui::disabled(
+                                ui::primary_button("repos.addHostFolder", title, cx)
+                                    .aria_label(format!("{title}: {folder}"))
+                                    .when(enabled, |b| {
+                                        b.on_hint_click(
+                                            cx.listener(|this, _, window, cx| this.add(window, cx)),
+                                        )
+                                    })
+                                    .when(!enabled, |b| b.opacity(0.5)),
+                                !enabled,
+                            )
+                            .test_support(),
+                        )
+                        .into_any_element(),
                 );
             }
-            if !self.loading && !self.saving && self.path.read(cx).value().trim() != self.browsed {
-                body = body.child("Browse the entered path before adding it.");
-            }
         }
-        body
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .overflow_hidden()
+            .child(top)
+            .child(ui::pinned(body, footer, cx))
     }
 }

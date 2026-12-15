@@ -1335,3 +1335,68 @@ fn search_repo_picker_sync_and_everywhere_cross_repo_branch_checkout(cx: &mut Te
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn palette_list_and_history_actions_stay_reachable_at_720x480_with_large_text(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::chat_index::{self, Home};
+    use gpui_kit::{SharedString, size};
+
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let main = repo(sb, "app");
+        let tree = sb.path("app-hist").display().to_string();
+        sb.git(&main, &["worktree", "add", "-b", "hist", &tree]);
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let set =
+            detached_core::sessions::adopt(&sb.state, &ws, "Hist", std::slice::from_ref(&tree))
+                .unwrap();
+        session = set.id;
+        chat_index::created_in(&sb.state, "chat-long-history", "codex", Some(&tree)).unwrap();
+        chat_index::place(
+            &sb.state,
+            "chat-long-history",
+            &tree,
+            Home {
+                workspace: ws,
+                session: session.clone(),
+                provider: Some("codex".into()),
+                title: Some("Very long conversation title ".repeat(12)),
+                ..Home::default()
+            },
+        )
+        .unwrap();
+    });
+
+    // 1. Open palette history action dialog from sessions rail, then test at 720x480 +3 text.
+    app.simulate_resize(size(px(1440.), px(900.)));
+    app.click(SharedString::from(format!("sessions.expand.{session}")));
+    let earlier = SharedString::from(format!("sessions.earlier.{session}"));
+    wait_until(app, |cx| cx.find(earlier.clone()).is_some());
+    app.click(earlier);
+    wait_until(app, |cx| {
+        cx.find(("palette.chat.actions", 0usize)).is_some()
+    });
+    app.click(("palette.chat.actions", 0usize));
+    wait_until(app, |cx| {
+        cx.find(("palette.history.action", 2usize)).is_some()
+    });
+
+    compact_large_text(app);
+    assert_reachable(app, ("palette.history.action", 0usize));
+    assert_reachable(app, ("palette.history.action", 2usize));
+    app.click(("palette.history.action", 2usize));
+    wait_until(app, |cx| cx.find("palette.history.note").is_some());
+    assert_reachable(app, ("palette.history.action", 0usize));
+    assert_reachable(app, ("palette.history.action", 1usize));
+    app.press("escape");
+    app.press("escape");
+    wait_until(app, |cx| cx.find("palette").is_none());
+
+    // 2. Find Action palette list flexes inside modal so palette.hint stays reachable.
+    app.press("secondary-shift-p");
+    wait_until(app, |cx| cx.find("palette.hint").is_some());
+    assert_reachable(app, "palette.list");
+    assert_reachable(app, "palette.hint");
+}

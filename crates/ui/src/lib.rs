@@ -29,10 +29,11 @@ use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    Animation, AnimationElement, AnimationExt, App, BoxShadow, Div, ElementId, Entity, FontWeight,
-    Global, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window,
-    div, ease_out_quint, prelude::FluentBuilder, px, relative, transparent_black,
+    Animation, AnimationElement, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, Entity,
+    FontWeight, Global, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    StyledText, Window, div, ease_out_quint, prelude::FluentBuilder, px, relative,
+    transparent_black,
 };
 
 pub use agent_resources::agent_resources_slot;
@@ -42,7 +43,7 @@ pub use disabled::disabled;
 pub use grip::{Edge, pane};
 pub use icon::{Icon, spinner};
 pub use menu::Menu;
-pub use overlay::{Layer, Overlay};
+pub use overlay::{Layer, Overlay, pinned};
 pub use popup::{DrawnMenu, popup};
 pub use quota_meter::{QuotaLayout, quota_meter};
 pub use repo_picker::{RepoScope, repo_chip, repo_picker};
@@ -239,16 +240,22 @@ pub fn marker(cx: &App) -> BoxShadow {
         .inset()
 }
 
-/// `content` in a glass box `width` wide over a scrim that tints the window: `top` down as a
-/// fraction of the height, centered. Clicking the scrim calls `close`.
+/// `body` (and optional pinned `footer`) in a bounded glass box `width` wide over a scrim that
+/// tints the window: `top` down as a fraction of the height, centered. Clicking the scrim calls
+/// `close`.
+#[allow(clippy::too_many_arguments)]
 pub fn modal(
     width: Pixels,
     top: f32,
     radius: Pixels,
     close: impl Fn(&mut Window, &mut App) + 'static,
-    content: impl IntoElement,
+    body: impl IntoElement,
+    footer: impl Into<Option<AnyElement>>,
+    window: &Window,
     cx: &App,
 ) -> Div {
+    let vp = window.viewport_size();
+    let max_h = (vp.height * (1. - top) - space::XL).max(space::PAGE * 4.);
     let scrim = div()
         .id("scrim")
         .test_support()
@@ -261,15 +268,22 @@ pub fn modal(
     let scrim = scrim.with_animation("scrim.in", Animation::new(motion::BASE), |s, t| {
         s.opacity(t)
     });
+    let inner = match footer.into() {
+        Some(footer) => pinned(body, footer, cx).into_any_element(),
+        None => body.into_any_element(),
+    };
     let content = glass(div(), cx)
+        .id("modal.panel")
+        .test_support()
         .w(width)
         .max_w(relative(0.95))
+        .max_h(max_h)
         .rounded(radius)
         .flex()
         .flex_col()
         .overflow_hidden()
         .occlude()
-        .child(content);
+        .child(inner);
     let content = appear("modal.in", content, 10., motion::BASE);
     div().absolute().inset_0().child(scrim).child(
         div()
@@ -1240,7 +1254,7 @@ mod tests {
 
         struct ModalProbe;
         impl Render for ModalProbe {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div().relative().size_full().child(modal(
                     px(600.),
                     0.1,
@@ -1249,8 +1263,15 @@ mod tests {
                     div()
                         .id("modal.inner")
                         .test_support()
-                        .h(px(80.))
+                        .h(px(1200.))
                         .child("Hi"),
+                    div()
+                        .id("modal.footer")
+                        .test_support()
+                        .h(px(40.))
+                        .child("OK")
+                        .into_any_element(),
+                    window,
                     cx,
                 ))
             }
@@ -1268,13 +1289,25 @@ mod tests {
             .update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| ModalProbe)))
             .unwrap();
         let cx = &mut VisualTestContext::from_window(window, cx);
-        let inner = cx.update(|w, cx| {
+        let (panel, inner, footer) = cx.update(|w, cx| {
             w.render_frame(cx);
-            w.find("modal.inner").bounds()
+            (
+                w.find("modal.panel").bounds(),
+                w.find("modal.inner").bounds(),
+                w.find("modal.footer").bounds(),
+            )
         });
         assert!(
             inner.size.width <= px(360. * 0.95) + px(1.),
             "modal should clamp to 95% of 360px viewport: {inner:?}"
+        );
+        assert!(
+            panel.bottom() <= px(400.),
+            "modal should cap height at viewport: {panel:?}"
+        );
+        assert!(
+            footer.bottom() <= panel.bottom() + px(1.) && footer.size.height >= px(39.),
+            "modal footer pinned inside panel: {footer:?} vs {panel:?}"
         );
     }
 }

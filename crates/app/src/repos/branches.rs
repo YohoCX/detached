@@ -1005,12 +1005,17 @@ impl Popup {
                 }),
             )
             .track_scroll(&self.scroll)
+            .flex_initial()
             .h(px(n.min(16) as f32 * 28.))
+            .min_h_0()
             .into_any_element()
         };
         div()
             .flex()
+            .flex_1()
             .flex_col()
+            .min_h_0()
+            .overflow_hidden()
             .child(search(&self.query, "branches.query", cx))
             .child(body)
             .into_any_element()
@@ -1058,9 +1063,19 @@ impl Popup {
         });
         div()
             .flex()
+            .flex_1()
             .flex_col()
+            .min_h_0()
+            .overflow_hidden()
             .child(head)
-            .children(entries)
+            .child(
+                div()
+                    .id("branches.menu.list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(entries),
+            )
             .into_any_element()
     }
 
@@ -1136,7 +1151,10 @@ impl Popup {
         let query = self.text.read(cx).value();
         div()
             .flex()
+            .flex_1()
             .flex_col()
+            .min_h_0()
+            .overflow_hidden()
             .child(title(None, format!("Tracking branch for {branch}"), None))
             .child(search(&self.text, "branches.remote", cx))
             .when(rows.is_empty(), |d| {
@@ -1171,6 +1189,8 @@ impl Popup {
             .child(
                 div()
                     .id("branches.tracks")
+                    .flex_1()
+                    .min_h_0()
                     .max_h(px(300.))
                     .overflow_y_scroll()
                     .children(rows),
@@ -1240,33 +1260,40 @@ impl Popup {
                     cx.listener(move |this, _, window, cx| this.del(n.clone(), true, window, cx)),
                 ),
             });
-        div()
+        let body = div()
+            .min_w_0()
+            .px(ui::space::XL)
+            .py(ui::space::SM)
             .flex()
             .flex_col()
-            .min_w_0()
-            .child(title(None, format!("{name} is not fully merged"), None))
+            .gap(ui::space::SM)
+            .child(div().text_color(t.muted).child(format!(
+                "These commits are only on {name}; deleting it loses them:"
+            )))
             .child(
                 div()
-                    .min_w_0()
-                    .px(ui::space::XL)
+                    .id("branches.commits")
+                    .border_1()
+                    .border_color(t.line)
+                    .rounded(radius::WIDGET)
+                    .px(ui::space::MD)
                     .py(ui::space::SM)
-                    .child(div().text_color(t.muted).child(format!(
-                        "These commits are only on {name}; deleting it loses them:"
-                    )))
-                    .child(
-                        div()
-                            .id("branches.commits")
-                            .max_h(px(300.))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(t.line)
-                            .rounded(radius::WIDGET)
-                            .px(ui::space::MD)
-                            .py(ui::space::SM)
-                            .children(rows),
-                    )
-                    .child(buttons(cancel(&self.cancel, cx), force)),
-            )
+                    .children(rows),
+            );
+        let footer = div()
+            .px(ui::space::XL)
+            .py(ui::space::SM)
+            .child(buttons(cancel(&self.cancel, cx), force))
+            .into_any_element();
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(title(None, format!("{name} is not fully merged"), None))
+            .child(ui::pinned(body, footer, cx))
             .into_any_element()
     }
 
@@ -1313,6 +1340,7 @@ impl Render for Popup {
         .map(|picker| {
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_between()
                 .gap(ui::space::SM)
@@ -1338,7 +1366,10 @@ impl Render for Popup {
         };
         let body = div()
             .flex()
+            .flex_1()
             .flex_col()
+            .min_h_0()
+            .overflow_hidden()
             .track_focus(&self.focus)
             // The text fields bind these keys; the rest reach the key down handler.
             .capture_action(on::<MoveUp>("up", cx))
@@ -1370,7 +1401,10 @@ impl Render for Popup {
             .role(Role::Dialog)
             .aria_label("Branches")
             .flex()
+            .flex_1()
             .flex_col()
+            .min_h_0()
+            .overflow_hidden()
             .w(px(440.))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" && this.key("escape", window, cx) {
@@ -1400,7 +1434,7 @@ fn on<A: Action>(
 }
 
 fn search(input: &Entity<InputState>, id: &'static str, cx: &App) -> Div {
-    div().px(ui::space::MD).pb(ui::space::SM).child(
+    div().flex_none().px(ui::space::MD).pb(ui::space::SM).child(
         Styled::h(ui::input(input, cx), px(36.))
             .id(id)
             .text_size(text::title()),
@@ -1423,6 +1457,7 @@ fn title(back: Option<AnyElement>, text: String, trailing: Option<AnyElement>) -
         .child(text);
     div()
         .flex()
+        .flex_none()
         .items_center()
         .gap(ui::space::SM)
         .min_w_0()
@@ -1447,9 +1482,9 @@ fn pad(text: impl Into<SharedString>, cx: &App) -> Div {
 fn buttons(cancel: impl IntoElement, confirm: impl IntoElement) -> Div {
     div()
         .flex()
+        .flex_wrap()
         .justify_end()
         .gap(ui::space::MD)
-        .mt(ui::space::MD)
         .child(cancel)
         .child(confirm)
 }

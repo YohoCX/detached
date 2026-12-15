@@ -214,50 +214,33 @@ impl Render for Sheet {
         } else {
             "Rename session"
         };
-        let section = div()
-            .id("sessions.sheet")
-            .test_support()
-            .role(Role::Dialog)
-            .aria_label(title)
-            .flex()
-            .flex_col()
-            .gap(GAP)
-            .p(GAP * 2.)
-            .capture_action(cx.listener(|s, _: &Escape, window, cx| {
-                s.close(window, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|s, _: &Enter, window, cx| {
-                s.submit(window, cx);
-                cx.stop_propagation();
-            }))
-            .child(
-                div()
-                    .text_size(text::title())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(GAP / 2.)
-                    .child(
-                        div()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child("Session name"),
-                    )
-                    .child(ui::input(&self.name, cx).id("sessions.name")),
-            );
+        let header = div()
+            .flex_none()
+            .px(GAP * 2.)
+            .pt(GAP * 2.)
+            .pb(GAP)
+            .text_size(text::title())
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title);
+        let section = div().flex().flex_col().gap(GAP).px(GAP * 2.).pb(GAP).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(GAP / 2.)
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child("Session name"),
+                )
+                .child(ui::input(&self.name, cx).id("sessions.name")),
+        );
         let body = if adopting {
             let mut list = div()
                 .id("sessions.candidates")
                 .flex()
                 .flex_col()
-                .gap(GAP / 2.)
-                .max_h(window.viewport_size().height * 0.48)
-                .overflow_y_scroll();
+                .gap(GAP / 2.);
             for (i, row) in form.rows.iter().enumerate() {
                 let checked = form.selected.get(&row.repo) == Some(&row.path);
                 let (repo, path) = (row.repo.clone(), row.path.clone());
@@ -341,33 +324,54 @@ impl Render for Sheet {
         };
         let disabled =
             form.saving || self.name.read(cx).value().trim().is_empty() || (adopting && n == 0);
-        let body = body
-            .when_some(form.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("sessions.error")
-                        .test_support()
-                        .text_color(t.error)
-                        .child(e),
-                )
-            })
-            .child(
+        let body = body.when_some(form.error.clone(), |d, e| {
+            d.child(
                 div()
-                    .flex()
-                    .justify_end()
-                    .gap(GAP)
-                    .child(
-                        ui::quiet_button("sessions.cancel", "Cancel", cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|s, _, window, cx| s.close(window, cx))),
-                    )
-                    .child(
-                        ui::primary_button("sessions.submit", label, cx)
-                            .test_support()
-                            .when(disabled, |d| d.opacity(0.5))
-                            .on_hint_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
-                    ),
-            );
+                    .id("sessions.error")
+                    .test_support()
+                    .text_color(t.error)
+                    .child(e),
+            )
+        });
+        let footer = div()
+            .px(GAP * 2.)
+            .py(GAP)
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(GAP)
+            .child(
+                ui::quiet_button("sessions.cancel", "Cancel", cx)
+                    .test_support()
+                    .on_hint_click(cx.listener(|s, _, window, cx| s.close(window, cx))),
+            )
+            .child(
+                ui::primary_button("sessions.submit", label, cx)
+                    .test_support()
+                    .when(disabled, |d| d.opacity(0.5))
+                    .on_hint_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
+            )
+            .into_any_element();
+        let dialog = div()
+            .id("sessions.sheet")
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label(title)
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .overflow_hidden()
+            .capture_action(cx.listener(|s, _: &Escape, window, cx| {
+                s.close(window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|s, _: &Enter, window, cx| {
+                s.submit(window, cx);
+                cx.stop_propagation();
+            }))
+            .child(header)
+            .child(ui::pinned(body, footer, cx));
         let handle = cx.weak_entity();
         ui::modal(
             px(560.),
@@ -376,7 +380,9 @@ impl Render for Sheet {
             move |window, cx| {
                 _ = handle.update(cx, |s, cx| s.close(window, cx));
             },
-            body,
+            dialog,
+            None,
+            window,
             cx,
         )
     }

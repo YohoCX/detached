@@ -21,7 +21,7 @@ use ui::overlay::{Kind, Layer};
 use ui::page::{button, muted, primary};
 use ui::{self, space};
 
-pub(super) fn open(scope: Scope, path: PathBuf, window: &mut Window, cx: &mut App) {
+pub fn open(scope: Scope, path: PathBuf, window: &mut Window, cx: &mut App) {
     let session = Workspace::get(cx).session_id_in(scope.id()).into();
     let host = crate::remote::host_for(scope.id(), cx)
         .map(|host| host.name)
@@ -49,6 +49,7 @@ pub(super) fn open(scope: Scope, path: PathBuf, window: &mut Window, cx: &mut Ap
         Kind::sheet(px(520.)),
         move |_, _| shown.clone().into_any_element(),
     )
+    .fixed()
     .watch(&view);
     if crate::shell::overlay_active(window, cx).is_some() {
         crate::shell::replace_overlay(layer, window, cx);
@@ -309,8 +310,6 @@ impl Render for Sheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let source = format!("Source · {}", self.host);
         let mut out = div()
-            .id("report.save.sheet")
-            .test_support()
             .flex()
             .flex_col()
             .gap(space::MD)
@@ -331,6 +330,7 @@ impl Render for Sheet {
                         .aria_label(caption),
                 )
             });
+        let mut actions = vec![];
         match &self.state {
             State::Idle => {}
             State::Choosing => out = out.child(muted("Choose a folder on this computer…", cx)),
@@ -357,26 +357,24 @@ impl Render for Sheet {
                 );
             }
             State::Failed(why) => {
-                out = out
-                    .child(ui::page::error("report.save.error", why.clone(), cx))
-                    .child(button(
-                        "report.save.retry",
-                        "Retry",
-                        true,
-                        cx,
-                        |s, w, cx| s.start(false, w, cx),
-                    ));
+                out = out.child(ui::page::error("report.save.error", why.clone(), cx));
+                actions.push(
+                    button("report.save.retry", "Retry", true, cx, |s, w, cx| {
+                        s.start(false, w, cx)
+                    })
+                    .into_any_element(),
+                );
             }
             State::Saved(path) => {
                 let local = url::Url::from_file_path(path).ok();
-                out = out
-                    .child(
-                        div()
-                            .id("report.save.complete")
-                            .test_support()
-                            .child(format!("Saved · {}", path.display())),
-                    )
-                    .child(button(
+                out = out.child(
+                    div()
+                        .id("report.save.complete")
+                        .test_support()
+                        .child(format!("Saved · {}", path.display())),
+                );
+                actions.push(
+                    button(
                         "report.save.open",
                         "Open in browser",
                         local.is_some(),
@@ -386,17 +384,36 @@ impl Render for Sheet {
                                 cx.open_url(url.as_str());
                             }
                         },
-                    ));
+                    )
+                    .into_any_element(),
+                );
             }
         }
-        out.when(!self.busy(), |d| {
-            d.child(primary(
-                "report.save.choose",
-                "Save to this computer…",
-                true,
-                cx,
-                |s, w, cx| s.start(true, w, cx),
-            ))
-        })
+        if !self.busy() {
+            actions.push(
+                primary(
+                    "report.save.choose",
+                    "Save to this computer…",
+                    true,
+                    cx,
+                    |s, w, cx| s.start(true, w, cx),
+                )
+                .into_any_element(),
+            );
+        }
+        let footer = (!actions.is_empty()).then(|| {
+            div()
+                .px(space::LG)
+                .py(space::MD)
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap(space::SM)
+                .children(actions)
+                .into_any_element()
+        });
+        ui::pinned(out, footer, cx)
+            .id("report.save.sheet")
+            .test_support()
     }
 }

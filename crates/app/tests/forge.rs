@@ -587,11 +587,9 @@ fn creates_an_mr_from_the_current_branch(cx: &mut TestAppContext) {
     assert!(cx.find("mr.form").is_none(), "Escape closes the form");
     pane_item(cx, "Create merge request…");
     wait_until(cx, |cx| cx.find("mr.form").is_some());
-    let (icon, form) = (cx.find("mr.new").unwrap(), cx.find("mr.form").unwrap());
-    let (form, icon) = (form.bounds(), icon.bounds());
-    assert_eq!(
-        (form.top() - icon.bottom(), form.left()),
-        (px(8.), icon.left())
+    assert!(
+        cx.find("overlay.panel").is_some(),
+        "Create MR opens in an overlay sheet"
     );
     let from = label(cx, "mr.from");
     assert_eq!(from.as_deref(), Some("group/app:topic into group/app"));
@@ -2722,4 +2720,47 @@ fn mr_create_asks_checkout_from_all_repos_and_overview(cx: &mut TestAppContext) 
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(gitlab)
     );
+}
+
+#[gpui_kit::test]
+fn create_mr_sheet_pins_footer_and_submits_on_mod_enter_at_720x480_with_large_text(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, forge, _) = open_forge(cx);
+    let cx = &mut app;
+    let repo = cx.sb.forge_dir().join("gitlab");
+    cx.sb.git(&repo, &["switch", "-qc", "topic-sheet"]);
+    cx.sb
+        .commit_files(&repo, "topic sheet work", [("sheet.txt", "ok\n")]);
+    cx.sb.git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/topic-sheet", "HEAD"],
+    );
+    cx.sb.git(
+        &repo,
+        &["branch", "-q", "--set-upstream-to", "origin/topic-sheet"],
+    );
+    show(cx, "gitlab");
+    cx.update(|_, cx| invalidate::rescan(cx));
+    let path = repo.display().to_string();
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| Repo::get(cx, &path)?.status()?.upstream.clone())
+            .as_deref()
+            == Some("origin/topic-sheet")
+    });
+
+    pane_item(cx, "Merge requests");
+    compact_large_text(cx);
+    assert!(cx.update(|w, cx| actions::run(w, cx, "mr.create")));
+    wait_until(cx, |cx| cx.find("mr.form").is_some());
+    assert!(cx.find("overlay.panel").is_some());
+    assert_reachable(cx, "mr.cancel");
+    assert_reachable(cx, "mr.submit");
+
+    // Mod+Enter triggers Layer::primary to submit the MR form.
+    cx.press("secondary-enter");
+    wait_until(cx, |cx| shown_mr(cx) == Some(2));
+    assert!(cx.find("mr.form").is_none());
+    let api = "/gitlab/api/v4/projects/group/app/merge_requests";
+    assert!(wrote(&forge, api, None), "{:?}", forge.writes());
 }

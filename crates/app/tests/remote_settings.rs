@@ -1250,3 +1250,28 @@ fn remote_sheets_and_host_cards_hold_layout_at_768px_and_130_percent(cx: &mut Te
     assert_footer_in_panel(&mut app, "remote.netCheck.rerun");
     app.click("remote.netCheck.close");
 }
+
+#[gpui_kit::test]
+fn remote_settings_sheets_pin_footers_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    let mut app = open_app(cx);
+    let task = app.update(|_, cx| devices::local(cx, Command::SetEnabled(true)));
+    app.foreground_executor().block_test(task).unwrap();
+    compact_large_text(&mut app);
+
+    app.update(|_, cx| settings::open(cx, "remote"));
+    wait_until(&mut app, |cx| {
+        cx.find("settings.remote.addServer").is_some()
+    });
+
+    click_in_settings(&mut app, "settings.remote.addServer");
+    wait_until(&mut app, |cx| cx.find("remote.addServer.confirm").is_some());
+    assert_reachable(&mut app, "remote.addServer.cancel");
+    assert_reachable(&mut app, "remote.addServer.confirm");
+    app.click("remote.addServer.cancel");
+    wait_until(&mut app, |cx| cx.find("remote.addServer.sheet").is_none());
+
+    click_in_settings(&mut app, "settings.remote.off");
+    wait_until(&mut app, |cx| cx.find("remote.danger.confirm").is_some());
+    assert_reachable(&mut app, "remote.danger.cancel");
+    assert_reachable(&mut app, "remote.danger.confirm");
+}

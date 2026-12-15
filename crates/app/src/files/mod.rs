@@ -18,6 +18,7 @@ mod viewer;
 
 pub use api::*;
 pub use open::{cli_paths, listen, open_paths, url_paths};
+pub use report::open as open_report;
 
 use gpui_kit::{AnyView, App, AppContext, Window};
 use kernel::doc::Doc;

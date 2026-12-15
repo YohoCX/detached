@@ -92,7 +92,7 @@ impl Render for Notices {
                     (a.remaining(n.id), a.is_paused(n.id))
                 };
                 let focus = &self.focus[&n.id].0;
-                toast(n, remaining, paused, focus, cx)
+                toast(n, remaining, paused, focus, window, cx)
             })
             .collect();
         toast_stack(items, window)
@@ -118,6 +118,7 @@ fn toast(
     remaining: Option<(u64, u64)>,
     paused: bool,
     focus: &FocusHandle,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let t = theme(cx);
@@ -140,9 +141,6 @@ fn toast(
     let body = n.body.clone().map(|b| {
         div()
             .id("body")
-            .pl(space::LG)
-            .max_h(space::PAGE * 5.)
-            .overflow_y_scroll()
             .text_size(text::small())
             .text_color(if n.level == Level::Error {
                 t.fg
@@ -155,9 +153,6 @@ fn toast(
     let files = (!n.files.is_empty()).then(|| {
         div()
             .id("files")
-            .pl(space::LG)
-            .max_h(space::PAGE * 5.)
-            .overflow_y_scroll()
             .font_family(mono(cx))
             .text_size(text::label())
             .text_color(t.muted)
@@ -166,6 +161,22 @@ fn toast(
                     .iter()
                     .map(|file| div().py(space::XXS).truncate().child(file.clone())),
             )
+    });
+
+    let details = (body.is_some() || files.is_some()).then(|| {
+        div()
+            .id("toast.body")
+            .test_support()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .max_h(space::PAGE * 5.)
+            .overflow_y_scroll()
+            .gap(space::SM)
+            .pl(space::LG)
+            .children(body)
+            .children(files)
     });
 
     let primary: Option<AnyElement> = if let Some((label, act)) = n.action.clone() {
@@ -254,6 +265,8 @@ fn toast(
 
     let footer = div()
         .flex()
+        .flex_none()
+        .flex_wrap()
         .min_w_0()
         .items_center()
         .justify_between()
@@ -275,13 +288,14 @@ fn toast(
         )
         .children(primary);
 
+    let max_h = (window.viewport_size().height - space::XL * 2.).max(space::PAGE * 4.);
     let card = toast_card(("notice", id as usize), signal, n.title, Some(close), cx)
+        .max_h(max_h)
         .track_focus(focus)
         .on_hover(move |hovered: &bool, _, cx| {
             Activity::global(cx).update(cx, |a, cx| a.set_paused(id, *hovered, cx));
         })
-        .children(body)
-        .children(files)
+        .children(details)
         .child(footer)
         .children(progress);
 

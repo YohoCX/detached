@@ -771,7 +771,10 @@ impl Workspaces {
             .role(Role::Dialog)
             .aria_label("Workspace and host switcher")
             .flex()
+            .flex_1()
             .flex_col()
+            .min_h_0()
+            .overflow_hidden()
             .gap(space::XXS)
             .w(px(340.))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -783,13 +786,13 @@ impl Workspaces {
             .child(
                 div()
                     .id("workspaces.scroll")
+                    .flex_1()
                     .min_h_0()
-                    .max_h(window.viewport_size().height * 0.65)
                     .overflow_y_scroll()
                     .child(body),
             )
             .child(divider(cx))
-            .child(connect)
+            .child(div().flex_none().child(connect))
             .into_any_element()
     }
 }

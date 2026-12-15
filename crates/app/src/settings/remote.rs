@@ -1722,73 +1722,76 @@ fn open_danger_sheet(
     };
 
     let header_title = title.clone();
+    let footer_action = action.clone();
+    let footer_page = page.clone();
     let layer = Layer::new(DANGER_ID, title, Kind::sheet(DANGER_WIDTH), move |_, cx| {
         let t = theme(cx);
-        let action = action.clone();
-        let page = page.clone();
+        div()
+            .id("remote.danger.sheet")
+            .test_support()
+            .p(space::XL)
+            .child(
+                ui::card(div(), cx)
+                    .p(space::LG)
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .id("remote.danger.lead")
+                            .test_support()
+                            .aria_label(lead.clone())
+                            .text_size(text::body())
+                            .text_color(t.fg)
+                            .child(lead.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child(detail.clone()),
+                    ),
+            )
+            .into_any_element()
+    })
+    .footer(move |_, cx| {
+        let action = footer_action.clone();
+        let page = footer_page.clone();
         let confirm = if is_destructive {
             ui::danger_button("remote.danger.confirm", confirm_label, cx)
         } else {
             ui::primary_button("remote.danger.confirm", confirm_label, cx)
         };
         div()
-            .id("remote.danger.sheet")
-            .test_support()
+            .px(space::XL)
+            .py(space::LG)
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
             .child(
-                div().p(space::XL).child(
-                    ui::card(div(), cx)
-                        .p(space::LG)
-                        .flex()
-                        .flex_col()
-                        .gap(space::SM)
-                        .child(
-                            div()
-                                .id("remote.danger.lead")
-                                .test_support()
-                                .aria_label(lead.clone())
-                                .text_size(text::body())
-                                .text_color(t.fg)
-                                .child(lead.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child(detail.clone()),
-                        ),
-                ),
+                ui::quiet_button("remote.danger.cancel", "Cancel", cx)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Cancel")
+                    .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
             )
             .child(
-                div()
-                    .px(space::XL)
-                    .py(space::LG)
-                    .border_t_1()
-                    .border_color(t.line)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::MD)
-                    .child(
-                        ui::quiet_button("remote.danger.cancel", "Cancel", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Cancel")
-                            .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
-                    )
-                    .child(
-                        confirm
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label(confirm_label)
-                            .on_hint_click(move |_, w, cx| {
-                                shell::close_overlay(w, cx);
-                                _ = page.update(cx, |p, cx| p.run_danger(action.clone(), cx));
-                            }),
-                    ),
+                confirm
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(confirm_label)
+                    .on_hint_click(move |_, w, cx| {
+                        shell::close_overlay(w, cx);
+                        _ = page.update(cx, |p, cx| p.run_danger(action.clone(), cx));
+                    }),
             )
             .into_any_element()
+    })
+    .primary(move |w, cx| {
+        shell::close_overlay(w, cx);
+        _ = page.update(cx, |p, cx| p.run_danger(action.clone(), cx));
     })
     .header(move |_, cx| sheet_header(Some(signal), header_title.clone(), String::new(), None, cx));
     show_single(layer, window, cx);
@@ -2010,70 +2013,66 @@ impl Render for AddServerSheet {
             AddServerState::Failed(err) => error_line("remote.addServer.error", err.clone(), cx),
         };
 
-        div()
-            .id("remote.addServer.sheet")
-            .test_support()
+        let body = div()
+            .p(space::XL)
             .flex()
             .flex_col()
+            .gap(space::LG)
             .child(
                 div()
-                    .p(space::XL)
                     .flex()
                     .flex_col()
-                    .gap(space::LG)
+                    .gap(space::SM)
+                    .child(section_label("One-time code from detached-server", cx))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
+                            .items_center()
                             .gap(space::SM)
-                            .child(section_label("One-time code from detached-server", cx))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .child(div().flex_1().min_w_0().font_family(mono(cx)).child(
-                                        ui::input(&self.input, cx).id("remote.addServer.code"),
-                                    ))
-                                    .child(
-                                        ui::button("remote.addServer.check", "Check", cx)
-                                            .test_support()
-                                            .role(Role::Button)
-                                            .aria_label("Check")
-                                            .on_hint_click(
-                                                cx.listener(|this, _, _, cx| this.check(cx)),
-                                            ),
-                                    ),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(mono(cx))
+                                    .child(ui::input(&self.input, cx).id("remote.addServer.code")),
+                            )
+                            .child(
+                                ui::button("remote.addServer.check", "Check", cx)
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label("Check")
+                                    .on_hint_click(cx.listener(|this, _, _, cx| this.check(cx))),
                             ),
-                    )
-                    .child(ui::card(div(), cx).p(space::LG).child(status)),
-            )
-            .child(
-                div()
-                    .px(space::XL)
-                    .py(space::LG)
-                    .border_t_1()
-                    .border_color(t.line)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::MD)
-                    .child(
-                        ui::quiet_button("remote.addServer.cancel", "Cancel", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Cancel")
-                            .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
-                    )
-                    .child(
-                        ui::primary_button("remote.addServer.confirm", "Add server", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Add server")
-                            .when(!can_add, |b| b.opacity(0.5))
-                            .on_hint_click(cx.listener(|this, _, w, cx| this.enroll(w, cx))),
                     ),
             )
+            .child(ui::card(div(), cx).p(space::LG).child(status));
+        let footer = div()
+            .px(space::XL)
+            .py(space::LG)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
+            .child(
+                ui::quiet_button("remote.addServer.cancel", "Cancel", cx)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Cancel")
+                    .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
+            )
+            .child(
+                ui::primary_button("remote.addServer.confirm", "Add server", cx)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Add server")
+                    .when(!can_add, |b| b.opacity(0.5))
+                    .on_hint_click(cx.listener(|this, _, w, cx| this.enroll(w, cx))),
+            )
+            .into_any_element();
+        ui::pinned(body, footer, cx)
+            .id("remote.addServer.sheet")
+            .test_support()
     }
 }
 
@@ -2087,12 +2086,15 @@ fn open_add_server_sheet(
 ) {
     let view = cx.new(|cx| AddServerSheet::new(scope, host_name.clone(), relays, page, window, cx));
     let body = view.clone();
+    let primary_view = view.clone();
     let layer = Layer::new(
         ADD_SERVER_ID,
         "Add a relay server",
         Kind::sheet(SHEET_WIDTH),
         move |_, _| body.clone().into_any_element(),
     )
+    .fixed()
+    .primary(move |w, cx| primary_view.update(cx, |this, cx| this.enroll(w, cx)))
     .watch(&view)
     .header(move |_, cx| {
         sheet_header(
@@ -2490,6 +2492,7 @@ impl Render for NetCheckSheet {
             .px(space::XL)
             .py(space::LG)
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(space::MD)
@@ -2536,7 +2539,7 @@ impl Render for NetCheckSheet {
                     .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
             )
             .into_any_element();
-        ui::overlay::sheet_body(div().p(space::XL).child(body), footer, cx)
+        ui::pinned(div().p(space::XL).child(body), footer, cx)
             .id("remote.netCheck.sheet")
             .test_support()
     }
@@ -2558,6 +2561,7 @@ fn open_net_check_for(
         Kind::sheet(px(560.)),
         move |_, _| body.clone().into_any_element(),
     )
+    .fixed()
     .watch(&view)
     .header(move |_, cx| sheet_header(None, "Network check".into(), subtitle.clone(), None, cx));
     show_single(layer, window, cx);

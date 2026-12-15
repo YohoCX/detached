@@ -228,3 +228,21 @@ fn docs_repo_picker_switches_docs_and_create_index_without_changing_current(
         Some(api_path)
     );
 }
+
+#[gpui_kit::test]
+fn docs_index_preview_sheet_pins_footer_at_720x480_with_large_text(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, Path::new("/nowhere/claude"));
+        repo(sb, "bare");
+    });
+    compact_large_text(cx);
+    let bare = cx.sb.path("repos/bare");
+    show_docs(cx, &bare);
+    wait_until(cx, |cx| cx.find("docs.write-index").is_some());
+    cx.click("docs.write-index");
+    wait_until(cx, |cx| cx.find("docs.index-preview.send").is_some());
+    assert_reachable(cx, "docs.index-preview.cancel");
+    assert_reachable(cx, "docs.index-preview.send");
+}

@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +21,7 @@ use gpui_kit::{
 use kernel::doc::Doc;
 use kernel::invalidate;
 use kernel::ui_state;
+use kernel::workspace::Workspace;
 use render::{ImageFetch, Markdown};
 
 fn diff(app: &TestApp, path: &str, orig_path: Option<&str>) -> DiffDoc {
@@ -3173,4 +3174,24 @@ fn shift_f10_opens_context_menu_on_focused_tree_row(cx: &mut TestAppContext) {
             .and_then(|c| c.text().map(|s| s.to_string()))
             .is_some_and(|p| p.ends_with("hello.txt"))
     );
+}
+
+#[gpui_kit::test]
+fn save_report_sheet_pins_actions_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    compact_large_text(cx);
+    let long_name = format!("{}report.html", "quarterly diagnostics summary ".repeat(40));
+    let long_path = PathBuf::from("/host").join(long_name);
+    cx.update(|w, cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        files::open_report(scope, long_path, w, cx);
+    });
+    wait_until(cx, |cx| cx.find("report.save.choose").is_some());
+    let source = cx.find("report.save.source").unwrap().bounds();
+    let choose = cx.find("report.save.choose").unwrap().bounds();
+    assert!(
+        source.bottom() > choose.top(),
+        "report body must overflow into scroll: {source:?} vs {choose:?}"
+    );
+    assert_reachable(cx, "report.save.choose");
 }

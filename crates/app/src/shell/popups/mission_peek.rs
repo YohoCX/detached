@@ -429,6 +429,7 @@ impl Render for MissionPeek {
         let footer = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(space::MD)
@@ -437,13 +438,10 @@ impl Render for MissionPeek {
             .border_t_1()
             .border_color(t.line)
             .bg(t.card)
-            .overflow_hidden()
             .child(
                 div()
                     .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
+                    .flex_wrap()
                     .items_center()
                     .gap(space::MD)
                     .whitespace_nowrap()
@@ -456,7 +454,7 @@ impl Render for MissionPeek {
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap(space::SM)
                     .child(
@@ -518,6 +516,7 @@ pub(crate) fn open(session_id: String, window: &mut Window, cx: &mut App) {
         Kind::sheet(size::SHEET_WIDE),
         move |_, _| body_view.clone().into_any_element(),
     )
+    .fixed()
     .trigger_key("space")
     .watch(&view)
     .header(move |w, cx| {

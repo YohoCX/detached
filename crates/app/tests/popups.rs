@@ -1188,3 +1188,75 @@ fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppC
     }
     wait_until(app, |app| app.find("settings.appearance").is_some());
 }
+
+#[gpui_kit::test]
+fn event_popover_mission_peek_and_toasts_stay_reachable_at_720x480_with_large_text(
+    cx: &mut TestAppContext,
+) {
+    let mut tree_path = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let tree = worktree(sb, "api", "renewal");
+        sb.commit(&tree, "work.txt", "done\n", "session work");
+        sessions::adopt(&sb.state, &ws, "Renewal", &[tree.display().to_string()]).unwrap();
+        seed_council_finding(sb, &tree);
+        tree_path = tree.display().to_string();
+    });
+
+    compact_large_text(app);
+    let api_path = app.workspace(|w, _| w.repos().first().map(|r| r.path.clone()).unwrap());
+    app.update(|_, cx| {
+        kernel::council::refresh(cx, &api_path);
+        kernel::council::refresh(cx, &tree_path);
+    });
+    app.click("rail.overview");
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.rightRail"));
+    wait_until(app, |cx| {
+        (0..8usize)
+            .any(|i| label(cx, ("right.event", i)).is_some_and(|l| l.contains("Council finding")))
+    });
+    let idx = (0..8usize)
+        .find(|&i| label(app, ("right.event", i)).is_some_and(|l| l.contains("Council finding")))
+        .unwrap();
+    app.click(("right.event", idx));
+    wait_until(app, |app| app.find("event.popover.fix").is_some());
+    assert_reachable(app, "event.popover.fix");
+    assert_reachable(app, "event.popover.defer");
+    app.press("escape");
+    wait_until(app, |app| app.find("event.popover").is_none());
+
+    // Mission peek footer buttons wrap and stay reachable.
+    wait_until(app, |app| app.find("overview.ready.0").is_some());
+    app.click("overview.ready.0");
+    wait_until(app, |app| app.find("mission.peek.accept").is_some());
+    assert_reachable(app, "mission.peek.openRoom");
+    assert_reachable(app, "mission.peek.rework");
+    assert_reachable(app, "mission.peek.accept");
+    app.press("escape");
+    wait_until(app, |app| app.find("mission.peek").is_none());
+
+    // Toast stack caps height and keeps a tall toast's action button reachable.
+    app.activity(|a, cx| {
+        a.notify(
+            kernel::activity::Notice {
+                title: "Build finished with a long diagnostic report title that wraps onto lines"
+                    .into(),
+                body: Some("Diagnostic line with lots of detail.\n".repeat(40)),
+                files: (0..25)
+                    .map(|i| format!("crates/app/src/module_{i}.rs"))
+                    .collect(),
+                signal: Some(kernel::activity::ToastSignal::Fail),
+                action: Some((
+                    "Open log".into(),
+                    kernel::activity::ToastAction::Command("panel.log".into()),
+                )),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    settle(app);
+    wait_until(app, |app| app.find("toast.action").is_some());
+    assert_reachable(app, "toast.action");
+    assert_reachable(app, "overlay.toasts");
+}

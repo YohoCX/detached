@@ -1080,6 +1080,7 @@ pub(crate) fn open(key: Option<String>, window: &mut Window, cx: &mut App) {
     let layer = Layer::new(ID, "Needs you", Kind::sheet(size::SHEET), move |_, _| {
         body_view.clone().into_any_element()
     })
+    .fixed()
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(header_view.clone(), cx))
     .on_key(move |e, w, cx| key_view.update(cx, |v, cx| v.handle_key(e, w, cx)));

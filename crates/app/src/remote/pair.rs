@@ -204,6 +204,7 @@ pub fn open_connect(window: &mut Window, cx: &mut App) {
         Kind::sheet(SHEET_WIDTH),
         move |_, _| body_view.clone().into_any_element(),
     )
+    .fixed()
     .trigger_key("secondary-shift-c")
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx));
@@ -237,6 +238,7 @@ pub fn open_invite_for(target: InviteTarget, window: &mut Window, cx: &mut App) 
         Kind::sheet(SHEET_WIDTH),
         move |_, _| body_view.clone().into_any_element(),
     )
+    .fixed()
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx));
     show_single(layer, window, cx);
@@ -246,12 +248,15 @@ pub fn open_confirm(target: InviteTarget, knock: Knock, window: &mut Window, cx:
     let view = cx.new(|cx| ConfirmSheet::new(target, knock, window, cx));
     let header_view = view.clone();
     let body_view = view.clone();
+    let primary_view = view.clone();
     let layer = Layer::new(
         CONFIRM_ID,
         "Confirm new device",
         Kind::sheet(SHEET_WIDTH),
         move |_, _| body_view.clone().into_any_element(),
     )
+    .fixed()
+    .primary(move |w, cx| primary_view.update(cx, |this, cx| this.decide(true, w, cx)))
     .watch(&view)
     .header(move |_, cx| header_view.read(cx).render_header(cx));
     show_single(layer, window, cx);
@@ -767,6 +772,7 @@ impl Render for ConnectSheet {
                     .into_any_element();
                 let footer = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(space::MD)
@@ -888,6 +894,7 @@ impl Render for ConnectSheet {
                     .into_any_element();
                 let footer = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(space::MD)
@@ -1002,6 +1009,7 @@ impl Render for ConnectSheet {
                             .into_any_element();
                         let footer = div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(space::MD)
@@ -1086,6 +1094,7 @@ impl Render for ConnectSheet {
                         let expired = *heading == "Invitation expired";
                         let footer = div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(space::MD)
@@ -1175,6 +1184,7 @@ impl Render for ConnectSheet {
                     .into_any_element();
                 let footer = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(space::MD)
@@ -1203,20 +1213,17 @@ impl Render for ConnectSheet {
             }
         };
 
-        div()
-            .id("remote.connect.sheet")
-            .test_support()
-            .flex()
-            .flex_col()
-            .child(div().p(space::XL).child(body))
-            .child(
-                div()
-                    .px(space::XL)
-                    .py(space::LG)
-                    .border_t_1()
-                    .border_color(t.line)
-                    .child(footer),
-            )
+        ui::pinned(
+            div().p(space::XL).child(body),
+            div()
+                .px(space::XL)
+                .py(space::LG)
+                .child(footer)
+                .into_any_element(),
+            cx,
+        )
+        .id("remote.connect.sheet")
+        .test_support()
     }
 }
 
@@ -1648,40 +1655,36 @@ impl Render for InviteSheet {
             }
         };
 
-        div()
-            .id("remote.invite.sheet")
-            .test_support()
+        let footer = div()
+            .px(space::XL)
+            .py(space::LG)
             .flex()
-            .flex_col()
-            .child(div().p(space::XL).child(body))
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
             .child(
                 div()
-                    .px(space::XL)
-                    .py(space::LG)
-                    .border_t_1()
-                    .border_color(t.line)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(space::MD)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .text_size(text::label())
-                            .text_color(t.muted)
-                            .child(ui::kbd("Esc", cx))
-                            .child("close"),
-                    )
-                    .child(
-                        ui::quiet_button("remote.invite.close", "Close", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Close")
-                            .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
-                    ),
+                    .gap(space::SM)
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(ui::kbd("Esc", cx))
+                    .child("close"),
             )
+            .child(
+                ui::quiet_button("remote.invite.close", "Close", cx)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Close")
+                    .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
+            )
+            .into_any_element();
+
+        ui::pinned(div().p(space::XL).child(body), footer, cx)
+            .id("remote.invite.sheet")
+            .test_support()
     }
 }
 
@@ -1909,6 +1912,7 @@ impl Render for ConfirmSheet {
         let footer: AnyElement = if active || working {
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(space::MD)
@@ -1937,6 +1941,7 @@ impl Render for ConfirmSheet {
             let target = self.target.clone();
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(space::MD)
@@ -1959,73 +1964,70 @@ impl Render for ConfirmSheet {
                 .into_any_element()
         };
 
-        div()
-            .id("remote.confirm.sheet")
-            .test_support()
+        let body = div()
+            .p(space::XL)
             .flex()
             .flex_col()
+            .gap(space::LG)
             .child(
-                div()
-                    .p(space::XL)
+                ui::card(div(), cx)
+                    .p(space::LG)
                     .flex()
                     .flex_col()
-                    .gap(space::LG)
+                    .gap(space::MD)
                     .child(
-                        ui::card(div(), cx)
-                            .p(space::LG)
-                            .flex()
-                            .flex_col()
-                            .gap(space::MD)
-                            .child(
-                                div()
-                                    .id("remote.confirm.name")
-                                    .test_support()
-                                    .aria_label(self.knock.name.clone())
-                                    .text_size(text::title())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.fg)
-                                    .child(self.knock.name.clone()),
-                            )
-                            .child(section_label("Device key fingerprint", cx))
-                            .child(fingerprint_pills(
-                                "remote.confirm.fingerprint",
-                                &fp,
-                                &fp_label,
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .font_family(mono(cx))
-                                    .text_size(text::label())
-                                    .text_color(t.muted)
-                                    .child(format!(
-                                        "iroh endpoint ed25519 · {}",
-                                        short_id(&self.knock.endpoint)
-                                    )),
-                            ),
-                    )
-                    .child(
-                        ui::card(div(), cx)
-                            .id("remote.confirm.access")
+                        div()
+                            .id("remote.confirm.name")
                             .test_support()
-                            .aria_label(access_copy.clone())
-                            .p(space::LG)
-                            .text_size(text::small())
+                            .aria_label(self.knock.name.clone())
+                            .text_size(text::title())
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
-                            .child(access_copy),
+                            .child(self.knock.name.clone()),
                     )
-                    .when_some(issue, |d, err| {
-                        d.child(error_line("remote.confirm.error", err, cx))
-                    }),
+                    .child(section_label("Device key fingerprint", cx))
+                    .child(fingerprint_pills(
+                        "remote.confirm.fingerprint",
+                        &fp,
+                        &fp_label,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .child(format!(
+                                "iroh endpoint ed25519 · {}",
+                                short_id(&self.knock.endpoint)
+                            )),
+                    ),
             )
             .child(
-                div()
-                    .px(space::XL)
-                    .py(space::LG)
-                    .border_t_1()
-                    .border_color(t.line)
-                    .child(footer),
+                ui::card(div(), cx)
+                    .id("remote.confirm.access")
+                    .test_support()
+                    .aria_label(access_copy.clone())
+                    .p(space::LG)
+                    .text_size(text::small())
+                    .text_color(t.fg)
+                    .child(access_copy),
             )
+            .when_some(issue, |d, err| {
+                d.child(error_line("remote.confirm.error", err, cx))
+            });
+
+        ui::pinned(
+            body,
+            div()
+                .px(space::XL)
+                .py(space::LG)
+                .child(footer)
+                .into_any_element(),
+            cx,
+        )
+        .id("remote.confirm.sheet")
+        .test_support()
     }
 }
 

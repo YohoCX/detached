@@ -11,7 +11,7 @@ use futures::channel::mpsc;
 use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext};
 use kernel::activity::Activity;
 use kernel::calls::{self, Pipe};
-use kernel::remote::devices::{self, Access, Command, Reply};
+use kernel::remote::devices::{self, Access, Command, Knock, Reply};
 use kernel::remote::{LinkState, Remote, knock};
 use kernel::workspace::Workspace;
 
@@ -1059,4 +1059,57 @@ fn invite_copy_button_keeps_stable_width_at_130_percent(cx: &mut TestAppContext)
     assert_eq!(copy_after.size.width, copy_before.size.width);
     assert_eq!(regen_after.left(), regen_before.left());
     assert_eq!(regen_after.top(), regen_before.top());
+}
+
+#[gpui_kit::test]
+fn pairing_sheets_pin_footers_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    let mut app = open_app(cx);
+    enable_local(&mut app);
+    compact_large_text(&mut app);
+
+    // Connect sheet
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "remote.connect"));
+    wait_until(&mut app, |cx| cx.find("remote.connect.continue").is_some());
+    assert_reachable(&mut app, "remote.connect.continue");
+    app.press("escape");
+
+    // Invite sheet (with QR + code + fingerprint cards)
+    let host_key = SecretKey::generate().public().to_string();
+    let workspace = app.update(|_, cx| Workspace::get(cx).local_id().workspace.clone());
+    app.update(|w, cx| {
+        pair::open_invite_for(
+            InviteTarget::Local {
+                name: "Home · linux".into(),
+                host_id: Some(host_key),
+                workspace: workspace.clone(),
+            },
+            w,
+            cx,
+        );
+    });
+    wait_until(&mut app, |cx| cx.find("remote.invite.code").is_some());
+    assert_reachable(&mut app, "remote.invite.close");
+
+    // Confirm sheet
+    let knock = Knock {
+        id: "knock-reach".into(),
+        name: "Field Laptop with a Long Name".into(),
+        endpoint: SecretKey::generate().public().to_string(),
+        expires_at: SystemTime::now() + Duration::from_secs(300),
+    };
+    app.update(|w, cx| {
+        pair::open_confirm(
+            InviteTarget::Local {
+                name: "Home · linux".into(),
+                host_id: None,
+                workspace,
+            },
+            knock,
+            w,
+            cx,
+        );
+    });
+    wait_until(&mut app, |cx| cx.find("remote.confirm.approve").is_some());
+    assert_reachable(&mut app, "remote.confirm.deny");
+    assert_reachable(&mut app, "remote.confirm.approve");
 }

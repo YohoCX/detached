@@ -45,22 +45,34 @@ fn preview_index(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let send = move |w: &mut Window, cx: &mut App, scope: &ScopeId, repo: &str| {
+        let workspace = Workspace::get(cx);
+        let can_send = workspace.scope().id() == scope
+            && workspace.scope().is_connected()
+            && kernel::chat::default_provider_in(scope, cx).map(|p| p.id) == Some(provider.id);
+        shell::close_overlay(w, cx);
+        if !can_send {
+            return crate::chat::say(
+                "The provider or workspace changed. Open Create index again.",
+                cx,
+            );
+        }
+        crate::chat::ask(repo.to_owned(), kernel::docs::WRITE_INDEX.into(), cx);
+    };
+    let (footer_scope, footer_repo) = (scope.clone(), repo.clone());
     let sheet = Layer::new(
         "docs.index-preview",
         format!("Create index with {}", provider.name),
         overlay::Kind::sheet(overlay::size::SHEET),
         move |_, cx| {
             let t = theme(cx);
-            let (scope, repo) = (scope.clone(), repo.clone());
             div()
                 .flex()
                 .flex_col()
-                .min_h_0()
                 .gap(space::MD)
                 .p(space::XL)
                 .child(
                     div()
-                        .flex_none()
                         .text_color(t.muted)
                         .child("Send task creates a new chat and immediately sends this message."),
                 )
@@ -70,57 +82,39 @@ fn preview_index(
                         .test_support()
                         .role(Role::Group)
                         .aria_label(kernel::docs::WRITE_INDEX)
-                        .flex_auto()
-                        .min_h_0()
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
                         .whitespace_normal()
                         .p(space::MD)
                         .rounded(radius::ITEM)
                         .bg(t.hover)
                         .child(kernel::docs::WRITE_INDEX),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .justify_end()
-                        .gap(space::SM)
-                        .child(
-                            ui::button("docs.index-preview.cancel", "Cancel", cx)
-                                .test_support()
-                                .tab_index(0)
-                                .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
-                        )
-                        .child(
-                            ui::primary_button("docs.index-preview.send", "Send task", cx)
-                                .test_support()
-                                .tab_index(0)
-                                .on_hint_click(move |_, w, cx| {
-                                    let workspace = Workspace::get(cx);
-                                    let can_send = workspace.scope().id() == &scope
-                                        && workspace.scope().is_connected()
-                                        && kernel::chat::default_provider_in(&scope, cx)
-                                            .map(|p| p.id)
-                                            == Some(provider.id);
-                                    shell::close_overlay(w, cx);
-                                    if !can_send {
-                                        return crate::chat::say(
-                                            "The provider or workspace changed. Open Create index again.",
-                                            cx,
-                                        );
-                                    }
-                                    crate::chat::ask(
-                                        repo.clone(),
-                                        kernel::docs::WRITE_INDEX.into(),
-                                        cx,
-                                    );
-                                }),
-                        ),
-                )
                 .into_any_element()
         },
-    );
+    )
+    .footer(move |_, cx| {
+        let (scope, repo) = (footer_scope.clone(), footer_repo.clone());
+        div()
+            .px(space::XL)
+            .py(space::LG)
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(space::SM)
+            .child(
+                ui::button("docs.index-preview.cancel", "Cancel", cx)
+                    .test_support()
+                    .tab_index(0)
+                    .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
+            )
+            .child(
+                ui::primary_button("docs.index-preview.send", "Send task", cx)
+                    .test_support()
+                    .tab_index(0)
+                    .on_hint_click(move |_, w, cx| send(w, cx, &scope, &repo)),
+            )
+            .into_any_element()
+    })
+    .primary(move |w, cx| send(w, cx, &scope, &repo));
     shell::open_overlay(sheet, window, cx);
 }
 

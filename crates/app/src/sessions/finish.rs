@@ -117,6 +117,7 @@ fn show(
         Kind::sheet(px(620.)),
         move |_, _| shown.clone().into_any_element(),
     )
+    .fixed()
     .watch(&view);
     if crate::shell::overlay_active(window, cx).is_some() {
         crate::shell::replace_overlay(layer, window, cx);
@@ -687,7 +688,7 @@ impl Render for Sheet {
             } else {
                 muted("Reading work history…", cx).into_any_element()
             });
-            return ui::overlay::sheet_body(out, None, cx)
+            return ui::pinned(out, None, cx)
                 .id("work.finish.sheet")
                 .test_support();
         };
@@ -896,7 +897,7 @@ impl Render for Sheet {
                 out = out.child(muted("No finished work recorded.", cx));
             }
         }
-        ui::overlay::sheet_body(out, footer, cx)
+        ui::pinned(out, footer, cx)
             .id("work.finish.sheet")
             .test_support()
     }
