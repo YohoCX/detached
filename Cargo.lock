@@ -1974,13 +1974,12 @@ dependencies = [
  "detached-forge-fake",
  "detached-kernel",
  "detached-remote",
+ "detached-render",
  "detached-ui",
  "embed-resource",
  "futures",
  "gpui-kit",
  "libc",
- "markdown",
- "mermaid-rs-renderer",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -1993,8 +1992,6 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
- "tree-sitter-containerfile",
- "ureq",
  "url",
 ]
 
@@ -2093,6 +2090,22 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+]
+
+[[package]]
+name = "detached-render"
+version = "0.9.0"
+dependencies = [
+ "base64 0.23.1",
+ "detached-kernel",
+ "detached-ui",
+ "futures",
+ "gpui-kit",
+ "markdown",
+ "mermaid-rs-renderer",
+ "percent-encoding",
+ "tree-sitter-containerfile",
+ "ureq",
 ]
 
 [[package]]

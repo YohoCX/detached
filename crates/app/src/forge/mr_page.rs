@@ -18,7 +18,7 @@ use super::merge::MergeWidget;
 use super::mr::{bare_title, is_gitlab, links};
 use super::thread::{DraftKey, Thread};
 use super::{Pipelines, action_notice, color, glyph, labeled, labelled, name, note, now};
-use crate::files::{Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, Markdown};
+use crate::files::{Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, markdown_options};
 use crate::history::CommitDetails;
 use crate::util::{ago, ago_text, base_name, dir_name, status_of, when};
 use kernel::activity::{Activity, Level};
@@ -28,6 +28,7 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use render::Markdown;
 use serde::{Deserialize, Serialize};
 use ui::key_hints::HintClick;
 use ui::page::{self, button};
@@ -240,8 +241,10 @@ impl MrPage {
     fn set_mr(&mut self, m: MergeRequest, cx: &mut Context<Self>) {
         if self.mr.as_ref().map(|o| &o.description) != Some(&m.description) {
             let (text, links) = (m.description.clone(), links(&m));
-            self.description = (!text.trim().is_empty())
-                .then(|| cx.new(|cx| Markdown::new(text, links, true, cx)));
+            self.description = (!text.trim().is_empty()).then(|| {
+                let opts = markdown_options(links, true, cx);
+                cx.new(|cx| Markdown::new(text, opts, cx))
+            });
         }
         if m.state != MrState::Open {
             self.merge = MergeWidget::default();

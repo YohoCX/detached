@@ -9,8 +9,9 @@ use gpui_kit::{
 
 use super::mr_page::MrPage;
 use super::now;
-use crate::files::{Links, Markdown};
+use crate::files::{Links, markdown_options};
 use crate::util::ago;
+use render::Markdown;
 use ui::key_hints::HintClick;
 use ui::page::button;
 use ui::{self, radius, space, text, theme};
@@ -108,7 +109,8 @@ impl Thread {
         if self.thread.as_ref().map(|t| &t.notes) != Some(&thread.notes) {
             let md = |n: &types::Note, cx: &mut Context<Self>| {
                 let (body, links) = (n.body.clone(), links.clone());
-                cx.new(|cx| Markdown::new(body, links, true, cx))
+                let opts = markdown_options(links, true, cx);
+                cx.new(|cx| Markdown::new(body, opts, cx))
             };
             self.notes = thread.notes.iter().map(|n| md(n, cx)).collect();
         }

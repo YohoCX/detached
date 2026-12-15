@@ -1,0 +1,47 @@
+[package]
+name = "detached-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "render"
+
+[dependencies]
+base64 = "0.23"
+futures = "0.3"
+# The grammars of the languages code views and markdown fences map names to.
+gpui-kit = { version = "=0.9.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-csharp",
+    "tree-sitter-css",
+    "tree-sitter-go",
+    "tree-sitter-graphql",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-lua",
+    "tree-sitter-markdown",
+    "tree-sitter-php",
+    "tree-sitter-proto",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-sql",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
+kernel = { package = "detached-kernel", path = "../kernel" }
+markdown = "1.0.0"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+percent-encoding = "2.3"
+tree-sitter-containerfile = "0.9.2"
+ui = { package = "detached-ui", path = "../ui" }
+ureq = "3.5"
+
+[dev-dependencies]
+gpui-kit = { version = "=0.9.0", features = ["test-support"] }

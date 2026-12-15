@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use super::api::{Annotation, DiffDoc, DiffOptions, DiffSide, OnAdd, Side};
-use super::code::{Code, language_for};
+use super::code::Code;
 use super::content::file_input;
 use super::goto::{Goto, GotoLine};
 use super::viewer;
@@ -727,7 +727,7 @@ fn mode(split: bool) -> DiffMode {
 
 /// Off the UI thread: what the view shows for `patch`.
 fn parse(d: &DiffDoc, patch: &Result<FilePatch, String>) -> Loaded {
-    let lang = language_for(&d.path);
+    let lang = render::language_for(&d.path);
     match patch {
         Ok(FilePatch::Patch(p)) => match DiffFile::parse(p) {
             Ok(files) => {

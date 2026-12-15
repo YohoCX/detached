@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::files::{Links, Markdown};
+use crate::files::{Links, markdown_options_in};
 use detached_core::council::record::{Disposition, End, Gate, Of, State};
 use detached_core::council::track::{self, Fate, Track};
 use detached_core::council::{Finding, Run};
@@ -9,6 +9,7 @@ use gpui_kit::component::input::{Enter, Escape, InputState};
 use gpui_kit::{AnyElement, ClipboardItem, FocusHandle, KeyDownEvent, component::tooltip::Tooltip};
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::live;
+use render::{Markdown, MarkdownMode};
 use ui::Edge;
 use ui::key_hints::HintClick;
 
@@ -520,7 +521,8 @@ impl RunView {
             }
         );
         let scope = self.scope.clone();
-        self.markdown = Some(cx.new(|cx| Markdown::new_in(scope, body, links, true, cx)));
+        let opts = markdown_options_in(scope, links, MarkdownMode::Inline, true);
+        self.markdown = Some(cx.new(|cx| Markdown::new(body, opts, cx)));
         self.range = range.clone();
         let (left, right) = range.map_or((Side::Head, Side::Worktree), |(a, b)| {
             (Side::Rev { rev: a }, Side::Rev { rev: b })

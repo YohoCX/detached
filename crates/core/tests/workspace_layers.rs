@@ -37,11 +37,13 @@ fn workspace_dependencies_follow_the_crate_layers() {
     for package in &graph.packages {
         let allowed: &[&str] = match package.name.as_str() {
             "detached-app" => &[
+                "detached-render",
                 "detached-ui",
                 "detached-kernel",
                 "detached-core",
                 "detached-remote",
             ],
+            "detached-render" => &["detached-ui", "detached-kernel"],
             "detached-ui" => &["detached-kernel", "detached-core"],
             "detached-kernel" => &["detached-core", "detached-acp"],
             "detached-acp" => &["detached-core"],

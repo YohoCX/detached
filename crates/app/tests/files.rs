@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use common::*;
 use detached_app::actions::{self, Group, Registration};
 use detached_app::files::{
-    self, Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, ImageFetch, Links, Location,
-    Markdown, Side,
+    self, Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, Location, Side,
+    markdown_options,
 };
 use detached_core::git::runner::{Kind, Opts, run};
 use gpui_kit::base::TestSupportExt;
@@ -23,6 +23,7 @@ use gpui_kit::{
 use kernel::doc::Doc;
 use kernel::invalidate;
 use kernel::ui_state;
+use render::{ImageFetch, Markdown};
 
 fn diff(app: &TestApp, path: &str, orig_path: Option<&str>) -> DiffDoc {
     DiffDoc {
@@ -1119,7 +1120,10 @@ fn forge_markdown_breaks_lines_and_opens_only_web_links(cx: &mut TestAppContext)
     let text = "[the docs](docs/a.md)\n[this](javascript:alert(1))";
     let cx = app
         .cx
-        .add_window_view(|_, cx| Markdown::new(text, links, true, cx))
+        .add_window_view(|_, cx| {
+            let opts = markdown_options(links, true, cx);
+            Markdown::new(text, opts, cx)
+        })
         .1;
     wait_until(cx, |cx| visible(cx, "the docs\nthis"));
     click_text(cx, "the docs\nthis", 0.25);
@@ -1161,7 +1165,10 @@ fn agent_markdown_links_every_image_and_fetches_none(cx: &mut TestAppContext) {
     };
     let agent = app
         .cx
-        .add_window_view(|_, cx| Markdown::new(text, links, true, cx))
+        .add_window_view(|_, cx| {
+            let opts = markdown_options(links, true, cx);
+            Markdown::new(text, opts, cx)
+        })
         .1;
     for (label, url) in images {
         wait_until(agent, |cx| visible(cx, label));
@@ -1181,7 +1188,10 @@ fn agent_markdown_links_every_image_and_fetches_none(cx: &mut TestAppContext) {
     };
     let forge = app
         .cx
-        .add_window_view(|_, cx| Markdown::new(text, links, true, cx))
+        .add_window_view(|_, cx| {
+            let opts = markdown_options(links, true, cx);
+            Markdown::new(text, opts, cx)
+        })
         .1;
     wait_until(forge, |_| asked.lock().unwrap().len() >= 4);
     settle(forge);

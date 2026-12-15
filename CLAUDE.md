@@ -18,6 +18,7 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
 - `crates/kernel`: the app's live state and its exchange as GPUI entities (`blocking`, `ui_state`,
   `Activity`, `Doc`, `Session`, the `Settings` snapshot), on gpui-pre alone; it draws nothing. See [the kernel decision](docs/decisions/2026-12-07-kernel.md).
 - `crates/ui`: the theme and shared widgets (`detached-ui`, lib `ui`) on GPUI (gpui-kit); knows no feature.
+- `crates/render`: markdown, mermaid and syntax-highlighted code (`detached-render`, lib `render`) on `ui` and GPUI (gpui-kit).
 - `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [the native client decision](docs/decisions/2026-12-07-native-client.md).
 - `crates/remote`: the iroh link between desktop and host, on its own Tokio runtime.
 - `crates/server`: `detached-server`, the self-hosted relay.

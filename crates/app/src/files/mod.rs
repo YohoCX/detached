@@ -1,4 +1,4 @@
-//! Viewer, diff, tree, Changes, markdown and mermaid.
+//! Viewer, diff, tree and Changes.
 
 mod api;
 mod changes;
@@ -27,10 +27,8 @@ use crate::dock::{self, AppSpec};
 use changes::Changes;
 pub use changes::open_compare_for;
 pub(crate) use changes::{Compared, compared};
-pub(crate) use code::language_for;
 pub(crate) use content::format as image_format;
 use loose::LooseDocs;
-pub(crate) use markdown::{data_image, is_markdown};
 use tree::Tree;
 pub(crate) use tree::{DragFile, ExplorerMode, choose_explorer, explorer_mode};
 use viewer::ViewerDocs;

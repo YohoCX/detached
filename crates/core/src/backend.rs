@@ -1189,7 +1189,7 @@ mod tests {
 
     #[test]
     fn no_protocol_word_is_named_above_the_seam() {
-        for dir in ["kernel/src", "ui/src", "app/src"] {
+        for dir in ["kernel/src", "ui/src", "render/src", "app/src"] {
             assert_eq!(leaks(&crates().join(dir)), Vec::<String>::new());
         }
         let planted = tempfile::tempdir().unwrap();
@@ -1203,7 +1203,7 @@ mod tests {
 
     #[test]
     fn the_app_does_not_depend_on_the_acp_crate() {
-        for manifest in ["ui/Cargo.toml", "app/Cargo.toml"] {
+        for manifest in ["ui/Cargo.toml", "render/Cargo.toml", "app/Cargo.toml"] {
             let toml = std::fs::read_to_string(crates().join(manifest)).unwrap();
             assert!(
                 !toml.contains("detached-acp") && !toml.contains("../acp"),

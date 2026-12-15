@@ -12,11 +12,10 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder,
 };
 
-use super::api::{Links, Markdown};
+use super::api::{Links, markdown_options_in};
 use super::code::Code;
 use super::content::{self, Loaded, TabContent};
 use super::diff::describe;
-use super::markdown::is_markdown;
 use super::open::{OpenFrom, open_in};
 use super::viewer;
 use crate::actions::{self, Group, Registration};
@@ -27,6 +26,7 @@ use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use render::{Markdown, MarkdownMode, is_markdown};
 use ui;
 use ui::key_hints::HintClick;
 
@@ -145,7 +145,7 @@ impl Loose {
         if let (Some(preview), Some(previous)) = (&self.preview, previous) {
             let text = self.code.read(cx).text(cx);
             if text != previous {
-                preview.update(cx, |m, cx| m.set_text(text.into(), cx));
+                preview.update(cx, |m, cx| m.set_text(text, cx));
             }
         } else if first {
             let on = self.is_markdown()
@@ -179,7 +179,9 @@ impl Loose {
                     path: PathBuf::from(&self.path),
                 };
                 let text = self.code.read(cx).text(cx);
-                cx.new(|cx| Markdown::new_in(self.scope.clone(), text, links, false, cx))
+                let opts =
+                    markdown_options_in(self.scope.clone(), links, MarkdownMode::File, false);
+                cx.new(|cx| Markdown::new(text, opts, cx))
             });
             if focus {
                 preview.update(cx, |m, cx| m.focus(window, cx));

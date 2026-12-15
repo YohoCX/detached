@@ -29,8 +29,9 @@ use kernel::workspace::Workspace;
 
 use super::activity::MonitoredRepo;
 use super::{Overview, section_label};
-use crate::files::{Links, Markdown, is_markdown, show_diff};
+use crate::files::{Links, markdown_options_in, show_diff};
 use crate::{actions, chat, council, dock, forge, processes, util};
+use render::{Markdown, MarkdownMode, is_markdown};
 use ui::key_hints::HintClick;
 use ui::theme::{mono, room, segment};
 use ui::{self, Signal, radius, space, text, theme};
@@ -1156,7 +1157,9 @@ impl PreviewPane {
                                     rev: None,
                                     path: key.1.clone(),
                                 };
-                                Ok(cx.new(|cx| Markdown::new_in(scope, text, links, false, cx)))
+                                let opts =
+                                    markdown_options_in(scope, links, MarkdownMode::File, false);
+                                Ok(cx.new(|cx| Markdown::new(text, opts, cx)))
                             }
                             Ok(_) => Err("This file cannot be previewed as markdown.".into()),
                             Err(e) => Err(e.to_string()),

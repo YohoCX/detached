@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use detached_core::types::{Content, Side};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Image, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
@@ -20,11 +19,10 @@ use kernel::workspace::Workspace;
 
 use super::mission_peek::kbd_on_primary;
 use crate::dock;
-use crate::files::{
-    DiffOptions, DiffView, Links, Markdown, data_image, image_format, is_markdown, language_for,
-};
+use crate::files::{DiffOptions, DiffView, Links, image_format, markdown_options_in};
 use crate::shell::rails::section_label;
 use crate::util::{self, Status, status_of};
+use render::{CodeView, Markdown, MarkdownMode, data_image, is_markdown, language_for};
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer};
 use ui::theme::{mono, segment};
@@ -104,7 +102,7 @@ enum Loaded {
     Code {
         lang: &'static str,
         bytes: usize,
-        editor: Entity<EditorState>,
+        view: Entity<CodeView>,
     },
     Markdown {
         bytes: usize,
@@ -282,22 +280,14 @@ impl QuickLook {
                 ql.loaded = match raw {
                     RawLoaded::Code { lang, text } => {
                         let bytes = text.len();
-                        let editor = cx.new(|cx| {
-                            let mut e = EditorState::new(window, cx);
-                            e.set_highlighter(lang, cx);
-                            e.set_value(text, window, cx);
-                            e
-                        });
-                        Loaded::Code {
-                            lang,
-                            bytes,
-                            editor,
-                        }
+                        let view = cx.new(|cx| CodeView::new(lang, text, window, cx));
+                        Loaded::Code { lang, bytes, view }
                     }
                     RawLoaded::Markdown { links, text } => {
                         let bytes = text.len();
                         let scope = ql.scope.clone();
-                        let view = cx.new(|cx| Markdown::new_in(scope, text, links, false, cx));
+                        let opts = markdown_options_in(scope, links, MarkdownMode::File, false);
+                        let view = cx.new(|cx| Markdown::new(text, opts, cx));
                         Loaded::Markdown { bytes, view }
                     }
                     RawLoaded::Image { ext, image } => Loaded::Image { ext, image },
@@ -507,7 +497,7 @@ impl Render for QuickLook {
                 .overflow_hidden()
                 .child(view.clone())
                 .into_any_element(),
-            Loaded::Code { lang, editor, .. } => div()
+            Loaded::Code { lang, view, .. } => div()
                 .id("ql.code")
                 .test_support()
                 .aria_label(format!("{lang} · {path_label}"))
@@ -515,7 +505,7 @@ impl Render for QuickLook {
                 .min_h_0()
                 .size_full()
                 .bg(t.code)
-                .child(Editor::new(editor).readonly(true).bordered(false).h_full())
+                .child(view.clone())
                 .into_any_element(),
             Loaded::Markdown { view, .. } => div()
                 .id("ql.markdown")

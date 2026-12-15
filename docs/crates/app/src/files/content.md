@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-09
+checked: 2026-12-15
 covers:
   - crates/app/src/files
 ---
@@ -31,8 +31,10 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
 3. Tabs capture their scope when created. Working-tree files reload on status and file watches,
    diffs on status and refs, loose tabs on file watches and window activation, revisions on refs.
    Held views reload after reconnect.
-4. Images decode on the client. Markdown follows the `viewer.mdPreview` preference; the preview
-   reads the editor buffer, watches relative images in the captured scope and opens web links locally.
+4. Images decode on the client. Markdown renders through `render::Markdown` with app-specific
+   link and inline-image callbacks (`crates/app/src/files/markdown.rs`) and follows the
+   `viewer.mdPreview` preference; the preview reads the editor buffer, watches relative images in
+   the captured scope and opens web links locally.
 5. Save sends the buffer through the tab's scoped write. The host checks the base version and
    keeps line endings; on a mismatch Reload takes the host text and Keep mine adopts the new base
    for the next Save. A read started before the save is followed by a fresh one.

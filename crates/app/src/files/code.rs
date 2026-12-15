@@ -1,13 +1,10 @@
-//! The viewer's editor, and the languages it colors.
-
-use std::sync::Once;
+//! The viewer's editable code buffer, drafts and disk-conflict diff.
 
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
-use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
@@ -18,7 +15,6 @@ use gpui_kit::{
 use super::content::{self, Loaded, TabContent};
 use crate::dock::ViewPosition;
 use crate::keymap;
-use crate::util::base_name;
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
@@ -253,7 +249,7 @@ impl Code {
             .map(|disk| disk.map(String::from));
         self.disk = draft.base;
         self.dirty = true;
-        let lang = language_for(path);
+        let lang = render::language_for(path);
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
                 e.set_highlighter(lang, cx);
@@ -296,7 +292,7 @@ impl Code {
         self.external = None;
         self.compare = None;
         let text = text.unwrap_or_default();
-        let lang = language_for(path);
+        let lang = render::language_for(path);
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
                 e.set_highlighter(lang, cx);
@@ -433,7 +429,7 @@ impl Code {
             Some(FileSource::Repo { path, .. }) | Some(FileSource::Loose(path)) => path.clone(),
             None => String::from("file"),
         };
-        let lang = language_for(&path);
+        let lang = render::language_for(&path);
         let state = self.compare.get_or_insert_with(|| {
             cx.new(|cx| {
                 DiffState::new([], cx)
@@ -658,130 +654,5 @@ impl Render for Code {
                 ),
             )
             .into_any_element()
-    }
-}
-
-/// Monaco's languages the kit has a grammar for, by lower-cased file name.
-const NAMES: &[(&str, &str)] = &[("dockerfile", "dockerfile"), ("jakefile", "javascript")];
-
-/// By extension; `.svelte`, `.vue` and `.astro` as HTML.
-const EXTENSIONS: &[(&str, &[&str])] = &[
-    ("bash", &[".sh", ".bash"]),
-    ("c", &[".c", ".h"]),
-    ("cpp", &[".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"]),
-    ("csharp", &[".cs", ".csx", ".cake"]),
-    ("css", &[".css", ".scss"]),
-    ("dockerfile", &[".dockerfile"]),
-    ("go", &[".go"]),
-    ("graphql", &[".graphql", ".gql"]),
-    (
-        "html",
-        &[
-            ".html", ".htm", ".shtml", ".xhtml", ".mdoc", ".jsp", ".asp", ".aspx", ".jshtm",
-            ".svelte", ".vue", ".astro",
-        ],
-    ),
-    ("java", &[".java", ".jav"]),
-    ("javascript", &[".js", ".es6", ".jsx", ".mjs", ".cjs"]),
-    (
-        "json",
-        &[
-            ".json",
-            ".bowerrc",
-            ".jshintrc",
-            ".jscsrc",
-            ".eslintrc",
-            ".babelrc",
-            ".har",
-        ],
-    ),
-    ("lua", &[".lua"]),
-    (
-        "markdown",
-        &[
-            ".md",
-            ".markdown",
-            ".mdown",
-            ".mkdn",
-            ".mkd",
-            ".mdwn",
-            ".mdtxt",
-            ".mdtext",
-        ],
-    ),
-    ("php", &[".php", ".php4", ".php5", ".phtml", ".ctp"]),
-    ("proto", &[".proto"]),
-    ("python", &[".py", ".rpy", ".pyw", ".cpy", ".gyp", ".gypi"]),
-    ("rust", &[".rs", ".rlib"]),
-    ("sql", &[".sql"]),
-    ("tsx", &[".tsx"]),
-    ("typescript", &[".ts", ".cts", ".mts"]),
-    ("yaml", &[".yaml", ".yml"]),
-];
-
-/// The kit's name for `path`'s language: by file name, then by the last extension (none when the
-/// name starts with the dot), else plain text.
-pub(crate) fn language_for(path: &str) -> &'static str {
-    static DOCKERFILE: Once = Once::new();
-    DOCKERFILE.call_once(register_dockerfile);
-    let name = base_name(path).to_lowercase();
-    let ext = name.rfind('.').filter(|&i| i > 0).map(|i| &name[i..]);
-    let by_ext = || {
-        let ext = ext?;
-        EXTENSIONS.iter().find(|(_, exts)| exts.contains(&ext))
-    };
-    NAMES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, lang)| *lang)
-        .or_else(|| by_ext().map(|(lang, _)| *lang))
-        .unwrap_or("plaintext")
-}
-
-/// Monaco's aliases that are neither a name above nor an extension.
-const ALIASES: &[(&str, &str)] = &[("shell", "bash"), ("c++", "cpp"), ("c#", "csharp")];
-
-/// A code fence's language as the kit names it: by name, alias or extension; None for plain text.
-pub(super) fn fence_language(tag: &str) -> Option<&'static str> {
-    let tag = tag.to_lowercase();
-    let lang = EXTENSIONS
-        .iter()
-        .map(|(lang, _)| *lang)
-        .find(|lang| *lang == tag)
-        .or_else(|| ALIASES.iter().find(|(a, _)| *a == tag).map(|(_, l)| *l))
-        .unwrap_or_else(|| language_for(&format!("x.{tag}")));
-    (lang != "plaintext").then_some(lang)
-}
-
-/// The kit ships no Dockerfile grammar.
-fn register_dockerfile() {
-    use tree_sitter_containerfile as ts;
-    let config = LanguageConfig::new(
-        "dockerfile",
-        ts::LANGUAGE.into(),
-        vec!["bash".into(), "json".into()],
-        ts::HIGHLIGHTS_QUERY,
-        ts::INJECTIONS_QUERY,
-        "",
-    );
-    LanguageRegistry::singleton().register("dockerfile", &config);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uses_file_names_then_extensions_then_plaintext() {
-        assert_eq!(language_for("src/App.ts"), "typescript");
-        assert_eq!(language_for("docker/Dockerfile"), "dockerfile");
-        assert_eq!(language_for("App.svelte"), "html");
-        assert_eq!(language_for(".env"), "plaintext");
-        assert_eq!(language_for("lib/x.MJS"), "javascript");
-        assert!(
-            LanguageRegistry::singleton()
-                .language("dockerfile")
-                .is_some()
-        );
     }
 }

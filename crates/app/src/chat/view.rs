@@ -34,7 +34,7 @@ use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope, TurnRecord};
 use detached_core::types::Side;
 
 use super::Chat;
-use crate::files::{DragFile, Links, Markdown};
+use crate::files::{DragFile, Links, markdown_options_in};
 use crate::shell::popups::{QuickLookItem, open_quick_look};
 use crate::util::{age, folder_name, now, span, status_of};
 use detached_core::adapters::{LoginStatus, Provider, RepoTrust};
@@ -55,6 +55,7 @@ use kernel::session::{Answer, Back, Item, PromptState, RestoreAction, SendMode, 
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
+use render::{Markdown, MarkdownMode};
 use serde_json::Value;
 use ui::key_hints::HintClick;
 use ui::theme::{chat as size, control};
@@ -1704,7 +1705,8 @@ impl ChatView {
                 rev: None,
             };
             let source = SharedString::from(text.clone());
-            let md = cx.new(|cx| Markdown::new_in(scope, source.clone(), links, true, cx).chat());
+            let opts = markdown_options_in(scope, links, MarkdownMode::Chat, true);
+            let md = cx.new(|cx| Markdown::new(source.clone(), opts, cx));
             self.texts.insert(key, (source, md));
         }
     }

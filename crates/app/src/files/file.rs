@@ -12,12 +12,11 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder,
 };
 
-use super::api::{Links, Markdown};
+use super::api::{Links, markdown_options_in};
 use super::code::Code;
 use super::content::{self, Loaded, TabContent};
 use super::diff::describe;
 use super::goto::{Goto, GotoLine};
-use super::markdown::is_markdown;
 use super::viewer;
 use crate::actions::{self, Group, Registration};
 use kernel::calls::{FileSource, Scope};
@@ -25,6 +24,7 @@ use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use render::{Markdown, MarkdownMode, is_markdown};
 use ui;
 use ui::key_hints::HintClick;
 
@@ -288,7 +288,7 @@ impl FileView {
         }
         if let Some(p) = &self.preview {
             let text = self.code.read(cx).text(cx);
-            p.update(cx, |m, cx| m.set_text(text.into(), cx));
+            p.update(cx, |m, cx| m.set_text(text, cx));
         } else if reveal
             && restored.is_none()
             && !self.code.read(cx).unsaved()
@@ -324,7 +324,8 @@ impl FileView {
                 path: l.path.clone(),
             };
             let text = self.code.read(cx).text(cx);
-            let preview = cx.new(|cx| Markdown::new_in(self.scope.clone(), text, links, false, cx));
+            let opts = markdown_options_in(self.scope.clone(), links, MarkdownMode::File, false);
+            let preview = cx.new(|cx| Markdown::new(text, opts, cx));
             if focus {
                 preview.update(cx, |m, cx| m.focus(window, cx));
             }
