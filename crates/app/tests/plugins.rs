@@ -1,8 +1,6 @@
-mod common;
-
 use std::fs;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt;
 use serde_json::json;

@@ -1,8 +1,6 @@
-mod common;
-
 use std::path::Path;
 
-use common::*;
+use crate::common::*;
 use detached_app::actions::{self, Group};
 use detached_app::keymap;
 use detached_core::types::RepoInfo;

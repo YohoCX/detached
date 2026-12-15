@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use detached_app::settings;
 use detached_core::skills::{BLOCK, Config};
 use detached_core::store::{Kind, RepoStore};

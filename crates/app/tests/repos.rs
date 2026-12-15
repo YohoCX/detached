@@ -1,12 +1,10 @@
-mod common;
-
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use detached_app::{actions, settings, shell};
 use detached_core::api;
 use detached_core::sessions;

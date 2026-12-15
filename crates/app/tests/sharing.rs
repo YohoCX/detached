@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use detached_app::settings;
 use detached_core::council::marks::{self, Council};
 use detached_core::store::{Files, Kind, RepoStore, Scope};

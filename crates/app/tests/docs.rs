@@ -1,8 +1,6 @@
-mod common;
-
 use std::path::Path;
 
-use common::*;
+use crate::common::*;
 use detached_app::chat;
 use gpui_kit::Role;
 use gpui_kit::test::TestWindowExt;

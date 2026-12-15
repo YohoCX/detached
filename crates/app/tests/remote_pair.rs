@@ -1,9 +1,7 @@
-mod common;
-
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::*;
+use crate::common::*;
 use detached_app::remote::pair::{self, Invitation, InviteTarget};
 use detached_app::remote::{self, fingerprint_for};
 use detached_core::api;

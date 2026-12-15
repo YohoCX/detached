@@ -1,9 +1,7 @@
-mod common;
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use common::*;
+use crate::common::*;
 use detached_app::{chat, shell};
 use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
 use detached_core::council::run;

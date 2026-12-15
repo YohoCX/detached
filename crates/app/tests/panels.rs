@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use detached_app::{actions, dock, shell};
 use gpui_kit::base::dock::{DockPlacement, PaneRef};
 use gpui_kit::test::TestWindowExt;

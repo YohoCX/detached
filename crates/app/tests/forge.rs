@@ -1,8 +1,6 @@
-mod common;
-
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use detached_app::actions;
 use detached_app::files::{self, DiffDoc, Side};
 use detached_core::api;

@@ -1,11 +1,9 @@
-mod common;
-
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use common::*;
+use crate::common::*;
 use detached_app::actions::{self, Group, Registration};
 use detached_app::files::{
     self, Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, Location, Side,

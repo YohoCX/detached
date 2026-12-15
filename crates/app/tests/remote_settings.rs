@@ -1,11 +1,9 @@
-mod common;
-
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use common::*;
+use crate::common::*;
 use detached_app::remote::pair::Invitation;
 use detached_app::remote::{self, PathInfo, RELAY_BLOCK, RelayProbe, fingerprint_for};
 use detached_app::settings;

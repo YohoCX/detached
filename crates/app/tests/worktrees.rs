@@ -1,9 +1,7 @@
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::*;
+use crate::common::*;
 use detached_app::settings;
 use detached_core::api;
 use detached_core::git::worktree::RECIPE;

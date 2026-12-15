@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use detached_app::chat;
 use detached_app::dock::{self, AppSpec, DocKind};
 use detached_app::files::{self, DiffDoc, Side};

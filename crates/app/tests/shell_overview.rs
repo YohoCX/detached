@@ -1,8 +1,6 @@
-mod common;
-
 use std::path::PathBuf;
 
-use common::*;
+use crate::common::*;
 use detached_app::{actions, chat};
 use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config};
 use detached_core::backend::Limit;

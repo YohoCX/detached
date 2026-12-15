@@ -1,9 +1,7 @@
-mod common;
-
 use std::path::Path;
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use detached_core::{api, sessions};
 use detached_forge_fake::Status;
 use gpui_kit::base::test_support::texts;

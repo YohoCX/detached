@@ -1,9 +1,7 @@
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::*;
+use crate::common::*;
 use detached_core::sessions;
 use detached_core::store::{Kind as ItemKind, RepoStore, Scope};
 use detached_forge_fake::{Kind, Project, Seed};

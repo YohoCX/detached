@@ -1,8 +1,6 @@
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::*;
+use crate::common::*;
 use detached_app::{actions, dock, files, shell};
 use detached_core::os::canonical;
 use detached_core::sessions;

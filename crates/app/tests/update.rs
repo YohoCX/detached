@@ -1,10 +1,8 @@
 //! The updater's marker in the status bar and its Updates page in Settings.
 
-mod common;
-
 use std::path::PathBuf;
 
-use common::*;
+use crate::common::*;
 use detached_app::chat;
 use detached_app::{files, settings, terminal};
 use detached_core::os::canonical;

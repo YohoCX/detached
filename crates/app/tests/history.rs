@@ -1,4 +1,3 @@
-mod common;
 fn toggle_log(cx: &mut gpui_kit::VisualTestContext) {
     if on_screen(cx, "bottom.Log") {
         cx.click("doc.session-overview");
@@ -13,7 +12,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use detached_app::actions;
 use detached_app::history::CommitDetails;
 use detached_app::util::when;

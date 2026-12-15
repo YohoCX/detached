@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use detached_core::sessions;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Modifiers, SharedString, TestAppContext, VisualTestContext};

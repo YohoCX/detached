@@ -1,9 +1,7 @@
-mod common;
-
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use common::*;
+use crate::common::*;
 use detached_app::owner;
 use detached_core::owner::{REFUSED, SOCKET_VAR};
 use detached_core::secrets;

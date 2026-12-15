@@ -24,7 +24,7 @@ app:
 
 # One test file with t=<name>, as in `make ui-test t=repos`.
 ui-test:
-	$(call TESTS,-p detached-app $(if $(t),--test $(t)))
+	$(call TESTS,-p detached-app $(if $(t),--test all $(t)::))
 
 # The user's `claude` on a scripted fake Messages API, in temp homes; not in check, since it needs
 # `claude` and runs a 3-minute command. A missing one fails.

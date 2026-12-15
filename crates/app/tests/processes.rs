@@ -1,8 +1,6 @@
-mod common;
-
 use std::path::Path;
 
-use common::*;
+use crate::common::*;
 use detached_app::settings;
 use detached_core::processes::{self, Agents, Definition};
 use detached_core::secrets;

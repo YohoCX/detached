@@ -1,8 +1,6 @@
 //! The Settings layer: its pages by group and by id.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use detached_app::settings::{self, Group};
 use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;

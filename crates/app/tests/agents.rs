@@ -1,12 +1,10 @@
 //! The Agents page in Settings, and the scans that keep the UI's provider name and the login's
 //! Keychain entry out of the sources.
 
-mod common;
-
 use std::fs;
 use std::path::Path;
 
-use common::*;
+use crate::common::*;
 use detached_app::settings;
 use detached_app::terminal::Terminals;
 use detached_core::adapters::testutil::{self, Fixture};
@@ -301,7 +299,7 @@ fn agent_host_tools_work_across_two_repos_without_moving_ui_current(cx: &mut Tes
             })
             .unwrap();
         for name in ["api", "web"] {
-            let r = common::repo(sb, name);
+            let r = crate::common::repo(sb, name);
             processes::save(
                 &sb.state,
                 &r,

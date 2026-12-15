@@ -131,7 +131,8 @@ bundle's `LSHandlerRank`) make Detached their default app.
   except the local fakes.
 - Kernel: unit tests next to the code, in GPUI's test context without a window, on GPUI's clock.
 - Native UI: `crates/app/tests/<vertical>.rs` with the kit's headless harness, real git, the forge
-  fake. A new behavior gets a test unless it would be expensive; say so in the commit.
+  fake. They link as one binary: a new file gets its `mod` line in `tests/all.rs`. A new behavior
+  gets a test unless it would be expensive; say so in the commit.
 - Tests and agents never touch the real config directory: `Sandbox` has a temp one and `make smoke`
   sets a temp `DETACHED_CONFIG_DIR`; run the app yourself only that way, never through `make app`.
 - No sleeps for timing; wait on state with the fixtures' `settle`/`wait_until`.

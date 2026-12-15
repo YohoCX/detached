@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use detached_app::settings;
 use detached_core::settings::Settings;
 use gpui_kit::component::Theme as Kit;

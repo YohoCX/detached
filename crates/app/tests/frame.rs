@@ -1,9 +1,7 @@
-mod common;
-
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use detached_app::keymap;
 use detached_core::api;
 use detached_core::types::{FileChange, VerifyResult};

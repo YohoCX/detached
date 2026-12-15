@@ -1,11 +1,9 @@
 #![cfg(unix)]
 
-mod common;
-
 use std::fs;
 use std::path::Path;
 
-use common::*;
+use crate::common::*;
 use detached_app::{dock, files};
 use detached_core::adapters::{self, CLAUDE, CouncilStart};
 use detached_core::backend::{Mode, Setting};

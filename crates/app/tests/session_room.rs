@@ -1,9 +1,7 @@
-mod common;
-
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use detached_app::chat;
 use detached_core::host::{SendAct, WatchAct};
 use detached_core::processes::{self, Definition};

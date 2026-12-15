@@ -1,9 +1,7 @@
-mod common;
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use common::*;
+use crate::common::*;
 use detached_app::remote::pair::{self, InviteTarget};
 use detached_app::{chat, remote, settings, shell};
 use detached_core::error::Error;
@@ -65,7 +63,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     home.update(|_, cx| kernel::invalidate::status(cx, &repo).detach());
 
     let mut client = open_app_with(cx, |sb| {
-        common::repo(sb, "office");
+        crate::common::repo(sb, "office");
     });
     home.simulate_resize(size(px(1400.), px(900.)));
     client.simulate_resize(size(px(1400.), px(900.)));

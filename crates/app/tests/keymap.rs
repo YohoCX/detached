@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use crate::common::*;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{TestAppContext, VisualTestContext};
