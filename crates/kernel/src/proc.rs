@@ -48,6 +48,7 @@ pub struct Proc {
     pub state: State,
     pub ready: bool,
     pub log: VecDeque<String>,
+    workspace: String,
     log_revision: u64,
     mirrored_running: Option<bool>,
     run: Option<Run>,
@@ -69,6 +70,7 @@ impl Proc {
             state: State::Stopped,
             ready: false,
             log: VecDeque::new(),
+            workspace: String::new(),
             log_revision: 0,
             mirrored_running: None,
             run: None,
@@ -181,6 +183,35 @@ pub fn get(cx: &App, repo: &str, name: &str) -> Option<Entity<Proc>> {
 
 pub fn get_in(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Option<Entity<Proc>> {
     runs_in(cx, scope, repo).find(|p| p.read(cx).name == name)
+}
+
+pub(crate) struct LocalRun {
+    pub pid: u32,
+    pub workspace: String,
+    pub repo: String,
+    pub name: String,
+    pub ready: bool,
+}
+
+pub(crate) fn running_local(cx: &App) -> Vec<LocalRun> {
+    let Some(procs) = cx.try_global::<Procs>() else {
+        return vec![];
+    };
+    procs
+        .local
+        .iter()
+        .filter_map(|p| {
+            let p = p.read(cx);
+            let pid = p.run.as_ref()?.pid();
+            (pid > 0).then(|| LocalRun {
+                pid,
+                workspace: p.workspace.clone(),
+                repo: p.repo.clone(),
+                name: p.name.clone(),
+                ready: p.ready,
+            })
+        })
+        .collect()
 }
 
 pub fn all_in<'a>(cx: &'a App, scope: &ScopeId) -> &'a [Entity<Proc>] {
@@ -358,9 +389,9 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
     let work = match edit {
         Edit::Control { name, op } => {
             return match op {
-                Op::Start => start(cx, &repo, &name, false),
+                Op::Start => start_with(cx, Some(&scope.workspace), &repo, &name, false, false),
                 Op::Stop => stop(cx, &repo, &name, false),
-                Op::Restart => restart(cx, &repo, &name, false),
+                Op::Restart => restart_with(cx, Some(&scope.workspace), &repo, &name, false, false),
             };
         }
         Edit::Create { name, mut def } => {
@@ -430,17 +461,22 @@ fn granted(def: &processes::Definition) -> Result<()> {
 /// Starts `name` of `repo` from its definition; `agent` first checks that it lets agents. A stop
 /// meanwhile cancels it, and a run that is stopping refuses it.
 pub fn start(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
-    start_with(cx, repo, name, agent, false)
+    start_with(cx, None, repo, name, agent, false)
 }
 
 fn start_with(
     cx: &mut App,
+    workspace: Option<&str>,
     repo: &str,
     name: &str,
     agent: bool,
     local_git: bool,
 ) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
+    let ws = workspace
+        .map(str::to_owned)
+        .unwrap_or_else(|| Workspace::get(cx).local_id().workspace.clone());
+    p.update(cx, |p, _| p.workspace = ws);
     let since = p.read(cx).stops;
     let check = agent.then(|| allowed(cx, repo, name));
     let (repo, name) = (repo.to_string(), name.to_string());
@@ -471,17 +507,22 @@ pub fn stop(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()
 
 /// Stops the run and starts it again, unless a stop comes meanwhile.
 pub fn restart(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
-    restart_with(cx, repo, name, agent, false)
+    restart_with(cx, None, repo, name, agent, false)
 }
 
 fn restart_with(
     cx: &mut App,
+    workspace: Option<&str>,
     repo: &str,
     name: &str,
     agent: bool,
     local_git: bool,
 ) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
+    let ws = workspace
+        .map(str::to_owned)
+        .unwrap_or_else(|| Workspace::get(cx).local_id().workspace.clone());
+    p.update(cx, |p, _| p.workspace = ws);
     let since = p.read(cx).stops;
     let check = agent.then(|| allowed(cx, repo, name));
     let (repo, name) = (repo.to_string(), name.to_string());
@@ -663,10 +704,27 @@ pub(crate) fn act_in(
     let name = act.name.as_str();
     let local_git = who.can.contains(&"report_step");
     let (done, verb) = match act.op {
-        Op::Start => (start_with(cx, &repo.path, name, true, local_git), "started"),
+        Op::Start => (
+            start_with(
+                cx,
+                Some(&scope.workspace),
+                &repo.path,
+                name,
+                true,
+                local_git,
+            ),
+            "started",
+        ),
         Op::Stop => (stop(cx, &repo.path, name, true), "stopped"),
         Op::Restart => (
-            restart_with(cx, &repo.path, name, true, local_git),
+            restart_with(
+                cx,
+                Some(&scope.workspace),
+                &repo.path,
+                name,
+                true,
+                local_git,
+            ),
             "restarted",
         ),
     };

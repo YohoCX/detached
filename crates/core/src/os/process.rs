@@ -49,6 +49,36 @@ impl ProcessTree {
     }
 }
 
+/// Process-table snapshot for resolving multiple root trees in one scan.
+pub struct ProcessSnapshot {
+    #[cfg(target_os = "linux")]
+    linux: linux::Snapshot,
+}
+
+impl ProcessSnapshot {
+    pub fn read() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            linux: linux::Snapshot::read(),
+        }
+    }
+
+    /// `pid` and all of its live descendants in this snapshot.
+    pub fn tree(&self, pid: u32) -> Vec<u32> {
+        #[cfg(target_os = "linux")]
+        return self.linux.tree_pids(pid);
+        #[cfg(target_os = "macos")]
+        return mac::read(pid)
+            .map(|p| mac::tree(p.id).into_iter().map(|p| p.id.pid).collect())
+            .unwrap_or_default();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = pid;
+            Vec::new()
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ProcessSampler {
     previous: HashMap<ProcessTree, Sample>,
@@ -326,6 +356,13 @@ mod linux {
                 |pid| self.processes.get(&pid).copied(),
                 |pid| self.children.get(&pid).into_iter().flatten().copied(),
             )
+        }
+
+        pub(super) fn tree_pids(&self, pid: u32) -> Vec<u32> {
+            self.processes
+                .get(&pid)
+                .map(|p| self.tree(p.id).into_iter().map(|p| p.id.pid).collect())
+                .unwrap_or_default()
         }
     }
 
@@ -665,6 +702,10 @@ mod tests {
         let mut output = BufReader::new(child.stdout.take().unwrap());
         output.read_line(&mut line).unwrap();
         let descendant = ProcessTree::new(line.trim().parse().unwrap()).unwrap();
+        let snap = ProcessSnapshot::read();
+        let pids = snap.tree(root.pid);
+        assert!(pids.contains(&root.pid));
+        assert!(pids.contains(&descendant.pid));
         let mut sampler = ProcessSampler::default();
         let usage = sampler.sample(HashSet::from([root]));
         drop(child.stdin.take());

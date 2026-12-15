@@ -479,6 +479,19 @@ impl Workspace {
         self.sources.get(scope).map_or(path, |s| s.path_key(path))
     }
 
+    pub(crate) fn local_has(&self, workspace: &str, repo: &str) -> bool {
+        self.sources
+            .get(&ScopeId::local(workspace.into()))
+            .is_some_and(|s| s.has_repo(repo))
+    }
+
+    pub(crate) fn local_workspace_of(&self, repo: &str) -> Option<&str> {
+        self.sources
+            .iter()
+            .find(|(id, source)| id.is_local() && source.has_repo(repo))
+            .map(|(id, _)| id.workspace.as_str())
+    }
+
     /// Keeps a checkout available to a running local session across switches.
     pub(crate) fn hold_in(&mut self, scope: &ScopeId, repo: &str, cx: &mut Context<Self>) {
         let source = self
@@ -828,6 +841,15 @@ impl Source {
 
     fn path_key<'a>(&'a self, path: &'a str) -> &'a str {
         self.aliases.get(path).map_or(path, String::as_str)
+    }
+
+    fn has_repo(&self, repo: &str) -> bool {
+        let key = self.path_key(repo);
+        self.repos.iter().any(|r| self.path_key(&r.path) == key)
+            || self
+                .sessions
+                .iter()
+                .any(|s| s.members.iter().any(|m| self.path_key(&m.path) == key))
     }
 
     fn listed_repos(&self) -> impl Iterator<Item = &RepoInfo> {

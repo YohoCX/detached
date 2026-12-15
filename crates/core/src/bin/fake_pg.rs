@@ -1,7 +1,9 @@
 //! A scripted `pg-dev` for the tests; its databases are `dbs.json` beside its executable:
 //! `list --json` prints them, `drop [--] <name>` drops one, `args …` prints its arguments as JSON,
-//! `env` the names in its env, and `sleep` writes its pid to `sleep.pid` and runs until killed.
+//! `env` the names in its env, `sleep` writes its pid to `sleep.pid` and runs until killed, and
+//! `listen` binds `127.0.0.1:0`, prints `listening <port>` and echoes each connection.
 
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::exit;
 
@@ -70,6 +72,19 @@ fn main() {
             std::fs::rename(part, db.with_file_name("sleep.pid")).unwrap();
             loop {
                 std::thread::park();
+            }
+        }
+        Some("listen") => {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            println!("listening {}", listener.local_addr().unwrap().port());
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let Ok(mut writer) = stream.try_clone() else {
+                        return;
+                    };
+                    let mut reader = stream;
+                    let _ = std::io::copy(&mut reader, &mut writer);
+                });
             }
         }
         _ => {

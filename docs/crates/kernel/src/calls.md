@@ -3,6 +3,8 @@ checked: 2026-12-07
 covers:
   - crates/kernel/src/calls.rs
   - crates/kernel/src/calls
+  - crates/kernel/src/ports.rs
+  - crates/core/src/os/ports.rs
 ---
 # crates/kernel/src/calls.rs
 
@@ -21,6 +23,12 @@ local workspace, over a byte pipe for a host. Both sides share one dispatcher on
   `preview_docs`, `resolve_files` (in `calls/files.rs`).
 - Settings-page queries: `read_settings`, `env_overrides`, `read_sharing`, `process_definitions`,
   `check_network`, `check_host_update`; chat, Council and forge reads live in their submodules.
+- `Scope::ports` (`Call::Ports` → `Reply::Ports`) and `kernel::ports::listening(cx, scope)` (polled
+  every 3 s while held): lists listening TCP sockets on that machine (`core::os::ports::listening`),
+  mapped to `Owner::Process` (running defined processes via `ProcessSnapshot`), `Owner::Terminal`
+  (live PTY tabs) or `Owner::Other`, with Detached's own PID dropped and `127.0.0.1`/`::1`/
+  `0.0.0.0`/`::` listeners marked forwardable while non-dialable listeners are marked not
+  forwardable.
 - Streams: `log` and `find` return a `QueryId` (dropping it cancels) and a task for the truncation
   flag; batches reach `on_batch` on the client's app context.
 - Writes go through `edit` (`edit_workspace`, `edit_branch`, `sync`, `edit_worktree`, `edit_session`,

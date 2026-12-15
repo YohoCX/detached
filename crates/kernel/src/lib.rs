@@ -21,6 +21,7 @@ pub mod invalidate;
 pub mod keep_awake;
 pub mod nav;
 pub mod plugins;
+pub mod ports;
 pub mod proc;
 pub mod pty;
 pub mod remote;

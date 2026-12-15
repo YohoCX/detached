@@ -5,11 +5,12 @@ use std::process::Command;
 
 use crate::error::Result;
 
+pub mod ports;
 mod process;
 mod sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_session;
-pub use process::{ProcessSampler, ProcessTree, ProcessUsage};
+pub use process::{ProcessSampler, ProcessSnapshot, ProcessTree, ProcessUsage};
 pub use sleep::{IdleSleepInhibitor, KeepAwake};
 
 /// Starts the child in its own process group, so `kill` takes its children too; on Windows also

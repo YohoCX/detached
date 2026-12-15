@@ -167,6 +167,7 @@ pub enum Call {
         repo: String,
         name: String,
     },
+    Ports,
     ReadSharing {
         repo: String,
     },
@@ -369,6 +370,7 @@ impl Call {
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
             | Self::ProcessLog { .. }
+            | Self::Ports
             | Self::ReadSharing { .. }
             | Self::PreviewSharing { .. }
             | Self::WorkHistory
@@ -991,6 +993,13 @@ impl Scope {
         self.edit(cx, Call::EditSharing(edit), written)
     }
 
+    pub fn ports(&self, cx: &App) -> Task<Result<Vec<crate::ports::Port>>> {
+        self.query(cx, Call::Ports, |reply| match reply {
+            Reply::Ports(ports) => Ok(ports),
+            _ => Err(invalid()),
+        })
+    }
+
     pub(crate) fn query<T: 'static>(
         &self,
         cx: &App,
@@ -1419,6 +1428,7 @@ pub(crate) enum Reply {
     ProcessExists(String),
     CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
     ProcessLog(Vec<String>),
+    Ports(Vec<crate::ports::Port>),
     Sharing(Sharing),
     SharingPreview(detached_core::store::ItemPreview),
     WorkHistory(Vec<detached_core::sessions::finish::Record>),
@@ -1929,6 +1939,8 @@ fn dispatch(
         Call::ProcessLog { repo, name } if !cancelled => proc::log_tail(cx, scope, repo, name),
         _ => vec![],
     };
+    let ports =
+        (matches!(&call, Call::Ports) && !cancelled).then(|| crate::ports::Snapshot::capture(cx));
     let workspace = scope.workspace.clone();
     let done = blocking::run(cx, move || {
         let result = if cancel.load(Ordering::SeqCst) {
@@ -2017,6 +2029,10 @@ fn dispatch(
                         .map(Reply::CheckScripts)
                 }
                 Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
+                Call::Ports => match ports {
+                    Some(ports) => ports.collect().map(Reply::Ports),
+                    None => Err(Error::Cancelled),
+                },
                 Call::ReadSharing { repo } => {
                     crate::sharing::read(&core, &repo).map(Reply::Sharing)
                 }

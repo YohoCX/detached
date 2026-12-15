@@ -347,6 +347,7 @@ struct State {
 struct Durable {
     workspace: String,
     cwd: PathBuf,
+    pid: u32,
     processes: Arc<os::Session>,
 }
 
@@ -356,6 +357,7 @@ impl From<broker::Metadata> for Durable {
         Self {
             workspace: run.workspace,
             cwd: run.cwd,
+            pid: run.pid,
             processes: Arc::new(os::Session::new(run.pid)),
         }
     }
@@ -705,6 +707,35 @@ impl Ptys {
             .runs
             .get(&Id(id))
             .map(|r| (r.workspace.clone(), r.cwd.clone()))
+    }
+
+    pub(crate) fn live_terminals(&self) -> Vec<(u32, String)> {
+        #[cfg(unix)]
+        {
+            let title = |cwd: &std::path::Path| {
+                cwd.file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| cwd.display().to_string(), str::to_owned)
+            };
+            let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let runs = state
+                .runs
+                .values()
+                .filter(|r| r.pid > 0 && !r.ended.load(Ordering::Acquire))
+                .map(|r| (r.pid, title(&r.cwd)));
+            #[cfg(target_os = "linux")]
+            let runs = runs.chain(
+                state
+                    .durable
+                    .values()
+                    .filter(|d| d.pid > 0)
+                    .map(|d| (d.pid, title(&d.cwd))),
+            );
+            runs.collect()
+        }
+        #[cfg(not(unix))]
+        Vec::new()
     }
 
     pub(crate) fn hosted_in(&self, paths: &[&str]) -> Option<String> {
