@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde_json::Value;
 
 use serde::{Deserialize, Serialize};
@@ -99,31 +99,33 @@ pub fn project(env: &Env, repo: &Path) -> Result<Project> {
         }
     }
     files.sort();
-    let (mut items, mut texts) = (vec![], vec![]);
-    for f in &files {
-        let text = fs::read_to_string(repo.join(f)).unwrap_or_default();
-        scan(f, &text, &mut items);
-        texts.push(text);
-    }
-    let mut key = String::new();
-    let fingerprint = match files.is_empty() {
-        true => String::new(),
-        false => {
-            let args: Vec<&str> = ["hash-object", "--"]
-                .into_iter()
-                .chain(files.iter().map(String::as_str))
-                .collect();
-            let ids = out(env, repo, &args, Kind::Read)?;
-            for ((f, text), id) in files.iter().zip(&texts).zip(ids.lines()) {
-                add_key(&mut key, f, text, id);
-            }
-            files
-                .iter()
-                .zip(ids.lines())
-                .map(|(f, id)| format!("{id} {f}\n"))
-                .collect()
+    let read = || -> Vec<String> {
+        let text = |f: &String| fs::read_to_string(repo.join(f)).unwrap_or_default();
+        files.iter().map(text).collect()
+    };
+    let args: Vec<&str> = ["hash-object", "--"]
+        .into_iter()
+        .chain(files.iter().map(String::as_str))
+        .collect();
+    // A file written meanwhile would pair the text scanned with the id of its new bytes.
+    let (texts, ids) = loop {
+        let texts = read();
+        let ids = match files.is_empty() {
+            true => String::new(),
+            false => out(env, repo, &args, Kind::Read)?,
+        };
+        if read() == texts {
+            break (texts, ids);
         }
     };
+    let (mut items, mut key) = (vec![], String::new());
+    for ((f, text), id) in files.iter().zip(&texts).zip(ids.lines()) {
+        scan(f, text, &mut items);
+        add_key(&mut key, f, text, id);
+    }
+    let fingerprint = (files.iter().zip(ids.lines()))
+        .map(|(f, id)| format!("{id} {f}\n"))
+        .collect();
     Ok(Project {
         items,
         key,
@@ -499,7 +501,8 @@ pub fn watch(
                 let rel = p.strip_prefix(&root);
                 rel.is_ok_and(|rel| globs.iter().any(|g| names(g, rel)))
             };
-            if !event.paths.iter().any(named) {
+            // Opening a file, as the scan does, is no change.
+            if matches!(event.kind, EventKind::Access(_)) || !event.paths.iter().any(named) {
                 continue;
             }
             let Some(w) = weak.upgrade() else { return };

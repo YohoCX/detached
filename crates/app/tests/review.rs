@@ -619,6 +619,8 @@ fn host_review_fast_forwards_then_rebases_the_second_session_with_confirmation(
     assert!(app.find("review.merge").is_none());
     app.press("a");
     assert!(app.find("review.confirmation").is_none());
+    // The host's head event for Topic's merge can land late and reload Second's preview.
+    wait_until(&mut app, |app| app.find("review.rebase").is_some());
     app.click("review.rebase");
     wait_until(&mut app, |app| app.find("review.cancel").is_some());
     assert_eq!(app.sb.git(&second, &["rev-parse", "HEAD"]), second_head);
@@ -631,9 +633,13 @@ fn host_review_fast_forwards_then_rebases_the_second_session_with_confirmation(
     app.click("review.rebase");
     wait_until(&mut app, |app| app.find("review.confirm").is_some());
     app.click("review.confirm");
+    // The preview can read the merge before the run ends, which must not outlive the test.
     wait_until(&mut app, |app| {
         app.find(("review.result", 0usize))
             .is_some_and(|row| row.label() == Some("Already merged"))
+            && app
+                .find("review.availability")
+                .is_some_and(|a| a.label() != Some("Acceptance in progress"))
     });
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD^"]), reviewed);
     assert_ne!(app.sb.git(&second, &["rev-parse", "HEAD"]), second_head);
