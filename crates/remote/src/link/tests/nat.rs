@@ -123,9 +123,13 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
     assert_eq!(client.path(host.id()).unwrap().kind, PathKind::Relayed);
     let frame = vec![0, 0, 0, 1, 7];
     pipe.tx.send(frame.clone()).await.unwrap();
-    let mut call = timeout(WAIT, incoming.recv()).await.unwrap().unwrap();
+    let Incoming::Pipe { pipe: mut call, .. } =
+        timeout(WAIT, incoming.recv()).await.unwrap().unwrap()
+    else {
+        panic!("Expected Pipe incoming");
+    };
     assert_eq!(
-        timeout(WAIT, call.pipe.rx.next()).await.unwrap(),
+        timeout(WAIT, call.rx.next()).await.unwrap(),
         Some(frame.clone())
     );
 
@@ -154,7 +158,7 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
     .unwrap()
     .unwrap();
     relay.shutdown().await.unwrap();
-    call.pipe.tx.send(frame.clone()).await.unwrap();
+    call.tx.send(frame.clone()).await.unwrap();
     assert_eq!(timeout(WAIT, pipe.rx.next()).await.unwrap(), Some(frame));
 }
 

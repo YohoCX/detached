@@ -25,11 +25,13 @@ struct Entry {
 struct Server {
     port: u16,
     routes: Routes,
+    _own: crate::os::ports::OwnPort,
 }
 
 static SERVER: LazyLock<std::io::Result<Server>> = LazyLock::new(|| {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
+    let own = crate::os::ports::register_own(port);
     let routes = Routes::default();
     let all = routes.clone();
     thread::Builder::new()
@@ -40,7 +42,11 @@ static SERVER: LazyLock<std::io::Result<Server>> = LazyLock::new(|| {
                 thread::spawn(move || serve(c, port, &all));
             }
         })?;
-    Ok(Server { port, routes })
+    Ok(Server {
+        port,
+        routes,
+        _own: own,
+    })
 });
 
 /// A session's path; dropped, it is refused.

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use detached_core::error::{Error, Result};
 use detached_remote::{
-    BytePipe, EndpointAddr, EndpointId, Link, NetworkReport, OwnedRelay, PathKind, RelayUrl,
-    Relays, Roster, SecretKey, TransportAddr, fingerprint,
+    BytePipe, EndpointAddr, EndpointId, Incoming, Link, NetworkReport, OwnedRelay, PathKind,
+    RelayUrl, Relays, Roster, SecretKey, TransportAddr, fingerprint,
 };
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -1325,9 +1325,27 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
         if serve {
             cx.spawn(async move |cx| {
                 while let Some(request) = incoming.recv().await {
-                    cx.update(|cx| {
-                        calls::serve(cx, pipe(request.pipe), request.peer.to_string()).detach();
-                    });
+                    match request {
+                        Incoming::Pipe { peer, pipe: bytes } => {
+                            cx.update(|cx| {
+                                calls::serve(cx, pipe(bytes), peer.to_string()).detach();
+                            });
+                        }
+                        Incoming::Tcp(request) => {
+                            let peer = request.peer().to_string();
+                            let port = request.port();
+                            match cx.update(|cx| kernel::remote::admit_tcp(cx, &peer, port)) {
+                                Ok(mut lost) => {
+                                    let mut tunnel = request.accept();
+                                    cx.spawn(async move |_| {
+                                        _ = select(&mut tunnel, &mut lost).await;
+                                    })
+                                    .detach();
+                                }
+                                Err(error) => request.refuse(&error.to_string()),
+                            }
+                        }
+                    }
                 }
             })
             .detach();

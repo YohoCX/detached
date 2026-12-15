@@ -16,6 +16,7 @@ pub struct Api {
     pub url: String,
     seen: Arc<Mutex<Vec<Value>>>,
     stop: Arc<AtomicBool>,
+    _own: crate::os::ports::OwnPort,
 }
 
 impl Api {
@@ -28,7 +29,9 @@ impl Api {
     /// On `ip`: a WSL distro in NAT mode reaches the host on its gateway address alone.
     pub fn serve_on(ip: &str, script: Value) -> std::io::Result<Api> {
         let listener = TcpListener::bind((ip, 0))?;
-        let url = format!("http://{}", listener.local_addr()?);
+        let addr = listener.local_addr()?;
+        let own = crate::os::ports::register_own(addr.port());
+        let url = format!("http://{addr}");
         let seen = Arc::new(Mutex::new(vec![]));
         let log = seen.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -63,7 +66,12 @@ impl Api {
                 });
             }
         });
-        Ok(Api { url, seen, stop })
+        Ok(Api {
+            url,
+            seen,
+            stop,
+            _own: own,
+        })
     }
 
     /// The Messages requests so far, whole.

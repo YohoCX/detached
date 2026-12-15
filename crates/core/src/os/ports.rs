@@ -1,8 +1,43 @@
 //! Listening TCP sockets on this machine.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::{LazyLock, Mutex};
 
 use crate::error::Result;
+
+static OWN_PORTS: LazyLock<Mutex<HashMap<u16, usize>>> = LazyLock::new(Default::default);
+
+/// Marks a local TCP port as owned by Detached itself until dropped.
+pub struct OwnPort(u16);
+
+impl Drop for OwnPort {
+    fn drop(&mut self) {
+        let mut ports = OWN_PORTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = ports.get_mut(&self.0) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                ports.remove(&self.0);
+            }
+        }
+    }
+}
+
+pub fn register_own(port: u16) -> OwnPort {
+    *OWN_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(port)
+        .or_insert(0) += 1;
+    OwnPort(port)
+}
+
+pub fn is_own(port: u16) -> bool {
+    OWN_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&port)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listener {

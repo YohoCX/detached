@@ -40,6 +40,7 @@ const HEARTBEAT: Duration = Duration::from_secs(3);
 const SILENCE: Duration = Duration::from_secs(12);
 const DOWN_AFTER: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(1);
+const MAX_TCP_TUNNELS_PER_PEER: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
@@ -1045,11 +1046,13 @@ struct Subscriber {
 }
 
 type Subscribers = Rc<RefCell<HashMap<u64, Subscriber>>>;
+type Tunnels = Rc<RefCell<HashMap<String, HashMap<u64, oneshot::Sender<()>>>>>;
 
 struct Host {
     boot: String,
     next: u64,
     subscribers: Subscribers,
+    tunnels: Tunnels,
 }
 
 impl Global for Host {}
@@ -1060,8 +1063,63 @@ impl Default for Host {
             boot: detached_core::backend::random(),
             next: 0,
             subscribers: Subscribers::default(),
+            tunnels: Tunnels::default(),
         }
     }
+}
+
+/// Resolves when the peer loses access; dropping releases the per-peer tunnel slot.
+pub struct TcpAdmission {
+    id: u64,
+    peer: String,
+    tunnels: Tunnels,
+    lost: oneshot::Receiver<()>,
+}
+
+impl Future for TcpAdmission {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        std::pin::Pin::new(&mut self.lost).poll(cx).map(|_| ())
+    }
+}
+
+impl Drop for TcpAdmission {
+    fn drop(&mut self) {
+        let mut tunnels = self.tunnels.borrow_mut();
+        if let Some(entries) = tunnels.get_mut(&self.peer) {
+            entries.remove(&self.id);
+            if entries.is_empty() {
+                tunnels.remove(&self.peer);
+            }
+        }
+    }
+}
+
+pub fn admit_tcp(cx: &mut App, peer: &str, port: u16) -> Result<TcpAdmission> {
+    devices::access(cx, peer)?;
+    if port == 0 || detached_core::os::ports::is_own(port) {
+        return Err(Error::Other("Port is excluded".into()));
+    }
+    let host = cx.default_global::<Host>();
+    let mut tunnels = host.tunnels.borrow_mut();
+    let entries = tunnels.entry(peer.to_owned()).or_default();
+    if entries.len() >= MAX_TCP_TUNNELS_PER_PEER {
+        return Err(Error::Other("Too many active port tunnels".into()));
+    }
+    host.next += 1;
+    let id = host.next;
+    let (stop, lost) = oneshot::channel();
+    entries.insert(id, stop);
+    Ok(TcpAdmission {
+        id,
+        peer: peer.to_owned(),
+        tunnels: host.tunnels.clone(),
+        lost,
+    })
 }
 
 struct Subscription {
@@ -1167,6 +1225,19 @@ fn disconnect(cx: &App) {
     for (id, access) in refused {
         if let Some(sub) = subscribers.remove(&id) {
             let _ = sub.stop.send(access);
+        }
+    }
+    let mut tunnels = host.tunnels.borrow_mut();
+    let dropped: Vec<String> = tunnels
+        .keys()
+        .filter(|peer| devices::access(cx, peer).is_err())
+        .cloned()
+        .collect();
+    for peer in dropped {
+        if let Some(entries) = tunnels.remove(&peer) {
+            for (_, stop) in entries {
+                let _ = stop.send(());
+            }
         }
     }
 }
@@ -2256,5 +2327,67 @@ mod tests {
             assert_eq!(remote.read(cx).state(), &LinkState::Online);
             assert_eq!(remote.read(cx).attempt(), 0);
         });
+    }
+
+    #[gpui::test]
+    fn admit_tcp_checks_access_own_ports_cap_and_revoke_fires_lost(cx: &mut TestAppContext) {
+        let _host = crate::boot(cx);
+        let foreground = cx.foreground_executor();
+        let pair = |endpoint: &str| {
+            let open = device_pipe(cx, endpoint);
+            let code = invite(cx);
+            let pairing = join(cx, &open, code).unwrap();
+            manage(
+                cx,
+                Command::Approve {
+                    knock: pairing.knock.id.clone(),
+                },
+            )
+            .unwrap();
+            foreground.block_test(pairing.wait()).unwrap();
+        };
+
+        assert!(cx.update(|cx| admit_tcp(cx, "owner", 8080)).is_err());
+        manage(cx, Command::SetEnabled(true)).unwrap();
+        assert!(cx.update(|cx| admit_tcp(cx, "stranger", 8080)).is_err());
+
+        pair("owner");
+        pair("joiner");
+
+        assert!(cx.update(|cx| admit_tcp(cx, "joiner", 0)).is_err());
+        {
+            let _own = detached_core::os::ports::register_own(43210);
+            assert!(cx.update(|cx| admit_tcp(cx, "joiner", 43210)).is_err());
+        }
+        assert!(cx.update(|cx| admit_tcp(cx, "joiner", 43210)).is_ok());
+
+        let mut capped: Vec<_> = (0..MAX_TCP_TUNNELS_PER_PEER)
+            .map(|_| cx.update(|cx| admit_tcp(cx, "joiner", 8080)).unwrap())
+            .collect();
+        assert!(cx.update(|cx| admit_tcp(cx, "joiner", 8080)).is_err());
+        capped.pop();
+        let extra = cx.update(|cx| admit_tcp(cx, "joiner", 8080)).unwrap();
+        drop(extra);
+        drop(capped);
+
+        let lost_a = cx.update(|cx| admit_tcp(cx, "joiner", 8080)).unwrap();
+        let lost_b = cx.update(|cx| admit_tcp(cx, "joiner", 8081)).unwrap();
+        let mut owner_lost = cx.update(|cx| admit_tcp(cx, "owner", 8080)).unwrap();
+
+        manage(
+            cx,
+            Command::Revoke {
+                endpoint: "joiner".into(),
+            },
+        )
+        .unwrap();
+        foreground.block_test(lost_a);
+        foreground.block_test(lost_b);
+        assert!(cx.update(|cx| admit_tcp(cx, "joiner", 8080)).is_err());
+        assert!((&mut owner_lost).now_or_never().is_none());
+
+        manage(cx, Command::SetEnabled(false)).unwrap();
+        foreground.block_test(owner_lost);
+        assert!(cx.update(|cx| admit_tcp(cx, "owner", 8080)).is_err());
     }
 }

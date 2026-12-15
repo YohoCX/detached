@@ -58,13 +58,19 @@ async fn exchange(client: &Link, addr: EndpointAddr, incoming: &mut queue::Recei
     let mut pipe = client.open(addr).await.unwrap();
     let frame = vec![0, 0, 0, 3, 1, 2, 3];
     pipe.tx.send(frame.clone()).await.unwrap();
-    let mut call = timeout(WAIT, incoming.recv()).await.unwrap().unwrap();
-    assert_eq!(call.peer, client.id());
+    let Incoming::Pipe {
+        peer,
+        pipe: mut call,
+    } = timeout(WAIT, incoming.recv()).await.unwrap().unwrap()
+    else {
+        panic!("Expected Pipe incoming");
+    };
+    assert_eq!(peer, client.id());
     assert_eq!(
-        timeout(WAIT, call.pipe.rx.next()).await.unwrap(),
+        timeout(WAIT, call.rx.next()).await.unwrap(),
         Some(frame.clone())
     );
-    call.pipe.tx.send(frame.clone()).await.unwrap();
+    call.tx.send(frame.clone()).await.unwrap();
     drop(call);
     assert_eq!(timeout(WAIT, pipe.rx.next()).await.unwrap(), Some(frame));
     assert!(timeout(WAIT, pipe.rx.next()).await.unwrap().is_none());
@@ -113,13 +119,13 @@ async fn direct_only_uses_the_invitation_address_and_checks_the_frame_limit() {
 
     let mut bad = client.open(addr).await.unwrap();
     bad.tx.send(1025_u32.to_be_bytes().to_vec()).await.unwrap();
-    let mut request = timeout(WAIT, incoming.recv()).await.unwrap().unwrap();
-    assert!(
-        timeout(WAIT, request.pipe.rx.next())
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let Incoming::Pipe {
+        pipe: mut request, ..
+    } = timeout(WAIT, incoming.recv()).await.unwrap().unwrap()
+    else {
+        panic!("Expected Pipe incoming");
+    };
+    assert!(timeout(WAIT, request.rx.next()).await.unwrap().is_none());
     host.close().await;
 }
 
@@ -183,13 +189,19 @@ async fn a_relay_bootstrap_upgrades_the_live_connection_to_direct_udp() {
     let mut pipe = client.open(addr).await.unwrap();
     let frame = vec![0, 0, 0, 1, 7];
     pipe.tx.send(frame.clone()).await.unwrap();
-    let mut call = timeout(WAIT, incoming.recv()).await.unwrap().unwrap();
-    assert_eq!(call.peer, client.id());
+    let Incoming::Pipe {
+        peer,
+        pipe: mut call,
+    } = timeout(WAIT, incoming.recv()).await.unwrap().unwrap()
+    else {
+        panic!("Expected Pipe incoming");
+    };
+    assert_eq!(peer, client.id());
     assert_eq!(
-        timeout(WAIT, call.pipe.rx.next()).await.unwrap(),
+        timeout(WAIT, call.rx.next()).await.unwrap(),
         Some(frame.clone())
     );
-    call.pipe.tx.send(frame.clone()).await.unwrap();
+    call.tx.send(frame.clone()).await.unwrap();
     assert_eq!(
         timeout(WAIT, pipe.rx.next()).await.unwrap(),
         Some(frame.clone())
@@ -200,10 +212,7 @@ async fn a_relay_bootstrap_upgrades_the_live_connection_to_direct_udp() {
             .is_ip()
     );
     pipe.tx.send(frame.clone()).await.unwrap();
-    assert_eq!(
-        timeout(WAIT, call.pipe.rx.next()).await.unwrap(),
-        Some(frame)
-    );
+    assert_eq!(timeout(WAIT, call.rx.next()).await.unwrap(), Some(frame));
 }
 
 #[tokio::test]
@@ -349,4 +358,413 @@ async fn serve_control(
             }
         }
     }
+}
+
+fn loopback_addr(link: &Link) -> EndpointAddr {
+    EndpointAddr::new(link.id()).with_ip_addr(link.0.endpoint.bound_sockets()[0])
+}
+
+async fn loopback_with(
+    alpns: Vec<Vec<u8>>,
+    header_timeout: Duration,
+) -> (Link, queue::Receiver<Incoming>) {
+    Link::start_with(
+        builder().bind_addr((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+        SecretKey::generate(),
+        relays(vec![]),
+        1024,
+        alpns,
+        header_timeout,
+    )
+    .await
+    .unwrap()
+}
+
+async fn start_echo_server() -> (u16, AbortOnDropHandle<()>) {
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut clients = JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = clients.join_next(), if !clients.is_empty() => {}
+                accepted = listener.accept() => {
+                    let Ok((mut tcp, _)) = accepted else { break };
+                    clients.spawn(async move {
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let mut buf = [0u8; 1024];
+                        while let Ok(n) = tcp.read(&mut buf).await {
+                            if n == 0 || tcp.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }));
+    (port, task)
+}
+
+#[tokio::test]
+async fn tcp_forward_echo_round_trip_fallback_and_active_count() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let (echo_port, _echo) = start_echo_server().await;
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+
+    let (host, mut incoming) = loopback(builder(), relays(vec![])).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = loopback_addr(&host);
+    let _accept = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut handles = Vec::new();
+        while let Some(item) = incoming.recv().await {
+            if let Incoming::Tcp(req) = item {
+                handles.push(req.accept());
+            }
+        }
+    }));
+
+    let mut forward = client
+        .forward(Arc::new(Mutex::new(addr)), echo_port, taken_port)
+        .await
+        .unwrap();
+    assert_ne!(forward.local, taken_port);
+    assert_ne!(forward.local, 0);
+    assert_eq!(*forward.active.borrow(), 0);
+
+    let mut first = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.local))
+        .await
+        .unwrap();
+    first.write_all(b"hello tunnel").await.unwrap();
+    let mut buf = [0u8; 12];
+    timeout(WAIT, first.read_exact(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf, b"hello tunnel");
+    timeout(WAIT, forward.active.wait_for(|&n| n == 1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut second = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.local))
+        .await
+        .unwrap();
+    second.write_all(b"second").await.unwrap();
+    let mut buf2 = [0u8; 6];
+    timeout(WAIT, second.read_exact(&mut buf2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf2, b"second");
+    timeout(WAIT, forward.active.wait_for(|&n| n == 2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(client.0.tcp_peers.lock().unwrap().len(), 1);
+
+    drop(first);
+    drop(second);
+    timeout(WAIT, forward.active.wait_for(|&n| n == 0))
+        .await
+        .unwrap()
+        .unwrap();
+    host.close().await;
+}
+
+#[tokio::test]
+async fn tcp_forward_preserves_half_close() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener as AsyncTcpListener, TcpStream};
+
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let server_port = listener.local_addr().unwrap().port();
+    let _server = AbortOnDropHandle::new(tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        tcp.read_to_end(&mut received).await.unwrap();
+        tcp.write_all(b"reply:").await.unwrap();
+        tcp.write_all(&received).await.unwrap();
+        tcp.shutdown().await.unwrap();
+    }));
+
+    let (host, mut incoming) = loopback(builder(), relays(vec![])).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = loopback_addr(&host);
+    let _accept = AbortOnDropHandle::new(tokio::spawn(async move {
+        let Some(Incoming::Tcp(req)) = incoming.recv().await else {
+            panic!("Expected Incoming::Tcp");
+        };
+        let handle = req.accept();
+        _ = handle.await;
+    }));
+
+    let forward = client
+        .forward(Arc::new(Mutex::new(addr)), server_port, 0)
+        .await
+        .unwrap();
+    let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.local))
+        .await
+        .unwrap();
+    tcp.write_all(b"half-close-payload").await.unwrap();
+    tcp.shutdown().await.unwrap();
+    let mut reply = Vec::new();
+    timeout(WAIT, tcp.read_to_end(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, b"reply:half-close-payload");
+    host.close().await;
+}
+
+#[tokio::test]
+async fn tcp_forward_closed_port_returns_status_1_with_reason() {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+
+    let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let closed_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let (host, mut incoming) = loopback(builder(), relays(vec![])).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = loopback_addr(&host);
+    let _accept = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut handles = Vec::new();
+        while let Some(Incoming::Tcp(req)) = incoming.recv().await {
+            handles.push(req.accept());
+        }
+    }));
+
+    let err = client
+        .open_tcp(addr.clone(), closed_port)
+        .await
+        .expect_err("closed port should fail");
+    assert!(
+        err.to_string().to_ascii_lowercase().contains("refused"),
+        "unexpected closed-port error: {err}"
+    );
+
+    let mut forward = client
+        .forward(Arc::new(Mutex::new(addr)), closed_port, 0)
+        .await
+        .unwrap();
+    let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.local))
+        .await
+        .unwrap();
+    let mut buf = [0u8; 8];
+    let n = timeout(WAIT, tcp.read(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(n, 0);
+    let last = timeout(WAIT, forward.last_error.wait_for(|e| e.is_some()))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert!(
+        last.to_ascii_lowercase().contains("refused"),
+        "unexpected forward error: {last}"
+    );
+    host.close().await;
+}
+
+#[tokio::test]
+async fn tcp_forward_refused_admission_returns_reason() {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+
+    let (host, mut incoming) = loopback(builder(), relays(vec![])).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = loopback_addr(&host);
+    let _accept = AbortOnDropHandle::new(tokio::spawn(async move {
+        while let Some(Incoming::Tcp(req)) = incoming.recv().await {
+            req.refuse("This device was revoked");
+        }
+    }));
+
+    let err = client
+        .open_tcp(addr.clone(), 8080)
+        .await
+        .expect_err("refused admission should fail");
+    assert_eq!(err.to_string(), "This device was revoked");
+
+    let mut forward = client
+        .forward(Arc::new(Mutex::new(addr)), 8080, 0)
+        .await
+        .unwrap();
+    let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.local))
+        .await
+        .unwrap();
+    let mut buf = [0u8; 8];
+    assert_eq!(timeout(WAIT, tcp.read(&mut buf)).await.unwrap().unwrap(), 0);
+    timeout(
+        WAIT,
+        forward
+            .last_error
+            .wait_for(|e| e.as_deref() == Some("This device was revoked")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    host.close().await;
+}
+
+#[tokio::test]
+async fn tcp_slow_and_oversized_headers_are_dropped() {
+    let short = Duration::from_millis(120);
+    let (host, mut incoming) = loopback_with(vec![ALPN.to_vec(), TCP_ALPN.to_vec()], short).await;
+    let (client, _) = loopback_with(vec![ALPN.to_vec(), TCP_ALPN.to_vec()], short).await;
+    let host_addr = loopback_addr(&host);
+
+    // Slow client port header (1 byte then stall): host times out and drops without emitting Tcp.
+    let client_ep = client.0.endpoint.clone();
+    timeout(
+        WAIT,
+        client.spawn(async move {
+            let conn = client_ep.connect(host_addr, TCP_ALPN).await?;
+            let (mut send, mut recv) = conn.open_bi().await?;
+            send.write_all(&[0x1F]).await?;
+            let mut buf = [0u8; 1];
+            let res = recv.read(&mut buf).await;
+            assert!(res.is_err() || res.unwrap().is_none());
+            drop(send);
+            Ok(())
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(incoming.try_recv().is_err());
+    host.close().await;
+
+    // Raw host that sends an oversized status reason length, then a stalled status header.
+    let raw_host = builder()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .alpns(vec![TCP_ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let raw_addr = EndpointAddr::new(raw_host.id()).with_ip_addr(raw_host.bound_sockets()[0]);
+    let _serve_bad = AbortOnDropHandle::new(tokio::spawn({
+        let raw_host = raw_host.clone();
+        async move {
+            let conn = raw_host.accept().await.unwrap().await.unwrap();
+            let (mut send1, mut recv1) = conn.accept_bi().await.unwrap();
+            let mut port = [0u8; 2];
+            recv1.read_exact(&mut port).await.unwrap();
+            send1.write_all(&[1, 0xFF, 0xFF]).await.unwrap();
+            let _ = send1.finish();
+
+            let (mut send2, mut recv2) = conn.accept_bi().await.unwrap();
+            recv2.read_exact(&mut port).await.unwrap();
+            send2.write_all(&[1, 0, 10]).await.unwrap();
+            std::future::pending::<()>().await;
+        }
+    }));
+
+    let oversized = client
+        .open_tcp(raw_addr.clone(), 8080)
+        .await
+        .expect_err("oversized reason header should fail");
+    assert!(
+        oversized.to_string().contains("too large"),
+        "unexpected error: {oversized}"
+    );
+
+    let timed_out = client
+        .open_tcp(raw_addr, 8080)
+        .await
+        .expect_err("slow status header should time out");
+    assert!(
+        timed_out.to_string().contains("timed out"),
+        "unexpected error: {timed_out}"
+    );
+    raw_host.close().await;
+}
+
+#[tokio::test]
+async fn dropping_admission_handle_cuts_live_tunnel() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let (echo_port, _echo) = start_echo_server().await;
+    let (host, mut incoming) = loopback(builder(), relays(vec![])).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = loopback_addr(&host);
+
+    let mut forward = client
+        .forward(Arc::new(Mutex::new(addr)), echo_port, 0)
+        .await
+        .unwrap();
+    let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.local))
+        .await
+        .unwrap();
+    let Incoming::Tcp(req) = timeout(WAIT, incoming.recv()).await.unwrap().unwrap() else {
+        panic!("Expected Incoming::Tcp");
+    };
+    assert_eq!(req.peer(), client.id());
+    assert_eq!(req.port(), echo_port);
+    let handle = req.accept();
+
+    tcp.write_all(b"alive").await.unwrap();
+    let mut buf = [0u8; 5];
+    timeout(WAIT, tcp.read_exact(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf, b"alive");
+
+    drop(handle);
+    let mut after = [0u8; 8];
+    let closed = timeout(WAIT, tcp.read(&mut after)).await.unwrap();
+    assert!(matches!(closed, Ok(0) | Err(_)));
+    timeout(WAIT, forward.active.wait_for(|&n| n == 0))
+        .await
+        .unwrap()
+        .unwrap();
+    host.close().await;
+}
+
+#[tokio::test]
+async fn missing_alpn_gives_clear_error() {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+
+    let (old_host, _incoming) = loopback_with(vec![ALPN.to_vec()], DIAL).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = loopback_addr(&old_host);
+
+    let err = client
+        .open_tcp(addr.clone(), 8080)
+        .await
+        .expect_err("missing ALPN should fail");
+    assert_eq!(err.to_string(), "host build has no port forwarding");
+
+    let mut forward = client
+        .forward(Arc::new(Mutex::new(addr)), 8080, 0)
+        .await
+        .unwrap();
+    let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, forward.local))
+        .await
+        .unwrap();
+    let mut buf = [0u8; 8];
+    assert_eq!(timeout(WAIT, tcp.read(&mut buf)).await.unwrap().unwrap(), 0);
+    timeout(
+        WAIT,
+        forward
+            .last_error
+            .wait_for(|e| e.as_deref() == Some("host build has no port forwarding")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    old_host.close().await;
 }

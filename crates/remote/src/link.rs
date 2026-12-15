@@ -23,13 +23,14 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+use crate::forward::{self, TCP_ALPN, TcpRequest};
 use crate::relay::{Relays, Sync, sync};
 
 mod prediction;
 use prediction::{MAX_CANDIDATES, Observation, Prediction, STUN_WAIT, Sample};
 
 const ALPN: &[u8] = b"detached/1";
-const DIAL: Duration = Duration::from_secs(4);
+pub(crate) const DIAL: Duration = Duration::from_secs(4);
 const CHECK: Duration = Duration::from_secs(20);
 const BUFFER: usize = 4;
 
@@ -38,9 +39,9 @@ pub struct BytePipe {
     pub rx: mpsc::Receiver<Vec<u8>>,
 }
 
-pub struct Incoming {
-    pub peer: EndpointId,
-    pub pipe: BytePipe,
+pub enum Incoming {
+    Pipe { peer: EndpointId, pipe: BytePipe },
+    Tcp(TcpRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,14 +91,17 @@ impl Drop for Outbound {
 }
 
 type Peer = Arc<AsyncMutex<Option<Outbound>>>;
+pub(crate) type TcpPeer = Arc<AsyncMutex<Option<Connection>>>;
 
 struct Inner {
     endpoint: Endpoint,
     peers: Mutex<HashMap<EndpointId, Peer>>,
+    tcp_peers: Mutex<HashMap<EndpointId, TcpPeer>>,
     prediction: Arc<Prediction>,
     relays: RelayMap,
     configuring: AsyncMutex<()>,
     max_frame: usize,
+    header_timeout: Duration,
     roster: watch::Sender<Option<Sync>>,
     http: reqwest::Client,
     reactor: Reactor,
@@ -121,6 +125,25 @@ impl Link {
         relays: Relays,
         max_frame: usize,
     ) -> Result<(Self, queue::Receiver<Incoming>)> {
+        Self::start_with(
+            builder,
+            key,
+            relays,
+            max_frame,
+            vec![ALPN.to_vec(), TCP_ALPN.to_vec()],
+            DIAL,
+        )
+        .await
+    }
+
+    async fn start_with(
+        builder: Builder,
+        key: SecretKey,
+        relays: Relays,
+        max_frame: usize,
+        alpns: Vec<Vec<u8>>,
+        header_timeout: Duration,
+    ) -> Result<(Self, queue::Receiver<Incoming>)> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("detached-link")
@@ -132,12 +155,13 @@ impl Link {
         net_report.captive_portal_check = false;
         let builder = builder
             .secret_key(key)
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(alpns)
             .transport_config(
                 QuicTransportConfig::builder()
                     .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
                     .keep_alive_interval(Duration::from_secs(3))
                     .max_remote_nat_traversal_addresses(MAX_CANDIDATES)
+                    .max_concurrent_bidi_streams(512u32.into())
                     .build(),
             )
             .net_report_config(net_report)
@@ -150,10 +174,12 @@ impl Link {
         let link = Self(Arc::new(Inner {
             endpoint,
             peers: Mutex::default(),
+            tcp_peers: Mutex::default(),
             prediction: Arc::default(),
             relays: relays_map,
             configuring: AsyncMutex::new(()),
             max_frame,
+            header_timeout,
             roster,
             http,
             reactor,
@@ -167,7 +193,7 @@ impl Link {
         })
         .await?;
         link.runtime()
-            .spawn(accept(endpoint.clone(), push, max_frame));
+            .spawn(accept(endpoint.clone(), push, max_frame, header_timeout));
         link.runtime().spawn(sync(endpoint, http, updates));
         if link.stun() {
             link.runtime().spawn(link.0.prediction.stun.clone().warm());
@@ -447,6 +473,28 @@ impl Link {
         &self.0.http
     }
 
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.0.endpoint
+    }
+
+    pub(crate) fn tcp_peer(&self, id: EndpointId) -> TcpPeer {
+        self.0
+            .tcp_peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id)
+            .or_default()
+            .clone()
+    }
+
+    pub(crate) fn header_timeout(&self) -> Duration {
+        self.0.header_timeout
+    }
+
+    pub(crate) fn dial_timeout(&self) -> Duration {
+        DIAL + STUN_WAIT
+    }
+
     fn runtime(&self) -> &Runtime {
         self.0.reactor.0.as_ref().unwrap()
     }
@@ -503,7 +551,12 @@ fn network_report(map: &RelayMap, report: Option<&NetReport>) -> NetworkReport {
     network
 }
 
-async fn accept(endpoint: Endpoint, incoming: queue::Sender<Incoming>, max_frame: usize) {
+async fn accept(
+    endpoint: Endpoint,
+    incoming: queue::Sender<Incoming>,
+    max_frame: usize,
+    header_timeout: Duration,
+) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -514,16 +567,22 @@ async fn accept(endpoint: Endpoint, incoming: queue::Sender<Incoming>, max_frame
                 let incoming = incoming.clone();
                 connections.spawn(async move {
                     let Ok(Ok(connection)) = timeout(DIAL, connecting).await else { return };
-                    let peer = connection.remote_id();
-                    let _report = AbortOnDropHandle::new(tokio::spawn({
-                        let connection = connection.clone();
-                        async move { prediction::report(&connection).await }
-                    }));
-                    while let Ok((send, recv)) = connection.accept_bi().await {
-                        let pipe = bridge(send, recv, max_frame);
-                        if incoming.send(Incoming { peer, pipe }).await.is_err() {
-                            break;
+                    match connection.alpn() {
+                        ALPN => {
+                            let peer = connection.remote_id();
+                            let _report = AbortOnDropHandle::new(tokio::spawn({
+                                let connection = connection.clone();
+                                async move { prediction::report(&connection).await }
+                            }));
+                            while let Ok((send, recv)) = connection.accept_bi().await {
+                                let pipe = bridge(send, recv, max_frame);
+                                if incoming.send(Incoming::Pipe { peer, pipe }).await.is_err() {
+                                    break;
+                                }
+                            }
                         }
+                        TCP_ALPN => forward::accept_tcp(connection, incoming, header_timeout).await,
+                        _ => {}
                     }
                 });
             }
