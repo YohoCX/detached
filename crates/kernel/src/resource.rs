@@ -281,6 +281,13 @@ impl<T: Send + 'static> Resource<T> {
         Self::with_task(policy, Box::new(move |_, cx| blocking::run(cx, load(cx))))
     }
 
+    pub(crate) fn from_task(
+        policy: Policy<T>,
+        load: impl Fn(&App) -> Task<Result<T>> + 'static,
+    ) -> Self {
+        Self::with_task(policy, Box::new(move |_, cx| load(cx)))
+    }
+
     fn with_task(policy: Policy<T>, load: Load<T>) -> Self {
         Resource {
             value: None,

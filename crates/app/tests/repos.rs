@@ -616,15 +616,29 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> String {
         .unwrap_or_default()
 }
 
-/// The Workspaces popup's rows: id, name and whether it is on.
+const LOCAL_PLACE: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This machine"
+};
+
+fn local_pill(name: &str) -> String {
+    format!("{LOCAL_PLACE} / {name}")
+}
+
+/// The Places picker's workspace rows: id, name and whether it is selected.
 fn workspace_rows(cx: &mut VisualTestContext) -> Vec<(ElementId, String, bool)> {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        (0usize..8)
+        (0usize..12)
             .filter_map(|i| {
-                let id = ElementId::from(("workspaces.row", i));
+                let id = ElementId::from(("places.row", i));
                 let e = w.try_find(id.clone())?;
-                Some((id, e.label()?.to_string(), e.checked()?))
+                let label = e.label()?.to_string();
+                if label.starts_with("+ ") {
+                    return None;
+                }
+                Some((id, label, e.selected() == Some(true)))
             })
             .collect()
     })
@@ -655,15 +669,18 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     let (lib, solo) = (path(cx.sb.repo("lib")), path(cx.sb.solo()));
     let id = row(cx, &solo).id;
     cx.click(id);
-    assert_eq!(label(cx, "workspaces"), "Default");
-    cx.click("workspaces");
-    cx.click("workspaces.new");
+    assert_eq!(label(cx, "workspaces"), local_pill("Default"));
+    cx.press("secondary-o");
+    assert!(cx.find("places").is_some());
+    cx.press("n");
+    wait_until(cx, |cx| cx.find("places.new.input").is_some());
     cx.input("Home");
     cx.press("enter");
-    wait_until(cx, |cx| label(cx, "workspaces") == "Home");
+    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Home"));
+    assert!(cx.find("places").is_none(), "a new one is switched to");
     assert!(
-        cx.find("workspaces.popup").is_none(),
-        "a new one is switched to"
+        cx.find("overview.page").is_some(),
+        "workspace switch lands on Overview"
     );
     open_repositories(cx);
     wait_until(cx, |cx| paths(cx).is_empty());
@@ -685,20 +702,33 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     cx.click("workspaces");
     let default = workspace_row(cx, "Default");
     cx.click(default);
-    wait_until(cx, |cx| label(cx, "workspaces") == "Default");
+    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Default"));
+    assert!(
+        cx.find("overview.page").is_some(),
+        "switching workspace lands on Overview"
+    );
     open_repositories(cx);
     wait_until(cx, |cx| paths(cx).len() == 6);
-    assert_eq!(label(cx, "workspaces"), "Default");
+    assert_eq!(label(cx, "workspaces"), local_pill("Default"));
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(solo),
         "its current repo is back"
     );
 
-    cx.click("workspaces");
-    let row = workspace_row(cx, "Home");
-    click_in(cx, &row, "rename");
-    let input = cx.find("workspaces.rename").unwrap();
+    // Rename Home with keyboard `r` after moving selection down.
+    cx.press("secondary-o");
+    assert_eq!(
+        cx.find(("places.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("j");
+    assert_eq!(
+        cx.find(("places.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    cx.press("r");
+    let input = cx.find("places.rename.input").unwrap();
     assert_eq!(input.label(), Some("Workspace name"));
     assert_eq!(input.value(), Some("Home"));
     cx.input("Family");
@@ -706,15 +736,17 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     wait_until(cx, |cx| names(cx) == ["Default", "Family"]);
     assert_eq!(id_of(cx, "Family"), home, "a rename keeps the id");
 
-    let row = workspace_row(cx, "Family");
-    click_in(cx, &row, "remove");
-    cx.click("workspaces.delete.cancel");
+    // Delete Family with keyboard `d`, cancel once, then confirm (selection stays on Family).
+    cx.press("d");
+    assert!(cx.find("places.delete.confirm").is_some());
+    cx.click("places.delete.cancel");
     assert_eq!(names(cx), ["Default", "Family"]);
-    let row = workspace_row(cx, "Family");
-    click_in(cx, &row, "remove");
-    cx.click("workspaces.delete.confirm");
+    cx.press("d");
+    cx.click("places.delete.confirm");
     wait_until(cx, |cx| names(cx) == ["Default"]);
+    cx.press("escape");
     assert!(cx.sb.repo("lib").join(".git").exists());
+    open_repositories(cx);
     assert!(paths(cx).contains(&lib), "Default still lists lib");
 }
 
@@ -728,106 +760,129 @@ fn deleting_the_current_workspace_switches_to_another(cx: &mut TestAppContext) {
     let empty = workspace_row(cx, "Empty");
     cx.click(empty);
     wait_until(cx, |cx| {
-        label(cx, "workspaces") == "Empty" && cx.workspace(|w, _| w.repos().is_empty())
+        label(cx, "workspaces") == local_pill("Empty") && cx.workspace(|w, _| w.repos().is_empty())
     });
-    cx.click("workspaces");
-    let empty = workspace_row(cx, "Empty");
-    click_in(cx, &empty, "remove");
-    cx.click("workspaces.delete.confirm");
+    cx.press("secondary-o");
+    // Cursor opens on the current workspace (Empty).
+    cx.press("d");
+    cx.click("places.delete.confirm");
     wait_until(cx, |cx| {
-        label(cx, "workspaces") == "Default" && cx.workspace(|w, _| w.repos().len() == 6)
+        label(cx, "workspaces") == local_pill("Default")
+            && cx.workspace(|w, _| w.repos().len() == 6)
     });
 }
 
 #[gpui_kit::test]
-fn a_row_switches_on_click_and_escape_cancels_a_rename_or_a_delete_first(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        layout(sb);
-        api::save_workspace(&sb.state, "Home".into(), None).unwrap();
-    });
-    let on = |cx: &mut VisualTestContext, name: &str| {
-        workspace_rows(cx).into_iter().any(|r| r.1 == name && r.2)
-    };
-    cx.click("workspaces");
-    assert!(on(cx, "Default"));
-    let home = workspace_row(cx, "Home");
-    cx.click(home);
-    wait_until(cx, |cx| label(cx, "workspaces") == "Home");
-    cx.click("workspaces");
-    assert!(on(cx, "Home") && !on(cx, "Default"));
-    let default = workspace_row(cx, "Default");
-    cx.click(default);
-    wait_until(cx, |cx| label(cx, "workspaces") == "Default");
-
-    cx.click("workspaces");
-    let default = workspace_row(cx, "Default");
-    click_in(cx, &default, "rename");
-    cx.input("X");
-    cx.press("escape");
-    assert!(cx.find("workspaces.rename").is_none());
-    assert!(
-        cx.find("workspaces.popup").is_some(),
-        "only the rename closes"
-    );
-    settle(cx);
-    assert_eq!(names(cx), ["Default", "Home"]);
-    let home = workspace_row(cx, "Home");
-    click_in(cx, &home, "remove");
-    assert!(cx.find("workspaces.delete.confirm").is_some());
-    cx.press("escape");
-    assert!(cx.find("workspaces.delete.confirm").is_none());
-    assert!(
-        cx.find("workspaces.popup").is_some(),
-        "only the confirm closes"
-    );
-    cx.press("escape");
-    assert!(cx.find("workspaces.popup").is_none());
-}
-
-#[gpui_kit::test]
-fn a_rename_commits_on_blur_a_click_outside_or_another_rename_and_a_taken_name_is_said_in_red(
+fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_session_switcher(
     cx: &mut TestAppContext,
 ) {
+    let mut sess_id = String::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let tree = sb.path("alpha-tree");
+        let app = sb.repo("app");
+        sb.git(
+            &app,
+            &["worktree", "add", "-b", "alpha", tree.to_str().unwrap()],
+        );
+        sess_id = sessions::adopt(&sb.state, &ws, "Alpha work", &[tree.display().to_string()])
+            .unwrap()
+            .id;
+        api::save_workspace(&sb.state, "Home".into(), None).unwrap();
+    });
+    let selected_name =
+        |cx: &mut VisualTestContext| workspace_rows(cx).into_iter().find(|r| r.2).map(|r| r.1);
+    cx.press("secondary-o");
+    assert_eq!(selected_name(cx).as_deref(), Some("Default"));
+    let home = workspace_row(cx, "Home");
+    cx.click(home);
+    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Home"));
+
+    // Leader H opens Places on the current workspace (Home).
+    cx.press("secondary-shift-space");
+    cx.press("h");
+    assert!(cx.find("places").is_some());
+    assert_eq!(selected_name(cx).as_deref(), Some("Home"));
+    // Cancel rename via Back returns to Places; Mod+O closes Places even from a sub-sheet.
+    cx.press("r");
+    assert!(cx.find("places.rename.input").is_some());
+    cx.click("places.rename.cancel");
+    assert!(cx.find("places.rename.input").is_none());
+    assert!(cx.find("places").is_some());
+    cx.press("r");
+    assert!(cx.find("places.rename.input").is_some());
+    cx.press("secondary-o");
+    assert!(cx.find("places.rename.input").is_none());
+    assert!(cx.find("places").is_none());
+
+    // Filter across levels matches a loaded session under Default even while on Home.
+    cx.press("secondary-o");
+    cx.press("/");
+    cx.input("Alpha work");
+    wait_until(cx, |cx| {
+        cx.find(("places.row", 0usize))
+            .and_then(|e| e.label().map(str::to_owned))
+            .is_some_and(|l| l.contains("Default") && l.contains("Alpha work"))
+    });
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        label(cx, "workspaces") == local_pill("Default")
+            && cx.workspace(|w, _| w.session_id() == sess_id)
+    });
+    assert!(cx.find("session.overview").is_some());
+
+    // Tab in Mod+K session switcher hands over to Places; Esc returns focus to the trigger.
+    let before = cx.update(|w, cx| w.focused(cx));
+    assert!(before.is_some());
+    cx.press("secondary-k");
+    wait_until(cx, |cx| cx.find("palette").is_some());
+    cx.press("tab");
+    wait_until(cx, |cx| cx.find("places").is_some());
+    assert!(cx.find("palette").is_none());
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("places").is_none());
+    assert_eq!(
+        cx.update(|w, cx| w.focused(cx)),
+        before,
+        "Esc after Tab handover must restore the original focus trigger"
+    );
+
+    // Tab in Mod+K session switcher also hands the query over to Places at the session level.
+    cx.press("secondary-k");
+    wait_until(cx, |cx| cx.find("palette").is_some());
+    cx.input("Home");
+    cx.press("tab");
+    wait_until(cx, |cx| cx.find("places").is_some());
+    assert!(cx.find("palette").is_none());
+    assert_eq!(cx.find("places.filter").unwrap().value(), Some("Home"));
+    assert!(
+        cx.find(("places.row", 0usize))
+            .and_then(|e| e.label().map(str::to_owned))
+            .is_some_and(|l| l.contains("Home"))
+    );
+    cx.press("enter");
+    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Home"));
+}
+
+#[gpui_kit::test]
+fn duplicate_workspace_name_is_said_in_red_and_f2_renames(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
-    // Focus and blur events need an active window.
-    cx.update(|w, _| w.activate_window());
-    cx.click("workspaces");
-    cx.click("workspaces.new");
+    cx.press("secondary-o");
+    cx.press("n");
+    wait_until(cx, |cx| cx.find("places.new.input").is_some());
     cx.input("Default");
     cx.press("enter");
     says(cx, "Workspace Default already exists", true);
 
-    let default = workspace_row(cx, "Default");
-    click_in(cx, &default, "rename");
+    cx.click("places.new.cancel");
+    assert!(cx.find("places").is_some());
+    cx.press("f2");
+    wait_until(cx, |cx| cx.find("places.rename.input").is_some());
     cx.input("Main");
-    cx.click("workspaces.new");
-    wait_until(cx, |cx| names(cx) == ["Main"]);
-    assert_eq!(label(cx, "workspaces"), "Main");
-    let new = cx.find("workspaces.new").unwrap();
-    assert_eq!(new.focused(), Some(true), "the click keeps its focus");
-
-    let main = workspace_row(cx, "Main");
-    click_in(cx, &main, "rename");
-    cx.input("Home");
-    cx.click("shell.center");
-    assert!(cx.find("workspaces.popup").is_none());
-    wait_until(cx, |cx| label(cx, "workspaces") == "Home");
-
-    cx.click("workspaces");
-    cx.click("workspaces.new");
-    cx.input("Work");
     cx.press("enter");
-    wait_until(cx, |cx| label(cx, "workspaces") == "Work");
-    cx.click("workspaces");
-    wait_until(cx, |cx| names(cx) == ["Home", "Work"]);
-    let home = workspace_row(cx, "Home");
-    click_in(cx, &home, "rename");
-    cx.input("Main");
-    let work = workspace_row(cx, "Work");
-    click_in(cx, &work, "rename");
     wait_until(cx, |cx| names(cx) == ["Main"]);
-    let input = cx.find("workspaces.rename").unwrap();
-    assert_eq!(input.value(), Some("Work"), "the second rename is open");
+    assert_eq!(label(cx, "workspaces"), local_pill("Main"));
 }
 
 fn select(cx: &mut TestApp, repo: &str) -> String {
@@ -910,10 +965,11 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
     cx.click("workspaces");
-    cx.click("workspaces.new");
+    cx.press("n");
+    wait_until(cx, |cx| cx.find("places.new.input").is_some());
     cx.input("Remote work");
     cx.press("enter");
-    wait_until(cx, |cx| label(cx, "workspaces") == "Remote work");
+    wait_until(cx, |cx| label(cx, "workspaces").contains("Remote work"));
     let work = cx.workspace(|w, _| w.id().unwrap().to_owned());
 
     open_repositories(cx);
@@ -989,7 +1045,7 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     );
     host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(home.as_str())));
     cx.workspace(|w, cx| w.switch_scope(&local, cx));
-    wait_until(cx, |cx| label(cx, "workspaces") == "Default");
+    wait_until(cx, |cx| label(cx, "workspaces") == local_pill("Default"));
 }
 
 #[gpui_kit::test]
@@ -1608,11 +1664,15 @@ fn an_edit_without_a_token_keeps_it_remove_asks_first_and_the_provider_fixes_the
 #[gpui_kit::test]
 fn settings_opened_over_a_popup_takes_the_clicks(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
-    cx.click("workspaces");
+    let app = path(cx.sb.repo("app"));
+    cx.workspace(|w, cx| w.set_current(Some(app), cx));
+    wait_until(cx, |cx| cx.find("branches").is_some());
+    cx.click("branches");
+    wait_until(cx, |cx| cx.find("branches.popup").is_some());
     cx.press("secondary-,");
     cx.click("settings.close");
     assert!(cx.find("settings").is_none());
-    assert!(cx.find("workspaces.popup").is_some(), "under Settings");
+    assert!(cx.find("branches.popup").is_some(), "under Settings");
 }
 
 /// Saves a GitHub account labeled Mine through core.
@@ -1947,14 +2007,14 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     cx.press("escape");
     wait_until(cx, |cx| cx.find("branches.popup").is_none());
 
-    // Workspaces popup scrolls and pins Connect inside the viewport with many workspaces.
+    // Places picker caps height and pins its footer inside the viewport with many workspaces.
     cx.click("workspaces");
-    wait_until(cx, |cx| cx.find("workspaces.popup").is_some());
-    let ws_popup = cx.find("workspaces.popup").unwrap().bounds();
-    let connect = cx.find("workspaces.connect").unwrap().bounds();
+    wait_until(cx, |cx| cx.find("places").is_some());
+    let ws_popup = cx.find("places").unwrap().bounds();
+    let footer = cx.find("places.footer").unwrap().bounds();
     assert!(ws_popup.bottom() <= px(520.));
-    assert!(connect.bottom() <= px(520.));
-    let row0 = cx.find(("workspaces.row", 0usize)).unwrap().bounds();
+    assert!(footer.bottom() <= px(520.));
+    let row0 = cx.find(("places.row", 0usize)).unwrap().bounds();
     assert!(row0.right() <= ws_popup.right() + px(1.));
 }
 

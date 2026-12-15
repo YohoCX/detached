@@ -940,15 +940,17 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     });
     assert_eq!(terms, 1);
     cx.click("workspaces");
-    let row = (0usize..8)
-        .map(|i| ("workspaces.row", i))
-        .find(|id| cx.find(*id).is_some_and(|e| e.label() == Some("Other")))
+    let other_ix = (0usize..8)
+        .find(|&i| {
+            cx.find(("places.row", i))
+                .is_some_and(|e| e.label() == Some("Other"))
+        })
         .unwrap();
-    cx.update(|w, cx| {
-        w.hover(row, cx);
-        w.within(row).click("remove", cx)
-    });
-    cx.click("workspaces.delete.confirm");
+    for _ in 0..other_ix {
+        cx.press("j");
+    }
+    cx.press("d");
+    cx.click("places.delete.confirm");
     settle(cx);
     assert!(cx.settings(|s| s.workspaces.iter().any(|w| w.name == "Other")));
     let said = cx.activity(|a, _| a.message.clone()).map(|m| m.text);
@@ -964,15 +966,17 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     settle(cx);
     switch(cx, "Default");
     cx.click("workspaces");
-    let row = (0usize..8)
-        .map(|i| ("workspaces.row", i))
-        .find(|id| cx.find(*id).is_some_and(|e| e.label() == Some("Other")))
+    let other_ix = (0usize..8)
+        .find(|&i| {
+            cx.find(("places.row", i))
+                .is_some_and(|e| e.label() == Some("Other"))
+        })
         .unwrap();
-    cx.update(|w, cx| {
-        w.hover(row, cx);
-        w.within(row).click("remove", cx)
-    });
-    cx.click("workspaces.delete.confirm");
+    for _ in 0..other_ix {
+        cx.press("j");
+    }
+    cx.press("d");
+    cx.click("places.delete.confirm");
     wait_until(cx, |cx| cx.settings(|s| s.workspaces.len() == 1));
     assert!(cx.update(|_, cx| dock::tabs_of(&other, cx).is_empty()));
     let again = reopen(cx);

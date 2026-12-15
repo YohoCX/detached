@@ -1,4 +1,4 @@
-//! Host chip, thin connecting/reconnecting banner, and in-window down/revoked/mismatch states.
+//! Thin connecting/reconnecting banner and in-window down/revoked/mismatch states.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
@@ -12,56 +12,13 @@ use kernel::remote::{LinkState, Version};
 use crate::remote::{self, HostView};
 use ui::key_hints::HintClick;
 use ui::theme::{mono, segment};
-use ui::{self, Signal, radius, space, text, theme};
+use ui::{self, Signal, space, text, theme};
 
 const SWITCH_LOCAL: &str = if cfg!(target_os = "macos") {
     "Switch to Mac workspace"
 } else {
     "Switch to local workspace"
 };
-
-pub(super) fn host_chip(host: &HostView, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let meta = host.chip_meta();
-    let label = format!("{} · {meta}", host.name);
-    let tip = SharedString::from(format!("{} — open Settings › Remote", host.name));
-    ui::pressable_shrink("title.host")
-        .test_support()
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_description(host.state_tag())
-        .max_w(theme::control::host_max())
-        .h(segment::height())
-        .px(space::MD)
-        .gap(space::SM)
-        .rounded(radius::PILL)
-        .border_1()
-        .border_color(t.line)
-        .bg(t.card)
-        .hover(|s| s.bg(t.card_hover))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .on_hint_click(|_, _, cx| crate::settings::open(cx, "remote"))
-        .child(ui::signal_dot(host.signal(), cx))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(text::label())
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.fg)
-                .child(host.name.clone()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .font_family(mono(cx))
-                .text_size(text::label())
-                .text_color(t.muted)
-                .child(format!("· {meta}")),
-        )
-        .into_any_element()
-}
 
 pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
     if !host.shows_banner() {

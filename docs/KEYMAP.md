@@ -161,7 +161,8 @@ Ctrl+Shift binding; `keymap.json`'s `"terminal": {"shell": [...], "app": [...]}`
 either way (`"*"` in `shell` keeps only the leader).
 
 With an empty session switcher query, Cmd+1 through Cmd+6 on macOS (Ctrl+1 through Ctrl+6 on Linux)
-open the corresponding waiting entry or recent chat or terminal.
+open the corresponding waiting entry or recent chat or terminal. Press Tab in the session switcher
+to hand the query over to Places at the session level.
 
 ## Popup screens
 

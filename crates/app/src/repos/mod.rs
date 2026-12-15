@@ -4,10 +4,10 @@ mod api;
 pub(crate) mod branches;
 mod folders;
 mod pages;
+pub(crate) mod places;
 mod sidebar;
 pub(crate) mod status;
 mod sync;
-mod workspaces;
 
 use std::collections::HashMap;
 
@@ -21,9 +21,9 @@ use gpui_kit::{
 
 pub use api::*;
 use branches::branches;
+use places::pill as workspaces;
 use sidebar::sidebar;
 use sync::sync_buttons;
-use workspaces::workspaces;
 
 use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec};
@@ -32,7 +32,7 @@ use crate::shell::{self, TopBar};
 use branches::Intent;
 use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
-use kernel::remote::{LinkState, Remote};
+use kernel::remote::Remote;
 use kernel::workspace::Workspace;
 pub(crate) use sync::pull as pull_repo;
 use sync::{Bulk, Kind};
@@ -45,7 +45,6 @@ struct State {
     hosts: HashMap<ScopeId, Entity<Remote>>,
     selection: Option<Subscription>,
     branches: Option<(Intent, Option<String>)>,
-    workspaces_toggle: u64,
     _actions: Vec<Registration>,
 }
 
@@ -65,7 +64,6 @@ impl State {
             hosts: HashMap::new(),
             selection: None,
             branches: None,
-            workspaces_toggle: 0,
             _actions: register_actions(cx),
         });
         cx.set_global(GlobalState(state.clone()));
@@ -194,12 +192,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "workspace.switch",
             "Switch Workspace or Host",
             View,
-            |_, cx| {
-                State::global(cx).update(cx, |s, cx| {
-                    s.workspaces_toggle = s.workspaces_toggle.wrapping_add(1);
-                    cx.notify();
-                });
-            },
+            places::toggle,
         ),
         register(
             cx,
@@ -268,46 +261,16 @@ pub(crate) fn remove_host_scopes(host: &str, cx: &mut App) {
     }
 }
 
-fn select_local(workspace: String, cx: &mut App) {
-    State::global(cx).update(cx, |s, _| s.selection = None);
-    switch_workspace(&ScopeId::local(workspace), cx);
+pub(crate) fn open_places_sessions(query: String, window: &mut Window, cx: &mut App) {
+    places::open_sessions(query, window, cx);
 }
 
 fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
-    let from = scope.id().clone();
-    if from.is_local() {
-        return select_local(workspace, cx);
-    }
-    if Workspace::get(cx).scope().id() != &from || workspace == from.workspace {
-        return;
-    }
-    let state = State::global(cx);
-    let remote = Remote::workspace(scope, workspace, cx);
-    let target = remote.read(cx).scope().id().clone();
-    let selection = if remote.read(cx).state() == &LinkState::Online {
-        crate::remote::update_host_remote(remote.clone(), cx);
-        switch_workspace(&target, cx);
-        None
-    } else {
-        let target = target.clone();
-        Some(cx.observe(&remote, move |remote, cx| {
-            if remote.read(cx).state() == &LinkState::Online {
-                State::global(cx).update(cx, |s, _| s.selection = None);
-                if Workspace::get(cx).scope().id() == &from {
-                    crate::remote::update_host_remote(remote, cx);
-                    switch_workspace(&target, cx);
-                }
-            }
-        }))
+    let target = ScopeId {
+        machine: scope.id().machine.clone(),
+        workspace,
     };
-    state.update(cx, |s, _| {
-        s.hosts.insert(target, remote);
-        s.selection = selection;
-    });
-}
-
-fn switch_workspace(id: &ScopeId, cx: &mut App) {
-    Workspace::global(cx).update(cx, |w, cx| w.switch_scope(id, cx));
+    places::switch_only(target, cx);
 }
 
 fn say(text: String, error: bool, cx: &mut App) {

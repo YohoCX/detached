@@ -20,6 +20,7 @@ pub mod inbox;
 pub mod invalidate;
 pub mod keep_awake;
 pub mod nav;
+pub mod places;
 pub mod plugins;
 pub mod ports;
 pub mod proc;

@@ -370,13 +370,18 @@ impl Workspace {
     }
 
     pub fn select_saved_session(&mut self, scope: &ScopeId, id: &str, cx: &mut Context<Self>) {
-        if self.active != *scope {
-            return;
-        }
-        let source = self.sources.get_mut(scope).expect("active workspace");
-        if source.sessions.iter().any(|s| s.id == id && s.visible()) {
-            self.switch_session(id, cx);
-        } else {
+        if self.active == *scope {
+            let source = self.sources.get_mut(scope).expect("active workspace");
+            if id == MAIN || source.sessions.iter().any(|s| s.id == id && s.visible()) {
+                self.switch_session(id, cx);
+            } else {
+                source.pending_session = Some(id.to_owned());
+            }
+        } else if scope.is_local() {
+            let source = self
+                .sources
+                .entry(scope.clone())
+                .or_insert_with(|| Source::new(Scope::local(scope.workspace.clone())));
             source.pending_session = Some(id.to_owned());
         }
     }
@@ -916,9 +921,9 @@ impl Source {
             let key = self.scope.id().ui_key("session.current", &[]);
             let saved: Option<String> = ui_state::get(&key, cx);
             let want = saved.as_deref().unwrap_or(MAIN);
-            let selected = self
-                .pending_session
-                .take_if(|id| self.sessions.iter().any(|s| s.id == *id && s.visible()));
+            let selected = self.pending_session.take_if(|id| {
+                id == MAIN || self.sessions.iter().any(|s| s.id == *id && s.visible())
+            });
             let next = if let Some(id) = selected.as_deref() {
                 id
             } else if self.sessions.iter().any(|s| s.id == want && s.visible()) {

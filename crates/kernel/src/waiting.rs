@@ -307,6 +307,38 @@ pub(crate) fn ask_session(
     (run.workspace() == scope && run.entry_id() == entry).then_some(s)
 }
 
+pub(crate) fn session_ask_counts(scope: &ScopeId, cx: &App) -> HashMap<String, usize> {
+    let waiting = Waiting::get(cx);
+    let mut counts = HashMap::new();
+    if scope.is_local() {
+        for entry in waiting.asks.values() {
+            let Kind::Ask { session, .. } = &entry.kind else {
+                continue;
+            };
+            let Some(s) = session.upgrade() else { continue };
+            let run = s.read(cx);
+            if run.workspace() == scope {
+                let id = run.who.workset.as_ref().map_or(MAIN, |(_, id)| id);
+                *counts.entry(id.to_owned()).or_default() += 1;
+            }
+        }
+    } else if let Some(entries) = waiting.mirrors.get(scope) {
+        for entry in entries.values() {
+            if !matches!(entry.kind, Kind::Ask { .. }) {
+                continue;
+            }
+            if entry.worksets.is_empty() {
+                *counts.entry(MAIN.to_owned()).or_default() += 1;
+            } else {
+                for id in &entry.worksets {
+                    *counts.entry(id.clone()).or_default() += 1;
+                }
+            }
+        }
+    }
+    counts
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Snapshot {
     entries: BTreeMap<String, Row>,

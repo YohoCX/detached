@@ -168,6 +168,9 @@ pub enum Call {
         name: String,
     },
     Ports,
+    Sessions {
+        workspace: String,
+    },
     ReadSharing {
         repo: String,
     },
@@ -371,6 +374,7 @@ impl Call {
             | Self::CheckScripts { .. }
             | Self::ProcessLog { .. }
             | Self::Ports
+            | Self::Sessions { .. }
             | Self::ReadSharing { .. }
             | Self::PreviewSharing { .. }
             | Self::WorkHistory
@@ -1000,6 +1004,17 @@ impl Scope {
         })
     }
 
+    pub fn sessions(
+        &self,
+        cx: &App,
+        workspace: String,
+    ) -> Task<Result<Vec<crate::places::SessionPlace>>> {
+        self.query(cx, Call::Sessions { workspace }, |reply| match reply {
+            Reply::Sessions(sessions) => Ok(sessions),
+            _ => Err(invalid()),
+        })
+    }
+
     pub(crate) fn query<T: 'static>(
         &self,
         cx: &App,
@@ -1429,6 +1444,7 @@ pub(crate) enum Reply {
     CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
     ProcessLog(Vec<String>),
     Ports(Vec<crate::ports::Port>),
+    Sessions(Vec<crate::places::SessionPlace>),
     Sharing(Sharing),
     SharingPreview(detached_core::store::ItemPreview),
     WorkHistory(Vec<detached_core::sessions::finish::Record>),
@@ -1941,6 +1957,13 @@ fn dispatch(
     };
     let ports =
         (matches!(&call, Call::Ports) && !cancelled).then(|| crate::ports::Snapshot::capture(cx));
+    let session_counts = match &call {
+        Call::Sessions { workspace } if !cancelled => Some(crate::places::Counts::capture(
+            &ScopeId::local(workspace.clone()),
+            cx,
+        )),
+        _ => None,
+    };
     let workspace = scope.workspace.clone();
     let done = blocking::run(cx, move || {
         let result = if cancel.load(Ordering::SeqCst) {
@@ -2031,6 +2054,12 @@ fn dispatch(
                 Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
                 Call::Ports => match ports {
                     Some(ports) => ports.collect().map(Reply::Ports),
+                    None => Err(Error::Cancelled),
+                },
+                Call::Sessions { workspace } => match session_counts {
+                    Some(counts) => {
+                        crate::places::list(&core, &workspace, counts).map(Reply::Sessions)
+                    }
                     None => Err(Error::Cancelled),
                 },
                 Call::ReadSharing { repo } => {

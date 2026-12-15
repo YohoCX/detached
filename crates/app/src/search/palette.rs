@@ -10,11 +10,13 @@ use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, M
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, BoxShadow, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, Modifiers, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
+    IntoElement, KeyBinding, Modifiers, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
     ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, WeakFocusHandle, Window, div, prelude::FluentBuilder, px,
     uniform_list,
 };
+
+gpui_kit::actions!(palette, [HandoverPlaces]);
 
 use super::{Mode, Search, close, open, open_tabs};
 use crate::actions::{self, Action, Group, Registration};
@@ -171,6 +173,10 @@ impl Palette {
                 }
             }),
         ];
+        cx.bind_keys([
+            KeyBinding::new("tab", HandoverPlaces, Some("SessionPalette")),
+            KeyBinding::new("tab", HandoverPlaces, Some("SessionPalette > Input")),
+        ]);
         let mut reg = |id, group, mode: Mode| {
             actions::register(cx, id, mode.title(), group, move |_, cx| open(mode, cx))
         };
@@ -1345,8 +1351,23 @@ impl Render for Palette {
             .child(empty);
         let dialog = div()
             .id("palette")
-            .when(mode == Mode::Session && !scoped && query_empty, |d| {
-                d.key_context(keymap::SWITCHER)
+            .when(mode == Mode::Session && !scoped, |d| {
+                let ctx = format!("SessionPalette {}", keymap::SWITCHER);
+                d.key_context(if query_empty {
+                    ctx.as_str()
+                } else {
+                    "SessionPalette"
+                })
+                .on_action(cx.listener(|this, _: &HandoverPlaces, window, cx| {
+                    let query = this.input.read(cx).value().to_string();
+                    let trigger = this.return_focus.take().and_then(|f| f.upgrade());
+                    close(cx);
+                    if let Some(trigger) = trigger {
+                        window.focus(&trigger, cx);
+                    }
+                    crate::repos::open_places_sessions(query, window, cx);
+                    cx.stop_propagation();
+                }))
             })
             .capture_action(cx.listener(|this, jump: &actions::JumpRecent, w, cx| {
                 if let Some(row) = this.rows(w, cx).into_iter().nth(jump.0)

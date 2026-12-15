@@ -24,10 +24,10 @@ const DRAFT_TEXT: &str = "Unsaved draft: Tracked local change\n";
 
 fn switch_workspace(app: &mut VisualTestContext, name: &str, id: &str) {
     app.click("workspaces");
-    let row = (0..2usize)
-        .find(|i| label(app, ("workspaces.row", *i)).as_deref() == Some(name))
-        .expect("workspace is listed in the switcher");
-    app.click(("workspaces.row", row));
+    let row = (0..4usize)
+        .find(|i| label(app, ("places.row", *i)).as_deref() == Some(name))
+        .expect("workspace is listed in Places");
+    app.click(("places.row", row));
     wait_until(app, |app| app.workspace(|w, _| w.id() == Some(id)));
 }
 
@@ -329,6 +329,7 @@ fn workspace_finish_keeps_the_other_workspace_running_and_preserves_its_own_repo
     app.click("overlay.close");
     assert!(app.find("work.finish.sheet").is_none());
     switch_workspace(&mut app, "Neighbor", &other);
+    app.click("sessions.row.main");
     assert!(app.find("doc.file.neighbor.txt").is_some());
     assert!(running(&mut app, &neighbor_scope, neighbor_path));
     let stopped = app.update(|_, cx| kernel::proc::stop(cx, neighbor_path, PROCESS, false));

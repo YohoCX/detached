@@ -141,6 +141,7 @@ pub struct Row {
     pub chord: Option<SharedString>,
     pub search: Option<SharedString>,
     pub signal: Option<Signal>,
+    pub disabled: bool,
     pub open: Option<Action>,
     pub peek: Option<Action>,
     pub drill: Option<RowDrill>,
@@ -157,11 +158,17 @@ impl Row {
             chord: None,
             search: None,
             signal: None,
+            disabled: false,
             open: None,
             peek: None,
             drill: None,
             menu: None,
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn id(mut self, id: impl Into<SharedString>) -> Self {
@@ -234,6 +241,7 @@ pub struct ScreenKey {
     pub label: &'static str,
     pub needs_row: bool,
     pub section: Option<usize>,
+    pub hidden: bool,
     pub run: RowAction,
 }
 
@@ -243,8 +251,12 @@ pub struct Screen {
     pub action: Option<&'static str>,
     pub family: Option<&'static str>,
     pub picker: bool,
+    pub list_first: bool,
+    pub initial_selected: usize,
+    pub initial_query: String,
     pub empty: SharedString,
     pub sections: Vec<Section>,
+    pub search_rows: Option<SectionRows>,
     pub detail: Option<RowDetail>,
     pub detail_empty: Option<EmptyDetail>,
     pub detail_fixed: bool,
@@ -263,8 +275,12 @@ impl Screen {
             action: None,
             family: None,
             picker: false,
+            list_first: false,
+            initial_selected: 0,
+            initial_query: String::new(),
             empty: "Nothing to show.".into(),
             sections: vec![],
+            search_rows: None,
             detail: None,
             detail_empty: None,
             detail_fixed: false,
@@ -278,6 +294,26 @@ impl Screen {
 
     pub fn picker(mut self) -> Self {
         self.picker = true;
+        self
+    }
+
+    pub fn list_first(mut self) -> Self {
+        self.list_first = true;
+        self
+    }
+
+    pub fn selected(mut self, index: usize) -> Self {
+        self.initial_selected = index;
+        self
+    }
+
+    pub fn query(mut self, query: impl Into<String>) -> Self {
+        self.initial_query = query.into();
+        self
+    }
+
+    pub fn search_rows(mut self, rows: impl Fn(&App) -> Vec<Row> + 'static) -> Self {
+        self.search_rows = Some(Rc::new(rows));
         self
     }
 
@@ -337,6 +373,27 @@ impl Screen {
             label,
             needs_row: true,
             section: None,
+            hidden: false,
+            run: Rc::new(move |row, window, cx| {
+                if let Some(row) = row {
+                    run(row, window, cx);
+                }
+            }),
+        });
+        self
+    }
+
+    pub fn key_hidden(
+        mut self,
+        key: &'static str,
+        run: impl Fn(&Row, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.keys.push(ScreenKey {
+            key,
+            label: "",
+            needs_row: true,
+            section: None,
+            hidden: true,
             run: Rc::new(move |row, window, cx| {
                 if let Some(row) = row {
                     run(row, window, cx);
@@ -358,6 +415,7 @@ impl Screen {
             label,
             needs_row: true,
             section: Some(section),
+            hidden: false,
             run: Rc::new(move |row, window, cx| {
                 if let Some(row) = row {
                     run(row, window, cx);
@@ -378,6 +436,7 @@ impl Screen {
             label,
             needs_row: false,
             section: None,
+            hidden: false,
             run: Rc::new(move |_, window, cx| run(window, cx)),
         });
         self
@@ -438,11 +497,11 @@ fn layer_for(screen: Screen, window: &mut Window, cx: &mut App) -> Layer {
         .action
         .and_then(|action| super::keystroke_for(action, cx));
     let view = cx.new(|cx| ScreenView::new(screen, window, cx));
-    let focus = view.read(cx).initial_focus(cx);
-    let body = view.clone();
+    let focus_view = view.clone();
+    let body = view;
     let mut layer = Layer::new(id, title, kind, move |_, _| body.clone().into_any_element())
         .fixed()
-        .focus(focus);
+        .focus_with(move |cx| focus_view.read(cx).initial_focus(cx));
     if let Some(family) = family {
         layer = layer.family(family);
     }
@@ -469,6 +528,17 @@ pub fn open(screen: Screen, window: &mut Window, cx: &mut App) {
     };
     let layer = layer_for(screen, window, cx);
     overlay.update(cx, |o, cx| o.open(layer, window, cx));
+}
+
+/// Opens a stack of screens bottom-to-top so Back steps through earlier levels.
+pub fn open_stack(screens: Vec<Screen>, window: &mut Window, cx: &mut App) {
+    let Some(overlay) = overlay::of(window, cx) else {
+        return;
+    };
+    for screen in screens {
+        let layer = layer_for(screen, window, cx);
+        overlay.update(cx, |o, cx| o.open(layer, window, cx));
+    }
 }
 
 struct ScreenView {
@@ -561,7 +631,19 @@ fn printable_char(k: &Keystroke) -> Option<String> {
 impl ScreenView {
     fn new(screen: Screen, window: &mut Window, cx: &mut Context<Self>) -> Self {
         init(cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
+        let initial_query = screen.initial_query.clone();
+        let filter = cx.new(|cx| {
+            let input = InputState::new(window, cx).placeholder("Filter…");
+            if initial_query.is_empty() {
+                input
+            } else {
+                input.default_value(initial_query.clone())
+            }
+        });
+        if !initial_query.is_empty() {
+            let end = initial_query.len();
+            filter.update(cx, |f, cx| f.set_selected_range(end..end, cx));
+        }
         let sub = cx.subscribe_in(
             &filter,
             window,
@@ -572,7 +654,7 @@ impl ScreenView {
                     this.last_query = now;
                     this.selected = 0;
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                    if cleared && !this.screen.picker && this.filter_focused(window, cx) {
+                    if cleared && this.list_mode() && this.filter_focused(window, cx) {
                         window.focus(&this.list_focus, cx);
                     }
                     cx.notify();
@@ -583,23 +665,32 @@ impl ScreenView {
         for watch in &screen.watches {
             subs.push(watch(cx));
         }
+        let selected = screen.initial_selected;
+        let scroll = UniformListScrollHandle::new();
+        if selected > 0 {
+            scroll.scroll_to_item(selected, ScrollStrategy::Nearest);
+        }
         Self {
             screen,
             section: 0,
-            selected: 0,
+            selected,
             filter,
             list_focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
-            last_query: String::new(),
+            scroll,
+            last_query: initial_query,
             _subs: subs,
         }
     }
 
+    fn list_mode(&self) -> bool {
+        !self.screen.picker || self.screen.list_first
+    }
+
     fn initial_focus(&self, cx: &App) -> FocusHandle {
-        if self.screen.picker {
-            self.filter.read(cx).focus_handle(cx)
-        } else {
+        if self.list_mode() && self.query(cx).is_empty() {
             self.list_focus.clone()
+        } else {
+            self.filter.read(cx).focus_handle(cx)
         }
     }
 
@@ -615,7 +706,14 @@ impl ScreenView {
         let Some(section) = self.screen.sections.get(index) else {
             return vec![];
         };
-        filter_rows((section.rows)(cx), query)
+        let rows = if !query.trim().is_empty()
+            && let Some(search) = &self.screen.search_rows
+        {
+            search(cx)
+        } else {
+            (section.rows)(cx)
+        };
+        filter_rows(rows, query)
     }
 
     fn current_rows(&self, cx: &App) -> Vec<Filtered> {
@@ -664,7 +762,9 @@ impl ScreenView {
         };
         self.selected = index;
         self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
-        if let Some(open) = &item.row.open {
+        if !item.row.disabled
+            && let Some(open) = &item.row.open
+        {
             open(window, cx);
         }
         cx.notify();
@@ -685,7 +785,9 @@ impl ScreenView {
         let Some(item) = rows.get(self.selected.min(rows.len().saturating_sub(1))) else {
             return false;
         };
-        if let Some(drill) = &item.row.drill {
+        if !item.row.disabled
+            && let Some(drill) = &item.row.drill
+        {
             let child = drill(window, cx);
             open(child, window, cx);
             return true;
@@ -694,6 +796,9 @@ impl ScreenView {
     }
 
     fn run_screen_key(&self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.query(cx).is_empty() {
+            return false;
+        }
         let Some(sk) = self
             .screen
             .keys
@@ -972,12 +1077,14 @@ impl Render for ScreenView {
                             let row = &item.row;
                             let sel = i == selected_ix;
                             let menu_fn = row.menu.clone();
+                            let disabled = row.disabled;
+                            let fg = if disabled { t.muted } else { t.fg };
                             let label_el: AnyElement = if item.indices.is_empty() {
                                 div()
                                     .truncate()
                                     .text_size(text::body())
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.fg)
+                                    .text_color(fg)
                                     .child(row.label.clone())
                                     .into_any_element()
                             } else {
@@ -985,22 +1092,23 @@ impl Render for ScreenView {
                                     .truncate()
                                     .text_size(text::body())
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.fg)
+                                    .text_color(fg)
                                     .child(highlighted(row.label.clone(), &item.indices, cx))
                                     .into_any_element()
                             };
-                            list_row(
+                            let el = list_row(
                                 (row_prefix.clone(), i),
                                 sel,
                                 list_focused || filter_focused,
                                 cx,
                             )
-                            .test_support()
                             .role(Role::ListItem)
                             .aria_label(row.label.clone())
+                            .when_some(row.detail.clone(), |el, d| el.aria_description(d))
                             .aria_selected(sel)
                             .h(row_h)
                             .mx(space::SM)
+                            .when(disabled, |el| el.opacity(0.6))
                             .on_hint_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                                 if is_picker || (this.selected == i && e.click_count() >= 2) {
                                     this.run_open(i, window, cx);
@@ -1050,6 +1158,18 @@ impl Render for ScreenView {
                                         .child(meta),
                                 )
                             })
+                            .when(
+                                row.drill.is_some() && !disabled,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(t.muted)
+                                            .child(Icon::Chevron.size(control::CHEVRON)),
+                                    )
+                                },
+                            );
+                            super::disabled(el, disabled).test_support()
                         })
                         .collect()
                 }),
@@ -1093,7 +1213,7 @@ impl Render for ScreenView {
         let mut chips: Vec<AnyElement> = Vec::new();
         let this = cx.weak_entity();
         if let Some(item) = rows_rc.get(selected_ix) {
-            if item.row.open.is_some() {
+            if !item.row.disabled && item.row.open.is_some() {
                 let open_label = self.screen.open_label.unwrap_or("Open");
                 let me = this.clone();
                 chips.push(footer_chip(
@@ -1120,7 +1240,7 @@ impl Render for ScreenView {
                     cx,
                 ));
             }
-            if item.row.drill.is_some() {
+            if !item.row.disabled && item.row.drill.is_some() {
                 let me = this.clone();
                 chips.push(footer_chip(
                     SharedString::from(format!("{id}.key.drill")),
@@ -1136,7 +1256,7 @@ impl Render for ScreenView {
         }
         let active_section = self.section;
         for sk in &self.screen.keys {
-            if sk.section.is_some_and(|s| s != active_section) {
+            if sk.hidden || sk.section.is_some_and(|s| s != active_section) {
                 continue;
             }
             let run = sk.run.clone();
@@ -1318,10 +1438,10 @@ impl Render for ScreenView {
                     && this.filter_focused(window, cx)
                     && this.filter.read(cx).value().is_empty()
                 {
-                    if this.screen.picker {
-                        overlay::back(window, cx);
-                    } else {
+                    if this.list_mode() {
                         window.focus(&this.list_focus, cx);
+                    } else {
+                        overlay::back(window, cx);
                     }
                     window.prevent_default();
                     cx.stop_propagation();
@@ -1681,5 +1801,62 @@ mod tests {
             assert_eq!(ran_s.get(), 0);
             assert_eq!(w.find("scoped.filter").value(), Some("s"));
         });
+    }
+
+    #[gpui_kit::test]
+    fn returning_from_drill_with_active_filter_keeps_filter_focused_and_blocks_screen_keys(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        let (mut cx, _host, overlay) = setup(cx);
+        let ran_n = Rc::new(Cell::new(0u32));
+        let ran_n_cb = ran_n.clone();
+
+        cx.update(|w, cx| {
+            let root = Screen::new("places", "Places")
+                .picker()
+                .list_first()
+                .section("Machines", |_| {
+                    vec![
+                        Row::new("Local"),
+                        Row::new("Studio").drill(|_, _| {
+                            Screen::new("places", "Studio")
+                                .picker()
+                                .list_first()
+                                .section("Workspaces", |_| vec![Row::new("Default")])
+                        }),
+                    ]
+                })
+                .screen_key("n", "New", move |_, _| ran_n_cb.set(ran_n_cb.get() + 1));
+            toggle(root, w, cx);
+            w.render_frame(cx);
+
+            w.press("/", cx);
+            w.input("Studio", cx);
+            w.render_frame(cx);
+            w.press("right", cx);
+            w.render_frame(cx);
+            assert!(overlay.read(cx).can_back());
+
+            w.press("left", cx);
+            w.render_frame(cx);
+            assert!(!overlay.read(cx).can_back());
+            assert_eq!(w.find("places.filter").focused(), Some(true));
+
+            w.press("backspace", cx);
+            w.press("n", cx);
+            w.render_frame(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            Some("places".into())
+        );
+        assert_eq!(
+            cx.update(|w, _| w.find("places.filter").value().map(str::to_string)),
+            Some("Studin".into())
+        );
+        assert_eq!(ran_n.get(), 0);
     }
 }

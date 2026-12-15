@@ -1082,12 +1082,10 @@ impl Shell {
         waiting_count: usize,
         [files_open, right_open]: [bool; 2],
         live_turns: usize,
-        active_host: Option<&crate::remote::HostView>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let host = active_host.map(|h| remote_state::host_chip(h, cx));
 
         let jump_chord = keymap::chord_for_in("waiting.show", window, cx);
         let needs_label = if waiting_count > 0 {
@@ -1246,7 +1244,9 @@ impl Shell {
                                                 .text_color(t.muted)
                                                 .child(heading),
                                         )
-                                        .children(host),
+                                        .when(crate::remote::active_host(cx).is_some(), |d| {
+                                            d.children(self.workspaces.iter().cloned())
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -1358,7 +1358,6 @@ impl Shell {
                                     .items_center()
                                     .gap(space::SM)
                                     .children(self.workspaces.iter().cloned())
-                                    .children(host)
                                     .children(self.branches.iter().cloned())
                                     .children(crumb),
                             )
@@ -1774,7 +1773,6 @@ impl Render for Shell {
                 waiting_count,
                 [files.is_some(), right_col.is_some()],
                 turns.len(),
-                active_host.as_ref(),
                 window,
                 cx,
             ))

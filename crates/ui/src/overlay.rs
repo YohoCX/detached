@@ -223,6 +223,7 @@ impl Kind {
 }
 
 type Body = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type FocusFn = Rc<dyn Fn(&App) -> FocusHandle>;
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type Watcher = Rc<dyn Fn(&mut Context<Overlay>) -> Subscription>;
@@ -235,7 +236,7 @@ pub struct Layer {
     pub scrim: bool,
     pub trigger_key: Option<SharedString>,
     pub trigger: Option<FocusHandle>,
-    focus: Option<FocusHandle>,
+    focus: Option<FocusFn>,
     backdrop_right: Pixels,
     header: Option<Body>,
     footer: Option<Body>,
@@ -283,7 +284,12 @@ impl Layer {
     }
 
     pub fn focus(mut self, focus: FocusHandle) -> Self {
-        self.focus = Some(focus);
+        self.focus = Some(Rc::new(move |_| focus.clone()));
+        self
+    }
+
+    pub fn focus_with(mut self, focus: impl Fn(&App) -> FocusHandle + 'static) -> Self {
+        self.focus = Some(Rc::new(focus));
         self
     }
 
@@ -443,9 +449,9 @@ impl Overlay {
         let target = self
             .active
             .as_ref()
-            .and_then(|l| l.focus.as_ref())
-            .unwrap_or(&self.focus);
-        window.focus(target, cx);
+            .and_then(|l| l.focus.as_ref().map(|f| f(cx)))
+            .unwrap_or_else(|| self.focus.clone());
+        window.focus(&target, cx);
     }
 
     /// Replaces any active layer (pushing it onto Back history) and focuses the overlay.

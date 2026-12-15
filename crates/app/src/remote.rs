@@ -37,6 +37,8 @@ struct SavedHost {
     addr: EndpointAddr,
     workspace: String,
     last_seen_at: Option<i64>,
+    #[serde(default)]
+    workspaces: Vec<(String, String)>,
 }
 
 type SavedHosts = BTreeMap<String, SavedHost>;
@@ -74,6 +76,7 @@ pub struct HostView {
     pub revoked_at: Option<i64>,
     pub fingerprint: [String; 4],
     pub browse_cached: bool,
+    pub workspaces: Vec<(String, String)>,
 }
 
 impl HostView {
@@ -153,33 +156,6 @@ impl HostView {
         }
     }
 
-    pub fn switcher_subtitle(&self, workspace_name: Option<&str>, now: i64) -> String {
-        let ws = workspace_name.filter(|s| !s.is_empty());
-        let with_ws = |s: String| match ws {
-            Some(w) => format!("{w} · {s}"),
-            None => s,
-        };
-        match &self.state {
-            LinkState::Online => with_ws(self.path_label().unwrap_or_else(|| "direct".into())),
-            LinkState::Connecting => "connecting…".into(),
-            LinkState::Reconnecting => {
-                if self.attempt > 0 {
-                    format!("reconnecting… (attempt {})", self.attempt)
-                } else {
-                    "reconnecting…".into()
-                }
-            }
-            LinkState::Down => match self.last_seen_at {
-                Some(ts) => format!("down · last seen {}", crate::util::ago_text(ts, now)),
-                None => "down".into(),
-            },
-            LinkState::Refused(Access::Revoked) => "revoked".into(),
-            LinkState::Refused(Access::Off) => "remote off".into(),
-            LinkState::Refused(Access::Unknown) => "not paired".into(),
-            LinkState::Incompatible { .. } => "version mismatch".into(),
-        }
-    }
-
     pub fn shows_banner(&self) -> bool {
         matches!(self.state, LinkState::Connecting | LinkState::Reconnecting)
             || (self.state == LinkState::Down && self.browse_cached)
@@ -203,6 +179,7 @@ struct HostRecord {
     last_seen_at: Option<i64>,
     last_work: Vec<LastWork>,
     revoked_at: Option<i64>,
+    workspaces: Vec<(String, String)>,
     _sub: Subscription,
     settings_sub: Option<Subscription>,
 }
@@ -222,6 +199,15 @@ struct GlobalHosts(Entity<Hosts>);
 
 impl Global for GlobalHosts {}
 
+fn host_workspaces(scope: &ScopeId, cx: &App) -> Option<Vec<(String, String)>> {
+    Settings::in_scope(cx, scope).map(|s| {
+        s.workspaces
+            .iter()
+            .map(|w| (w.id.clone(), w.name.clone()))
+            .collect()
+    })
+}
+
 impl HostRecord {
     fn saved(&self, cx: &App) -> Option<SavedHost> {
         let addr = self.addr.clone()?;
@@ -230,6 +216,7 @@ impl HostRecord {
             addr,
             workspace: self.remote.read(cx).scope().id().workspace.clone(),
             last_seen_at: self.last_seen_at,
+            workspaces: self.workspaces.clone(),
         })
     }
 
@@ -243,29 +230,31 @@ impl HostRecord {
             let seen = crate::util::now().saturating_sub(age.as_secs() as i64);
             self.last_seen_at = self.last_seen_at.max(Some(seen));
         }
-        if let Some(addr) = &mut self.addr
-            && remote.state() == &LinkState::Online
-        {
-            update_relays(addr, remote.scope().id(), cx);
-            if let Some(path) = transport_path(addr.id, cx)
-                && path.kind == PathKind::Direct
-                && path.route.is_ip()
-                && !addr.addrs.contains(&path.route)
-            {
-                addr.addrs.retain(|a| !a.is_ip());
-                addr.addrs.insert(path.route);
+        if remote.state() == &LinkState::Online {
+            if let Some(ws) = host_workspaces(remote.scope().id(), cx) {
+                self.workspaces = ws;
+            }
+            if let Some(addr) = &mut self.addr {
+                update_relays(addr, remote.scope().id(), cx);
+                if let Some(path) = transport_path(addr.id, cx)
+                    && path.kind == PathKind::Direct
+                    && path.route.is_ip()
+                    && !addr.addrs.contains(&path.route)
+                {
+                    addr.addrs.retain(|a| !a.is_ip());
+                    addr.addrs.insert(path.route);
+                }
             }
         }
     }
 
     fn observe_settings(&mut self, id: &str, scope: &ScopeId, cx: &mut Context<Hosts>) {
-        if self.addr.is_some()
-            && self.settings_sub.is_none()
+        if self.settings_sub.is_none()
             && let Some(settings) = Settings::entity_in(cx, scope)
         {
             let id = id.to_owned();
             self.settings_sub = Some(cx.observe(&settings, move |hosts, _, cx| {
-                hosts.checkpoint(&id, cx);
+                hosts.on_settings(&id, cx);
             }));
         }
     }
@@ -333,6 +322,27 @@ impl Hosts {
         .detach();
     }
 
+    fn on_settings(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(rec) = self
+            .entries
+            .get_mut(id)
+            .filter(|rec| rec.last_state == LinkState::Online)
+        else {
+            return;
+        };
+        let previous = rec.saved(cx);
+        let prev_ws = rec.workspaces.clone();
+        rec.refresh_contact(cx);
+        let ws_changed = rec.workspaces != prev_ws;
+        let next = rec.saved(cx);
+        if next != previous {
+            self.save(id.to_owned(), next, cx);
+        }
+        if ws_changed {
+            cx.notify();
+        }
+    }
+
     fn checkpoint(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(rec) = self
             .entries
@@ -396,6 +406,7 @@ impl Hosts {
                     rec.revoked_at = Some(crate::util::now());
                 }
                 rec.last_work.clear();
+                rec.workspaces.clear();
                 self.browse_cached.remove(host_id);
             }
             _ => {}
@@ -437,17 +448,29 @@ fn register(
             this.on_remote(&id, remote, cx);
         });
         let now = crate::util::now();
-        let (path_override, route_override, last_seen_at, mut last_work, mut revoked_at) =
-            match prev {
-                Some(p) => (
-                    p.path_override,
-                    p.route_override,
-                    p.last_seen_at,
-                    p.last_work,
-                    p.revoked_at,
-                ),
-                None => (None, None, None, Vec::new(), None),
-            };
+        let (
+            path_override,
+            route_override,
+            last_seen_at,
+            mut last_work,
+            mut revoked_at,
+            prev_workspaces,
+        ) = match prev {
+            Some(p) => (
+                p.path_override,
+                p.route_override,
+                p.last_seen_at,
+                p.last_work,
+                p.revoked_at,
+                p.workspaces,
+            ),
+            None => (None, None, None, Vec::new(), None, Vec::new()),
+        };
+        let saved_workspaces = saved
+            .as_ref()
+            .map(|h| h.workspaces.clone())
+            .filter(|w| !w.is_empty());
+        let workspaces = saved_workspaces.unwrap_or(prev_workspaces);
         let last_seen_at = last_seen_at.max(saved.and_then(|host| host.last_seen_at));
         if state == LinkState::Online {
             revoked_at = None;
@@ -472,6 +495,7 @@ fn register(
             last_seen_at,
             last_work,
             revoked_at,
+            workspaces,
             _sub: sub,
             settings_sub: None,
         };
@@ -488,11 +512,13 @@ fn register(
 }
 
 fn remember_host(name: String, addr: EndpointAddr, remote: Entity<Remote>, cx: &mut App) {
+    let scope = remote.read(cx).scope().id().clone();
     let saved = SavedHost {
         name: name.clone(),
         addr,
-        workspace: remote.read(cx).scope().id().workspace.clone(),
+        workspace: scope.workspace.clone(),
         last_seen_at: Some(crate::util::now()),
+        workspaces: host_workspaces(&scope, cx).unwrap_or_default(),
     };
     register(name, remote, Some(saved), true, cx);
 }
@@ -670,6 +696,11 @@ fn build_view(
     if state == LinkState::Down && last_work.is_empty() {
         last_work = collect_work(&scope, cx);
     }
+    let workspaces = rec
+        .map(|rec| rec.workspaces.clone())
+        .filter(|w| !w.is_empty())
+        .or_else(|| host_workspaces(&scope, cx))
+        .unwrap_or_default();
     HostView {
         id: host_id.to_owned(),
         name,
@@ -683,6 +714,7 @@ fn build_view(
         revoked_at,
         fingerprint: client_fingerprint(cx),
         browse_cached,
+        workspaces,
     }
 }
 
@@ -1482,8 +1514,9 @@ mod tests {
         let host = SavedHost {
             name: "Home".into(),
             workspace: "dev".into(),
-            addr,
+            addr: addr.clone(),
             last_seen_at: Some(1_800_000_000),
+            workspaces: vec![("dev".into(), "Dev".into()), ("ops".into(), "Ops".into())],
         };
         sb.state.set_block("future_settings", "retained").unwrap();
         sb.state
@@ -1496,6 +1529,15 @@ mod tests {
             reloaded.block::<SavedHosts>(HOSTS_BLOCK).unwrap(),
             BTreeMap::from([(id, host)])
         );
+        // Old saves without `workspaces` still load with an empty cache.
+        let legacy: SavedHost = serde_json::from_value(serde_json::json!({
+            "name": "Legacy",
+            "addr": addr,
+            "workspace": "dev",
+            "last_seen_at": null
+        }))
+        .unwrap();
+        assert!(legacy.workspaces.is_empty());
         assert_eq!(
             reloaded.block::<String>("future_settings").as_deref(),
             Some("retained")

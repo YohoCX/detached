@@ -206,7 +206,7 @@ fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
         cx.update(|_, cx| !Workspace::get(cx).scope().id().is_local())
     });
     assert!(
-        label(&mut app, "title.host")
+        label(&mut app, "workspaces")
             .unwrap_or_default()
             .starts_with("Home · linux")
     );
@@ -395,7 +395,9 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     );
     wait_until(&mut app, |cx| cx.find("remote.connect.open").is_some());
     app.click("remote.connect.open");
-    wait_until(&mut app, |cx| cx.find("title.host").is_some());
+    wait_until(&mut app, |cx| {
+        label(cx, "workspaces").is_some_and(|l| l.starts_with("Home · linux"))
+    });
     wait_until(&mut app, |cx| has_saved_host(cx, &host_id));
     drop(app);
     first.quit();
@@ -405,8 +407,9 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     let mut app = boot_app(&mut second, &sb);
     app.update(|_, cx| remote::install(false, cx));
     app.press("secondary-shift-h");
+    app.press("left");
     wait_until(&mut app, |cx| {
-        label(cx, ("workspaces.host", 0usize)).as_deref() == Some("Home · linux")
+        label(cx, ("places.row", 1usize)).as_deref() == Some("Home · linux")
     });
     wait_until(&mut app, |cx| {
         cx.update(|_, cx| {
@@ -419,11 +422,15 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
         })
     });
     assert!(app.workspace(|w, _| w.scope().id().is_local()));
-    app.click(("workspaces.host.remove", 0usize));
+    app.press("j");
+    app.press("d");
     assert!(has_saved_host(&mut app, &host_id));
-    app.click("workspaces.host.remove.confirm");
+    app.click("places.host.remove.confirm");
     wait_until(&mut app, |cx| !has_saved_host(cx, &host_id));
-    assert!(app.find(("workspaces.host", 0usize)).is_none());
+    assert_eq!(
+        label(&mut app, ("places.row", 1usize)).as_deref(),
+        Some("+ Connect a host…")
+    );
     drop(app);
     second.quit();
     drop(second);
@@ -433,8 +440,12 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     app.update(|_, cx| remote::install(false, cx));
     settle(&third);
     app.press("secondary-shift-h");
-    assert!(app.find("workspaces.remoteHeader").is_some());
-    assert!(app.find(("workspaces.host", 0usize)).is_none());
+    app.press("left");
+    assert!(app.find("places").is_some());
+    assert_eq!(
+        label(&mut app, ("places.row", 1usize)).as_deref(),
+        Some("+ Connect a host…")
+    );
     assert!(!has_saved_host(&mut app, &host_id));
     host.foreground_executor().block_test(link.close());
 }
