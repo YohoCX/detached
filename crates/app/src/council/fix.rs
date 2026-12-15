@@ -240,8 +240,16 @@ impl FixCard {
         .detach();
     }
 
-    /// The two offers on an untrusted subject.
-    fn untrusted(&self, cx: &Context<Self>) -> AnyElement {
+    fn untrusted_note(&self, cx: &App) -> AnyElement {
+        div()
+            .id("council.fix.untrusted")
+            .test_support()
+            .text_color(theme(cx).muted)
+            .child("Untrusted subject: no Fix")
+            .into_any_element()
+    }
+
+    fn untrusted_actions(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let rounds = self.rounds.read(cx).value.as_ref();
         let marked = rounds
             .and_then(|r| r.tasks.get(&self.task))
@@ -250,7 +258,7 @@ impl FixCard {
             .record(cx)
             .and_then(|s| s.found(&self.finding).cloned())
         else {
-            return div().into_any_element();
+            return Vec::new();
         };
         let at = Location {
             repo: self.repo.clone(),
@@ -259,35 +267,43 @@ impl FixCard {
             line: Some(f.finding.line),
             doc: None,
         };
+        let max = theme::control::action_button_max();
+        let mut actions = Vec::new();
+        if !marked {
+            actions.push(
+                ui::button_capped("council.fix.mark", "Mark the repo trusted", max, cx)
+                    .test_support()
+                    .on_hint_click(cx.listener(move |v, _, _, cx| {
+                        v.act(FixAction::Trust, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        actions.push(
+            ui::button_capped("council.fix.yourself", "Fix it yourself", max, cx)
+                .test_support()
+                .on_hint_click(move |_, _, cx| {
+                    let doc = Doc::File(at.clone());
+                    Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+                })
+                .into_any_element(),
+        );
+        actions
+    }
+
+    /// The two offers on an untrusted subject.
+    fn untrusted(&self, cx: &Context<Self>) -> AnyElement {
+        let actions = self.untrusted_actions(cx);
+        if actions.is_empty() {
+            return div().into_any_element();
+        }
         div()
             .flex()
             .flex_wrap()
             .gap(GAP)
             .items_center()
-            .child(
-                div()
-                    .id("council.fix.untrusted")
-                    .test_support()
-                    .text_color(theme(cx).muted)
-                    .child("Untrusted subject: no Fix"),
-            )
-            .when(!marked, |d| {
-                d.child(
-                    ui::button("council.fix.mark", "Mark the repo trusted", cx)
-                        .test_support()
-                        .on_hint_click(cx.listener(move |v, _, _, cx| {
-                            v.act(FixAction::Trust, cx);
-                        })),
-                )
-            })
-            .child(
-                ui::button("council.fix.yourself", "Fix it yourself", cx)
-                    .test_support()
-                    .on_hint_click(move |_, _, cx| {
-                        let doc = Doc::File(at.clone());
-                        Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
-                    }),
-            )
+            .child(self.untrusted_note(cx))
+            .children(actions)
             .into_any_element()
     }
 
@@ -297,24 +313,39 @@ impl FixCard {
         if self.idle() {
             return None;
         }
-        let mut out = card(false, cx)
-            .id("council.fix.form")
-            .test_support()
-            .track_focus(&self.focus)
-            .capture_action(cx.listener(|v, _: &Escape, window, cx| {
-                if v.pending.is_none() {
-                    v.close(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_down(cx.listener(|v, key: &KeyDownEvent, window, cx| {
-                if key.keystroke.key == "escape" && v.pending.is_none() {
-                    v.close(window, cx);
-                    cx.stop_propagation();
-                }
-            }));
+        let shell = |body: gpui_kit::Div, footer: Option<AnyElement>| {
+            div()
+                .id("council.fix.form")
+                .test_support()
+                .track_focus(&self.focus)
+                .capture_action(cx.listener(|v, _: &Escape, window, cx| {
+                    if v.pending.is_none() {
+                        v.close(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_key_down(cx.listener(|v, key: &KeyDownEvent, window, cx| {
+                    if key.keystroke.key == "escape" && v.pending.is_none() {
+                        v.close(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .flex()
+                .flex_1()
+                .flex_col()
+                .min_h_0()
+                .max_h_full()
+                .overflow_hidden()
+                .rounded(theme::radius::FIELD)
+                .bg(t.header_bg)
+                .border_1()
+                .border_color(t.header_bg)
+                .child(ui::pinned(body, footer, cx))
+                .into_any_element()
+        };
+        let mut body = div().flex().flex_col().gap(GAP).p(space::LG);
         if let Some(text) = &self.text {
-            out = out
+            body = body
                 .child(
                     div()
                         .text_size(text::small())
@@ -335,53 +366,66 @@ impl FixCard {
                 );
         }
         if let Some(step) = self.pending {
-            return Some(
-                out.child(match step {
+            return Some(shell(
+                body.child(match step {
                     Step::Preview => "Loading the Fix's brief…",
                     Step::Accept => "Accepting the Fix's settings…",
                     Step::Start => "Making the Fix's worktree…",
-                })
-                .into_any_element(),
-            );
+                }),
+                None,
+            ));
         }
-        let cancel = ui::button(
+        let max = theme::control::action_button_max();
+        let footer_row = || {
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .min_w_0()
+                .gap(space::XS)
+                .px(space::SM)
+                .py(space::XS)
+        };
+        let cancel = ui::button_capped(
             "council.fix.cancel",
             if self.error.is_some() {
                 "Close"
             } else {
                 "Cancel"
             },
+            max,
             cx,
         )
         .test_support()
         .on_hint_click(cx.listener(|v, _, window, cx| v.close(window, cx)));
         if let Some((step, error)) = &self.error {
             let step = *step;
-            return Some(
-                out.child(div().text_color(t.error).child(error.clone()))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(space::SM)
-                            .child(
-                                ui::primary_button("council.fix.retry", "Retry", cx)
-                                    .test_support()
-                                    .on_hint_click(cx.listener(move |v, _, window, cx| {
-                                        v.request(step, window, cx)
-                                    })),
-                            )
-                            .child(cancel),
-                    )
-                    .into_any_element(),
-            );
+            let footer = footer_row()
+                .child(
+                    ui::primary_button_capped("council.fix.retry", "Retry", max, cx)
+                        .test_support()
+                        .on_hint_click(
+                            cx.listener(move |v, _, window, cx| v.request(step, window, cx)),
+                        ),
+                )
+                .child(cancel)
+                .into_any_element();
+            return Some(shell(
+                body.child(div().text_color(t.error).child(error.clone())),
+                Some(footer),
+            ));
         }
         let pv = self.preview.as_ref()?;
         if !pv.trust.trusted {
-            return Some(
-                out.child(self.untrusted(cx))
-                    .child(cancel)
-                    .into_any_element(),
-            );
+            return Some(shell(
+                body.child(self.untrusted_note(cx)),
+                Some(
+                    footer_row()
+                        .children(self.untrusted_actions(cx))
+                        .child(cancel)
+                        .into_any_element(),
+                ),
+            ));
         }
         let branch = &pv.subject.branch;
         let lands = match pv.subject.remote {
@@ -390,15 +434,15 @@ impl FixCard {
             ),
             false => format!("It runs in its own worktree and reaches {branch} only on Merge."),
         };
-        out = out.child(
+        body = body.child(
             div()
                 .text_size(text::small())
                 .text_color(t.muted)
                 .child(lands),
         );
-        let mut row = div().flex().flex_wrap().gap(space::SM).items_center();
+        let mut row = footer_row();
         if !pv.accepted {
-            out = out
+            body = body
                 .child(
                     div()
                         .text_color(t.warning)
@@ -410,7 +454,7 @@ impl FixCard {
                         .map(|i| div().text_size(text::small()).child(i.clone())),
                 );
             row = row.child(
-                ui::button("council.fix.accept", "Accept these settings", cx)
+                ui::button_capped("council.fix.accept", "Accept these settings", max, cx)
                     .test_support()
                     .on_hint_click(
                         cx.listener(|v, _, window, cx| v.request(Step::Accept, window, cx)),
@@ -418,14 +462,14 @@ impl FixCard {
             );
         } else {
             row = row.child(
-                ui::primary_button("council.fix.start", "Start the Fix", cx)
+                ui::primary_button_capped("council.fix.start", "Start the Fix", max, cx)
                     .test_support()
                     .on_hint_click(
                         cx.listener(|v, _, window, cx| v.request(Step::Start, window, cx)),
                     ),
             );
         }
-        Some(out.child(row.child(cancel)).into_any_element())
+        Some(shell(body, Some(row.child(cancel).into_any_element())))
     }
 }
 
@@ -469,7 +513,12 @@ impl Render for FixCard {
                 );
             }
             if let Some(form) = self.form(cx) {
-                return out.child(form);
+                return out
+                    .flex_1()
+                    .min_h_0()
+                    .max_h_full()
+                    .overflow_hidden()
+                    .child(form);
             }
             if busy {
                 return out.child(

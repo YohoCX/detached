@@ -196,12 +196,13 @@ pub fn layout(
             d.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .flex_initial()
                     .min_w_0()
                     .max_w(relative(0.5))
                     .items_center()
+                    .justify_end()
                     .gap(space::SM)
-                    .overflow_hidden()
                     .child(action),
             )
         });

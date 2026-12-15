@@ -710,15 +710,17 @@ impl MrPage {
             });
         let top = div()
             .flex()
+            .flex_wrap()
             .items_center()
+            .justify_between()
             .gap(ui::space::MD)
             .min_w_0()
-            .overflow_hidden()
             .text_size(text::title())
             .child(left)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .flex_none()
                     .items_center()
                     .gap(ui::space::MD)
@@ -743,7 +745,6 @@ impl MrPage {
             .pr(ui::space::MD)
             .py(ui::space::SM)
             .min_w_0()
-            .overflow_hidden()
             .whitespace_nowrap()
             .child(top)
             .child(match m {
@@ -888,7 +889,7 @@ impl MrPage {
                 this.act(a.clone(), cx).detach()
             }
         };
-        let row = || div().flex().flex_wrap().justify_end().gap(ui::space::MD);
+        let row = || div().flex().flex_wrap().justify_start().gap(ui::space::MD);
         let description = match &self.description {
             Some(md) => md.clone().into_any_element(),
             None => div()
@@ -896,8 +897,44 @@ impl MrPage {
                 .child("No description.")
                 .into_any_element(),
         };
-        let actions = row()
-            .when(gitlab, |d| {
+        let open = m.state == MrState::Open;
+        let blank = self.review.read(cx).value().trim().is_empty();
+        let has_review = !gitlab && !self.read_only && (open || self.pending_review.is_some());
+        let review_body = has_review.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui::space::MD)
+                .child(
+                    div()
+                        .id("mr.review")
+                        .test_support()
+                        .child(Textarea::new(&self.review).disabled(!open)),
+                )
+                .when_some(self.pending_review.as_ref(), |d, pending| {
+                    let stale = !pending.matches(m);
+                    let count = pending.comments.len();
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(ui::space::SM)
+                            .child(format!("Inline comments in this review ({count})"))
+                            .children(pending.comments.iter().map(|c| {
+                                muted(format!("{}:{} · {}", c.path, c.line, c.body), cx)
+                            }))
+                            .when(pending.attempted && !busy, |d| {
+                                d.child("Check the pull request for the submitted review before starting a new one.")
+                            })
+                            .when(stale, |d| {
+                                d.child("These comments are on an earlier revision.")
+                            }),
+                    )
+                })
+        });
+        let action_row = row()
+            .when(open, |d| d.children(self.merge.submit(m, busy, cx)))
+            .when(open && gitlab, |d| {
                 let (label, a) = match m.approved {
                     true => ("Unapprove", MrAction::Unapprove),
                     false => (
@@ -918,113 +955,101 @@ impl MrPage {
                         }),
                     ))
             })
-            .child(button(
-                "mr.set_draft",
-                if m.draft {
-                    "Mark as ready"
-                } else {
-                    "Mark as draft"
-                },
-                !busy,
-                cx,
-                act(MrAction::SetDraft { draft: !m.draft }),
-            ))
-            .map(|d| match self.closing {
-                false => d.child(button("mr.close", "Close", !busy, cx, |this, _, cx| {
-                    this.closing = true;
-                    cx.notify();
-                })),
-                true => d
-                    .child(button(
-                        "mr.close.cancel",
-                        "Cancel",
-                        true,
+            .when(has_review && open, |d| {
+                d.when(!m.approved, |d| {
+                    d.child(button(
+                        "mr.approve",
+                        "Approve",
+                        !busy,
                         cx,
-                        |this, _, cx| {
-                            this.closing = false;
+                        act(MrAction::Approve {
+                            head_sha: m.head_sha.clone(),
+                        }),
+                    ))
+                })
+                .child(button(
+                    "mr.request_changes",
+                    "Request changes",
+                    !busy && !blank,
+                    cx,
+                    |this, window, cx| this.request_changes(window, cx),
+                ))
+            })
+            .when(has_review, |d| {
+                d.when_some(self.pending_review.as_ref(), |d, pending| {
+                    let stale = !pending.matches(m);
+                    d.child(button(
+                        "mr.review.discard",
+                        "Discard review",
+                        !busy,
+                        cx,
+                        |this, window, cx| {
+                            if ui_state::get::<PendingReview>(&this.review_key, cx)
+                                == this.pending_review
+                            {
+                                ui_state::set(&this.review_key, None::<PendingReview>, cx);
+                                this.review.update(cx, |s, cx| s.set_value("", window, cx));
+                            }
+                            this.pending_review = ui_state::get(&this.review_key, cx);
                             cx.notify();
                         },
                     ))
-                    .child(ui::page::danger(
-                        "mr.close.confirm",
-                        "Close MR",
-                        cx,
-                        |this, _, cx| {
-                            this.closing = false;
-                            this.act(MrAction::Close, cx).detach()
-                        },
-                    )),
-            });
-        let open = m.state == MrState::Open;
-        let blank = self.review.read(cx).value().trim().is_empty();
-        let review = div()
-            .flex()
-            .flex_col()
-            .gap(ui::space::MD)
-            .child(
-                div()
-                    .id("mr.review")
-                    .test_support()
-                    .child(Textarea::new(&self.review).disabled(!open)),
-            )
-            .when(open, |d| {
-                d.child(row()
-                    .when(!m.approved, |d| {
-                        d.child(button(
-                            "mr.approve",
-                            "Approve",
-                            !busy,
-                            cx,
-                            act(MrAction::Approve {
-                                head_sha: m.head_sha.clone(),
-                            }),
-                        ))
-                    })
                     .child(button(
-                        "mr.request_changes",
-                        "Request changes",
-                        !busy && !blank,
+                        "mr.review.submit",
+                        "Submit review",
+                        open && !busy && !blank && !stale && !pending.attempted,
                         cx,
-                        |this, window, cx| this.request_changes(window, cx),
-                    )))
+                        |this, window, cx| this.submit_review(window, cx),
+                    ))
+                })
             })
-            .when_some(self.pending_review.as_ref(), |d, pending| {
-                let stale = !pending.matches(m);
-                let count = pending.comments.len();
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(ui::space::SM)
-                        .child(format!("Inline comments in this review ({count})"))
-                        .children(pending.comments.iter().map(|c| {
-                            muted(format!("{}:{} · {}", c.path, c.line, c.body), cx)
-                        }))
-                        .when(pending.attempted && !busy, |d| {
-                            d.child("Check the pull request for the submitted review before starting a new one.")
-                        })
-                        .when(stale, |d| {
-                            d.child("These comments are on an earlier revision.")
-                        })
-                        .child(
-                            row()
-                                .child(button("mr.review.discard", "Discard review", !busy, cx, |this, window, cx| {
-                                    if ui_state::get::<PendingReview>(&this.review_key, cx) == this.pending_review {
-                                        ui_state::set(&this.review_key, None::<PendingReview>, cx);
-                                        this.review.update(cx, |s, cx| s.set_value("", window, cx));
-                                    }
-                                    this.pending_review = ui_state::get(&this.review_key, cx);
-                                    cx.notify();
-                                }))
-                                .child(button(
-                                    "mr.review.submit",
-                                    "Submit review",
-                                    open && !busy && !blank && !stale && !pending.attempted,
-                                    cx,
-                                    |this, window, cx| this.submit_review(window, cx),
-                                )),
-                        ),
-                )
+            .when(open, |d| {
+                d.child(button(
+                    "mr.set_draft",
+                    if m.draft {
+                        "Mark as ready"
+                    } else {
+                        "Mark as draft"
+                    },
+                    !busy,
+                    cx,
+                    act(MrAction::SetDraft { draft: !m.draft }),
+                ))
+                .map(|d| match self.closing {
+                    false => d.child(button("mr.close", "Close", !busy, cx, |this, _, cx| {
+                        this.closing = true;
+                        cx.notify();
+                    })),
+                    true => d
+                        .child(button(
+                            "mr.close.cancel",
+                            "Cancel",
+                            true,
+                            cx,
+                            |this, _, cx| {
+                                this.closing = false;
+                                cx.notify();
+                            },
+                        ))
+                        .child(ui::page::danger(
+                            "mr.close.confirm",
+                            "Close MR",
+                            cx,
+                            |this, _, cx| {
+                                this.closing = false;
+                                this.act(MrAction::Close, cx).detach()
+                            },
+                        )),
+                })
+            })
+            .when(m.state == MrState::Closed, |d| {
+                d.child(button(
+                    "mr.reopen",
+                    "Reopen",
+                    !busy,
+                    cx,
+                    act(MrAction::Reopen),
+                ))
             });
         let threads = self.threads.iter().enumerate();
         let threads: Vec<_> = threads
@@ -1033,59 +1058,63 @@ impl MrPage {
         let none = threads
             .is_empty()
             .then(|| div().text_color(t.muted).child("No comments yet."));
-        div()
-            .id("mr.overview")
-            .size_full()
-            .overflow_y_scroll()
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(ui::space::LG)
+            .max_w(px(960.))
+            .px(ui::space::XL)
+            .pt(ui::space::XL)
+            .pb(ui::space::XXL)
+            .children(self.facts(m, cx))
+            .child(
+                labelled("mr.description", m.description.clone())
+                    .px(ui::space::LG)
+                    .py(ui::space::LG)
+                    .border_1()
+                    .border_color(t.line)
+                    .rounded(radius::FIELD)
+                    .child(description),
+            )
+            .when(open && !self.read_only, |d| {
+                d.child(self.merge.render(m, busy, cx))
+            })
+            .children(review_body)
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(ui::space::LG)
-                    .max_w(px(960.))
-                    .px(ui::space::XL)
-                    .pt(ui::space::XL)
-                    .pb(ui::space::XXL)
-                    .children(self.facts(m, cx))
-                    .child(
-                        labelled("mr.description", m.description.clone())
-                            .px(ui::space::LG)
-                            .py(ui::space::LG)
-                            .border_1()
-                            .border_color(t.line)
-                            .rounded(radius::FIELD)
-                            .child(description),
-                    )
-                    .when(open && !self.read_only, |d| {
-                        d.child(self.merge.render(m, busy, cx)).child(actions)
-                    })
-                    .when(
-                        !gitlab && !self.read_only && (open || self.pending_review.is_some()),
-                        |d| d.child(review),
-                    )
-                    .when(m.state == MrState::Closed && !self.read_only, |d| {
-                        d.child(row().child(button(
-                            "mr.reopen",
-                            "Reopen",
-                            !busy,
-                            cx,
-                            act(MrAction::Reopen),
-                        )))
-                    })
-                    .child(
-                        div()
-                            .mt(ui::space::SM)
-                            .text_size(text::label())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.muted)
-                            .child("ACTIVITY"),
-                    )
-                    .children(threads)
-                    .children(none)
-                    .when(!self.read_only, |d| {
-                        d.child(div().id("mr.comment").child(self.comment.clone()))
-                    }),
+                    .mt(ui::space::SM)
+                    .text_size(text::label())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.muted)
+                    .child("ACTIVITY"),
             )
+            .children(threads)
+            .children(none)
+            .when(!self.read_only, |d| {
+                d.child(div().id("mr.comment").child(self.comment.clone()))
+            });
+        let has_footer = !self.read_only && (open || m.state == MrState::Closed || has_review);
+        let footer = has_footer.then(|| {
+            div()
+                .id("mr.bar")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(ui::space::SM)
+                .max_w(px(960.))
+                .px(ui::space::XL)
+                .py(ui::space::MD)
+                .child(action_row)
+                .into_any_element()
+        });
+        div()
+            .id("mr.overview")
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .child(ui::pinned(body, footer, cx))
     }
 
     fn commits(&self, r: &MrComparison, cx: &mut Context<Self>) -> impl IntoElement + use<> {

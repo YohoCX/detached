@@ -272,7 +272,7 @@ impl Render for Page {
                     .when(!branch.is_empty(), |d| {
                         d.child(tag(id("branch"), branch, cx))
                     });
-                let mut line = item(label, detail, cx).child(path(id("path"), path_.clone(), cx));
+                let line = item(label, detail, cx).child(path(id("path"), path_.clone(), cx));
                 if self.confirm.as_ref() == Some(&path_) {
                     let p = path_.clone();
                     item_actions(
@@ -294,34 +294,45 @@ impl Render for Page {
                     )
                     .into_any_element()
                 } else {
+                    let mut actions = Vec::new();
                     if self.refused.as_ref() == Some(&path_) {
                         let p = path_.clone();
-                        line = line.child(button(
-                            id("force"),
-                            "Remove anyway",
-                            !self.busy,
-                            cx,
-                            move |this, _, cx| {
-                                this.confirm = Some(p.clone());
-                                cx.notify();
-                            },
-                        ));
+                        actions.push(
+                            button(
+                                id("force"),
+                                "Remove anyway",
+                                !self.busy,
+                                cx,
+                                move |this, _, cx| {
+                                    this.confirm = Some(p.clone());
+                                    cx.notify();
+                                },
+                            )
+                            .into_any_element(),
+                        );
                     }
                     if !failed_here || self.remove_retry {
                         let p = path_.clone();
-                        line = line.child(button(
-                            id("remove"),
-                            if failed_here && self.refused.as_ref() != Some(&path_) {
-                                "Retry"
-                            } else {
-                                "Remove"
-                            },
-                            !self.busy,
-                            cx,
-                            move |this, _, cx| this.remove(p.clone(), false, cx),
-                        ));
+                        actions.push(
+                            button(
+                                id("remove"),
+                                if failed_here && self.refused.as_ref() != Some(&path_) {
+                                    "Retry"
+                                } else {
+                                    "Remove"
+                                },
+                                !self.busy,
+                                cx,
+                                move |this, _, cx| this.remove(p.clone(), false, cx),
+                            )
+                            .into_any_element(),
+                        );
                     }
-                    line.into_any_element()
+                    if actions.is_empty() {
+                        line.into_any_element()
+                    } else {
+                        item_actions(line, actions).into_any_element()
+                    }
                 }
             })
             .collect();

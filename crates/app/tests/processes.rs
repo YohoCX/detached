@@ -699,3 +699,30 @@ fn processes_repo_picker_doc_ids_and_sharing_link_keep_current_repo(cx: &mut Tes
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn processes_form_and_check_setup_pin_actions_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    use std::fs;
+
+    let cx = &mut open(cx, |_, main| {
+        fs::write(
+            main.join("package.json"),
+            r#"{"scripts":{"lint":"echo lint","test":"echo test"}}"#,
+        )
+        .unwrap();
+        fs::write(main.join("pnpm-lock.yaml"), "").unwrap();
+    });
+    compact_large_text(cx);
+    wait_until(cx, |cx| {
+        cx.find(("processes.check.preview", 0usize)).is_some()
+    });
+    cx.click(("processes.check.preview", 0usize));
+    wait_until(cx, |cx| cx.find("processes.check.save").is_some());
+    assert_reachable(cx, "processes.check.save");
+    assert_reachable(cx, "processes.check.cancel");
+
+    cx.click("processes.new");
+    wait_until(cx, |cx| cx.find("processes.save").is_some());
+    assert_reachable(cx, "processes.save");
+    assert_reachable(cx, "processes.cancel");
+}

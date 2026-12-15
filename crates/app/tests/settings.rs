@@ -901,3 +901,83 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_text(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::secrets;
+    use detached_core::types::{AccountInput, Provider};
+
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "main");
+        detached_core::api::save_account(
+            &sb.state,
+            AccountInput {
+                id: None,
+                provider: Provider::Gitlab,
+                label: "Very Long Corporate GitLab Enterprise Account Label".into(),
+                base_url: "https://gitlab.internal.example.com".into(),
+                username: "developer".into(),
+                token: Some("test-token-123".into()),
+            },
+        )
+        .unwrap();
+        let vars: Vec<_> = (0..6)
+            .map(|i| (format!("LONG_ENV_VAR_NAME_{i}"), "val".into()))
+            .collect();
+        secrets::save(&sb.state, "very-long-profile-name", &vars).unwrap();
+    });
+    let main = cx.sb.path("repos/main").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(main), cx));
+    compact_large_text(cx);
+
+    // Accounts: header Add button and multi-button row (Check token / Edit / Remove).
+    cx.update(|_, cx| settings::open(cx, "accounts"));
+    wait_until(cx, |cx| cx.find(("accounts.row", 0usize)).is_some());
+    assert_reachable(cx, "accounts.add");
+    let row = cx.update(|w, _| w.within(("accounts.row", 0usize)).find("remove").bounds());
+    let page = cx.find("settings.accounts").unwrap().bounds();
+    assert!(row.right() <= page.right() + gpui_kit::px(1.));
+    assert!(row.right() <= gpui_kit::px(721.));
+
+    // Env: header New button, profile multi-button row, and editor Add/Cancel/Save.
+    cx.update(|_, cx| settings::open(cx, "env"));
+    wait_until(cx, |cx| {
+        cx.find("env.edit.very-long-profile-name").is_some()
+    });
+    assert_reachable(cx, "env.new");
+    reveal_setting(cx, "env.remove.very-long-profile-name");
+    assert_reachable(cx, "env.edit.very-long-profile-name");
+    assert_reachable(cx, "env.remove.very-long-profile-name");
+    cx.click("env.edit.very-long-profile-name");
+    wait_until(cx, |cx| cx.find("env.save").is_some());
+    reveal_setting(cx, "env.save");
+    assert_reachable(cx, "env.add");
+    assert_reachable(cx, "env.cancel");
+    assert_reachable(cx, "env.save");
+
+    // Worktrees: dirty worktree row with Remove anyway + Remove.
+    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    wait_until(cx, |cx| cx.find("worktrees.branch").is_some());
+    cx.click("worktrees.branch");
+    cx.input("feature/dirty-tree");
+    cx.click("worktrees.create");
+    wait_until(cx, |cx| cx.find("worktrees.path.0").is_some());
+    let wt = std::path::PathBuf::from(cx.find("worktrees.path.0").unwrap().label().unwrap());
+    std::fs::write(wt.join("dirty"), "uncommitted").unwrap();
+    reveal_setting(cx, "worktrees.remove.0");
+    cx.click("worktrees.remove.0");
+    wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
+    reveal_setting(cx, "worktrees.force.0");
+    assert_reachable(cx, "worktrees.force.0");
+    assert_reachable(cx, "worktrees.remove.0");
+
+    // Agents: CLI row + custom path row.
+    cx.update(|_, cx| settings::open(cx, "agents"));
+    wait_until(cx, |cx| cx.find("agents.claude.rescan").is_some());
+    reveal_setting(cx, "agents.claude.rescan");
+    assert_reachable(cx, "agents.claude.rescan");
+    reveal_setting(cx, "agents.claude.save");
+    assert_reachable(cx, "agents.claude.save");
+}

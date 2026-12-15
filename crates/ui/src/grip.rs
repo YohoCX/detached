@@ -252,9 +252,19 @@ impl RenderOnce for Pane {
             });
         let limit = relative(0.8);
         self.base
-            .map(|p| match edge {
-                Edge::Top | Edge::Bottom => p.h(extent).max_h(limit),
-                _ => p.w(extent).max_w(limit),
+            .map(|mut p| match edge {
+                Edge::Top | Edge::Bottom => {
+                    if p.style().max_size.height.is_none() {
+                        p = p.max_h(limit);
+                    }
+                    p.h(extent)
+                }
+                _ => {
+                    if p.style().max_size.width.is_none() {
+                        p = p.max_w(limit);
+                    }
+                    p.w(extent)
+                }
             })
             .on_drag_move(move |e: &DragMoveEvent<Resize>, _, cx| {
                 if e.drag(cx).0 != id {

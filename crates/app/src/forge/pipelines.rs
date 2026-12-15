@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FontWeight,
     InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred,
-    div, prelude::FluentBuilder,
+    div, prelude::FluentBuilder, relative,
 };
 
 use super::{action_notice, color, glyph, name, note, now, setup_note, took};
@@ -1639,65 +1639,57 @@ impl Pipelines {
                     })),
                 )
         });
-        div()
-            .id("run.form")
-            .test_support()
+        let fields = div()
             .flex()
-            .flex_col()
-            .flex_none()
+            .flex_wrap()
+            .items_center()
             .min_w_0()
             .gap(ui::space::SM)
             .px(ui::space::MD)
             .py(ui::space::SM)
-            .border_b_1()
-            .border_color(t.line)
-            .text_size(text::small())
+            .children(project_picker)
+            .child(field("Branch", branch_field.into_any_element()))
+            .when(f.github, |d| {
+                let tip = workflow.clone();
+                let pick = ui::pressable_shrink("run.workflow")
+                    .test_support()
+                    .role(Role::ComboBox)
+                    .aria_value(workflow.clone())
+                    .max_w(theme::forge::workflow_max())
+                    .gap(ui::space::XS)
+                    .h(theme::forge::sub_row())
+                    .px(ui::space::MD)
+                    .border_1()
+                    .border_color(t.line)
+                    .rounded(radius::ITEM)
+                    .bg(t.input)
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .on_hint_click(
+                        cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)),
+                    )
+                    .child(div().min_w_0().truncate().child(workflow))
+                    .child(Icon::Down.size(theme::control::SMALL_ICON));
+                d.child(field("Workflow", pick.into_any_element()))
+            })
+            .children(vars);
+        let footer = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(ui::space::SM)
+            .px(ui::space::MD)
+            .py(ui::space::SM)
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .min_w_0()
-                    .gap(ui::space::SM)
-                    .children(project_picker)
-                    .child(field("Branch", branch_field.into_any_element()))
-                    .when(f.github, |d| {
-                        let tip = workflow.clone();
-                        let pick =
-                            ui::pressable_shrink("run.workflow")
-                                .test_support()
-                                .role(Role::ComboBox)
-                                .aria_value(workflow.clone())
-                                .max_w(theme::forge::workflow_max())
-                                .gap(ui::space::XS)
-                                .h(theme::forge::sub_row())
-                                .px(ui::space::MD)
-                                .border_1()
-                                .border_color(t.line)
-                                .rounded(radius::ITEM)
-                                .bg(t.input)
-                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                                .on_hint_click(cx.listener(|this, e, window, cx| {
-                                    this.pick_workflow(e, window, cx)
-                                }))
-                                .child(div().min_w_0().truncate().child(workflow))
-                                .child(Icon::Down.size(theme::control::SMALL_ICON));
-                        d.child(field("Workflow", pick.into_any_element()))
-                    })
-                    .children(vars)
-                    .child(
-                        ui::icon_button("run.add", Icon::Plus.size(theme::control::SMALL_ICON), cx)
-                            .test_support()
-                            .child(if f.github { "Input" } else { "Variable" })
-                            .on_hint_click(
-                                cx.listener(|this, _, window, cx| this.add_var(window, cx)),
-                            ),
-                    ),
+                ui::icon_button("run.add", Icon::Plus.size(theme::control::SMALL_ICON), cx)
+                    .test_support()
+                    .child(if f.github { "Input" } else { "Variable" })
+                    .on_hint_click(cx.listener(|this, _, window, cx| this.add_var(window, cx))),
             )
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .justify_end()
                     .gap(ui::space::SM)
@@ -1721,6 +1713,21 @@ impl Pipelines {
                             })),
                     ),
             )
+            .into_any_element();
+        div()
+            .id("run.form")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .min_w_0()
+            .min_h_0()
+            .max_h(relative(0.6))
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(t.line)
+            .text_size(text::small())
+            .child(ui::pinned(fields, footer, cx))
     }
 
     fn row(

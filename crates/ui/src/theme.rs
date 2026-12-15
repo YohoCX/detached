@@ -598,6 +598,14 @@ pub mod settings {
     pub fn text_size_min() -> Pixels {
         super::scale(px(44.))
     }
+
+    pub fn custom_path_min() -> Pixels {
+        super::scale(px(120.))
+    }
+
+    pub fn custom_path_max() -> Pixels {
+        super::scale(px(280.))
+    }
 }
 
 pub mod chat {
@@ -673,6 +681,10 @@ pub mod chat {
 
     pub fn ask_input_max() -> Pixels {
         super::scale(px(320.))
+    }
+
+    pub fn ask_chrome() -> Pixels {
+        super::scale(px(190.))
     }
 
     pub fn page_tab_max() -> Pixels {

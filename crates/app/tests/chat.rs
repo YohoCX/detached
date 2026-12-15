@@ -7342,3 +7342,104 @@ fn single_repo_chat_and_removed_session_repo_mark_sibling_attachments_outside(
         "dropped session repo file must be marked outside even before turn 1"
     );
 }
+
+#[gpui_kit::test]
+fn approval_with_200_line_command_question_card_and_composer_stay_reachable_at_720x480_with_large_text(
+    cx: &mut TestAppContext,
+) {
+    let many_hooks: Vec<_> = (0..18)
+        .map(|n| json!({"type": "command", "command": format!("echo hook-number-{n}")}))
+        .collect();
+    let settings_json = json!({"hooks": {"Stop": [{"hooks": many_hooks}]}}).to_string();
+    let cx = &mut open_seeded(cx, |sb| {
+        let solo = sb.solo();
+        write(&solo, [(".claude/settings.json", settings_json.as_str())]);
+        sb.git(&solo, &["add", "."]);
+        sb.git(&solo, &["commit", "-qm", "hooks"]);
+    });
+    compact_large_text(cx);
+
+    // Trust card + many pasted chips in both empty and non-empty chats keep Trust and Send reachable.
+    wait_until(cx, |cx| cx.find("chat.trust.accept").is_some());
+    focus_composer_field(cx);
+    for n in 0..8 {
+        paste(cx, &format!("paste block {n}\n{}", rows(22)));
+    }
+    wait_until(cx, |cx| cx.find("chat.paste.7").is_some());
+    assert_reachable(cx, "chat.trust.later");
+    assert_reachable(cx, "chat.trust.accept");
+    assert_reachable(cx, "chat.send");
+
+    for _ in 0..8 {
+        cx.click("chat.paste.0.remove");
+    }
+    say(cx, "pong");
+    idle(cx);
+    wait_until(cx, |cx| cx.find("chat.trust.accept").is_some());
+    focus_composer_field(cx);
+    for n in 0..8 {
+        paste(cx, &format!("paste non-empty {n}\n{}", rows(22)));
+    }
+    wait_until(cx, |cx| cx.find("chat.paste.7").is_some());
+    assert_reachable(cx, "chat.trust.later");
+    assert_reachable(cx, "chat.trust.accept");
+    assert_reachable(cx, "chat.send");
+
+    for _ in 0..8 {
+        cx.click("chat.paste.0.remove");
+    }
+    cx.click("chat.trust.accept");
+    wait_until(cx, |cx| cx.find("chat.trust").is_none());
+
+    // Approval card with a 200-line command keeps header and buttons inside chat.items.
+    let cmd: String = (1..=200)
+        .map(|n| format!("echo command-line-{n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let input = json!({"command": cmd});
+    say(cx, &format!("ask Bash {input}"));
+    wait_for_item(cx, "waiting");
+    let i = index_of(cx, "waiting");
+    assert_reachable(cx, ("chat.item", i));
+    assert_reachable(cx, ("chat.ask.title", i));
+    assert_reachable(cx, ("chat.deny", i));
+    assert_reachable(cx, ("chat.allow", i));
+    cx.click(("chat.deny", i));
+    idle(cx);
+
+    // Tall multi-option question card keeps header and Skip/Next inside chat.items.
+    say(cx, "question two");
+    let q = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let solo = cx.sb.solo().display().to_string();
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            if let Some(Item::Ask { questions, .. }) = s
+                .items
+                .iter_mut()
+                .rev()
+                .find(|it| matches!(it, Item::Ask { .. }))
+            {
+                questions[0].options = (0..16)
+                    .map(|n| detached_core::backend::Choice {
+                        label: format!("Long option label number {n}"),
+                        description: format!("Detailed description for option {n}"),
+                    })
+                    .collect();
+            }
+            cx.notify();
+        });
+    });
+    settle(cx);
+    assert_reachable(cx, ("chat.item", q));
+    assert_reachable(cx, ("chat.ask.title", q));
+    assert_reachable(cx, ("chat.deny", q));
+    assert_reachable(cx, ("chat.next", q));
+    cx.click(("chat.deny", q));
+    idle(cx);
+}

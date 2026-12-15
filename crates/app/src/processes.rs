@@ -848,11 +848,7 @@ impl Processes {
     }
 
     fn check_setup(&self, empty: bool, repo: &str, cx: &mut Context<Self>) -> AnyElement {
-        let panel = div()
-            .id("processes.check.setup")
-            .flex_1()
-            .min_w_0()
-            .overflow_y_scroll()
+        let body = div()
             .flex()
             .flex_col()
             .gap(space::SM)
@@ -865,10 +861,23 @@ impl Processes {
                 "Gate unavailable. Define a process named check.",
             ))
             .child(muted(repo.to_owned(), cx));
+        let wrap = |body: gpui_kit::Div, footer: Option<AnyElement>, cx: &App| {
+            div()
+                .id("processes.check.setup")
+                .test_support()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(ui::pinned(body, footer, cx))
+                .into_any_element()
+        };
         if let Some(candidate) = &self.preview {
             let cwd = std::path::Path::new(repo).join(&candidate.folder);
             let candidate = candidate.clone();
-            return panel
+            let body = body
                 .child(
                     labeled("processes.check.command", candidate.command.clone())
                         .font_family(theme::mono(cx)),
@@ -884,88 +893,92 @@ impl Processes {
                 .child(muted(
                     "Saving grants agents Start access to this command on a trusted checkout.",
                     cx,
+                ));
+            let footer = row()
+                .flex_wrap()
+                .justify_end()
+                .px(space::MD)
+                .py(space::SM)
+                .child(button(
+                    "processes.check.save",
+                    "Define check",
+                    !self.busy,
+                    cx,
+                    move |this, _, cx| {
+                        this.selected = Some(gate::NAME.into());
+                        this.edit_process(Edit::CreateCheck(candidate.clone()), true, cx);
+                    },
                 ))
-                .child(
-                    row()
-                        .child(button(
-                            "processes.check.save",
-                            "Define check",
-                            !self.busy,
-                            cx,
-                            move |this, _, cx| {
-                                this.selected = Some(gate::NAME.into());
-                                this.edit_process(Edit::CreateCheck(candidate.clone()), true, cx);
-                            },
-                        ))
-                        .child(button(
-                            "processes.check.cancel",
-                            "Cancel",
-                            !self.busy,
-                            cx,
-                            |this, _, cx| {
-                                this.preview = None;
-                                this.error = None;
-                                cx.notify();
-                            },
-                        )),
-                )
+                .child(button(
+                    "processes.check.cancel",
+                    "Cancel",
+                    !self.busy,
+                    cx,
+                    |this, _, cx| {
+                        this.preview = None;
+                        this.error = None;
+                        cx.notify();
+                    },
+                ))
                 .into_any_element();
+            return wrap(body, Some(footer), cx);
         }
         let scripts = self.scripts.as_ref().map(|s| s.read(cx));
         if let Some(why) = scripts.and_then(|s| s.error.as_ref()) {
-            return panel
-                .child(muted(format!("Could not read package scripts: {why}"), cx))
-                .into_any_element();
+            return wrap(
+                body.child(muted(format!("Could not read package scripts: {why}"), cx)),
+                None,
+                cx,
+            );
         }
         let Some(scripts) = scripts.and_then(|s| s.value.as_ref()) else {
-            return panel
-                .child(muted("Reading package scripts…", cx))
-                .into_any_element();
+            return wrap(body.child(muted("Reading package scripts…", cx)), None, cx);
         };
         if scripts.is_empty() {
-            return panel
-                .child(muted(
+            return wrap(
+                body.child(muted(
                     "No check command to suggest from package.json. Use New to enter a command.",
                     cx,
-                ))
-                .into_any_element();
+                )),
+                None,
+                cx,
+            );
         }
-        panel
-            .children(scripts.iter().enumerate().map(|(i, candidate)| {
-                let folder = if candidate.folder.is_empty() {
-                    "."
-                } else {
-                    &candidate.folder
-                };
-                let label = format!("{} · {folder}", candidate.command);
-                let tip = label.clone();
-                let candidate = candidate.clone();
-                row()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id(("processes.check.candidate", i))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme::mono(cx))
-                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                            .test_support()
-                            .aria_label(label.clone())
-                            .child(label),
-                    )
-                    .child(button(
-                        ("processes.check.preview", i),
-                        "Preview",
-                        !self.busy,
-                        cx,
-                        move |this, _, cx| {
-                            this.preview = Some(candidate.clone());
-                            cx.notify();
-                        },
-                    ))
-            }))
-            .into_any_element()
+        let body = body.children(scripts.iter().enumerate().map(|(i, candidate)| {
+            let folder = if candidate.folder.is_empty() {
+                "."
+            } else {
+                &candidate.folder
+            };
+            let label = format!("{} · {folder}", candidate.command);
+            let tip = label.clone();
+            let candidate = candidate.clone();
+            row()
+                .min_w_0()
+                .child(
+                    div()
+                        .id(("processes.check.candidate", i))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme::mono(cx))
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .test_support()
+                        .aria_label(label.clone())
+                        .child(label),
+                )
+                .child(button(
+                    ("processes.check.preview", i),
+                    "Preview",
+                    !self.busy,
+                    cx,
+                    move |this, _, cx| {
+                        this.preview = Some(candidate.clone());
+                        cx.notify();
+                    },
+                ))
+        }));
+        wrap(body, None, cx)
     }
 
     fn editor(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
@@ -985,15 +998,11 @@ impl Processes {
             Some(d) => div().child(labeled("processes.editing", d.name.clone())),
             None => field(&f.name, "processes.name", "Name"),
         };
-        div()
-            .id("processes.form")
+        let body = div()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_w_0()
             .p(space::MD)
             .gap(space::MD)
-            .overflow_y_scroll()
             .child(
                 row()
                     .child(name)
@@ -1045,27 +1054,40 @@ impl Processes {
             .child(muted(
                 "Optional regular expression. The process is ready when an output line matches it.",
                 cx,
+            ));
+        let footer = row()
+            .flex_wrap()
+            .justify_end()
+            .px(space::MD)
+            .py(space::SM)
+            .child(primary(
+                "processes.save",
+                "Save",
+                valid && !self.busy,
+                cx,
+                |this, _, cx| this.submit(cx),
             ))
-            .child(
-                row()
-                    .child(primary(
-                        "processes.save",
-                        "Save",
-                        valid && !self.busy,
-                        cx,
-                        |this, _, cx| this.submit(cx),
-                    ))
-                    .child(button(
-                        "processes.cancel",
-                        "Cancel",
-                        true,
-                        cx,
-                        |this, _, cx| {
-                            (this.form, this.error) = (None, None);
-                            cx.notify();
-                        },
-                    )),
-            )
+            .child(button(
+                "processes.cancel",
+                "Cancel",
+                true,
+                cx,
+                |this, _, cx| {
+                    (this.form, this.error) = (None, None);
+                    cx.notify();
+                },
+            ))
+            .into_any_element();
+        div()
+            .id("processes.form")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(ui::pinned(body, footer, cx))
             .into_any_element()
     }
 }

@@ -138,7 +138,7 @@ impl Page {
         let offer = a
             .offer(id)
             .filter(|e| r.installed.current.as_ref() != Some(&e.version));
-        let mut adapter_row = item(
+        let adapter_head = item(
             div()
                 .child("Adapter")
                 .child(
@@ -159,6 +159,7 @@ impl Page {
             None,
             cx,
         );
+        let mut adapter_actions = Vec::new();
         if let Some(offer) = offer.filter(|_| !r.busy()) {
             let version = offer.version.clone();
             let label = if r.installed.current.is_some() {
@@ -166,14 +167,16 @@ impl Page {
             } else {
                 "Install"
             };
-            adapter_row =
-                adapter_row.child(primary(el("install"), label, on, cx, move |p, _, cx| {
+            adapter_actions.push(
+                primary(el("install"), label, on, cx, move |p, _, cx| {
                     send(&p.scope, Edit::Install(id.into(), version.clone()), cx)
-                }));
+                })
+                .into_any_element(),
+            );
         }
         if let Some(op) = r.install_op {
-            adapter_row =
-                adapter_row.child(button(el("cancel"), "Cancel", true, cx, move |p, _, cx| {
+            adapter_actions.push(
+                button(el("cancel"), "Cancel", true, cx, move |p, _, cx| {
                     send(
                         &p.scope,
                         Edit::Cancel {
@@ -182,17 +185,23 @@ impl Page {
                         },
                         cx,
                     )
-                }));
+                })
+                .into_any_element(),
+            );
         }
         if r.installed.previous.is_some() && !r.busy() {
-            adapter_row = adapter_row.child(button(
-                el("rollback"),
-                "Roll back",
-                on,
-                cx,
-                move |p, _, cx| send(&p.scope, Edit::Rollback(id.into()), cx),
-            ));
+            adapter_actions.push(
+                button(el("rollback"), "Roll back", on, cx, move |p, _, cx| {
+                    send(&p.scope, Edit::Rollback(id.into()), cx)
+                })
+                .into_any_element(),
+            );
         }
+        let adapter_row = match adapter_actions.len() {
+            0 => adapter_head,
+            1 => adapter_head.children(adapter_actions),
+            _ => ui::page::item_actions(adapter_head, adapter_actions),
+        };
         let verdict = r.verdict(config, a.catalog.as_ref());
         let c = p.cli;
         let (cli, said) = match r.cli.as_ref().map(|c| (&c.path, &c.version)) {
@@ -240,6 +249,7 @@ impl Page {
             .map(|v| format!("{c} {v}"));
         let header = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(ui::space::MD)
             .min_h(px(52.))
@@ -272,31 +282,44 @@ impl Page {
                 Some(c) => d.child(path(el("found"), c.path.display().to_string(), cx)),
                 None => d.child(said),
             });
-        let cli_row = item(div().child("CLI").child(cli), None, cx)
-            .when_some(login.filter(|_| on), |row, line| {
-                row.child(primary(el("login"), "Log in", true, cx, move |p, w, cx| {
+        let mut cli_actions = Vec::new();
+        if let Some(line) = login.filter(|_| on) {
+            cli_actions.push(
+                primary(el("login"), "Log in", true, cx, move |p, w, cx| {
                     p.run(id, false, &line, w, cx)
-                }))
-            })
-            .when_some(
-                adapters::installer(p).filter(|_| on && r.cli.is_none()),
-                |row, line| {
-                    row.child(primary(
-                        el("installer"),
-                        "Run installer",
-                        true,
-                        cx,
-                        move |p, w, cx| p.run(id, true, line, w, cx),
-                    ))
-                },
-            )
-            .child(button(el("rescan"), "Check again", on, cx, |p, _, cx| {
+                })
+                .into_any_element(),
+            );
+        }
+        if let Some(line) = adapters::installer(p).filter(|_| on && r.cli.is_none()) {
+            cli_actions.push(
+                primary(
+                    el("installer"),
+                    "Run installer",
+                    true,
+                    cx,
+                    move |p, w, cx| p.run(id, true, line, w, cx),
+                )
+                .into_any_element(),
+            );
+        }
+        cli_actions.push(
+            button(el("rescan"), "Check again", on, cx, |p, _, cx| {
                 send(&p.scope, Edit::Scan, cx)
-            }));
+            })
+            .into_any_element(),
+        );
+        let cli_head = item(div().child("CLI").child(cli), None, cx);
+        let cli_row = match cli_actions.len() {
+            0..=1 => cli_head.children(cli_actions),
+            _ => ui::page::item_actions(cli_head, cli_actions),
+        };
         let path_row = item("Custom path", None, cx)
             .child(
                 div()
-                    .w(px(280.))
+                    .flex_1()
+                    .min_w(theme::settings::custom_path_min())
+                    .max_w(theme::settings::custom_path_max())
                     .child(ui::input(&input, cx).disabled(!on).id(el("path"))),
             )
             .child(button(el("save"), "Save", on, cx, move |p, _, cx| {

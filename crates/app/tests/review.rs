@@ -1056,3 +1056,35 @@ fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut
     let detail_tiny = app.find("review.detail").unwrap().bounds();
     assert!(queue_tiny.bottom() <= detail_tiny.top() + px(2.));
 }
+
+#[gpui_kit::test]
+fn review_actions_and_confirmation_stay_reachable_at_720x480_with_large_text(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (_, r1) = member(sb, "backend-api-service", true);
+        let (_, r2) = member(sb, "frontend-dashboard-web", true);
+        let (_, r3) = member(sb, "worker-queue-processor", true);
+        let (_, r4) = member(sb, "shared-protocol-types", true);
+        adopt_as(
+            sb,
+            "Multi-repo review session for reachability",
+            &[&r1, &r2, &r3, &r4],
+        );
+    });
+    app.click("rail.review");
+    wait_until(app, |app| app.find("review.merge").is_some());
+    // Expand the multi-repo table while wide, then shrink to 720x480 with text +3.
+    app.simulate_resize(size(px(900.), px(700.)));
+    wait_until(app, |app| app.find("review.toggleDetails").is_some());
+    app.click("review.toggleDetails");
+    wait_until(app, |app| app.find("review.table").is_some());
+    compact_large_text(app);
+    assert_reachable(app, "review.rework");
+    assert_reachable(app, "review.merge");
+
+    app.click("review.merge");
+    wait_until(app, |app| app.find("review.confirmation").is_some());
+    assert_reachable(app, "review.cancel");
+    assert_reachable(app, "review.confirm");
+}

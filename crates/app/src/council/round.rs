@@ -779,6 +779,10 @@ impl RunView {
                         d.children(run.set_aside.iter().map(row))
                     }),
             );
+        let fix_form = selected
+            .and_then(|f| self.fixes.get(&f.id))
+            .map(|(c, _)| c.clone())
+            .filter(|c| !c.read(cx).idle());
         let detail = div()
             .id("council.findings.detail")
             .test_support()
@@ -849,7 +853,9 @@ impl RunView {
                         }),
                 )
                 .children(self.actions(f, cx))
-                .children(self.fixes.get(&f.id).map(|(c, _)| c.clone()))
+                .when(fix_form.is_none(), |d| {
+                    d.children(self.fixes.get(&f.id).map(|(c, _)| c.clone()))
+                })
             })
             .when_some(self.markdown.clone(), |d, m| {
                 d.child(
@@ -865,6 +871,7 @@ impl RunView {
         let diff = self.diff.clone().map(|diff| {
             ui::pane("council.findings.diff", Edge::Top, 360., 120., 1400.)
                 .named("Finding diff divider")
+                .max_h(gpui_kit::relative(0.45))
                 .flex()
                 .flex_col()
                 .gap(space::SM)
@@ -925,6 +932,7 @@ impl RunView {
             .child(
                 ui::pane("council.findings.list", Edge::Right, 320., 200., 700.)
                     .named("Findings list divider")
+                    .max_w(gpui_kit::relative(0.45))
                     .h_full()
                     .border_r_1()
                     .border_color(line)
@@ -936,8 +944,24 @@ impl RunView {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .min_h_0()
                     .h_full()
+                    .overflow_hidden()
                     .child(div().flex_1().min_h_0().child(detail))
+                    .when_some(fix_form, |d, form| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .min_h_0()
+                                .max_h(gpui_kit::relative(0.55))
+                                .overflow_hidden()
+                                .px(GAP)
+                                .pb(GAP)
+                                .child(form),
+                        )
+                    })
                     .children(diff),
             )
             .into_any_element()

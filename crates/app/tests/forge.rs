@@ -2764,3 +2764,63 @@ fn create_mr_sheet_pins_footer_and_submits_on_mod_enter_at_720x480_with_large_te
     let api = "/gitlab/api/v4/projects/group/app/merge_requests";
     assert!(wrote(&forge, api, None), "{:?}", forge.writes());
 }
+
+#[gpui_kit::test]
+fn pipelines_run_form_and_mr_bar_pin_actions_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    let (mut app, forge, mut seed) = open_forge(cx);
+    let cx = &mut app;
+    let long_desc = (1..=60)
+        .map(|n| format!("Detailed paragraph line {n} explaining the merge request changes."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    seed.projects[0].mrs[0].description = long_desc.clone();
+    seed.projects[1].mrs[0].description = long_desc;
+    forge.reset(seed);
+
+    // Queue an inline comment on the GitHub PR before shrinking the window.
+    open_mr(cx, "github");
+    open_file(cx, 1);
+    wait_until(cx, |cx| plus_at(cx, "new", 3));
+    comment_at(cx, "new", 3, "Check this");
+    click_in(cx, "mr.diff", "thread.queue");
+    cx.press("secondary-w");
+
+    show(cx, "gitlab");
+    wait_until(cx, |cx| cx.find("mr.chip").is_some());
+    compact_large_text(cx);
+
+    cx.click("mr.chip");
+    wait_until(cx, |cx| cx.find("merge.submit").is_some());
+    assert_reachable(cx, "merge.submit");
+    assert_reachable(cx, "mr.approve");
+    assert_reachable(cx, "mr.set_draft");
+    assert_reachable(cx, "mr.close");
+    assert_reachable(cx, "mr.refresh");
+
+    // GitHub PR with a pending inline review keeps merge and review actions reachable.
+    cx.press("secondary-w");
+    open_mr(cx, "github");
+    wait_until(cx, |cx| cx.find("mr.review.submit").is_some());
+    assert_reachable(cx, "merge.submit");
+    assert_reachable(cx, "mr.approve");
+    assert_reachable(cx, "mr.review.discard");
+    assert_reachable(cx, "mr.review.submit");
+    assert_reachable(cx, "mr.set_draft");
+    assert_reachable(cx, "mr.close");
+    let body_h = cx.find("overlay.sheet.body").unwrap().bounds().size.height;
+    assert!(
+        body_h > px(20.),
+        "mr.overview body retains scroll space: {body_h:?}"
+    );
+
+    show(cx, "gitlab");
+    open_pipeline(cx, 100);
+    cx.click("pipelines.run");
+    wait_until(cx, |cx| cx.find("run.add").is_some());
+    for _ in 0..8 {
+        cx.click("run.add");
+    }
+    settle(cx);
+    assert_reachable(cx, "run.start");
+    assert_reachable(cx, "run.cancel");
+}

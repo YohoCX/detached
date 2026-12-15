@@ -1,11 +1,10 @@
 //! Host chip, thin connecting/reconnecting banner, and in-window down/revoked/mismatch states.
 
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
-    relative,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative,
 };
 use kernel::remote::devices::Access;
 use kernel::remote::{LinkState, Version};
@@ -299,57 +298,50 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
 
     let cached_id = host.id.clone();
     let retry_remote = host.remote.clone();
-    center_frame(
-        state_card("shell.hostDown", title.clone())
-            .child(state_heading(title, cx))
-            .child(
-                div()
-                    .id("shell.hostDown.lastSeen")
-                    .test_support()
-                    .aria_label(last_seen.clone())
-                    .text_size(text::body())
-                    .text_color(t.muted)
-                    .child(last_seen),
-            )
-            .child(work_box)
-            .child(reassurance)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pt(space::XS)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                ui::quiet_button("shell.hostDown.cached", "Read cached chats", cx)
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Read cached chats")
-                                    .on_hint_click(move |_, _, cx| {
-                                        remote::set_browse_cached(&cached_id, true, cx)
-                                    }),
-                            )
-                            .child(
-                                ui::button("shell.hostDown.switch", SWITCH_LOCAL, cx)
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label(SWITCH_LOCAL)
-                                    .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
-                            ),
-                    )
-                    .child(
-                        ui::primary_button("shell.hostDown.retry", "Retry now", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Retry now")
-                            .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry()),
-                    ),
-            ),
-    )
+    let body = div()
+        .child(
+            div()
+                .id("shell.hostDown.lastSeen")
+                .test_support()
+                .aria_label(last_seen.clone())
+                .text_size(text::body())
+                .text_color(t.muted)
+                .child(last_seen),
+        )
+        .child(work_box)
+        .child(reassurance);
+    let footer = div()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    ui::quiet_button("shell.hostDown.cached", "Read cached chats", cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Read cached chats")
+                        .on_hint_click(move |_, _, cx| {
+                            remote::set_browse_cached(&cached_id, true, cx)
+                        }),
+                )
+                .child(
+                    ui::button("shell.hostDown.switch", SWITCH_LOCAL, cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(SWITCH_LOCAL)
+                        .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
+                ),
+        )
+        .child(
+            ui::primary_button("shell.hostDown.retry", "Retry now", cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Retry now")
+                .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry()),
+        );
+    state_card("shell.hostDown", title, body, footer, cx)
 }
 
 fn revoked_view(host: &HostView, cx: &App) -> AnyElement {
@@ -367,80 +359,75 @@ fn revoked_view(host: &HostView, cx: &App) -> AnyElement {
     };
     let remove_id = host.id.clone();
     let remove_label = format!("Remove {}", host.name);
-    center_frame(
-        state_card("shell.hostRevoked", "This device was revoked")
-            .child(state_heading("This device was revoked", cx))
-            .child(
-                div()
-                    .id("shell.hostRevoked.detail")
-                    .test_support()
-                    .aria_label(detail.clone())
-                    .text_size(text::body())
-                    .text_color(t.muted)
-                    .child(detail),
-            )
-            .child(
-                ui::card(div(), cx)
-                    .p(space::LG)
-                    .flex()
-                    .flex_col()
-                    .gap(space::MD)
-                    .child(section_label("Revoked client key", cx))
-                    .child(fingerprint_row(
-                        "shell.hostRevoked.fingerprint",
-                        &host.fingerprint,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child(format!(
-                                "Your local workspaces are untouched. To reconnect, request a new invitation from any paired device or run detached-cli pair on {}.",
-                                host.name
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pt(space::XS)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                ui::quiet_button("shell.hostRevoked.switch", SWITCH_LOCAL, cx)
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label(SWITCH_LOCAL)
-                                    .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
-                            )
-                            .child(
-                                ui::quiet_button(
-                                    "shell.hostRevoked.remove",
-                                    remove_label.clone(),
-                                    cx,
-                                )
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(remove_label)
-                                .on_hint_click(move |_, window, cx| {
-                                    remote::remove_host(&remove_id, window, cx)
-                                }),
-                            ),
-                    )
-                    .child(
-                        ui::primary_button("shell.hostRevoked.pair", "Pair again…", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Pair again…")
-                            .on_hint_click(|_, window, cx| remote::open_connect(window, cx)),
-                    ),
-            ),
+    let body = div()
+        .child(
+            div()
+                .id("shell.hostRevoked.detail")
+                .test_support()
+                .aria_label(detail.clone())
+                .text_size(text::body())
+                .text_color(t.muted)
+                .child(detail),
+        )
+        .child(
+            ui::card(div(), cx)
+                .p(space::LG)
+                .flex()
+                .flex_col()
+                .gap(space::MD)
+                .child(section_label("Revoked client key", cx))
+                .child(fingerprint_row(
+                    "shell.hostRevoked.fingerprint",
+                    &host.fingerprint,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(format!(
+                            "Your local workspaces are untouched. To reconnect, request a new invitation from any paired device or run detached-cli pair on {}.",
+                            host.name
+                        )),
+                ),
+        );
+    let footer = div()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    ui::quiet_button("shell.hostRevoked.switch", SWITCH_LOCAL, cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(SWITCH_LOCAL)
+                        .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
+                )
+                .child(
+                    ui::quiet_button("shell.hostRevoked.remove", remove_label.clone(), cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(remove_label)
+                        .on_hint_click(move |_, window, cx| {
+                            remote::remove_host(&remove_id, window, cx)
+                        }),
+                ),
+        )
+        .child(
+            ui::primary_button("shell.hostRevoked.pair", "Pair again…", cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Pair again…")
+                .on_hint_click(|_, window, cx| remote::open_connect(window, cx)),
+        );
+    state_card(
+        "shell.hostRevoked",
+        "This device was revoked",
+        body,
+        footer,
+        cx,
     )
 }
 
@@ -465,16 +452,14 @@ fn refused_view(host: &HostView, access: Access, cx: &App) -> AnyElement {
     let remove_id = host.id.clone();
     let remove_label = format!("Remove {}", host.name);
     let retry_remote = host.remote.clone();
-    let mut card = state_card("shell.hostRefused", title.clone())
-        .child(state_heading(title, cx))
-        .child(
-            div()
-                .text_size(text::body())
-                .text_color(t.muted)
-                .child(detail),
-        );
+    let mut body = div().child(
+        div()
+            .text_size(text::body())
+            .text_color(t.muted)
+            .child(detail),
+    );
     if access == Access::Unknown {
-        card = card.child(
+        body = body.child(
             ui::card(div(), cx)
                 .p(space::LG)
                 .flex()
@@ -488,52 +473,46 @@ fn refused_view(host: &HostView, access: Access, cx: &App) -> AnyElement {
                 )),
         );
     }
-    center_frame(
-        card.child(
+    let footer = div()
+        .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .justify_between()
-                .pt(space::XS)
+                .gap(space::SM)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            ui::quiet_button("shell.hostRefused.switch", SWITCH_LOCAL, cx)
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(SWITCH_LOCAL)
-                                .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
-                        )
-                        .children((access == Access::Unknown).then(|| {
-                            ui::quiet_button("shell.hostRefused.remove", remove_label.clone(), cx)
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(remove_label)
-                                .on_hint_click(move |_, window, cx| {
-                                    remote::remove_host(&remove_id, window, cx)
-                                })
-                        })),
+                    ui::quiet_button("shell.hostRefused.switch", SWITCH_LOCAL, cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(SWITCH_LOCAL)
+                        .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
                 )
-                .child(if access == Access::Unknown {
-                    ui::primary_button("shell.hostRefused.pair", "Pair again…", cx)
+                .children((access == Access::Unknown).then(|| {
+                    ui::quiet_button("shell.hostRefused.remove", remove_label.clone(), cx)
                         .test_support()
                         .role(Role::Button)
-                        .aria_label("Pair again…")
-                        .on_hint_click(|_, window, cx| remote::open_connect(window, cx))
-                        .into_any_element()
-                } else {
-                    ui::primary_button("shell.hostRefused.retry", "Retry now", cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Retry now")
-                        .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry())
-                        .into_any_element()
-                }),
-        ),
-    )
+                        .aria_label(remove_label)
+                        .on_hint_click(move |_, window, cx| {
+                            remote::remove_host(&remove_id, window, cx)
+                        })
+                })),
+        )
+        .child(if access == Access::Unknown {
+            ui::primary_button("shell.hostRefused.pair", "Pair again…", cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Pair again…")
+                .on_hint_click(|_, window, cx| remote::open_connect(window, cx))
+                .into_any_element()
+        } else {
+            ui::primary_button("shell.hostRefused.retry", "Retry now", cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Retry now")
+                .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry())
+                .into_any_element()
+        });
+    state_card("shell.hostRefused", title, body, footer, cx)
 }
 
 fn incompatible_view(
@@ -551,49 +530,41 @@ fn incompatible_view(
     );
     let summary = format!("This device: {client_text}; {}: {host_text}", host.name);
     let retry_remote = host.remote.clone();
-    center_frame(
-        state_card("shell.hostIncompatible", title.clone())
-            .child(state_heading(title, cx))
-            .child(
-                div()
-                    .text_size(text::body())
-                    .text_color(t.muted)
-                    .child("Update Detached so both devices speak the same remote protocol."),
-            )
-            .child(
-                ui::card(div(), cx)
-                    .id("shell.hostIncompatible.versions")
-                    .test_support()
-                    .aria_label(summary)
-                    .p(space::LG)
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .child(version_row("This device", client_text, cx))
-                    .child(version_row(host.name.clone(), host_text, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pt(space::XS)
-                    .child(
-                        ui::quiet_button("shell.hostIncompatible.switch", SWITCH_LOCAL, cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label(SWITCH_LOCAL)
-                            .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
-                    )
-                    .child(
-                        ui::primary_button("shell.hostIncompatible.retry", "Retry now", cx)
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Retry now")
-                            .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry()),
-                    ),
-            ),
-    )
+    let body = div()
+        .child(
+            div()
+                .text_size(text::body())
+                .text_color(t.muted)
+                .child("Update Detached so both devices speak the same remote protocol."),
+        )
+        .child(
+            ui::card(div(), cx)
+                .id("shell.hostIncompatible.versions")
+                .test_support()
+                .aria_label(summary)
+                .p(space::LG)
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .child(version_row("This device", client_text, cx))
+                .child(version_row(host.name.clone(), host_text, cx)),
+        );
+    let footer = div()
+        .child(
+            ui::quiet_button("shell.hostIncompatible.switch", SWITCH_LOCAL, cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(SWITCH_LOCAL)
+                .on_hint_click(|_, _, cx| remote::switch_to_local(cx)),
+        )
+        .child(
+            ui::primary_button("shell.hostIncompatible.retry", "Retry now", cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Retry now")
+                .on_hint_click(move |_, _, cx| retry_remote.read(cx).retry()),
+        );
+    state_card("shell.hostIncompatible", title, body, footer, cx)
 }
 
 fn version_row(label: impl Into<SharedString>, value: String, cx: &App) -> Div {
@@ -614,29 +585,55 @@ fn version_row(label: impl Into<SharedString>, value: String, cx: &App) -> Div {
         .child(div().font_family(mono(cx)).text_color(t.muted).child(value))
 }
 
-fn center_frame(card: impl IntoElement) -> AnyElement {
+fn state_card(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    body: Div,
+    footer: Div,
+    cx: &App,
+) -> AnyElement {
+    let title = title.into();
     div()
         .flex()
         .flex_1()
+        .size_full()
         .min_h_0()
         .min_w_0()
+        .overflow_hidden()
         .items_center()
         .justify_center()
         .p(space::PAGE)
-        .child(card)
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(title.clone())
+                .w(px(520.))
+                .max_w_full()
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_none()
+                        .pb(space::LG)
+                        .child(state_heading(title, cx)),
+                )
+                .child(ui::pinned(
+                    body.flex().flex_col().gap(space::LG).pb(space::LG),
+                    footer
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .pt(space::MD)
+                        .into_any_element(),
+                    cx,
+                )),
+        )
         .into_any_element()
-}
-
-fn state_card(id: &'static str, label: impl Into<SharedString>) -> ObservedElement<Stateful<Div>> {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(label.into())
-        .w(px(520.))
-        .max_w_full()
-        .flex()
-        .flex_col()
-        .gap(space::LG)
 }
 
 fn state_heading(title: impl Into<SharedString>, cx: &App) -> Div {

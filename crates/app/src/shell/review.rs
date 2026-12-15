@@ -340,9 +340,15 @@ impl Review {
         }
     }
 
-    fn details(&self, set: &Workset, queue_len: usize, narrow: bool, cx: &Context<Self>) -> Div {
+    fn details(
+        &self,
+        set: &Workset,
+        queue_len: usize,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> (Div, Option<AnyElement>) {
         let Some(current) = &self.current else {
-            return div();
+            return (div(), None);
         };
         let t = theme(cx);
         let run = current.run.read(cx);
@@ -422,16 +428,19 @@ impl Review {
             ui::disabled(b, !enabled).test_support()
         };
         let Some(rows) = resource.value.as_deref() else {
-            return div().flex().flex_col().gap(space::LG).child(head).child(
-                match loaded.and_then(|r| r.error.as_ref()) {
-                    Some(error) => div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(ui::placeholder(error.to_string(), cx))
-                        .child(refresh("review.retry", "Retry", !resource.loading())),
-                    None => div().child(ui::placeholder("Loading repository acceptance…", cx)),
-                },
+            return (
+                div().flex().flex_col().gap(space::LG).child(head).child(
+                    match loaded.and_then(|r| r.error.as_ref()) {
+                        Some(error) => div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(ui::placeholder(error.to_string(), cx))
+                            .child(refresh("review.retry", "Retry", !resource.loading())),
+                        None => div().child(ui::placeholder("Loading repository acceptance…", cx)),
+                    },
+                ),
+                None,
             );
         };
         let merge_rows = current.merge_rows(cx);
@@ -617,10 +626,11 @@ impl Review {
         let avail_tip = availability.clone();
         let show_refreshing = resource.loading() && availability != "Checking merge availability…";
         let diff = Self::diff(current, narrow, cx);
-        div()
+        let body = div()
             .flex()
             .flex_col()
             .gap(space::LG)
+            .pb(space::MD)
             .child(head)
             .when(narrow, |d| {
                 d.child(
@@ -665,8 +675,8 @@ impl Review {
                         )
                     }),
             )
-            .child(actions)
-            .children(diff)
+            .children(diff);
+        (body, Some(actions))
     }
 
     fn row(
@@ -1115,11 +1125,12 @@ fn confirmation(
         .role(Role::Group)
         .aria_label(summary.clone())
         .flex()
+        .flex_wrap()
         .items_center()
+        .justify_between()
         .gap(space::SM)
-        .h(ui::theme::control::height())
+        .min_h(ui::theme::control::height())
         .min_w_0()
-        .overflow_hidden()
         .child(
             div()
                 .id("review.confirmation.text")
@@ -1168,6 +1179,7 @@ fn confirmation(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .flex_none()
                 .items_center()
                 .gap(space::SM)
@@ -1651,10 +1663,14 @@ impl Render for Review {
                     .children(items),
             );
 
-        let details = match &selected {
+        let (details, footer) = match &selected {
             Some(set) => self.details(set, sets.len(), narrow, cx),
-            None => div().child(ui::placeholder("No sessions to review.", cx)),
+            None => (
+                div().child(ui::placeholder("No sessions to review.", cx)),
+                None,
+            ),
         };
+        let footer = footer.map(|f| div().pt(space::MD).child(f).into_any_element());
         let this = cx.weak_entity();
         div()
             .id("review.page")
@@ -1722,8 +1738,9 @@ impl Render for Review {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .overflow_y_scroll()
-                            .child(details),
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(ui::pinned(details, footer, cx)),
                     ),
             )
     }

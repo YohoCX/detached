@@ -303,34 +303,29 @@ impl Page {
             );
         }
         rows.push(
-            item(
-                muted("An empty value keeps the stored one.", cx).text_size(text::small()),
-                None,
-                cx,
+            item_actions(
+                item(
+                    muted("An empty value keeps the stored one.", cx).text_size(text::small()),
+                    None,
+                    cx,
+                ),
+                [
+                    button("env.add", "Add variable", !self.busy, cx, |p, w, cx| {
+                        p.add(w, cx)
+                    })
+                    .into_any_element(),
+                    button("env.cancel", "Cancel", !self.busy, cx, |p, _, cx| {
+                        (p.form, p.error) = (None, None);
+                        if let Some(destination) = p.pending.take() {
+                            p.apply_destination(destination, cx);
+                        }
+                        cx.notify();
+                    })
+                    .into_any_element(),
+                    primary("env.save", "Save", !self.busy, cx, |p, _, cx| p.save(cx))
+                        .into_any_element(),
+                ],
             )
-            .child(button(
-                "env.add",
-                "Add variable",
-                !self.busy,
-                cx,
-                |p, w, cx| p.add(w, cx),
-            ))
-            .child(button(
-                "env.cancel",
-                "Cancel",
-                !self.busy,
-                cx,
-                |p, _, cx| {
-                    (p.form, p.error) = (None, None);
-                    if let Some(destination) = p.pending.take() {
-                        p.apply_destination(destination, cx);
-                    }
-                    cx.notify();
-                },
-            ))
-            .child(primary("env.save", "Save", !self.busy, cx, |p, _, cx| {
-                p.save(cx)
-            }))
             .into_any_element(),
         );
         rows.extend(self.error.clone().map(|e| error("env.error", e, cx)));
@@ -423,7 +418,7 @@ impl Render for Page {
             ));
         }
         if let Some(path) = &self.target.1 {
-            let scopes = div().flex().gap(ui::space::SM);
+            let scopes = div().flex().flex_wrap().gap(ui::space::SM);
             let scopes = [
                 ("env.scope.global", "Global", None),
                 (
@@ -474,14 +469,14 @@ impl Render for Page {
                         .child(name.clone()),
                     detail,
                     cx,
-                )
-                .child(button(
+                );
+                let edit_btn = button(
                     id("edit"),
                     "Edit",
                     !self.busy && self.form.is_none(),
                     cx,
                     move |p, w, cx| p.edit(Some(edit.clone()), w, cx),
-                ));
+                );
                 let reset = self.scope.is_some();
                 if self.removing.as_ref() == Some(name) {
                     let inherited = self
@@ -529,7 +524,7 @@ impl Render for Page {
                             move |p, _, cx| p.remove(remove.clone(), cx),
                         ));
                     profile
-                        .child(row)
+                        .child(row.child(edit_btn))
                         .child(
                             div()
                                 .flex()
@@ -546,20 +541,27 @@ impl Render for Page {
                         .into_any_element()
                 } else {
                     profile
-                        .child(row.child(button(
-                            id("remove"),
-                            if reset {
-                                "Reset override…"
-                            } else {
-                                "Delete profile…"
-                            },
-                            !self.busy && self.form.is_none(),
-                            cx,
-                            move |p, _, cx| {
-                                p.removing = Some(remove.clone());
-                                cx.notify();
-                            },
-                        )))
+                        .child(item_actions(
+                            row,
+                            [
+                                edit_btn.into_any_element(),
+                                button(
+                                    id("remove"),
+                                    if reset {
+                                        "Reset override…"
+                                    } else {
+                                        "Delete profile…"
+                                    },
+                                    !self.busy && self.form.is_none(),
+                                    cx,
+                                    move |p, _, cx| {
+                                        p.removing = Some(remove.clone());
+                                        cx.notify();
+                                    },
+                                )
+                                .into_any_element(),
+                            ],
+                        ))
                         .into_any_element()
                 }
             })

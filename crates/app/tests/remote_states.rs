@@ -546,6 +546,12 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
             .contains("running turn")
     );
 
+    // Blocking view pins Retry / Switch / Read cached chats at 720x480 with large text.
+    compact_large_text(&mut cx);
+    assert_reachable(&mut cx, "shell.hostDown.cached");
+    assert_reachable(&mut cx, "shell.hostDown.switch");
+    assert_reachable(&mut cx, "shell.hostDown.retry");
+
     cx.click("shell.hostDown.cached");
     assert!(cx.find("shell.hostDown").is_none());
     assert!(cx.find("shell.linkBanner").is_some());

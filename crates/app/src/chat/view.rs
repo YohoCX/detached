@@ -203,6 +203,8 @@ pub struct ChatView {
     menu: Option<usize>,
     /// Measured width of the composer card; decides which bar controls fit inline.
     bar_width: Pixels,
+    panel_height: Pixels,
+    transcript_height: Pixels,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
     /// Whether the transcript follows the bottom.
@@ -389,6 +391,8 @@ impl ChatView {
             provider_focus: cx.focus_handle(),
             menu: None,
             bar_width: px(0.),
+            panel_height: Pixels::ZERO,
+            transcript_height: Pixels::ZERO,
             list,
             stick: true,
             suggest: None,
@@ -1797,7 +1801,14 @@ impl ChatView {
         transcript
     }
 
-    fn transcript_row(&mut self, row: Row, feed: &[At], cx: &mut Context<Self>) -> AnyElement {
+    fn transcript_row(
+        &mut self,
+        row: Row,
+        feed: &[At],
+        pane_h: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if let Row::Item(i) = row {
             self.markdown(feed[i], cx);
         }
@@ -1828,7 +1839,7 @@ impl ChatView {
                 let Some(entry) = item(i) else {
                     return div().into_any_element();
                 };
-                let el = self.item(i, entry, cx);
+                let el = self.item(i, entry, pane_h, window, cx);
                 let ((session, index), _) = entry;
                 let state = chat
                     .is_mirror()
@@ -1850,7 +1861,7 @@ impl ChatView {
                 };
                 (i, el)
             }
-            Row::Group(i, n) => (i, self.group(i..i + n, item, cx)),
+            Row::Group(i, n) => (i, self.group(i..i + n, item, pane_h, window, cx)),
             Row::Docs(i) => match item(i) {
                 Some((_, Item::Docs { repo, needs })) => (i, self.docs(i, repo, needs, cx)),
                 _ => return div().into_any_element(),
@@ -1877,7 +1888,7 @@ impl ChatView {
                 if let Some((at, item @ Item::End { .. })) =
                     item(i).filter(|(at, _)| at.0 == session)
                 {
-                    row = row.child(self.item(i, (at, item), cx));
+                    row = row.child(self.item(i, (at, item), pane_h, window, cx));
                     separator = true;
                 }
                 let mut details = Vec::new();
@@ -1943,6 +1954,8 @@ impl ChatView {
         &self,
         range: std::ops::Range<usize>,
         item: impl Fn(usize) -> Option<(At, &'a Item)>,
+        pane_h: Pixels,
+        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let first = range.start;
@@ -2014,7 +2027,7 @@ impl ChatView {
                 .pl(space::MD)
                 .border_l_1()
                 .border_color(t.line)
-                .children(range.filter_map(|i| Some(self.item(i, item(i)?, cx))))
+                .children(range.filter_map(|i| Some(self.item(i, item(i)?, pane_h, window, cx))))
         });
         div()
             .flex()
@@ -2066,7 +2079,14 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn item(&self, i: usize, (at, item): (At, &Item), cx: &App) -> AnyElement {
+    fn item(
+        &self,
+        i: usize,
+        (at, item): (At, &Item),
+        pane_h: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let t = theme(cx);
         let first_line = |text: String| match text.split_once('\n') {
             Some((first, _)) => format!("{}…", first.trim_end()),
@@ -2329,7 +2349,16 @@ impl ChatView {
                 answer,
                 always,
                 questions,
-            } => self.ask((i, id), tool, *answer, always.as_deref(), questions, cx),
+            } => self.ask(
+                (i, id),
+                tool,
+                *answer,
+                always.as_deref(),
+                questions,
+                pane_h,
+                window,
+                cx,
+            ),
             Item::Changes { .. } | Item::Docs { .. } => unreachable!(),
             Item::Note(text) => self
                 .row(i, text.clone())
@@ -2584,6 +2613,7 @@ impl ChatView {
     }
 
     /// A permission prompt or the agent's questions, with the buttons that answer them.
+    #[allow(clippy::too_many_arguments)]
     fn ask(
         &self,
         (i, id): (usize, &str),
@@ -2591,6 +2621,8 @@ impl ChatView {
         answer: Answer,
         always: Option<&str>,
         questions: &[Question],
+        pane_h: Pixels,
+        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let t = theme(cx);
@@ -2712,6 +2744,13 @@ impl ChatView {
                 .child(tool_title)
         });
         let expanded = self.expanded_asks.contains(id);
+        let input_max_h = if pane_h > Pixels::ZERO {
+            (pane_h - size::ask_chrome())
+                .max(size::control())
+                .min(size::ask_input_max())
+        } else {
+            size::ask_input_max()
+        };
         let input_block = if let Some(lines) = diff {
             let (shown, toggle) = match fold_diff(&lines) {
                 Some((preview, more)) => (
@@ -2746,7 +2785,7 @@ impl ChatView {
                 .id(("chat.ask.input", i))
                 .test_support()
                 .aria_label(SharedString::from(aria))
-                .max_h(size::ask_input_max())
+                .max_h(input_max_h)
                 .overflow_y_scroll()
                 .px(space::MD)
                 .py(space::SM)
@@ -3137,18 +3176,18 @@ impl ChatView {
                         .child(text)
                 }))
         });
-        div()
-            .id(("chat.item", i))
-            .test_support()
-            .aria_label(SharedString::from(format!(
-                "{title}: {detail}{detail_lines} {state}"
-            )))
+        let max_h = if pane_h > Pixels::ZERO {
+            pane_h
+        } else {
+            window.viewport_size().height * 0.55
+        };
+        let header = div()
             .flex()
+            .flex_none()
             .flex_col()
-            .gap(space::MD)
-            .p(space::LG)
-            .rounded(radius::FIELD)
-            .bg(t.card)
+            .px(space::LG)
+            .pt(space::MD)
+            .pb(space::SM)
             .child(
                 div()
                     .flex()
@@ -3164,9 +3203,15 @@ impl ChatView {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .child(title),
+                            .child(title.clone()),
                     ),
-            )
+            );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .px(space::LG)
+            .pb(space::MD)
             .child(place_row)
             .children(header_detail)
             .children(input_block)
@@ -3183,17 +3228,46 @@ impl ChatView {
             .when(!rows.is_empty(), |d| {
                 d.child(div().flex().flex_col().gap(space::LG).children(rows))
             })
-            .children(always_note)
-            .children(hint)
-            .children(buttons)
-            .when(!open, |b| {
-                b.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(state),
-                )
-            })
+            .children(always_note);
+        let footer = (buttons.is_some() || !open).then(|| {
+            let actions = buttons.map(|buttons| {
+                let row = div().flex().items_center().gap(space::MD).min_w_0();
+                match hint {
+                    Some(hint) => row.child(hint.flex_1()).child(buttons.flex_none()),
+                    None => row.justify_end().child(buttons),
+                }
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .px(space::LG)
+                .py(space::SM)
+                .children(actions)
+                .when(!open, |b| {
+                    b.child(
+                        div()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child(state.clone()),
+                    )
+                })
+                .into_any_element()
+        });
+        div()
+            .id(("chat.item", i))
+            .test_support()
+            .aria_label(SharedString::from(format!(
+                "{title}: {detail}{detail_lines} {state}"
+            )))
+            .flex()
+            .flex_col()
+            .max_h(max_h)
+            .overflow_hidden()
+            .rounded(radius::FIELD)
+            .bg(t.card)
+            .child(header)
+            .child(ui::pinned(body, footer, cx))
             .into_any_element()
     }
 
@@ -3652,7 +3726,7 @@ impl ChatView {
     }
 
     /// The repo's own settings, until the user trusts them or puts it off.
-    fn review(&self, cx: &App) -> Option<AnyElement> {
+    fn review(&self, max_h: Pixels, shrink: bool, cx: &App) -> Option<AnyElement> {
         let t = theme(cx);
         let chat = self.session.read(cx);
         let p = chat.review.as_ref()?;
@@ -3679,31 +3753,29 @@ impl ChatView {
                 );
             }
         };
-        let card = div()
-            .id("chat.trust")
-            .test_support()
-            .aria_label(SharedString::from(format!("Review: {}", p.items.join("; "))))
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::SM)
+            .min_w_0()
+            .px(space::LG)
+            .pt(space::LG)
+            .pb(space::SM)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(ui::signal_dot(ui::Signal::Wait, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child("This repo's agent settings would run"),
+            );
+        let body = div()
             .flex()
             .flex_col()
             .gap(space::SM)
-            .p(space::LG)
-            .rounded(radius::FIELD)
-            .bg(t.card)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui::signal_dot(ui::Signal::Wait, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child("This repo's agent settings would run"),
-                    ),
-            )
+            .px(space::LG)
+            .pb(space::MD)
             .when(!p.items.is_empty(), |d| {
                 d.child(
                     div()
@@ -3725,26 +3797,44 @@ impl ChatView {
             .child(small(&until))
             .child(small(
                 "Trusting covers these files as they are; a change asks again. It also trusts future versions of the scripts they run.",
-            ))
-            .when(super::connected(chat, cx), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(space::MD)
-                        .child(
-                            ui::button("chat.trust.later", "Not now", cx)
-                                .test_support()
-                                .on_hint_click(review(false)),
-                        )
-                        .child(
-                            ui::primary_button("chat.trust.accept", "Trust these settings", cx)
-                                .test_support()
-                                .on_hint_click(review(true)),
-                        ),
+            ));
+        let footer = super::connected(chat, cx).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap(space::MD)
+                .px(space::LG)
+                .py(space::SM)
+                .child(
+                    ui::button("chat.trust.later", "Not now", cx)
+                        .test_support()
+                        .on_hint_click(review(false)),
                 )
-            });
+                .child(
+                    ui::primary_button("chat.trust.accept", "Trust these settings", cx)
+                        .test_support()
+                        .on_hint_click(review(true)),
+                )
+                .into_any_element()
+        });
+        let card = div()
+            .id("chat.trust")
+            .test_support()
+            .aria_label(SharedString::from(format!(
+                "Review: {}",
+                p.items.join("; ")
+            )))
+            .flex()
+            .map(|d| if shrink { d.flex_1() } else { d.flex_none() })
+            .flex_col()
+            .min_h_0()
+            .max_h(max_h)
+            .overflow_hidden()
+            .rounded(radius::FIELD)
+            .bg(t.card)
+            .child(header)
+            .child(ui::pinned(body, footer, cx));
         Some(card.into_any_element())
     }
 
@@ -4740,11 +4830,21 @@ impl Render for ChatView {
         }
         let has_rows = !rows.is_empty();
         let empty = (!has_rows).then(|| self.empty(cx));
+        let list_h = self.list.viewport_bounds().size.height;
+        let ask_pane_h = if list_h > Pixels::ZERO {
+            list_h
+        } else if self.transcript_height > Pixels::ZERO {
+            (self.transcript_height - size::PAD - size::GAP).max(Pixels::ZERO)
+        } else {
+            Pixels::ZERO
+        };
         let me = self.me.clone();
-        let rows = list(self.list.clone(), move |ix, _, cx| {
+        let rows = list(self.list.clone(), move |ix, window, cx| {
             let row = transcript.rows.get(ix).cloned();
             let el = row.zip(me.upgrade()).map(|(row, me)| {
-                me.update(cx, |v, cx| v.transcript_row(row, &transcript.items, cx))
+                me.update(cx, |v, cx| {
+                    v.transcript_row(row, &transcript.items, ask_pane_h, window, cx)
+                })
             });
             div()
                 .w_full()
@@ -4798,6 +4898,23 @@ impl Render for ChatView {
                 .children(latest)
                 .children(removed)
         });
+        let me_transcript = self.me.clone();
+        let measure_transcript = canvas(
+            move |bounds, _, cx| {
+                let h = bounds.size.height;
+                me_transcript
+                    .update(cx, |this, cx| {
+                        if (this.transcript_height - h).abs() > px(0.5) {
+                            this.transcript_height = h;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let transcript = div()
             .id("chat.items")
             .test_support()
@@ -4809,6 +4926,7 @@ impl Render for ChatView {
             .min_h_0()
             .pt(size::PAD)
             .pb(size::GAP)
+            .child(measure_transcript)
             .map(|d| match empty {
                 Some(empty) => d
                     .px(size::INSET)
@@ -4825,6 +4943,23 @@ impl Render for ChatView {
                 None => d.child(rows.size_full()),
             })
             .children(overlays);
+        let me_panel = self.me.clone();
+        let measure_panel = canvas(
+            move |bounds, _, cx| {
+                let h = bounds.size.height;
+                me_panel
+                    .update(cx, |this, cx| {
+                        if (this.panel_height - h).abs() > px(0.5) {
+                            this.panel_height = h;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let panel = div()
             .id("chat")
             .test_support()
@@ -4833,11 +4968,61 @@ impl Render for ChatView {
             .flex_col()
             .size_full()
             .bg(t.panel_bg)
+            .child(measure_panel)
             .child(self.workers_header(cx))
             .child(transcript);
-        let review = self.review(cx);
+        let panel_h = if self.panel_height > Pixels::ZERO {
+            self.panel_height
+        } else {
+            window.viewport_size().height
+        };
+        let has_review = self.session.read(cx).review.is_some();
         let footer = self.footer(has_rows, cx);
         let suggestions = self.suggestions(cx);
+        let queue_rows = self.queue_rows(cx);
+        let chips = self.chips(cx);
+        let only_review =
+            has_review && footer.is_none() && suggestions.is_none() && queue_rows.is_none();
+        let has_stack =
+            has_review || footer.is_some() || suggestions.is_some() || queue_rows.is_some();
+        let stack_cap = if chips.is_some() {
+            panel_h * 0.36
+        } else {
+            panel_h * 0.45
+        };
+        let chips_cap = if has_stack {
+            panel_h * 0.09
+        } else {
+            panel_h * 0.22
+        };
+        let review = self.review(stack_cap, only_review, cx);
+        let stack = has_stack.then(|| {
+            div()
+                .id("chat.composer.stack")
+                .flex()
+                .flex_1()
+                .flex_col()
+                .min_h_0()
+                .max_h(stack_cap)
+                .map(|d| match only_review {
+                    true => d.overflow_hidden(),
+                    false => d.overflow_y_scroll(),
+                })
+                .gap(size::PAD)
+                .children(review)
+                .children(footer)
+                .children(suggestions)
+                .children(queue_rows)
+        });
+        let chips = chips.map(|chips| {
+            div()
+                .id("chat.composer.chips")
+                .flex_none()
+                .min_h_0()
+                .max_h(chips_cap)
+                .overflow_y_scroll()
+                .child(chips)
+        });
         if !self.session.read(cx).is_new(cx) {
             self.menu = None;
         }
@@ -4862,6 +5047,9 @@ impl Render for ChatView {
             .flex()
             .justify_center()
             .flex_none()
+            .min_h_0()
+            .max_h(relative(0.88))
+            .overflow_hidden()
             .px(size::INSET)
             .pt(size::PAD)
             .pb(ui::GAP)
@@ -4871,20 +5059,21 @@ impl Render for ChatView {
                     .test_support()
                     .flex()
                     .flex_col()
+                    .flex_1()
                     .w_full()
                     .max_w(size::CONVERSATION)
                     .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
                     .gap(size::PAD)
-                    .children(review)
-                    .children(footer)
-                    .children(suggestions)
-                    .children(self.queue_rows(cx))
-                    .child(self.checkout_label(cx))
+                    .children(stack)
+                    .child(div().flex_none().child(self.checkout_label(cx)))
                     .child(
                         div()
                             .id("chat.composer")
                             .test_support()
                             .relative()
+                            .flex_none()
                             .track_focus(&self.composer_focus)
                             // A click beside the text puts the caret in it.
                             .on_mouse_down(
@@ -4928,9 +5117,9 @@ impl Render for ChatView {
                                     cx.notify();
                                 }
                             }))
-                            .children(self.chips(cx))
-                            .child(self.textarea(cx))
-                            .child(bar),
+                            .children(chips)
+                            .child(div().flex_none().child(self.textarea(cx)))
+                            .child(div().flex_none().child(bar)),
                     ),
             );
         panel

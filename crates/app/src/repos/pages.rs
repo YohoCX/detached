@@ -673,32 +673,35 @@ impl Model {
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .child(title.clone());
-            let row = item(label, Some(about.clone().into()), cx)
-                .children(state.map(|(full, word, tone)| {
+            let head = item(label, Some(about.clone().into()), cx).children(state.map(
+                |(full, word, tone)| {
                     let tip = SharedString::from(full.clone());
                     ui::page::state(word, tone, cx)
                         .id("state")
                         .test_support()
                         .aria_label(full)
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                }))
-                .child(button(
-                    "verify",
-                    "Check token",
-                    check != Some(&None),
-                    cx,
-                    move |this, _, cx| this.check(id.clone(), cx),
-                ))
-                .child(button(
-                    "edit",
-                    "Edit",
-                    !editing && !self.writing,
-                    cx,
-                    move |this, window, cx| this.edit(Some(&edit), window, cx),
-                ));
+                },
+            ));
+            let verify = button(
+                "verify",
+                "Check token",
+                check != Some(&None),
+                cx,
+                move |this, _, cx| this.check(id.clone(), cx),
+            )
+            .into_any_element();
+            let edit_btn = button(
+                "edit",
+                "Edit",
+                !editing && !self.writing,
+                cx,
+                move |this, window, cx| this.edit(Some(&edit), window, cx),
+            )
+            .into_any_element();
             let row = if self.removing.as_ref() == Some(&a.id) {
                 item_actions(
-                    row,
+                    item_actions(head, [verify, edit_btn]),
                     [
                         button("cancel", "Cancel", true, cx, |this, _, cx| {
                             this.removing = None;
@@ -712,10 +715,18 @@ impl Model {
                     ],
                 )
             } else {
-                row.child(button("remove", "Remove", true, cx, move |this, _, cx| {
-                    this.removing = Some(rm.clone());
-                    cx.notify();
-                }))
+                item_actions(
+                    head,
+                    [
+                        verify,
+                        edit_btn,
+                        button("remove", "Remove", true, cx, move |this, _, cx| {
+                            this.removing = Some(rm.clone());
+                            cx.notify();
+                        })
+                        .into_any_element(),
+                    ],
+                )
             };
             row.id(("accounts.row", i))
                 .test_support()
@@ -1002,6 +1013,7 @@ fn form_view(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap(ui::space::SM)
                 .child(primary("accounts.save", "Save", enabled, cx, Model::save))
                 .child(button(

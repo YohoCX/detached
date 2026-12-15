@@ -2937,3 +2937,82 @@ fn council_repo_picker_switches_rounds_stats_form_and_status_prefix(cx: &mut Tes
         label(&mut app, ("status.council", 0usize))
     );
 }
+
+#[gpui_kit::test]
+fn council_fix_form_pins_actions_at_720x480_with_large_text(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "reviewed");
+        sb.git(&r, &["switch", "-qc", "feat"]);
+        sb.commit(&r, "a.txt", "let x = 1\n", "feat");
+        mark_trusted(sb, &r);
+        fix_mode(sb);
+    });
+    let repo = app.sb.path("repos/reviewed");
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    app.click("council.form.start");
+    wait_watched(&mut app, |cx| {
+        assert_eq!(label(cx, "council.failed"), None);
+        cx.find("council.ended").is_some()
+    });
+    wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
+    app.click("council.finding.f1-1");
+    wait_until(&mut app, |cx| cx.find("council.fix").is_some());
+
+    // Add unaccepted settings with many hooks so FixCard::form has a long body.
+    let many_hooks: Vec<_> = (0..18)
+        .map(|n| serde_json::json!({"type": "command", "command": format!("echo hook-{n}")}))
+        .collect();
+    let settings_json = serde_json::json!({"hooks": {"Stop": [{"hooks": many_hooks}]}}).to_string();
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    app.sb
+        .commit(&repo, ".claude/settings.json", &settings_json, "hooks");
+
+    compact_large_text(&mut app);
+    wait_until(&mut app, |cx| cx.find("council.diff").is_some());
+    let list_w_before = app
+        .find("council.findings.list")
+        .unwrap()
+        .bounds()
+        .size
+        .width;
+    fix_click(&mut app, "council.fix");
+    wait_until(&mut app, |cx| cx.find("council.fix.accept").is_some());
+    assert!(
+        app.find("council.diff").is_some(),
+        "diff stays mounted while Fix form is open"
+    );
+    assert_eq!(
+        app.find("council.findings.list")
+            .unwrap()
+            .bounds()
+            .size
+            .width,
+        list_w_before,
+        "opening Fix does not jump the findings list width"
+    );
+    assert_reachable(&mut app, "council.fix.accept");
+    assert_reachable(&mut app, "council.fix.cancel");
+
+    app.click("council.fix.accept");
+    wait_until(&mut app, |cx| cx.find("council.fix.start").is_some());
+    assert_reachable(&mut app, "council.fix.start");
+    assert_reachable(&mut app, "council.fix.cancel");
+
+    // Untrusted Fix form also keeps Mark trusted, Fix it yourself, and Cancel pinned.
+    app.click("council.fix.cancel");
+    wait_until(&mut app, |cx| cx.find("council.fix.form").is_none());
+    let path = repo.display().to_string();
+    let unmarked = app.update(|_, cx| kernel::council::live::change(cx, |p| p.repos.clear()));
+    app.executor().allow_parking();
+    app.foreground_executor().block_test(unmarked).unwrap();
+    fix_click(&mut app, "council.fix");
+    wait_until(&mut app, |cx| cx.find("council.fix.untrusted").is_some());
+    app.update(|_, cx| kernel::council::refresh(cx, &path));
+    wait_until(&mut app, |cx| cx.find("council.fix.mark").is_some());
+    assert_reachable(&mut app, "council.fix.mark");
+    assert_reachable(&mut app, "council.fix.yourself");
+    assert_reachable(&mut app, "council.fix.cancel");
+}
