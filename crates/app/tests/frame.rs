@@ -66,7 +66,7 @@ fn keymap_json_rebinds_and_unbinds_chords(cx: &mut TestAppContext) {
     assert_eq!(on(cx, "doc.log"), None, "the default chord is free");
     cx.press("secondary-shift-l");
     assert_eq!(on(cx, "doc.log"), Some(true));
-    cx.press("secondary-3");
+    cx.click("tree.changes");
     assert_eq!(on(cx, "tree.changes"), Some(true));
     cx.press("secondary-1");
     assert_eq!(
@@ -258,9 +258,15 @@ fn the_explorer_fold_tooltip_shows_the_configured_chord(cx: &mut TestAppContext)
     assert_fold_tip(cx, "explorer.fold", "Hide files", "panel.project");
     cx.click("explorer.fold");
     assert_fold_tip(cx, "explorer.fold", "Show files", "panel.project");
-    cx.press("secondary-shift-0");
     cx.click("explorer.fold");
-    assert_fold_tip(cx, "explorer.fold", "Show changes", "panel.changes");
+    cx.click("tree.changes");
+    cx.click("explorer.fold");
+    assert_eq!(
+        cx.find("explorer.fold")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("Show changes")
+    );
 }
 
 /// The panic hook's reports, in the config dir the app boots from.

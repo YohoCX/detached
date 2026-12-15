@@ -4,54 +4,48 @@ mod chats;
 mod checkouts;
 mod overlaps;
 mod room;
+mod screens;
 mod status;
 mod tasks;
 
-use std::collections::{HashMap, HashSet};
+pub(super) use screens::{toggle_changes, toggle_checks, toggle_preview, toggle_processes};
 
-use detached_core::processes::Entry as ProcEntry;
+use std::collections::HashSet;
+
 use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
-use detached_core::types::{FileChange, RepoStatus};
-use gpui_kit::base::{ElementExt, TestSupportExt};
+use detached_core::types::{FileChange, PipelineStatus, RepoStatus};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::{
-    activity::Activity, doc::Doc, doc::Location, proc as procs, resource::Interest,
+    activity::Activity, doc::Doc, proc as procs, repo::Repo, resource::Interest,
     session::PromptState, waiting::Waiting, workset, workspace::Workspace,
 };
 
 use crate::dock::{self, DocKind};
 use crate::files::{DiffDoc, Side, show_diff};
 use crate::repos::status::CheckoutStatus;
-use crate::{actions, chat, forge, processes, search, shell, util};
+use crate::{actions, chat, search, shell, util};
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
 use ui::theme::{mono, room as room_size, segment};
-use ui::{self, GAP, radius, space, text, theme};
+use ui::{self, GAP, Signal, radius, space, text, theme};
 
 use activity::OverviewActivity;
-use changes::WorkingChanges;
-use room::PreviewPane;
 
 pub(super) struct OverviewDoc;
-
-struct OpenReview(String, String);
-
-impl Global for OpenReview {}
 
 pub(crate) fn open_review(session: &str, window: &mut Window, cx: &mut App) {
     super::select(session, window, cx);
     let w = Workspace::get(cx);
-    if let Some(workspace) = w.id()
-        && w.session_id() == session
-    {
-        cx.set_global(OpenReview(workspace.into(), session.into()));
+    if w.id().is_some() && w.session_id() == session {
         dock::open_doc(Doc::SessionOverview, true, window, cx);
+        screens::open_changes(window, cx);
         cx.refresh_windows();
     }
 }
@@ -88,14 +82,6 @@ impl DocKind for OverviewDoc {
         "code"
     }
 
-    fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
-        if let Ok(view) = view.clone().downcast::<Overview>()
-            && let Some(named) = &view.read(cx).named
-        {
-            named.changes.read(cx).raise(cx);
-        }
-    }
-
     fn title(&self, _: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
         if Workspace::get(cx).session_id() == MAIN {
             "Checkouts".into()
@@ -103,14 +89,6 @@ impl DocKind for OverviewDoc {
             "Session room".into()
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lens {
-    Changes,
-    Preview,
-    Council,
-    Processes,
 }
 
 struct Overview {
@@ -126,26 +104,16 @@ struct Overview {
 struct NamedOverview {
     scope: kernel::calls::ScopeId,
     session: String,
-    lens: Lens,
-    narrow: bool,
-    right_compact: bool,
     expanded_turns: HashSet<(EntityId, (usize, usize))>,
     expanded_chats: HashSet<EntityId>,
     prompt: Entity<InputState>,
     quick_prompt: Option<(String, String, Task<()>)>,
     _prompt_sub: Subscription,
-    changes: Entity<WorkingChanges>,
-    _changes_sub: Subscription,
     tasks: Entity<tasks::TaskList>,
     activity: OverviewActivity,
     overlaps: Option<Interest<Vec<Overlap>>>,
     overlaps_open: bool,
     overlap_files: HashSet<(String, String)>,
-    preview: PreviewPane,
-    pipelines: Option<Entity<forge::Pipelines>>,
-    proc_repo: ui::RepoScope,
-    proc_defs: HashMap<String, Interest<Vec<ProcEntry>>>,
-    proc_embed: Option<(Option<String>, AnyView)>,
 }
 
 impl NamedOverview {
@@ -156,29 +124,17 @@ impl NamedOverview {
                 this.send_quick_prompt(w, cx);
             }
         });
-        let changes = cx.new(WorkingChanges::new);
-        let _changes_sub = cx.observe(&changes, |_, _, cx| cx.notify());
         let ws = Workspace::get(cx);
         Self {
             scope: ws.scope().id().clone(),
             session: ws.session_id().to_string(),
-            lens: Lens::Changes,
-            narrow: false,
-            right_compact: false,
             expanded_turns: HashSet::new(),
             expanded_chats: HashSet::new(),
             prompt,
             quick_prompt: None,
             _prompt_sub,
-            changes,
-            _changes_sub,
             tasks: cx.new(|cx| tasks::TaskList::new(window, cx)),
             activity: OverviewActivity::new(cx),
-            preview: PreviewPane::default(),
-            pipelines: None,
-            proc_repo: ui::RepoScope::Follow,
-            proc_defs: HashMap::new(),
-            proc_embed: None,
             overlaps: None,
             overlaps_open: false,
             overlap_files: HashSet::new(),
@@ -224,38 +180,6 @@ impl Overview {
         if let Some(named) = self.named.as_mut() {
             if !named.expanded_turns.remove(&key) {
                 named.expanded_turns.insert(key);
-            }
-            cx.notify();
-        }
-    }
-
-    pub(super) fn set_proc_repo(
-        &mut self,
-        scope: ui::RepoScope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let repo = scope.resolve(Workspace::get(cx)).map(String::from);
-        if let Some(named) = self.named.as_mut()
-            && named.proc_repo != scope
-        {
-            named.proc_repo = scope;
-            if named.proc_embed.as_ref().is_some_and(|(r, _)| *r != repo) {
-                named.proc_embed = Some((repo.clone(), processes::embedded(repo, window, cx)));
-            }
-            cx.notify();
-        }
-    }
-
-    pub(super) fn toggle_inline_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let repo = self
-            .named
-            .as_ref()
-            .and_then(|n| n.proc_repo.resolve(Workspace::get(cx)))
-            .map(String::from);
-        if let Some(named) = self.named.as_mut() {
-            if named.proc_embed.take().is_none() {
-                named.proc_embed = Some((repo.clone(), processes::embedded(repo, window, cx)));
             }
             cx.notify();
         }
@@ -340,18 +264,10 @@ impl Overview {
         if self.named.is_none() {
             self.named = Some(NamedOverview::new(window, cx));
         }
-        if let Some(named) = self.named.as_mut()
-            && cx.try_global::<OpenReview>().is_some_and(|request| {
-                named.scope.workspace == request.0 && named.session == request.1
-            })
-        {
-            cx.remove_global::<OpenReview>();
-            named.lens = Lens::Changes;
-        }
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();
 
-        let (mut waiting, running, statuses, lens, narrow, right_compact) = {
+        let (mut waiting, running, statuses) = {
             let named = self.named.as_mut().expect("named overview");
             if has_repos {
                 named.overlaps.get_or_insert_with(|| {
@@ -360,51 +276,7 @@ impl Overview {
             } else {
                 named.overlaps = None;
             }
-            let (waiting, running, statuses) = named.activity.rows(cx);
-            if named.lens == Lens::Preview {
-                named.preview.sync(&repos, cx);
-            }
-            if named.lens == Lens::Council {
-                if has_repos {
-                    named
-                        .pipelines
-                        .get_or_insert_with(|| cx.new(|cx| forge::Pipelines::embedded(window, cx)));
-                } else {
-                    named.pipelines = None;
-                }
-            }
-            if named.lens == Lens::Processes {
-                let ws = Workspace::get(cx);
-                let scope = ws.scope().clone();
-                let resolved = named.proc_repo.resolve(ws).map(String::from);
-                if named
-                    .proc_embed
-                    .as_ref()
-                    .is_some_and(|(r, _)| *r != resolved)
-                {
-                    named.proc_embed = resolved.clone().map(|repo| {
-                        (
-                            Some(repo.clone()),
-                            processes::embedded(Some(repo), window, cx),
-                        )
-                    });
-                }
-                let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
-                named.proc_defs.retain(|p, _| active.contains(p.as_str()));
-                for r in &repos {
-                    named.proc_defs.entry(r.path.clone()).or_insert_with(|| {
-                        Interest::view(procs::definitions_in(cx, scope.clone(), &r.path), cx)
-                    });
-                }
-            }
-            (
-                waiting,
-                running,
-                statuses,
-                named.lens,
-                named.narrow,
-                named.right_compact,
-            )
+            named.activity.rows(cx)
         };
 
         let w = Workspace::get(cx);
@@ -423,47 +295,91 @@ impl Overview {
 
         let turns = room::session_turns(cx);
         let group = room::session_group(cx);
-        let (commits, findings, proc_rows, base_label) = {
-            let named = self.named.as_ref().expect("named overview");
-            let commits = room::session_commits(&repos, named.activity.monitors(), cx);
-            let findings = if lens == Lens::Council {
-                room::session_council_findings(&repos, named.activity.monitors(), cx)
-            } else {
-                vec![]
-            };
-            let proc_rows = if lens == Lens::Processes {
-                room::session_processes(&repos, &named.proc_defs, cx)
-            } else {
-                vec![]
-            };
-            let base_of = |path: &str| {
-                named
-                    .activity
-                    .monitors()
-                    .get(path)
-                    .and_then(|m| m.base(cx))
-                    .and_then(|r| r.value.as_ref())
-                    .filter(|b| b.comparison.is_ok())
-                    .map(|b| b.reference.as_str())
-            };
-            let base_label = if let Some(path) = named.changes.read(cx).shown_repo(cx) {
-                base_of(&path).map(|r| format!("{r} → worktree"))
-            } else {
-                let mut refs = vec![];
-                for r in &repos {
-                    if let Some(b) = base_of(&r.path)
-                        && !refs.contains(&b)
-                    {
-                        refs.push(b);
-                    }
+        let named = self.named.as_ref().expect("named overview");
+        let commits = room::session_commits(&repos, named.activity.monitors(), cx);
+        let findings_count =
+            room::session_council_finding_count(&repos, named.activity.monitors(), cx);
+
+        let mut changed_count = 0usize;
+        let mut docs_count = 0usize;
+        let mut running_procs = 0usize;
+        let mut ci_failed = false;
+        let mut ci_running = false;
+        let mut ci_passed = false;
+        let scope_id = w.scope().id();
+        for r in &repos {
+            if let Some(st) = Repo::get(cx, &r.path).and_then(Repo::status) {
+                changed_count += st.changes.len();
+                docs_count += st
+                    .changes
+                    .iter()
+                    .filter(|c| render::is_markdown(&c.path))
+                    .count();
+            }
+            running_procs += procs::runs_in(cx, scope_id, &r.path)
+                .filter(|p| p.read(cx).running())
+                .count();
+            if let Some(p) = named
+                .activity
+                .monitors()
+                .get(&r.path)
+                .and_then(|m| m.latest(cx))
+                .filter(|res| res.error.is_none())
+                .and_then(|res| res.value.as_ref()?.first())
+            {
+                match p.status {
+                    PipelineStatus::Failed => ci_failed = true,
+                    PipelineStatus::Running | PipelineStatus::Pending => ci_running = true,
+                    PipelineStatus::Success => ci_passed = true,
+                    _ => {}
                 }
-                (!refs.is_empty()).then(|| format!("{} → worktree", refs.join(", ")))
-            };
-            (commits, findings, proc_rows, base_label)
+            }
+        }
+        let changes_label = if changed_count > 0 {
+            format!("{changed_count} changed")
+        } else {
+            "Changes".into()
+        };
+        let preview_label = if docs_count > 0 {
+            format!(
+                "{docs_count} {}",
+                if docs_count == 1 { "doc" } else { "docs" }
+            )
+        } else {
+            "Preview".into()
+        };
+        let ci_badge = if ci_failed {
+            Some(("CI ✗", Signal::Fail))
+        } else if ci_running {
+            Some(("CI …", Signal::Pulse))
+        } else if ci_passed {
+            Some(("CI ✓", Signal::Ready))
+        } else {
+            None
+        };
+        let (checks_label, checks_signal) = match (findings_count, ci_badge) {
+            (n, Some((ci, sig))) if n > 0 => (
+                format!("{n} {} · {ci}", if n == 1 { "finding" } else { "findings" }),
+                Some(if sig == Signal::Ready {
+                    Signal::Wait
+                } else {
+                    sig
+                }),
+            ),
+            (n, None) if n > 0 => (
+                format!("{n} {}", if n == 1 { "finding" } else { "findings" }),
+                Some(Signal::Wait),
+            ),
+            (0, Some((ci, sig))) => (ci.into(), Some(sig)),
+            _ => ("Council & CI".into(), None),
+        };
+        let procs_label = if running_procs > 0 {
+            format!("{running_procs} running")
+        } else {
+            "Processes".into()
         };
 
         let t = theme(cx);
-        let named = self.named.as_ref().expect("named overview");
         let overlaps = named.overlaps.as_ref().and_then(|i| i.loaded(cx));
         let turns_count = turns.len();
         let chats = chat::chats_of(w.scope().id(), w.session_id(), cx);
@@ -474,38 +390,84 @@ impl Overview {
             if chats_count == 1 { "chat" } else { "chats" },
         );
 
+        let chips = div()
+            .id("room.chips")
+            .test_support()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::XS)
+            .child(screens::count_chip(
+                "room.chip.changes",
+                "panel.changes",
+                changes_label,
+                (changed_count > 0).then_some(Signal::Wait),
+                cx,
+            ))
+            .child(screens::count_chip(
+                "room.chip.preview",
+                "room.preview",
+                preview_label,
+                None,
+                cx,
+            ))
+            .child(screens::count_chip(
+                "room.chip.checks",
+                "room.checks",
+                checks_label,
+                checks_signal,
+                cx,
+            ))
+            .child(screens::count_chip(
+                "room.chip.processes",
+                "room.processes",
+                procs_label,
+                (running_procs > 0).then_some(Signal::Ready),
+                cx,
+            ));
+
         let left_head = ui::band(div(), cx)
             .flex()
             .flex_none()
+            .flex_wrap()
             .min_w_0()
-            .overflow_hidden()
             .items_center()
             .justify_between()
             .gap(space::SM)
-            .h(room_size::band())
+            .min_h(room_size::band())
             .px(space::LG)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::small())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.fg)
-                    .child("Chats, group & commits"),
-            )
+            .py(space::XS)
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .min_w_0()
                     .items_center()
                     .gap(space::SM)
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::small())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child("Chats, group & commits"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.muted)
                             .child(left_meta),
-                    )
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(chips)
                     .child(
                         ui::quiet_button("room.chatOnly", "Chat only", cx)
                             .test_support()
@@ -569,7 +531,11 @@ impl Overview {
             ))
             .child(named.tasks.clone())
             .child(room::group_section(&group, cx))
-            .child(room::commits_section(&commits, repos.len() > 1, cx));
+            .child(room::commits_section(&commits, repos.len() > 1, cx))
+            .when(!statuses.is_empty(), |d| {
+                d.child(status::block(statuses, cx))
+            })
+            .when(start, |d| d.child(start_actions(cx)));
 
         let prompt_bar = div()
             .id("room.prompt")
@@ -600,276 +566,25 @@ impl Overview {
             .test_support()
             .flex()
             .flex_col()
+            .flex_1()
             .min_h_0()
             .min_w_0()
             .size_full()
-            .when(!narrow, |d| d.border_r_1().border_color(t.line))
-            .when(narrow, |d| d.border_b_1().border_color(t.line))
             .child(left_head)
             .child(left_body)
             .child(prompt_bar);
-        let left_col = if narrow {
-            left_col.into_any_element()
-        } else {
-            let (min, left) = (f32::from(room_size::DIFF_MIN), f32::from(room_size::LEFT));
-            let key = format!(
-                "room.left.{}.{}",
-                w.id().unwrap_or_default(),
-                w.session_id()
-            );
-            ui::pane(key, ui::Edge::Right, left, min, 1400.)
-                .named("Session overview divider")
-                .flex_shrink(1.)
-                .min_w(room_size::DIFF_MIN)
-                .h_full()
-                .child(left_col)
-                .into_any_element()
-        };
 
-        let lens_control = ui::segmented::group("room.lenses", cx)
-            .test_support()
-            .flex_initial()
-            .gap(space::XXS)
-            .child(lens_button(
-                "room.lens.changes",
-                "Changes",
-                "Changes",
-                0,
-                lens,
-                right_compact,
-                cx,
-            ))
-            .child(lens_button(
-                "room.lens.preview",
-                "Preview",
-                "Preview",
-                1,
-                lens,
-                right_compact,
-                cx,
-            ))
-            .child(lens_button(
-                "room.lens.council",
-                "Council & CI",
-                "Council",
-                2,
-                lens,
-                right_compact,
-                cx,
-            ))
-            .child(lens_button(
-                "room.lens.processes",
-                "Processes & Files",
-                "Processes",
-                3,
-                lens,
-                right_compact,
-                cx,
-            ));
-
-        let right_trailing: Option<AnyElement> = match lens {
-            Lens::Changes => base_label.map(|b| {
-                let tip = b.clone();
-                div()
-                    .id("room.base")
-                    .test_support()
-                    .aria_label(b.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .font_family(mono(cx))
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                    .child(b)
-                    .into_any_element()
-            }),
-            Lens::Preview => named.preview.selected().cloned().map(|(repo, path)| {
-                ui::quiet_button("room.preview.openSource", "Open source", cx)
-                    .test_support()
-                    .h(segment::height())
-                    .on_hint_click(move |_, _, cx| {
-                        crate::files::open(
-                            cx,
-                            Location {
-                                repo: repo.clone(),
-                                path: path.clone(),
-                                rev: None,
-                                line: None,
-                                doc: None,
-                            },
-                        );
-                    })
-                    .into_any_element()
-            }),
-            Lens::Council => None,
-            Lens::Processes => None,
-        };
-
-        let right_head = ui::band(div(), cx)
-            .flex()
-            .flex_none()
-            .min_w_0()
-            .overflow_hidden()
-            .items_center()
-            .justify_between()
-            .gap(space::SM)
-            .h(room_size::band())
-            .px(if right_compact { space::MD } else { space::LG })
-            .child(lens_control)
-            .children(right_trailing);
-
-        let proc_repo = named.proc_repo.clone();
-        let proc_embed = named.proc_embed.as_ref().map(|(_, view)| view.clone());
-        let right_body: AnyElement = match lens {
-            Lens::Changes => {
-                let changes = named.changes.clone();
-                div()
-                    .id("room.pane.changes")
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .when(!has_repos, |d| {
-                        d.child(
-                            div()
-                                .p(space::LG)
-                                .text_size(text::body())
-                                .text_color(t.muted)
-                                .child("No active worktrees"),
-                        )
-                    })
-                    .when(has_repos, |d| d.child(changes))
-                    .when(start, |d| {
-                        d.child(div().p(space::LG).child(start_actions(cx)))
-                    })
-                    .into_any_element()
-            }
-            Lens::Preview => named.preview.render(&repos, cx),
-            Lens::Council => {
-                room::council_ci_lens(&repos, &findings, statuses, named.pipelines.as_ref(), cx)
-            }
-            Lens::Processes => room::processes_files_lens(
-                &repos,
-                &proc_rows,
-                &proc_repo,
-                proc_embed.as_ref(),
-                window,
-                cx,
-            ),
-        };
-
-        let right_this = cx.weak_entity();
-        let right_col = div()
-            .id("room.rightCol")
-            .test_support()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(room_size::DIFF_MIN)
-            .min_h_0()
-            .on_prepaint(move |bounds, window, cx| {
-                let next_compact = bounds.size.width < room_size::lens_compact();
-                if next_compact != right_compact {
-                    window.defer(cx, move |_, cx| {
-                        let _ = right_this.update(cx, |this, cx| {
-                            if let Some(named) = this.named.as_mut() {
-                                named.right_compact = next_compact;
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-            })
-            .child(right_head)
-            .child(right_body);
-
-        let this = cx.weak_entity();
         div()
             .id("session.room")
             .test_support()
             .flex()
-            .when(narrow, |d| d.flex_col().overflow_y_scroll())
             .flex_1()
             .size_full()
             .min_w_0()
             .min_h_0()
-            .on_prepaint(move |bounds, window, cx| {
-                let next_narrow = bounds.size.width < room_size::TWO_COL;
-                if next_narrow != narrow {
-                    window.defer(cx, move |_, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            if let Some(named) = this.named.as_mut() {
-                                named.narrow = next_narrow;
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-            })
             .child(left_col)
-            .child(right_col)
             .into_any_element()
     }
-}
-
-const LENSES: [Lens; 4] = [Lens::Changes, Lens::Preview, Lens::Council, Lens::Processes];
-
-fn lens_button(
-    id: &'static str,
-    full_label: &'static str,
-    compact_label: &'static str,
-    index: usize,
-    current: Lens,
-    compact: bool,
-    cx: &Context<Overview>,
-) -> impl IntoElement + use<> {
-    let t = theme(cx);
-    let target = LENSES[index];
-    let on = current == target;
-    let shown = if compact { compact_label } else { full_label };
-    let me = cx.entity();
-    ui::segmented::on_arrows(
-        ui::pressable_shrink(id)
-            .tab_index(0)
-            .test_support()
-            .role(Role::Tab)
-            .aria_label(full_label)
-            .aria_toggled(on.into())
-            .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-            .tooltip(move |w, cx| Tooltip::new(full_label).build(w, cx))
-            .h(segment::height())
-            .px(if compact { space::SM } else { segment::PAD })
-            .rounded(radius::SEGMENT)
-            .text_size(text::small())
-            .font_weight(if on {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(if on { t.fg } else { t.muted })
-            .when(on, |b| b.bg(t.segment_bg).shadow(vec![ui::marker(cx)]))
-            .when(!on, |b| b.hover(|s| s.text_color(t.fg)))
-            .on_hint_click(cx.listener(move |this, _, _, cx| {
-                if let Some(named) = this.named.as_mut() {
-                    named.lens = target;
-                    cx.notify();
-                }
-            }))
-            .child(div().min_w_0().truncate().child(shown)),
-        index,
-        LENSES.len(),
-        move |next, _, cx| {
-            me.update(cx, |this, cx| {
-                if let Some(named) = this.named.as_mut() {
-                    named.lens = LENSES[next];
-                    cx.notify();
-                }
-            });
-        },
-    )
 }
 
 fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {

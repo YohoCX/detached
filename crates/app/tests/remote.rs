@@ -277,16 +277,15 @@ fn the_host_session_room_previews_clean_indexed_docs_and_working_changes(cx: &mu
         app.simulate_resize(size(px(1400.), px(900.)));
         wait_until(app, |cx| cx.find(row.clone()).is_some());
         app.click(row.clone());
-        wait_until(app, |cx| cx.find("room.lens.preview").is_some());
-        app.click("room.lens.preview");
+        wait_until(app, |cx| cx.find("room.chip.preview").is_some());
+        app.click("room.chip.preview");
         wait_until(app, |cx| {
-            cx.find("room.preview.markdown").is_some()
-                && cx.find("room.preview.openSource").is_some()
+            cx.find("room.preview").is_some() && cx.find("room.preview.markdown").is_some()
         });
-        app.click("room.preview.openSource");
+        app.press("shift-enter");
         wait_until(app, |cx| cx.find("doc.file.docs/guide.md").is_some());
         app.click("doc.session-overview");
-        app.click("room.lens.changes");
+        app.click("room.chip.changes");
         wait_until(app, |cx| {
             cx.update(|w, cx| {
                 w.render_frame(cx);
@@ -295,6 +294,7 @@ fn the_host_session_room_previews_clean_indexed_docs_and_working_changes(cx: &mu
                     .any(|e| e.label().is_some_and(|s| s.contains("from_host")))
             })
         });
+        app.press("escape");
     }
 }
 

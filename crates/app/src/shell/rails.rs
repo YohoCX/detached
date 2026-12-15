@@ -1159,16 +1159,16 @@ fn pip(signal: Signal, cx: &App) -> Div {
 
 fn explorer_fold_button(id: &'static str, shown: bool, cx: &App) -> AnyElement {
     let (icon, title, action) = match (files::explorer_mode(cx), shown) {
-        (files::ExplorerMode::Files, false) => (Icon::Folder, "Show files", "panel.project"),
-        (files::ExplorerMode::Files, true) => (Icon::Folder, "Hide files", "panel.project"),
-        (files::ExplorerMode::Changes, false) => (Icon::Changes, "Show changes", "panel.changes"),
-        (files::ExplorerMode::Changes, true) => (Icon::Changes, "Hide changes", "panel.changes"),
+        (files::ExplorerMode::Files, false) => (Icon::Folder, "Show files", Some("panel.project")),
+        (files::ExplorerMode::Files, true) => (Icon::Folder, "Hide files", Some("panel.project")),
+        (files::ExplorerMode::Changes, false) => (Icon::Changes, "Show changes", None),
+        (files::ExplorerMode::Changes, true) => (Icon::Changes, "Hide changes", None),
     };
-    let button = ui::titled_action(
-        ui::icon_button(id, icon.size(rail::ICON), cx),
-        title,
-        action,
-    )
+    let base = ui::icon_button(id, icon.size(rail::ICON), cx);
+    let button = match action {
+        Some(a) => ui::titled_action(base, title, a),
+        None => ui::titled(base, title),
+    }
     .aria_expanded(shown)
     .aria_toggled(shown.into());
     button

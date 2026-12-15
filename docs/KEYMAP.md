@@ -34,10 +34,10 @@ chords.
 
 Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux) to see the which-key hint. Follow it with O for
 Overview, R for Review, S for Switch Session or Tab, T for Terminal, F for navigation labels, H for
-Places, J for Needs you, N for New chat, C for Changes, E for Events, B for Branches, M for Merge
-Requests, G for Pipelines, U for Council, D for Docs, A for Session Archive, Space (or the leader
-again) for Find Action, Z to maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split.
-Esc dismisses the hint.
+Places, J for Needs you, N for New chat, C for Changes, V for Preview, I for Council & CI, X for
+Processes & Files, E for Events, B for Branches, M for Merge Requests, G for Pipelines, U for
+Council, D for Docs, A for Session Archive, Space (or the leader again) for Find Action, Z to
+maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split. Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.review": "Ctrl+G R"`.
 Each override replaces all default chords for its action. The leader works everywhere, terminals and
 text fields included; a custom sequence starting with Cmd (Ctrl on Linux) works in text fields and
@@ -99,7 +99,10 @@ scrolling or a focus change dismisses the labels.
 | `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.9.0 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ (Ctrl+PgDn / Ctrl+PgUp on Linux) | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
-| `panel.changes` | Session Changes | Cmd+3, Cmd+Shift+Space C | Sessions | F |
+| `panel.changes` | Changes screen | Cmd+3, Cmd+Shift+Space C | Sessions | F |
+| `room.preview` | Preview screen | Cmd+4, Cmd+Shift+Space V | Sessions | F |
+| `room.checks` | Council & CI screen | Cmd+5, Cmd+Shift+Space I | Sessions | F |
+| `room.processes` | Processes & Files screen | Cmd+6, Cmd+Shift+Space X | Sessions | F |
 | `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
 | `text.decrease` | Decrease Text Size | Cmd+- | 0.8.0 | F1 |
 | `text.reset` | Reset Text Size | Cmd+0 | 0.8.0 | F1 |

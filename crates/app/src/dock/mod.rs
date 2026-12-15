@@ -26,7 +26,6 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Group, Registration};
-use crate::files::{ExplorerMode, choose_explorer};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -97,13 +96,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         std::future::ready(())
     })
     .detach();
-    all.push(actions::register(
-        cx,
-        "panel.changes",
-        "Session Changes",
-        Group::View,
-        |w, cx| choose_explorer(ExplorerMode::Changes, w, cx),
-    ));
     all.push(actions::register(
         cx,
         "app.quit",

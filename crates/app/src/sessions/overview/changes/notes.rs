@@ -4,8 +4,9 @@ use detached_core::types::DiffSide as PatchSide;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    div,
 };
 use kernel::activity::Activity;
 use kernel::diff_notes::{Anchor, Note};
@@ -21,6 +22,7 @@ use ui::{self, Signal, radius, space, text, theme};
 pub(super) struct Draft {
     anchor: Anchor,
     input: Entity<TextareaState>,
+    return_focus: Option<FocusHandle>,
 }
 
 #[derive(Clone)]
@@ -80,6 +82,7 @@ impl WorkingChanges {
             .into_iter()
             .find(|note| note.anchor == anchor)
             .map_or_else(String::new, |note| note.body);
+        let return_focus = w.focused(cx);
         let input = cx.new(|cx| {
             TextareaState::new(w, cx)
                 .auto_grow(2, 4)
@@ -87,11 +90,15 @@ impl WorkingChanges {
                 .default_value(body)
         });
         input.update(cx, |input, cx| input.focus(w, cx));
-        self.draft = Some(Draft { anchor, input });
+        self.draft = Some(Draft {
+            anchor,
+            input,
+            return_focus,
+        });
         cx.notify();
     }
 
-    fn save_note(&mut self, cx: &mut Context<Self>) {
+    fn save_note(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let (Some(review), Some(draft)) = (&self.review, &self.draft) else {
             return;
         };
@@ -100,7 +107,9 @@ impl WorkingChanges {
             return;
         }
         review.save(draft.anchor.clone(), &body, cx);
-        self.draft = None;
+        if let Some(focus) = self.draft.take().and_then(|d| d.return_focus) {
+            w.focus(&focus, cx);
+        }
         self.annotate(cx);
         cx.notify();
     }
@@ -150,7 +159,7 @@ impl WorkingChanges {
         diff.update(cx, |diff, cx| diff.set_review_annotations(notes, cx));
     }
 
-    fn send_review(&self, destination: Destination, cx: &mut Context<Self>) {
+    fn send_review(&self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.as_deref() else {
             return;
         };
@@ -176,15 +185,28 @@ impl WorkingChanges {
         let Some(chat) = target else {
             return;
         };
-        if chat.read(cx).owned_by(workspace, &self.session)
-            && chat.update(cx, |chat, cx| chat.send(prompt, cx))
-        {
+        let owned = self.session == detached_core::sessions::MAIN
+            || chat.read(cx).owned_by(workspace, &self.session);
+        if owned && chat.update(cx, |chat, cx| chat.send(prompt, cx)) {
+            ui::overlay::close(window, cx);
             chat::show_chat(&chat, cx);
         } else {
             Activity::global(cx).update(cx, |a, cx| {
                 a.say("This chat could not take the Diff Notes", true, cx)
             });
         }
+    }
+
+    pub(in super::super) fn submit_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_some() {
+            self.save_note(window, cx);
+            return;
+        }
+        let destination = self
+            .notes_destination
+            .as_ref()
+            .map_or(Destination::Session, |(d, _)| d.clone());
+        self.send_review(destination, window, cx);
     }
 
     pub(super) fn review_footer(&self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -280,8 +302,12 @@ impl WorkingChanges {
                         .child(
                             ui::quiet_button("room.notes.cancel", "Cancel", cx)
                                 .test_support()
-                                .on_hint_click(cx.listener(|this, _, _, cx| {
-                                    this.draft = None;
+                                .on_hint_click(cx.listener(|this, _, w, cx| {
+                                    if let Some(focus) =
+                                        this.draft.take().and_then(|d| d.return_focus)
+                                    {
+                                        w.focus(&focus, cx);
+                                    }
                                     cx.notify();
                                 })),
                         )
@@ -290,7 +316,7 @@ impl WorkingChanges {
                             "Save note",
                             true,
                             cx,
-                            |this, _, cx| this.save_note(cx),
+                            |this, w, cx| this.save_note(w, cx),
                         )),
                 )
         });
@@ -381,8 +407,8 @@ impl WorkingChanges {
                 .child(
                     ui::titled(ui::primary_button("room.notes.send", send, cx), aria)
                         .test_support()
-                        .on_hint_click(cx.listener(move |this, _, _, cx| {
-                            this.send_review(destination.clone(), cx)
+                        .on_hint_click(cx.listener(move |this, _, w, cx| {
+                            this.send_review(destination.clone(), w, cx)
                         })),
                 )
         });

@@ -78,6 +78,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("tabs.prev", "Cmd+Shift+["),
     ("panel.sessions", "Cmd+2"),
     ("panel.changes", "Cmd+3"),
+    ("room.preview", "Cmd+4"),
+    ("room.checks", "Cmd+5"),
+    ("room.processes", "Cmd+6"),
     ("panel.events", "Cmd+8"),
     ("panel.rightRail", "Cmd+Alt+B"),
     ("text.increase", "Cmd+="),
@@ -135,6 +138,9 @@ const LEADER_DEFAULTS: &[(&str, &str)] = &[
     ("waiting.show", "J"),
     ("agent.chat", "N"),
     ("panel.changes", "C"),
+    ("room.preview", "V"),
+    ("room.checks", "I"),
+    ("room.processes", "X"),
     ("panel.events", "E"),
     ("vcs.checkout", "B"),
     ("pane.splitRight", "Right"),
@@ -845,8 +851,9 @@ impl Family {
             {
                 Self::Panes
             }
-            _ if id.starts_with("panel.")
-                && !matches!(id, "panel.terminal" | "panel.terminalLocal") =>
+            _ if (id.starts_with("panel.")
+                && !matches!(id, "panel.terminal" | "panel.terminalLocal"))
+                || id.starts_with("room.") =>
             {
                 Self::Screens
             }

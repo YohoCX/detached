@@ -35,7 +35,6 @@ fn open_session(app: &mut TestApp, paths: &[String]) {
     let session = SharedString::from(format!("sessions.row.{}", set.id));
     wait_until(app, |cx| cx.find(session.clone()).is_some());
     app.click(session);
-    app.click("room.lens.council");
 }
 
 #[gpui_kit::test]
@@ -55,6 +54,7 @@ fn a_named_session_reports_partial_status_until_both_repos_are_checked(cx: &mut 
     });
     app.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)));
     app.click(SharedString::from(format!("sessions.row.{session}")));
+    app.press("secondary-3");
     wait_until(&mut app, |cx| {
         label(cx, "overview.changeNote").as_deref() == Some("No changes")
             && cx.update(|_, cx| {
@@ -85,6 +85,7 @@ fn a_named_session_reports_partial_status_until_both_repos_are_checked(cx: &mut 
         Some("Some changes are unavailable · 1/2 checked")
     );
     assert!(app.find("overview.changeNote").is_none());
+    app.press("escape");
     app.click("rail.review");
     assert_eq!(
         label(&mut app, ("review.status", 0usize)).as_deref(),

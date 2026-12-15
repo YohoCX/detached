@@ -112,9 +112,9 @@ fn explorer_modes_keep_their_labels_and_show_their_shortcuts_on_hover(cx: &mut T
     let app = &mut open_app(cx);
     app.click("sessions.row.main");
     let (files, changes) = if cfg!(target_os = "macos") {
-        ("Files  ⌘1", "Changes  ⌘3")
+        ("Files  ⌘1", "Changes")
     } else {
-        ("Files  Ctrl+1", "Changes  Ctrl+3")
+        ("Files  Ctrl+1", "Changes")
     };
     for (id, label, tooltip) in [
         ("tree.files", "Files", files),
@@ -220,7 +220,7 @@ fn legacy_explorer_mode_keeps_files_and_changes_reachable(cx: &mut TestAppContex
     });
     app.click("sessions.row.main");
     assert_eq!(app.find("tree.files").unwrap().checked(), Some(true));
-    app.press("secondary-3");
+    app.click("tree.changes");
     assert_eq!(app.find("tree.changes").unwrap().checked(), Some(true));
     app.press("secondary-1");
     assert_eq!(app.find("tree.files").unwrap().checked(), Some(true));

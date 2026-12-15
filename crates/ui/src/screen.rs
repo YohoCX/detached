@@ -34,6 +34,7 @@ gpui_kit::actions!(
         Primary,
         QuickLook,
         Drill,
+        DrillKey,
         Back,
         NextSection,
         PrevSection,
@@ -62,29 +63,41 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("k", MoveUp, Some("Screen && !Input")),
         KeyBinding::new("down", MoveDown, Some("Screen && !Input")),
         KeyBinding::new("up", MoveUp, Some("Screen && !Input")),
-        KeyBinding::new("l", Drill, Some("Screen && !Input")),
+        KeyBinding::new("l", DrillKey, Some("Screen && !Input")),
         KeyBinding::new("right", Drill, Some("Screen && !Input")),
         KeyBinding::new("h", Back, Some("Screen && !Input")),
         KeyBinding::new("left", Back, Some("Screen && !Input")),
         KeyBinding::new("/", StartFilter, Some("Screen && !Input")),
         KeyBinding::new("enter", Enter, Some("ScreenList")),
         KeyBinding::new("space", QuickLook, Some("ScreenList")),
-        KeyBinding::new("ctrl-n", MoveDown, Some("Screen")),
-        KeyBinding::new("ctrl-p", MoveUp, Some("Screen")),
-        KeyBinding::new("ctrl-n", MoveDown, Some("Screen > Input")),
-        KeyBinding::new("ctrl-p", MoveUp, Some("Screen > Input")),
-        KeyBinding::new("shift-enter", OpenTab, Some("Screen")),
-        KeyBinding::new("shift-enter", OpenTab, Some("Screen > Input")),
+        KeyBinding::new("ctrl-n", MoveDown, Some("Screen && !Input")),
+        KeyBinding::new("ctrl-p", MoveUp, Some("Screen && !Input")),
+        KeyBinding::new("ctrl-n", MoveDown, Some("ScreenFilter > Input")),
+        KeyBinding::new("ctrl-p", MoveUp, Some("ScreenFilter > Input")),
+        KeyBinding::new("shift-enter", OpenTab, Some("Screen && !Input")),
+        KeyBinding::new("shift-enter", OpenTab, Some("ScreenFilter > Input")),
         KeyBinding::new(primary, Primary, Some("Screen")),
         KeyBinding::new(primary, Primary, Some("Screen > Input")),
-        KeyBinding::new("shift-f10", RowMenu, Some("Screen")),
-        KeyBinding::new("shift-f10", RowMenu, Some("Screen > Input")),
-        KeyBinding::new("menu", RowMenu, Some("Screen")),
-        KeyBinding::new("menu", RowMenu, Some("Screen > Input")),
-        KeyBinding::new("tab", NextSection, Some("Screen && Sections")),
-        KeyBinding::new("shift-tab", PrevSection, Some("Screen && Sections")),
-        KeyBinding::new("tab", NextSection, Some("Screen && Sections > Input")),
-        KeyBinding::new("shift-tab", PrevSection, Some("Screen && Sections > Input")),
+        KeyBinding::new("shift-f10", RowMenu, Some("Screen && !Input")),
+        KeyBinding::new("shift-f10", RowMenu, Some("ScreenFilter > Input")),
+        KeyBinding::new("menu", RowMenu, Some("Screen && !Input")),
+        KeyBinding::new("menu", RowMenu, Some("ScreenFilter > Input")),
+        KeyBinding::new("tab", NextSection, Some("Screen && Sections && !Input")),
+        KeyBinding::new(
+            "shift-tab",
+            PrevSection,
+            Some("Screen && Sections && !Input"),
+        ),
+        KeyBinding::new(
+            "tab",
+            NextSection,
+            Some("Screen && Sections > ScreenFilter > Input"),
+        ),
+        KeyBinding::new(
+            "shift-tab",
+            PrevSection,
+            Some("Screen && Sections > ScreenFilter > Input"),
+        ),
     ];
     const DIGITS: [(&str, &str, &str); 9] = [
         ("1", "cmd-1", "ctrl-1"),
@@ -111,9 +124,11 @@ pub fn init(cx: &mut App) {
 }
 
 pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
-pub type RowAction = Rc<dyn Fn(&Row, &mut Window, &mut App)>;
+pub type RowAction = Rc<dyn Fn(Option<&Row>, &mut Window, &mut App)>;
+pub type OpenTabAction = Rc<dyn Fn(usize, Option<&Row>, &mut Window, &mut App)>;
 pub type RowDrill = Rc<dyn Fn(&mut Window, &mut App) -> Screen>;
 pub type RowDetail = Rc<dyn Fn(&Row, &mut Window, &mut App) -> AnyElement>;
+pub type EmptyDetail = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 pub type RowMenuFn = Rc<dyn Fn(&mut App) -> Menu>;
 pub type SectionRows = Rc<dyn Fn(&App) -> Vec<Row>>;
 type Watch = Rc<dyn Fn(&mut Context<ScreenView>) -> Subscription>;
@@ -217,6 +232,8 @@ impl Section {
 pub struct ScreenKey {
     pub key: &'static str,
     pub label: &'static str,
+    pub needs_row: bool,
+    pub section: Option<usize>,
     pub run: RowAction,
 }
 
@@ -229,9 +246,11 @@ pub struct Screen {
     pub empty: SharedString,
     pub sections: Vec<Section>,
     pub detail: Option<RowDetail>,
+    pub detail_empty: Option<EmptyDetail>,
+    pub detail_fixed: bool,
     pub keys: Vec<ScreenKey>,
     pub open_label: Option<&'static str>,
-    pub open_tab: Option<(&'static str, Action)>,
+    pub open_tab: Option<(&'static str, OpenTabAction)>,
     pub primary: Option<(&'static str, Action)>,
     watches: Vec<Watch>,
 }
@@ -247,6 +266,8 @@ impl Screen {
             empty: "Nothing to show.".into(),
             sections: vec![],
             detail: None,
+            detail_empty: None,
+            detail_fixed: false,
             keys: vec![],
             open_label: None,
             open_tab: None,
@@ -292,6 +313,19 @@ impl Screen {
         self
     }
 
+    pub fn detail_empty(
+        mut self,
+        f: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.detail_empty = Some(Rc::new(f));
+        self
+    }
+
+    pub fn detail_fixed(mut self) -> Self {
+        self.detail_fixed = true;
+        self
+    }
+
     pub fn key(
         mut self,
         key: &'static str,
@@ -301,7 +335,50 @@ impl Screen {
         self.keys.push(ScreenKey {
             key,
             label,
-            run: Rc::new(run),
+            needs_row: true,
+            section: None,
+            run: Rc::new(move |row, window, cx| {
+                if let Some(row) = row {
+                    run(row, window, cx);
+                }
+            }),
+        });
+        self
+    }
+
+    pub fn section_key(
+        mut self,
+        section: usize,
+        key: &'static str,
+        label: &'static str,
+        run: impl Fn(&Row, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.keys.push(ScreenKey {
+            key,
+            label,
+            needs_row: true,
+            section: Some(section),
+            run: Rc::new(move |row, window, cx| {
+                if let Some(row) = row {
+                    run(row, window, cx);
+                }
+            }),
+        });
+        self
+    }
+
+    pub fn screen_key(
+        mut self,
+        key: &'static str,
+        label: &'static str,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.keys.push(ScreenKey {
+            key,
+            label,
+            needs_row: false,
+            section: None,
+            run: Rc::new(move |_, window, cx| run(window, cx)),
         });
         self
     }
@@ -315,6 +392,15 @@ impl Screen {
         mut self,
         label: &'static str,
         run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.open_tab = Some((label, Rc::new(move |_, _, w, cx| run(w, cx))));
+        self
+    }
+
+    pub fn open_tab_with(
+        mut self,
+        label: &'static str,
+        run: impl Fn(usize, Option<&Row>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.open_tab = Some((label, Rc::new(run)));
         self
@@ -594,15 +680,38 @@ impl ScreenView {
         }
     }
 
-    fn run_drill(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_drill(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let rows = self.current_rows(cx);
         let Some(item) = rows.get(self.selected.min(rows.len().saturating_sub(1))) else {
-            return;
+            return false;
         };
         if let Some(drill) = &item.row.drill {
             let child = drill(window, cx);
             open(child, window, cx);
+            return true;
         }
+        false
+    }
+
+    fn run_screen_key(&self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(sk) = self
+            .screen
+            .keys
+            .iter()
+            .find(|k| k.key == key && k.section.is_none_or(|s| s == self.section))
+        else {
+            return false;
+        };
+        let run = sk.run.clone();
+        let needs_row = sk.needs_row;
+        let rows = self.current_rows(cx);
+        let row = rows
+            .get(self.selected.min(rows.len().saturating_sub(1)))
+            .map(|item| &item.row);
+        if !needs_row || row.is_some() {
+            run(row, window, cx);
+        }
+        true
     }
 
     fn run_row_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -807,6 +916,7 @@ impl Render for ScreenView {
                             .gap(space::SM)
                             .child(
                                 div()
+                                    .key_context("ScreenFilter")
                                     .w(theme::screen::filter_w())
                                     .child(super::input(&self.filter, cx).id(filter_id)),
                             )
@@ -815,21 +925,26 @@ impl Render for ScreenView {
             )
             .children(sections_bar);
 
-        let has_detail = !self.screen.picker && self.screen.detail.is_some();
+        let has_detail = !self.screen.picker
+            && (self.screen.detail.is_some() || self.screen.detail_empty.is_some());
+        let detail_fixed = self.screen.detail_fixed;
         let detail_el = has_detail.then(|| {
-            let content = match (selected_row, &self.screen.detail) {
-                (Some(row), Some(render_detail)) => render_detail(row, window, cx),
+            let content = match (selected_row, &self.screen.detail, &self.screen.detail_empty) {
+                (Some(row), Some(render_detail), _) => render_detail(row, window, cx),
+                (_, _, Some(render_empty)) => render_empty(window, cx),
                 _ => placeholder(self.screen.empty.clone(), cx).into_any_element(),
             };
-            div()
+            let pane = div()
                 .id(SharedString::from(format!("{id}.detail")))
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(space::XL)
-                .child(content)
+                .min_h_0();
+            if detail_fixed {
+                pane.flex().flex_col().overflow_hidden().child(content)
+            } else {
+                pane.overflow_y_scroll().p(space::XL).child(content)
+            }
         });
 
         let rows_rc = Rc::new(active_rows);
@@ -1019,18 +1134,25 @@ impl Render for ScreenView {
                 ));
             }
         }
+        let active_section = self.section;
         for sk in &self.screen.keys {
+            if sk.section.is_some_and(|s| s != active_section) {
+                continue;
+            }
             let run = sk.run.clone();
             let rows = rows_rc.clone();
             let key = sk.key;
+            let needs_row = sk.needs_row;
+            let dimmed = filter_focused || (needs_row && rows_rc.get(selected_ix).is_none());
             chips.push(footer_chip(
                 SharedString::from(format!("{id}.key.{key}")),
                 key.into(),
                 sk.label,
-                filter_focused,
+                dimmed,
                 move |window, cx| {
-                    if let Some(item) = rows.get(selected_ix) {
-                        run(&item.row, window, cx);
+                    let row = rows.get(selected_ix).map(|item| &item.row);
+                    if !needs_row || row.is_some() {
+                        run(row, window, cx);
                     }
                 },
                 cx,
@@ -1038,13 +1160,17 @@ impl Render for ScreenView {
         }
         if let Some((label, run)) = &self.screen.open_tab {
             let run = run.clone();
+            let rows = rows_rc.clone();
             let chord = if mac { "⇧↵" } else { "Shift+Enter" };
             chips.push(footer_chip(
                 SharedString::from(format!("{id}.key.openTab")),
                 chord.into(),
                 label,
                 false,
-                move |window, cx| run(window, cx),
+                move |window, cx| {
+                    let row = rows.get(selected_ix).map(|item| &item.row);
+                    run(active_section, row, window, cx);
+                },
                 cx,
             ));
         }
@@ -1109,6 +1235,12 @@ impl Render for ScreenView {
                 this.run_drill(window, cx);
                 cx.stop_propagation();
             }))
+            .on_action(cx.listener(|this, _: &DrillKey, window, cx| {
+                if !this.run_screen_key("l", window, cx) && !this.run_drill(window, cx) {
+                    this.start_filter(Some("l".into()), window, cx);
+                }
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|_, _: &Back, window, cx| {
                 overlay::back(window, cx);
                 cx.stop_propagation();
@@ -1128,7 +1260,11 @@ impl Render for ScreenView {
             .on_action(cx.listener(|this, _: &OpenTab, window, cx| {
                 if let Some((_, run)) = &this.screen.open_tab {
                     let run = run.clone();
-                    run(window, cx);
+                    let rows = this.current_rows(cx);
+                    let row = rows
+                        .get(this.selected.min(rows.len().saturating_sub(1)))
+                        .map(|item| &item.row);
+                    run(this.section, row, window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -1143,13 +1279,17 @@ impl Render for ScreenView {
                 this.run_row_menu(window, cx);
                 cx.stop_propagation();
             }))
-            .capture_action(cx.listener(|this, _: &InputMoveDown, _, cx| {
-                this.move_by(1, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &InputMoveDown, window, cx| {
+                if this.filter_focused(window, cx) {
+                    this.move_by(1, cx);
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|this, _: &InputMoveUp, _, cx| {
-                this.move_by(-1, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &InputMoveUp, window, cx| {
+                if this.filter_focused(window, cx) {
+                    this.move_by(-1, cx);
+                    cx.stop_propagation();
+                }
             }))
             .capture_action(cx.listener(|this, _: &InputEnter, window, cx| {
                 if this.filter_focused(window, cx) {
@@ -1188,20 +1328,16 @@ impl Render for ScreenView {
                 }
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if this.filter_focused(window, cx)
+                let in_input = window.context_stack().iter().any(|c| c.contains("Input"));
+                if in_input
                     || overlay::of(window, cx)
                         .is_some_and(|o| o.read(cx).matches_trigger(&e.keystroke, cx))
                 {
                     return;
                 }
                 if !e.keystroke.modifiers.modified()
-                    && let Some(sk) = this.screen.keys.iter().find(|k| k.key == e.keystroke.key)
+                    && this.run_screen_key(&e.keystroke.key, window, cx)
                 {
-                    let run = sk.run.clone();
-                    let rows = this.current_rows(cx);
-                    if let Some(item) = rows.get(this.selected.min(rows.len().saturating_sub(1))) {
-                        run(&item.row, window, cx);
-                    }
                     cx.stop_propagation();
                     return;
                 }
@@ -1476,5 +1612,74 @@ mod tests {
         assert!(printable_char(&space).is_none());
         let shift_space = Keystroke::parse("shift-space").unwrap();
         assert!(printable_char(&shift_space).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn filter_bindings_stay_scoped_to_filter_input_and_section_keys_stay_scoped_to_section(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        let (mut cx, _host, _overlay) = setup(cx);
+        let opened_tab = Rc::new(Cell::new(0u32));
+        let ran_s = Rc::new(Cell::new(0u32));
+        let opened_tab_cb = opened_tab.clone();
+        let ran_s_cb = ran_s.clone();
+
+        cx.update(|w, cx| {
+            let detail_input = cx.new(|cx| InputState::new(w, cx));
+            let detail_focus = detail_input.clone();
+            let screen = Screen::new("scoped", "Scoped")
+                .section("First", |_| vec![Row::new("one"), Row::new("two")])
+                .section("Second", |_| vec![Row::new("src"), Row::new("lib")])
+                .detail(move |_, _, cx| {
+                    crate::input(&detail_input, cx)
+                        .id("scoped.detailInput")
+                        .into_any_element()
+                })
+                .section_key(0, "s", "Run S", move |_, _, _| {
+                    ran_s_cb.set(ran_s_cb.get() + 1);
+                })
+                .open_tab("Tab", move |_, _| {
+                    opened_tab_cb.set(opened_tab_cb.get() + 1);
+                });
+            toggle(screen, w, cx);
+            w.render_frame(cx);
+
+            // Focus the non-filter detail input: ctrl-n, shift-enter and tab must not drive screen actions.
+            detail_focus.update(cx, |i, cx| i.focus(w, cx));
+            w.render_frame(cx);
+            w.press("ctrl-n", cx);
+            w.press("shift-enter", cx);
+            w.press("tab", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find(("scoped.row", 0usize)).selected(), Some(true));
+            assert_eq!(w.find(("scoped.section", 0usize)).selected(), Some(true));
+            assert_eq!(opened_tab.get(), 0);
+
+            // In the screen filter input, ctrl-n, tab and shift-enter still drive screen actions.
+            w.click(("scoped.section", 0usize), cx);
+            w.render_frame(cx);
+            w.press("/", cx);
+            w.render_frame(cx);
+            w.press("ctrl-n", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find(("scoped.row", 1usize)).selected(), Some(true));
+            w.press("tab", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find(("scoped.section", 1usize)).selected(), Some(true));
+            w.press("shift-enter", cx);
+            w.render_frame(cx);
+            assert_eq!(opened_tab.get(), 1);
+
+            // Section 0 key "s" is omitted in section 1 and starts filter instead of running.
+            w.click(("scoped.section", 1usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find("scoped.key.s").is_none());
+            w.press("s", cx);
+            w.render_frame(cx);
+            assert_eq!(ran_s.get(), 0);
+            assert_eq!(w.find("scoped.filter").value(), Some("s"));
+        });
     }
 }

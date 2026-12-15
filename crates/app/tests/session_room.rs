@@ -215,14 +215,17 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
-    let api_file = SharedString::from(format!("overview.file.{}/README.md", paths[0]));
-    let web_file = SharedString::from(format!("overview.file.{}/web.txt", paths[1]));
+    app.press("secondary-3");
+    let find_row = |app: &mut VisualTestContext, wanted: &str| {
+        (0usize..6)
+            .map(|i| ("room.changes.row", i))
+            .find(|&id| label(app, id).as_deref() == Some(wanted))
+    };
     wait_until(app, |cx| {
-        label(cx, "room.changes.repo").as_deref() == Some("api")
-            && label(cx, "room.changes.meta").as_deref() == Some("1 file")
-            && cx.find(api_file.clone()).is_some()
+        find_row(cx, "README.md").is_some() && find_row(cx, "web.txt").is_some()
     });
-    app.click(api_file);
+    let api_row = find_row(app, "README.md").unwrap();
+    app.click(api_row);
     let has_line = |app: &mut VisualTestContext, source: &str| {
         app.update(|w, cx| {
             w.render_frame(cx);
@@ -246,13 +249,8 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     assert!(label(app, "room.notes.place").is_some_and(|place| place.contains("/README.md")));
 
     app.update(|w, cx| w.within("diff.mode").click(1usize, cx));
-    app.click("room.changes.repo");
-    let web_item = (0usize..6)
-        .find(|&i| label(app, ("menu.item", i)).as_deref() == Some("web"))
-        .expect("web repo menu item");
-    app.click(("menu.item", web_item));
-    wait_until(app, |cx| cx.find(web_file.clone()).is_some());
-    app.click(web_file);
+    let web_row = find_row(app, "web.txt").unwrap();
+    app.click(web_row);
     wait_until(app, |cx| has_line(cx, "web added"));
     app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
     wait_until(app, |cx| cx.find("diff.add").is_some());
@@ -321,6 +319,8 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     assert!(first.contains("Keep the old greeting.") && first.contains("Explain the web change."));
 
     app.click("doc.session-overview");
+    app.press("secondary-3");
+    wait_until(app, |cx| cx.find("room.notes.toggle").is_some());
     app.click("room.notes.toggle");
     wait_until(app, |cx| cx.find(("room.notes.row", 0usize)).is_some());
     app.update(|w, cx| {
@@ -335,8 +335,9 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
     app.click(("menu.item", 1usize));
     assert_eq!(prompts(app).len(), 1);
-    app.click("room.notes.send");
+    app.press("secondary-enter");
     wait_until(app, |cx| prompts(cx).len() == 2);
+    assert!(app.find("room.changes").is_none());
     let second = &prompts(app)[1];
     assert!(second.contains("Explain the web change."));
     assert!(!second.contains("Keep the old greeting."));
@@ -395,9 +396,11 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
             .is_some_and(|e| e.visible())
     );
 
+    let room_b = app.find("session.room").unwrap().bounds();
     let left = app.find("room.leftCol").unwrap().bounds();
-    let right = app.find("room.rightCol").unwrap().bounds();
-    assert!(left.right() <= right.left());
+    assert_eq!(left.size.width, room_b.size.width);
+    assert!(app.find("room.lenses").is_none());
+    assert!(app.find("room.rightCol").is_none());
 
     app.press("secondary-1");
     assert!(app.find("session.explorer").is_none());
@@ -494,7 +497,6 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
         cx.update(|_, cx| proc::get(cx, &api_path, "serve").is_some_and(|p| !p.read(cx).running()))
     });
 
-    app.click("room.lens.preview");
     app.click("rail.overview");
     let card = ["overview.ready.0", "overview.working.0"]
         .into_iter()
@@ -507,7 +509,7 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
     });
     app.click("mission.peek.rework");
     wait_until(app, |cx| {
-        cx.find("room.lens.changes").and_then(|e| e.checked()) == Some(true)
+        cx.find("room.changes").is_some_and(|e| e.visible())
     });
 }
 
@@ -580,14 +582,18 @@ fn the_room_nests_turns_in_chats_and_shortens_group_ids(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn session_room_switches_all_four_lenses_in_the_right_column(cx: &mut TestAppContext) {
+fn room_screens_open_by_chords_leader_and_count_chips_and_switch_without_back(
+    cx: &mut TestAppContext,
+) {
     let mut session_id = String::new();
+    let mut api_path = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
         let api = worktree(sb, "api", "topic");
         let web = worktree(sb, "web", "topic");
         write(&api, [("notes.md", "# Plan\n\nDetails.\n")]);
         write(&web, [("web.txt", "changed\n")]);
+        claude(sb, &detached_core::testutil::claude::fake());
         processes::save(
             &sb.state,
             &api,
@@ -598,11 +604,12 @@ fn session_room_switches_all_four_lenses_in_the_right_column(cx: &mut TestAppCon
             },
         )
         .unwrap();
+        api_path = api.display().to_string();
         session_id = sessions::adopt(
             &sb.state,
             &ws,
             "Checkout",
-            &[api.display().to_string(), web.display().to_string()],
+            &[api_path.clone(), web.display().to_string()],
         )
         .unwrap()
         .id;
@@ -610,53 +617,259 @@ fn session_room_switches_all_four_lenses_in_the_right_column(cx: &mut TestAppCon
     app.simulate_resize(size(px(1400.), px(900.)));
 
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
-    assert_eq!(app.find("room.lens.changes").unwrap().checked(), Some(true));
-    assert!(app.find("room.pane.changes").is_some_and(|e| e.visible()));
-    wait_until(app, |cx| {
-        label(cx, "room.changes.repo").as_deref() == Some("api")
-            && label(cx, "room.changes.meta").as_deref() == Some("1 file")
-    });
-    assert!(app.find("room.changes.diff").is_some_and(|e| e.visible()));
-    app.click("room.changes.repo");
-    let web_item = (0usize..6)
-        .find(|&i| label(app, ("menu.item", i)).as_deref() == Some("web"))
-        .expect("web repo menu item");
-    app.click(("menu.item", web_item));
-    wait_until(app, |cx| {
-        label(cx, "room.changes.repo").as_deref() == Some("web")
-            && label(cx, "room.changes.meta").as_deref() == Some("1 file")
-    });
-
-    app.click("room.lens.preview");
-    assert_eq!(app.find("room.lens.preview").unwrap().checked(), Some(true));
-    wait_until(app, |cx| {
-        cx.find("room.pane.preview").is_some() && cx.find("room.preview.openSource").is_some()
-    });
-    app.click("room.preview.openSource");
-    wait_until(app, |cx| cx.find("doc.file.notes.md").is_some());
-    app.click("doc.session-overview");
-
-    app.click("room.lens.council");
-    assert_eq!(app.find("room.lens.council").unwrap().checked(), Some(true));
-    assert!(app.find("room.pane.council").is_some_and(|e| e.visible()));
-    assert!(app.find("room.council.run").is_some_and(|e| e.visible()));
+    assert!(app.find("room.lenses").is_none());
+    assert!(app.find("room.rightCol").is_none());
     assert!(
         app.find("overview.repositories")
             .is_some_and(|e| e.visible())
     );
+    wait_until(app, |cx| {
+        cx.find("room.chip.changes").is_some_and(|e| {
+            e.label().is_some_and(|l| l.contains("2 changed"))
+                && e.description().is_some_and(|d| d.contains('3'))
+        })
+    });
+    assert!(
+        app.find("room.chip.preview")
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|d| d.contains('4'))
+    );
+    assert!(
+        app.find("room.chip.checks")
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|d| d.contains('5'))
+    );
+    assert!(
+        app.find("room.chip.processes")
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|d| d.contains('6'))
+    );
 
-    app.click("room.lens.processes");
+    // Each count chip opens its corresponding screen.
+    for (chip, screen_id) in [
+        ("room.chip.changes", "room.changes"),
+        ("room.chip.preview", "room.preview"),
+        ("room.chip.checks", "room.checks"),
+        ("room.chip.processes", "room.processes"),
+    ] {
+        app.click(chip);
+        assert!(
+            app.find(screen_id).is_some_and(|e| e.visible()),
+            "{chip} must open {screen_id}"
+        );
+        app.press("escape");
+        assert!(app.find(screen_id).is_none());
+    }
+
+    // Mod+3 opens Changes; j moves to the second file; Enter opens the diff tab.
+    app.press("secondary-3");
+    wait_until(app, |cx| {
+        cx.find("room.changes").is_some()
+            && cx.find(("room.changes.row", 1usize)).is_some()
+            && cx.find("room.changes.diff").is_some()
+    });
     assert_eq!(
-        app.find("room.lens.processes").unwrap().checked(),
+        app.find(("room.changes.row", 0usize)).unwrap().selected(),
         Some(true)
     );
+    let second_file = label(app, ("room.changes.row", 1usize)).unwrap();
+    app.press("j");
+    assert_eq!(
+        app.find(("room.changes.row", 1usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("enter");
+    assert!(app.find("room.changes").is_none());
+    let expected_tab = SharedString::from(format!("doc.diff.{second_file}"));
+    wait_until(app, |cx| cx.find(expected_tab.clone()).is_some());
+
+    // Inside Changes, Mod+5 replaces with Council & CI with no Back.
+    app.click("doc.session-overview");
+    app.press("secondary-3");
     wait_until(app, |cx| {
-        cx.find("room.pane.processes").is_some()
-            && cx.find(("room.proc", 0usize)).is_some()
-            && cx.find(("room.file", 0usize)).is_some()
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source").into_iter().any(|e| {
+                e.label()
+                    .is_some_and(|l| l.contains("Plan") || l.contains("changed"))
+            })
+        })
     });
-    app.click("room.processes.embed");
-    assert!(app.find("room.processes.view").is_some_and(|e| e.visible()));
+    app.press("secondary-5");
+    assert!(app.find("room.changes").is_none());
+    assert!(app.find("room.checks").is_some_and(|e| e.visible()));
+    assert!(
+        app.find("overlay.back").is_none(),
+        "switching room siblings must not push Back history"
+    );
+
+    // Mod+4 switches to Preview with no Back; Shift+Enter opens the source file.
+    app.press("secondary-4");
+    assert!(app.find("room.checks").is_none());
+    assert!(app.find("overlay.back").is_none());
+    wait_until(app, |cx| cx.find("room.preview.markdown").is_some());
+    app.press("shift-enter");
+    assert!(app.find("room.preview").is_none());
+    wait_until(app, |cx| cx.find("doc.file.notes.md").is_some());
+
+    // Mod+6 opens Processes & Files; s starts and stops the process; l opens its log.
+    app.click("doc.session-overview");
+    app.press("secondary-6");
+    wait_until(app, |cx| {
+        label(cx, ("room.processes.row", 0usize)).as_deref() == Some("serve")
+    });
+    app.press("s");
+    wait_until(app, |cx| {
+        cx.update(|_, cx| proc::get(cx, &api_path, "serve").is_some_and(|p| p.read(cx).running()))
+    });
+    assert!(label(app, "room.chip.processes").is_some_and(|l| l.contains("1 running")));
+    app.press("s");
+    wait_until(app, |cx| {
+        cx.update(|_, cx| proc::get(cx, &api_path, "serve").is_some_and(|p| !p.read(cx).running()))
+    });
+    app.press("tab");
+    wait_until(app, |cx| cx.find(("room.processes.row", 0usize)).is_some());
+    assert!(app.find("room.processes.key.s").is_none());
+    assert!(app.find("room.processes.key.l").is_none());
+    app.press("l");
+    assert!(app.find("room.processes").is_some());
+    assert_eq!(
+        app.update(|w, _| w.find("room.processes.filter").value().map(str::to_string)),
+        Some("l".into())
+    );
+    app.press("backspace");
+    app.press("s");
+    assert_eq!(
+        app.update(|w, _| w.find("room.processes.filter").value().map(str::to_string)),
+        Some("s".into())
+    );
+    app.press("backspace");
+    app.press("shift-tab");
+    assert!(app.find("room.processes.key.s").is_some());
+    assert!(app.find("room.processes.key.l").is_some());
+    app.press("l");
+    assert!(app.find("room.processes").is_none());
+    let proc_tab = SharedString::from(format!("doc.process.{api_path}"));
+    wait_until(app, |cx| cx.find(proc_tab.clone()).is_some());
+
+    // Leader chords C, V, I, X open each room screen.
+    app.click("doc.session-overview");
+    for (letter, screen_id) in [
+        ("c", "room.changes"),
+        ("v", "room.preview"),
+        ("i", "room.checks"),
+        ("x", "room.processes"),
+    ] {
+        app.press("secondary-shift-space");
+        app.press(letter);
+        assert!(
+            app.find(screen_id).is_some_and(|e| e.visible()),
+            "Leader {letter} must open {screen_id}"
+        );
+    }
+    app.press("escape");
+    assert!(app.find("room.processes").is_none());
+}
+
+#[gpui_kit::test]
+fn changes_screen_draft_keeps_editor_keys_restores_focus_and_clears_empty_detail(
+    cx: &mut TestAppContext,
+) {
+    let mut session_id = String::new();
+    let mut api_path = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        let web = worktree(sb, "web", "topic");
+        write(&api, [("a.txt", "alpha\n"), ("b.txt", "beta\n")]);
+        claude(sb, &detached_core::testutil::claude::fake());
+        api_path = api.display().to_string();
+        session_id = sessions::adopt(
+            &sb.state,
+            &ws,
+            "DraftKeys",
+            &[api_path.clone(), web.display().to_string()],
+        )
+        .unwrap()
+        .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.press("secondary-3");
+    let has_alpha = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some("alpha"))
+        })
+    };
+    wait_until(app, |cx| {
+        cx.find(("room.changes.row", 1usize)).is_some()
+            && cx.find("room.changes.diff").is_some()
+            && has_alpha(cx)
+    });
+
+    // Empty section clears the stale diff; returning to All restores it.
+    app.click(("room.changes.section", 2usize));
+    wait_until(app, |cx| cx.find("room.changes.diff").is_none());
+    assert!(app.find("overview.changeNote").is_some());
+    app.click(("room.changes.section", 0usize));
+    wait_until(app, |cx| cx.find("room.changes.diff").is_some());
+
+    // Open a diff note draft and verify shift-enter stays out of screen OpenTab.
+    app.update(|w, cx| w.within(("new", 0usize)).click(("line", 0usize), cx));
+    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    app.input("Check alpha");
+    app.press("shift-enter");
+    assert!(app.find("room.changes").is_some());
+    assert!(app.find("room.notes.input").is_some());
+    assert!(app.find("doc.changes").is_none());
+    assert_eq!(
+        app.find(("room.changes.row", 0usize)).unwrap().selected(),
+        Some(true)
+    );
+
+    // Mod+Enter saves the note and restores focus so a second Mod+Enter sends immediately.
+    app.press("secondary-enter");
+    wait_until(app, |cx| cx.find("room.notes.input").is_none());
+    assert_eq!(
+        label(app, "room.notes.toggle").as_deref(),
+        Some("1 Diff Note queued")
+    );
+    app.press("secondary-enter");
+    wait_until(app, |cx| cx.find("room.changes").is_none());
+    let Some(Doc::Chat { repo, n }) = app.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Expected session chat after second Mod+Enter");
+    };
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&repo, n, cx).is_some_and(|c| {
+                c.read(cx)
+                    .feed(cx)
+                    .any(|(_, item)| matches!(item, Item::User(t) if t.contains("Check alpha")))
+            })
+        })
+    });
+
+    // Tab in the note draft does not switch sections; Cancel restores focus so Escape closes.
+    app.click("doc.session-overview");
+    app.press("secondary-3");
+    wait_until(app, has_alpha);
+    app.update(|w, cx| w.within(("new", 0usize)).click(("line", 0usize), cx));
+    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    app.input("Second note");
+    app.press("tab");
+    assert_eq!(
+        app.find(("room.changes.section", 0usize))
+            .unwrap()
+            .selected(),
+        Some(true)
+    );
+    app.click("room.notes.cancel");
+    wait_until(app, |cx| cx.find("room.notes.input").is_none());
+    app.press("escape");
+    assert!(app.find("room.changes").is_none());
 }
 
 #[gpui_kit::test]
@@ -740,6 +953,7 @@ fn changes_lens_follows_worktree_edits_without_a_fetch(cx: &mut TestAppContext) 
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| kernel::invalidate::watch(cx));
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.press("secondary-3");
     wait_watched(app, |cx| {
         cx.update(|_, cx| kernel::invalidate::watching(cx))
     });
@@ -754,10 +968,10 @@ fn changes_lens_follows_worktree_edits_without_a_fetch(cx: &mut TestAppContext) 
                 .any(|e| e.label() == Some(source))
         })
     };
-    let file = SharedString::from(format!("overview.file.{}/edit.txt", api.display()));
     std::fs::write(api.join("edit.txt"), "first edit\n").unwrap();
     wait_watched(app, |cx| {
-        cx.find(file.clone()).is_some() && has_line(cx, "first edit")
+        label(cx, ("room.changes.row", 0usize)).as_deref() == Some("edit.txt")
+            && has_line(cx, "first edit")
     });
     std::fs::write(api.join("edit.txt"), "second edit\n").unwrap();
     wait_watched(app, |cx| has_line(cx, "second edit"));
@@ -781,7 +995,6 @@ fn changes_lens_lists_committed_files_and_keeps_a_diff_note_inline(cx: &mut Test
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     let repo = tree.display().to_string();
-    let committed = SharedString::from(format!("overview.file.{repo}/committed.txt"));
     app.update(|_, cx| {
         let workspace = kernel::workspace::Workspace::get(cx).id().unwrap();
         Review::new(workspace, &session).save(
@@ -802,8 +1015,14 @@ fn changes_lens_lists_committed_files_and_keeps_a_diff_note_inline(cx: &mut Test
         );
     });
     app.click(SharedString::from(format!("sessions.row.{session}")));
+    app.press("secondary-3");
+    let find_row = |app: &mut VisualTestContext, wanted: &str| {
+        (0usize..6)
+            .map(|i| ("room.changes.row", i))
+            .find(|&id| label(app, id).as_deref() == Some(wanted))
+    };
     wait_until(app, |app| {
-        app.find(committed.clone()).is_some()
+        find_row(app, "committed.txt").is_some()
             && label(app, "room.note.body").as_deref() == Some("A note saved before commit")
     });
     assert!(app.find("overview.changeNote").is_none());
@@ -814,9 +1033,8 @@ fn changes_lens_lists_committed_files_and_keeps_a_diff_note_inline(cx: &mut Test
 
     write(&tree, [("untracked.txt", "local line\n")]);
     app.update(|_, cx| kernel::invalidate::status(cx, &repo).detach());
-    let untracked = SharedString::from(format!("overview.file.{repo}/untracked.txt"));
-    wait_until(app, |app| app.find(untracked.clone()).is_some());
-    assert!(app.find(committed).is_some());
+    wait_until(app, |app| find_row(app, "untracked.txt").is_some());
+    assert!(find_row(app, "committed.txt").is_some());
 }
 
 #[gpui_kit::test]
@@ -1161,80 +1379,85 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn the_room_splitters_resize_clamp_persist_per_session_and_reset(cx: &mut TestAppContext) {
-    use gpui_kit::point;
-    use ui::theme::room;
-    let (mut ws, mut a, mut b) = (String::new(), String::new(), String::new());
+fn room_screens_work_on_main_checkouts_for_the_focused_repo(cx: &mut TestAppContext) {
+    let mut api = String::new();
+    let mut web = String::new();
     let app = &mut open_app_with(cx, |sb| {
-        ws = sb.state.get_settings().workspaces[0].id.clone();
-        let api = worktree(sb, "api", "topic");
-        let web = worktree(sb, "web", "topic");
-        write(&api, [("a.txt", "changed\n")]);
-        a = sessions::adopt(&sb.state, &ws, "A", &[api.display().to_string()])
+        let a = repo(sb, "api");
+        let w = repo(sb, "web");
+        write(&a, [("api.txt", "api dirty\n"), ("api.md", "# API\n")]);
+        write(&w, [("web.txt", "web dirty\n"), ("web.md", "# Web\n")]);
+        processes::save(
+            &sb.state,
+            &a,
+            &Definition {
+                name: "api-dev".into(),
+                command: sleep_command(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        processes::save(
+            &sb.state,
+            &w,
+            &Definition {
+                name: "web-dev".into(),
+                command: sleep_command(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        api = detached_core::os::canonical(&a)
             .unwrap()
-            .id;
-        b = sessions::adopt(&sb.state, &ws, "B", &[web.display().to_string()])
+            .display()
+            .to_string();
+        web = detached_core::os::canonical(&w)
             .unwrap()
-            .id;
+            .display()
+            .to_string();
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    let open = |app: &mut VisualTestContext, session: &str| {
-        app.click(SharedString::from(format!("sessions.row.{session}")));
-        wait_until(app, |cx| cx.find("room.leftCol").is_some());
-    };
-    let width = |app: &mut VisualTestContext| app.find("room.leftCol").unwrap().bounds().size.width;
-    let files =
-        |app: &mut VisualTestContext| app.find("room.changes.focus").unwrap().bounds().size.height;
-    let drag = |app: &mut VisualTestContext, grip: &str, dx: f32, dy: f32| {
-        let from = app
-            .find(SharedString::from(grip.to_string()))
-            .unwrap()
-            .bounds()
-            .center();
-        app.update(|w, cx| w.drag(from, point(from.x + px(dx), from.y + px(dy)), cx));
-        settle(app);
-    };
-    let (left, list) = (
-        format!("grip.room.left.{ws}.{a}"),
-        format!("grip.room.files.{ws}.{a}"),
+    app.click("sessions.row.main");
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    settle(app);
+
+    app.press("secondary-3");
+    wait_until(app, |cx| {
+        (0usize..4).any(|i| label(cx, ("room.changes.row", i)).as_deref() == Some("api.txt"))
+    });
+    assert!(
+        (0usize..4).all(|i| label(app, ("room.changes.row", i)).as_deref() != Some("web.txt")),
+        "Main checkouts Changes screen must scope to the focused repo"
     );
 
-    open(app, &a);
-    wait_until(app, |cx| cx.find("room.changes.diff").is_some());
-    assert_eq!(width(app), room::LEFT);
-    assert_eq!(files(app), room::DIFF_MIN / 2.);
+    app.press("secondary-4");
+    wait_until(app, |cx| {
+        label(cx, ("room.preview.row", 0usize)).as_deref() == Some("api.md")
+    });
 
-    drag(app, &left, 100., 0.);
-    assert_eq!(width(app), room::LEFT + px(100.));
-    drag(app, &list, 0., 100.);
-    assert_eq!(files(app), room::DIFF_MIN / 2. + px(100.));
+    app.press("secondary-6");
+    wait_until(app, |cx| {
+        label(cx, ("room.processes.row", 0usize)).as_deref() == Some("api-dev")
+    });
+    app.press("escape");
 
-    drag(app, &left, 2000., 0.);
-    assert!(app.find("room.rightCol").unwrap().bounds().size.width >= room::DIFF_MIN);
-    drag(app, &left, -2000., 0.);
-    assert_eq!(width(app), room::DIFF_MIN);
-    drag(app, &list, 0., 2000.);
-    assert!(app.find("room.changes.diff").unwrap().bounds().size.height >= room::DIFF_MIN);
-    drag(app, &list, 0., -2000.);
-    assert_eq!(files(app), room::row());
-
-    drag(app, &left, 50., 0.);
-    drag(app, &list, 0., 60.);
-    let (w, h) = (width(app), files(app));
-    open(app, &b);
-    assert_eq!(width(app), room::LEFT);
-    open(app, &a);
-    wait_until(app, |cx| cx.find("room.changes.diff").is_some());
-    assert_eq!((width(app), files(app)), (w, h));
-
-    app.update(|w, cx| w.double_click(SharedString::from(left.clone()), cx));
-    app.update(|w, cx| w.double_click(SharedString::from(list.clone()), cx));
+    // Switching the focused repo updates what Main checkouts room screens show.
+    app.workspace(|w, cx| w.set_current(Some(web), cx));
     settle(app);
-    assert_eq!((width(app), files(app)), (room::LEFT, room::DIFF_MIN / 2.));
+    app.press("secondary-3");
+    wait_until(app, |cx| {
+        (0usize..4).any(|i| label(cx, ("room.changes.row", i)).as_deref() == Some("web.txt"))
+    });
+    assert!((0usize..4).all(|i| label(app, ("room.changes.row", i)).as_deref() != Some("api.txt")));
+    app.press("secondary-6");
+    wait_until(app, |cx| {
+        label(cx, ("room.processes.row", 0usize)).as_deref() == Some("web-dev")
+    });
+    app.press("escape");
 }
 
 #[gpui_kit::test]
-fn changes_lens_arrows_keep_the_selected_file_in_view(cx: &mut TestAppContext) {
+fn changes_screen_arrows_keep_the_selected_file_in_view(cx: &mut TestAppContext) {
     let mut tree = PathBuf::new();
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| {
@@ -1246,33 +1469,22 @@ fn changes_lens_arrows_keep_the_selected_file_in_view(cx: &mut TestAppContext) {
         write(&tree, (0..30).map(|i| (format!("f{i:02}.txt"), "line\n")));
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    let file =
-        |i: usize| SharedString::from(format!("overview.file.{}/f{i:02}.txt", tree.display()));
     app.click(SharedString::from(format!("sessions.row.{session}")));
-    wait_until(app, |app| app.find(file(29)).is_some());
-    let in_view = |app: &mut VisualTestContext, i: usize| {
-        let list = app.find("room.changes.focus").unwrap().bounds();
-        let row = app.find(file(i)).unwrap().bounds();
-        row.top() >= list.top() && row.bottom() <= list.bottom()
-    };
-    assert!(!in_view(app, 29), "the list must be longer than its view");
-    app.click(file(0));
+    app.press("secondary-3");
+    wait_until(app, |app| app.find(("room.changes.row", 0usize)).is_some());
     for _ in 0..29 {
         app.press("down");
     }
     wait_until(app, |app| {
-        app.find(file(29))
-            .is_some_and(|e| e.selected() == Some(true))
-            && in_view(app, 29)
+        app.find(("room.changes.row", 29usize))
+            .is_some_and(|e| e.selected() == Some(true) && e.visible())
     });
-    assert!(!in_view(app, 0));
     for _ in 0..29 {
         app.press("up");
     }
     wait_until(app, |app| {
-        app.find(file(0))
-            .is_some_and(|e| e.selected() == Some(true))
-            && in_view(app, 0)
+        app.find(("room.changes.row", 0usize))
+            .is_some_and(|e| e.selected() == Some(true) && e.visible())
     });
 }
 
@@ -1290,10 +1502,10 @@ fn session_room_change_rows_share_the_context_menu(cx: &mut TestAppContext) {
             .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
-    let row = SharedString::from(format!("overview.file.{}/src/item.rs", tree.display()));
     app.click(SharedString::from(format!("sessions.row.{session}")));
-    wait_until(app, |app| app.find(row.clone()).is_some());
-    app.update(|w, cx| w.right_click(row.clone(), cx));
+    app.press("secondary-3");
+    wait_until(app, |app| app.find(("room.changes.row", 0usize)).is_some());
+    app.update(|w, cx| w.right_click(("room.changes.row", 0usize), cx));
     assert!(app.update(|w, cx| ui::menu::pick("Copy Relative Path", w, cx)));
     assert_eq!(
         app.read_from_clipboard()
@@ -1301,14 +1513,13 @@ fn session_room_change_rows_share_the_context_menu(cx: &mut TestAppContext) {
             .as_deref(),
         Some("src/item.rs")
     );
-    app.update(|w, cx| w.right_click(row, cx));
+    app.press("shift-f10");
     assert!(app.update(|w, cx| ui::menu::pick("Show Diff", w, cx)));
     wait_until(app, |app| app.find("doc.diff.src/item.rs").is_some());
 }
 
 #[gpui_kit::test]
 fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut TestAppContext) {
-    use gpui_kit::point;
     use kernel::{inbox, proc};
     use ui::theme::room;
 
@@ -1375,35 +1586,23 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
 
     app.simulate_resize(size(px(1400.), px(820.)));
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
-    wait_until(app, |cx| {
-        cx.find("room.changes.repo").is_some() && cx.find("overview.fullDiff").is_some()
-    });
-
-    let grip = SharedString::from(format!("grip.room.left.{ws}.{session_id}"));
-    let from = app.find(grip.clone()).unwrap().bounds().center();
-    app.update(|w, cx| w.drag(from, point(from.x - px(400.), from.y), cx));
-    settle(app);
+    wait_until(app, |cx| cx.find("room.leftCol").is_some());
     app.simulate_resize(size(px(880.), px(820.)));
     settle(app);
 
     let left_col = app.find("room.leftCol").unwrap().bounds();
-    let right_col = app.find("room.rightCol").unwrap().bounds();
-    assert!(
-        left_col.size.width <= px(340.),
-        "leftCol narrowed for left-column checks: {left_col:?}"
-    );
-
-    let bar = app.find("room.changes.repos").unwrap().bounds();
-    let full = app.find("overview.fullDiff").unwrap().bounds();
-    let repo0 = app.find("room.changes.repo").unwrap().bounds();
-    assert!(
-        full.right() <= right_col.right() + px(1.) && repo0.right() <= right_col.right() + px(1.),
-        "changes bar stays inside rightCol: full={full:?} repo0={repo0:?} right={right_col:?}"
-    );
-    assert!(
-        full.top() <= bar.top() + px(12.),
-        "Open full diff stays pinned to first line of bar: full={full:?} bar={bar:?}"
-    );
+    for chip in [
+        "room.chip.changes",
+        "room.chip.preview",
+        "room.chip.checks",
+        "room.chip.processes",
+    ] {
+        let b = app.find(chip).unwrap().bounds();
+        assert!(
+            b.right() <= left_col.right() + px(1.),
+            "{chip} stays inside room: chip={b:?} left={left_col:?}"
+        );
+    }
 
     wait_until(app, |cx| cx.find(("room.commit.peek", 0usize)).is_some());
     let commit = app.find(("room.commit", 0usize)).unwrap().bounds();
@@ -1452,49 +1651,6 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
         "Turn diff must not shift after Done: before={diff_before:?} done={diff_done:?}"
     );
 
-    let beta_file = SharedString::from(format!("overview.file.{}/beta.txt", paths[1]));
-    app.click("room.changes.repo");
-    let beta_item = (0usize..6)
-        .find(|&i| {
-            label(app, ("menu.item", i))
-                .as_deref()
-                .is_some_and(|l| l.contains("beta-repo"))
-        })
-        .expect("beta repo menu item");
-    app.click(("menu.item", beta_item));
-    wait_until(app, |cx| cx.find(beta_file.clone()).is_some());
-    app.click(beta_file);
-    wait_until(app, |cx| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            w.find_all("source")
-                .into_iter()
-                .any(|e| e.label() == Some("beta changed"))
-        })
-    });
-    app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
-    wait_until(app, |cx| cx.find("diff.add").is_some());
-    app.click("diff.add");
-    wait_until(app, |cx| cx.find("room.notes.input").is_some());
-    app.input("Check narrow note controls.");
-    app.click("room.notes.save");
-    wait_until(app, |cx| cx.find("room.notes.choose").is_some());
-    let send_before = app.find("room.notes.send").unwrap().bounds();
-    app.click("room.notes.choose");
-    wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
-    app.click(("menu.item", 1usize));
-    settle(app);
-    let choose = app.find("room.notes.choose").unwrap().bounds();
-    let send_after = app.find("room.notes.send").unwrap().bounds();
-    assert!(
-        choose.size.width <= room::notes_choose_max() + px(1.),
-        "notes chooser capped: {choose:?}"
-    );
-    assert!(
-        (send_after.size.width - send_before.size.width).abs() <= px(1.),
-        "notes send button width unaffected by long chat title: before={send_before:?} after={send_after:?}"
-    );
-
     let conv_id = app.update(|_, cx| {
         chat::find(&paths[0], 0, cx)
             .unwrap()
@@ -1536,16 +1692,6 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
         })
     });
 
-    app.click("room.lens.preview");
-    wait_until(app, |cx| cx.find(("room.preview.pick", 0usize)).is_some());
-    let pick = app.find(("room.preview.pick", 0usize)).unwrap().bounds();
-    let right_col = app.find("room.rightCol").unwrap().bounds();
-    assert!(
-        pick.right() <= right_col.right() + px(1.) && pick.size.height <= room::chip() + px(1.),
-        "preview chip bounded: pick={pick:?} right={right_col:?}"
-    );
-
-    app.click("room.lens.council");
     wait_until(app, |cx| cx.find(("overview.repo.base", 0usize)).is_some());
     let rname = app.find(("overview.repo.name", 0usize)).unwrap().bounds();
     let rbranch = app.find(("overview.repo.branch", 0usize)).unwrap().bounds();
@@ -1556,51 +1702,54 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
         .bounds();
     assert!(
         (rname.top() - rbranch.top()).abs() <= px(6.)
-            && rbranch.right() <= right_col.right() + px(1.),
-        "repo title stays single line: name={rname:?} branch={rbranch:?} right={right_col:?}"
+            && rbranch.right() <= left_col.right() + px(1.),
+        "repo title stays single line: name={rname:?} branch={rbranch:?} left={left_col:?}"
     );
     assert!(
         (rbase.top() - rupstream.top()).abs() <= px(4.)
-            && rupstream.right() <= right_col.right() + px(1.),
-        "repo base/upstream stay in 2-col grid: base={rbase:?} up={rupstream:?} right={right_col:?}"
+            && rupstream.right() <= left_col.right() + px(1.),
+        "repo base/upstream stay in 2-col grid: base={rbase:?} up={rupstream:?} left={left_col:?}"
     );
 
-    let from = app.find(grip).unwrap().bounds().center();
-    app.update(|w, cx| w.drag(from, point(from.x + px(230.), from.y), cx));
+    // Notes chooser inside the Changes screen stays capped and keeps Send button width stable.
+    app.press("secondary-3");
+    let beta_row = |cx: &mut VisualTestContext| {
+        (0usize..6)
+            .map(|i| ("room.changes.row", i))
+            .find(|&id| label(cx, id).as_deref() == Some("beta.txt"))
+    };
+    wait_until(app, |cx| beta_row(cx).is_some());
+    let row_id = beta_row(app).unwrap();
+    app.click(row_id);
+    wait_until(app, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some("beta changed"))
+        })
+    });
+    app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
+    wait_until(app, |cx| cx.find("diff.add").is_some());
+    app.click("diff.add");
+    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    app.input("Check narrow note controls.");
+    app.click("room.notes.save");
+    wait_until(app, |cx| cx.find("room.notes.choose").is_some());
+    let send_before = app.find("room.notes.send").unwrap().bounds();
+    app.click("room.notes.choose");
+    wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
+    app.click(("menu.item", 1usize));
     settle(app);
-    let right_col = app.find("room.rightCol").unwrap().bounds();
+    let choose = app.find("room.notes.choose").unwrap().bounds();
+    let send_after = app.find("room.notes.send").unwrap().bounds();
     assert!(
-        right_col.size.width <= px(340.),
-        "rightCol narrowed for right-column checks: {right_col:?}"
-    );
-
-    app.click("room.lens.changes");
-    wait_until(app, |cx| cx.find("room.base").is_some());
-    let lenses = app.find("room.lenses").unwrap().bounds();
-    let proc_tab = app.find("room.lens.processes").unwrap().bounds();
-    let base = app.find("room.base").unwrap().bounds();
-    assert!(
-        lenses.right() <= right_col.right() + px(1.)
-            && proc_tab.right() <= right_col.right() + px(1.)
-            && proc_tab.size.width >= px(48.)
-            && base.right() <= right_col.right() + px(1.),
-        "lenses and base stay bounded inside narrow rightCol: lenses={lenses:?} proc={proc_tab:?} base={base:?} right={right_col:?}"
+        choose.size.width <= room::notes_choose_max() + px(1.),
+        "notes chooser capped: {choose:?}"
     );
     assert!(
-        lenses.size.height <= room::band(),
-        "lenses stay single line: {lenses:?}"
-    );
-
-    app.click("room.lens.processes");
-    wait_until(app, |cx| cx.find("room.processes.manage").is_some());
-    let head = app.find("room.processes.head").unwrap().bounds();
-    let embed = app.find("room.processes.embed").unwrap().bounds();
-    let manage = app.find("room.processes.manage").unwrap().bounds();
-    assert!(
-        head.right() <= right_col.right() + px(1.)
-            && embed.right() <= right_col.right() + px(1.)
-            && manage.right() <= right_col.right() + px(1.),
-        "processes header controls fit inside narrow rightCol: head={head:?} embed={embed:?} manage={manage:?} right={right_col:?}"
+        (send_after.size.width - send_before.size.width).abs() <= px(1.),
+        "notes send button width unaffected by long chat title: before={send_before:?} after={send_after:?}"
     );
 }
 
@@ -1608,8 +1757,6 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
 fn failed_chat_row_truncates_long_title_and_keeps_actions_inside_narrow_room(
     cx: &mut TestAppContext,
 ) {
-    use gpui_kit::point;
-
     let (mut ws, mut session_id) = (String::new(), String::new());
     let app = &mut open_app_with(cx, |sb| {
         sb.state.change_text_size(|_| 130).unwrap();
@@ -1627,11 +1774,7 @@ fn failed_chat_row_truncates_long_title_and_keeps_actions_inside_narrow_room(
     app.simulate_resize(size(px(1400.), px(820.)));
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
     wait_until(app, |cx| cx.find("room.leftCol").is_some());
-
-    let grip = SharedString::from(format!("grip.room.left.{ws}.{session_id}"));
-    let from = app.find(grip).unwrap().bounds().center();
-    app.update(|w, cx| w.drag(from, point(from.x - px(400.), from.y), cx));
-    app.simulate_resize(size(px(880.), px(820.)));
+    app.simulate_resize(size(px(640.), px(820.)));
     settle(app);
 
     app.click("room.prompt.input");
@@ -1708,59 +1851,47 @@ fn session_room_ci_uses_shared_repo_picker_and_does_not_steal_pipeline_run(
     });
     let app = &mut app;
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
-    wait_until(app, |cx| cx.find("room.lens.council").is_some());
-    let (api, web_name) = app.workspace(|w, _| {
-        let api = wts[0].clone();
-        let web_name = w
-            .session_repos()
-            .iter()
-            .find(|r| r.path == wts[1])
-            .unwrap()
-            .name
-            .clone();
-        (api, web_name)
-    });
+    wait_until(app, |cx| cx.find("room.chip.checks").is_some());
+    let api = wts[0].clone();
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     settle(app);
 
-    app.click("room.lens.council");
-    wait_until(app, |cx| {
-        cx.find("room.ci.pipelines").is_some() && cx.find("pipelines.repo").is_some()
-    });
-    assert!(
-        app.find(("room.ci.repo", 0usize)).is_none(),
-        "bespoke room.ci.repo strip is gone"
-    );
-    wait_until(app, |cx| cx.find(("pipeline", 100u64)).is_some());
-
-    // Switch embedded CI picker to web without changing Workspace::current().
-    app.click("pipelines.repo");
-    let web_item = (0usize..10)
-        .map(|n| ("menu.item", n))
-        .find(|&id| label(app, id).as_deref() == Some(web_name.as_str()))
-        .expect("web in shared repo picker");
-    app.click(web_item);
-    wait_until(app, |cx| {
-        cx.find(("pipeline", 200u64)).is_some() && cx.find(("pipeline", 100u64)).is_none()
-    });
+    app.press("secondary-5");
+    assert!(app.find("room.checks").is_some_and(|e| e.visible()));
     assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(api.clone())
+        label(app, ("room.checks.section", 0usize)).as_deref(),
+        Some("Council")
+    );
+    assert_eq!(
+        label(app, ("room.checks.section", 1usize)).as_deref(),
+        Some("CI")
     );
 
-    // Switch embedded CI picker to "All repos": shows both pipelines.
-    app.click("pipelines.repo");
-    let all_item = (0usize..10)
-        .map(|n| ("menu.item", n))
-        .find(|&id| label(app, id).as_deref() == Some("All repos"))
-        .expect("All repos in shared repo picker");
-    app.click(all_item);
+    // Tab switches to CI; both session repos' pipelines appear; Enter opens a job log.
+    app.press("tab");
     wait_until(app, |cx| {
-        cx.find(("pipeline", 100u64)).is_some() && cx.find(("pipeline", 200u64)).is_some()
+        (0usize..4).any(|i| label(cx, ("room.checks.row", i)).is_some_and(|l| l.contains("#100")))
+            && (0usize..4)
+                .any(|i| label(cx, ("room.checks.row", i)).is_some_and(|l| l.contains("#200")))
+    });
+    wait_until(app, |cx| {
+        cx.find(("room.checks.job", 101u64)).is_some()
+            || cx.find(("room.checks.job", 201u64)).is_some()
+    });
+    app.press("enter");
+    assert!(app.find("room.checks").is_none());
+    wait_until(app, |cx| {
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Job { .. })))
     });
 
-    // Dispatching `pipeline.run` while Session Room CI is mounted opens the dock Pipelines tab
-    // with the run form (not stolen by the embedded Session Room instance).
+    // r inside Council & CI opens Council even with zero open findings.
+    app.press("secondary-5");
+    assert!(app.find("room.checks").is_some_and(|e| e.visible()));
+    app.press("r");
+    assert!(app.find("room.checks").is_none());
+    wait_until(app, |cx| on_screen(cx, "tab.council"));
+
+    // Dispatching `pipeline.run` opens the dock Pipelines tab with the run form.
     assert!(app.update(|w, cx| detached_app::actions::run(w, cx, "pipeline.run")));
     settle(app);
     assert!(on_screen(app, "bottom.Pipelines"));
@@ -1813,12 +1944,11 @@ fn session_room_create_mr_targets_row_repo_without_changing_current(cx: &mut Tes
     });
     let app = &mut app;
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
-    wait_until(app, |cx| cx.find("room.lens.council").is_some());
+    wait_until(app, |cx| cx.find("overview.repositories").is_some());
     let api = wts[0].clone();
     let web = wts[1].clone();
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     settle(app);
-    app.click("room.lens.council");
 
     let web_idx = app.workspace(|w, _| {
         w.session_repos()
@@ -1931,22 +2061,21 @@ fn session_room_changes_base_and_processes_lens_follow_repo_picker(cx: &mut Test
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     settle(app);
 
-    let pick_repo = |app: &mut VisualTestContext, trigger: &str, name: &str| {
-        app.click(trigger.to_string());
-        let item = (0usize..6)
-            .find(|&i| label(app, ("menu.item", i)).as_deref() == Some(name))
-            .expect("repo menu item");
-        app.click(("menu.item", item));
+    app.press("secondary-3");
+    let pick_section = |app: &mut VisualTestContext, name: &str| {
+        let sec = (0usize..6)
+            .map(|i| ("room.changes.section", i))
+            .find(|&id| label(app, id).as_deref() == Some(name))
+            .expect("repo section tab");
+        app.click(sec);
     };
 
     wait_until(app, |cx| {
-        cx.find("room.changes.repo").is_some()
-            && label(cx, "room.base").as_deref() == Some("origin/HEAD → worktree")
+        label(cx, "room.base").as_deref() == Some("origin/HEAD → worktree")
     });
-    pick_repo(app, "room.changes.repo", "web");
-    let web_file = SharedString::from(format!("overview.file.{web}/web.txt"));
+    pick_section(app, "web");
     wait_until(app, |cx| {
-        cx.find(web_file.clone()).is_some()
+        label(cx, ("room.changes.row", 0usize)).as_deref() == Some("web.txt")
             && label(cx, "room.base").is_some_and(|b| b.contains("release"))
     });
     assert_eq!(
@@ -1954,25 +2083,20 @@ fn session_room_changes_base_and_processes_lens_follow_repo_picker(cx: &mut Test
         Some(api.clone())
     );
 
-    app.click("room.lens.processes");
-    wait_until(app, |cx| cx.find("room.processes.repo").is_some());
-    app.click("room.processes.embed");
-    wait_until(app, |cx| cx.find("processes.row.api-proc").is_some());
-    app.workspace(|w, cx| w.set_current(Some(web.clone()), cx));
+    // Mod+6 replaces Changes with Processes & Files (no Back) and lists both repos' processes.
+    app.press("secondary-6");
+    assert!(app.find("overlay.back").is_none());
     wait_until(app, |cx| {
-        cx.find("processes.row.web-proc").is_some() && cx.find("processes.row.api-proc").is_none()
+        (0usize..4).any(|i| label(cx, ("room.processes.row", i)).as_deref() == Some("api-proc"))
+            && (0usize..4)
+                .any(|i| label(cx, ("room.processes.row", i)).as_deref() == Some("web-proc"))
     });
-    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
-    wait_until(app, |cx| cx.find("processes.row.api-proc").is_some());
-    pick_repo(app, "room.processes.repo", "web");
-    wait_until(app, |cx| cx.find("processes.row.web-proc").is_some());
-    assert!(app.find("processes.row.api-proc").is_none());
-    assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(api.clone())
-    );
-
-    app.click("room.processes.manage");
+    let web_row = (0usize..4)
+        .map(|i| ("room.processes.row", i))
+        .find(|&id| label(app, id).as_deref() == Some("web-proc"))
+        .unwrap();
+    app.click(web_row);
+    app.press("shift-enter");
     let web_tab = SharedString::from(format!("doc.process.{web}"));
     wait_until(app, |cx| cx.find(web_tab.clone()).is_some());
     assert_eq!(

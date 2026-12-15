@@ -919,7 +919,7 @@ impl Tree {
                         Icon::Changes,
                         Changes,
                         changes,
-                        Some("panel.changes"),
+                        None,
                     )),
             )
             .child(tools);

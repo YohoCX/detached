@@ -303,10 +303,6 @@ pub mod room {
         super::scale(px(62.))
     }
 
-    pub fn lens_compact() -> Pixels {
-        super::scale(px(480.))
-    }
-
     pub fn notes_choose_max() -> Pixels {
         super::scale(px(220.))
     }
@@ -328,7 +324,6 @@ pub mod room {
     }
 
     pub const DIFF_MIN: Pixels = px(280.);
-    pub const PROC_MIN: Pixels = px(220.);
 }
 
 pub mod review {

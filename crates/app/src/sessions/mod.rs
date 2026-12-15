@@ -69,6 +69,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             open_archive(w, cx);
         }),
         ("panel.sessions", "Show or Hide Sessions", toggle),
+        ("panel.changes", "Changes", overview::toggle_changes),
+        ("room.preview", "Preview", overview::toggle_preview),
+        ("room.checks", "Council & CI", overview::toggle_checks),
+        (
+            "room.processes",
+            "Processes & Files",
+            overview::toggle_processes,
+        ),
         ("session.next", "Next Session", |w, cx| step(1, w, cx)),
         ("session.prev", "Previous Session", |w, cx| step(-1, w, cx)),
     ]

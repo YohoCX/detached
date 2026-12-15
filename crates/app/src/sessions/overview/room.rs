@@ -1,5 +1,5 @@
-//! Data feeds and views for the Stillness Session Room: turn cards (snapshots + restore),
-//! Group (inbox + watches), Commits ahead of base, and the Preview / Council & CI / Processes & Files lenses.
+//! Data feeds and views for the Session Room: turn cards (snapshots + restore),
+//! Group (inbox + watches), Commits ahead of base, and shared data builders for room screens.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -8,30 +8,24 @@ use std::time::Duration;
 use detached_core::council::track::Fate;
 use detached_core::git::snapshot::Skip;
 use detached_core::processes::{Agents, Entry as ProcEntry};
-use detached_core::types::{Content, FileChange, RepoInfo, Side};
+use detached_core::types::{FileChange, RepoInfo, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Task,
-    Window, div, prelude::FluentBuilder, relative,
+    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative,
 };
-use kernel::calls::{FileData, FileSource, PreviewDocs};
-use kernel::council::live;
-use kernel::doc::{DiffDoc, Doc, Location};
+use kernel::doc::{DiffDoc, Doc};
 use kernel::inbox::{DETACHED, Messages, Watch};
 use kernel::proc::{self as procs, State as ProcState};
-use kernel::repo::Repo;
-use kernel::resource::{self, Interest, On, Policy};
+use kernel::resource::Interest;
 use kernel::session::plan_loop::{self, StepView};
 use kernel::session::{Back, Item, RestoreAction, State as RunState};
 use kernel::workspace::Workspace;
 
 use super::activity::MonitoredRepo;
 use super::{Overview, section_label};
-use crate::files::{Links, markdown_options_in, show_diff};
-use crate::{actions, chat, council, dock, forge, processes, util};
-use render::{Markdown, MarkdownMode, is_markdown};
+use crate::{chat, dock, util};
 use ui::key_hints::HintClick;
 use ui::theme::{mono, room, segment};
 use ui::{self, Signal, radius, space, text, theme};
@@ -323,27 +317,17 @@ pub(super) fn session_commits(
     out
 }
 
-pub(super) struct RoomFinding {
-    pub repo: String,
-    pub repo_name: String,
-    pub task: String,
-    pub round: String,
-    pub id: String,
-    pub title: String,
-    pub ready: bool,
-}
-
-pub(super) fn session_council_findings(
+pub(super) fn session_council_finding_count(
     repos: &[RepoInfo],
     monitors: &HashMap<String, MonitoredRepo>,
     cx: &App,
-) -> Vec<RoomFinding> {
-    let mut out = Vec::new();
+) -> usize {
+    let mut count = 0;
     for repo in repos {
         let Some(rounds) = monitors.get(&repo.path).and_then(|m| m.rounds(cx)) else {
             continue;
         };
-        for (task, entry) in &rounds.tasks {
+        for entry in rounds.tasks.values() {
             let Some(track) = entry.track.as_ref().filter(|t| !t.running) else {
                 continue;
             };
@@ -352,28 +336,19 @@ pub(super) fn session_council_findings(
                 .iter()
                 .filter(|t| matches!(t.fate, Fate::Open | Fate::FixReady))
             {
-                let Some((round, id)) = track
+                let has_finding = track
                     .rounds
                     .iter()
                     .zip(&thread.marks)
                     .rev()
-                    .find_map(|(r, m)| Some((r, m.as_ref()?.finding()?)))
-                else {
-                    continue;
-                };
-                out.push(RoomFinding {
-                    repo: repo.path.clone(),
-                    repo_name: repo.name.clone(),
-                    task: task.clone(),
-                    round: round.clone(),
-                    id: id.to_string(),
-                    title: thread.title.clone(),
-                    ready: thread.fate == Fate::FixReady,
-                });
+                    .any(|(_, m)| m.as_ref().and_then(|m| m.finding()).is_some());
+                if has_finding {
+                    count += 1;
+                }
             }
         }
     }
-    out
+    count
 }
 
 pub(super) struct RoomProcess {
@@ -381,7 +356,6 @@ pub(super) struct RoomProcess {
     pub repo_name: String,
     pub name: String,
     pub detail: String,
-    pub running: bool,
     pub signal: Signal,
     pub state_text: String,
 }
@@ -404,9 +378,9 @@ pub(super) fn session_processes(
             for entry in entries {
                 seen.insert(entry.name.clone());
                 let run = procs::get_in(cx, scope, &repo.path, &entry.name);
-                let (running, signal, state_text) = match run.as_ref().map(|p| p.read(cx)) {
+                let (signal, state_text) = match run.as_ref().map(|p| p.read(cx)) {
                     Some(p) => proc_status(p),
-                    None => (false, Signal::Neutral, "stopped".into()),
+                    None => (Signal::Neutral, "stopped".into()),
                 };
                 let detail = match &entry.def {
                     Ok(def) => {
@@ -424,7 +398,6 @@ pub(super) fn session_processes(
                     repo_name: repo.name.clone(),
                     name: entry.name.clone(),
                     detail,
-                    running,
                     signal,
                     state_text,
                 });
@@ -433,13 +406,12 @@ pub(super) fn session_processes(
         for p in procs::runs_in(cx, scope, &repo.path) {
             let p = p.read(cx);
             if p.running() && seen.insert(p.name.clone()) {
-                let (running, signal, state_text) = proc_status(p);
+                let (signal, state_text) = proc_status(p);
                 out.push(RoomProcess {
                     repo: repo.path.clone(),
                     repo_name: repo.name.clone(),
                     name: p.name.clone(),
                     detail: "running".into(),
-                    running,
                     signal,
                     state_text,
                 });
@@ -449,17 +421,15 @@ pub(super) fn session_processes(
     out
 }
 
-fn proc_status(p: &procs::Proc) -> (bool, Signal, String) {
+fn proc_status(p: &procs::Proc) -> (Signal, String) {
     match &p.state {
-        ProcState::Running if p.ready => (true, Signal::Ready, "ready".into()),
-        ProcState::Running => (true, Signal::Pulse, "running".into()),
-        ProcState::Starting => (true, Signal::Pulse, "starting".into()),
-        ProcState::Failed(e) => (false, Signal::Fail, format!("failed: {e}")),
-        ProcState::Exited(Some(0)) | ProcState::Stopped => {
-            (false, Signal::Neutral, "stopped".into())
-        }
-        ProcState::Exited(Some(c)) => (false, Signal::Fail, format!("exited {c}")),
-        ProcState::Exited(None) => (false, Signal::Neutral, "stopped".into()),
+        ProcState::Running if p.ready => (Signal::Ready, "ready".into()),
+        ProcState::Running => (Signal::Pulse, "running".into()),
+        ProcState::Starting => (Signal::Pulse, "starting".into()),
+        ProcState::Failed(e) => (Signal::Fail, format!("failed: {e}")),
+        ProcState::Exited(Some(0)) | ProcState::Stopped => (Signal::Neutral, "stopped".into()),
+        ProcState::Exited(Some(c)) => (Signal::Fail, format!("exited {c}")),
+        ProcState::Exited(None) => (Signal::Neutral, "stopped".into()),
     }
 }
 
@@ -1029,686 +999,6 @@ pub(super) fn commits_section(commits: &[SessionCommit], multi_repo: bool, cx: &
                         }),
                 )
         }))
-        .into_any_element()
-}
-
-type LoadedPreview = ((String, String), Result<Entity<Markdown>, String>);
-
-/// View-only markdown preview loader for Lens 2 (Preview).
-#[derive(Default)]
-pub(super) struct PreviewPane {
-    docs: HashMap<String, Interest<PreviewDocs>>,
-    selected: Option<(String, String)>,
-    loaded: Option<LoadedPreview>,
-    load: Option<Task<()>>,
-}
-
-impl PreviewPane {
-    pub(super) fn sync(&mut self, repos: &[RepoInfo], cx: &mut Context<Overview>) {
-        let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
-        self.docs.retain(|p, _| active.contains(p.as_str()));
-        let scope = Workspace::get(cx).scope().clone();
-        for r in repos {
-            self.docs.entry(r.path.clone()).or_insert_with(|| {
-                let repo = r.path.clone();
-                let docs = resource::named_for_view(
-                    cx,
-                    scope.clone(),
-                    format!("preview.docs:{repo}"),
-                    Policy {
-                        fresh_for: Some(Duration::ZERO),
-                        poll: None,
-                    },
-                    vec![On::Status(repo.clone())],
-                    move |scope, cx| scope.preview_docs(cx, repo.clone()),
-                );
-                Interest::view(docs, cx)
-            });
-        }
-        let candidates = self.candidates(repos, cx);
-        if self.selected.as_ref().is_none_or(|sel| {
-            !candidates
-                .iter()
-                .any(|(r, p, _)| (r, p) == (&sel.0, &sel.1))
-        }) {
-            self.selected = candidates.first().map(|(r, p, _)| (r.clone(), p.clone()));
-        }
-        if let Some(key) = self.selected.clone() {
-            if self.loaded.as_ref().map(|(k, _)| k) != Some(&key) && self.load.is_none() {
-                self.start_load(key, cx);
-            }
-        } else {
-            self.loaded = None;
-            self.load = None;
-        }
-    }
-
-    pub(super) fn pick(&mut self, key: (String, String), cx: &mut Context<Overview>) {
-        self.selected = Some(key.clone());
-        self.loaded = None;
-        self.start_load(key, cx);
-        cx.notify();
-    }
-
-    pub(super) fn selected(&self) -> Option<&(String, String)> {
-        self.selected.as_ref()
-    }
-
-    fn candidates(&self, repos: &[RepoInfo], cx: &App) -> Vec<(String, String, String)> {
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        for repo in repos {
-            if let Some(status) = Repo::get(cx, &repo.path).and_then(Repo::status) {
-                for c in &status.changes {
-                    if is_markdown(&c.path) && seen.insert((repo.path.clone(), c.path.clone())) {
-                        out.push((repo.path.clone(), c.path.clone(), repo.name.clone()));
-                    }
-                }
-            }
-        }
-        let docs = |repo: &RepoInfo| {
-            self.docs
-                .get(&repo.path)
-                .and_then(|i| i.loaded(cx))
-                .filter(|r| r.error.is_none())
-                .and_then(|r| r.value.as_ref())
-        };
-        for repo in repos {
-            if let Some(docs) = docs(repo) {
-                for path in &docs.paths {
-                    if is_markdown(path) && seen.insert((repo.path.clone(), path.clone())) {
-                        out.push((repo.path.clone(), path.clone(), repo.name.clone()));
-                    }
-                }
-            }
-        }
-        if out.is_empty() {
-            for repo in repos {
-                if docs(repo).is_some_and(|docs| docs.readme) {
-                    out.push((repo.path.clone(), "README.md".into(), repo.name.clone()));
-                }
-            }
-        }
-        out
-    }
-
-    fn start_load(&mut self, key: (String, String), cx: &mut Context<Overview>) {
-        let scope = Workspace::get(cx).scope().clone();
-        let (repo, path) = key.clone();
-        let job = scope.read_file(
-            cx,
-            FileSource::Repo {
-                repo,
-                rev: None,
-                path,
-            },
-            false,
-        );
-        self.load = Some(cx.spawn(async move |this, cx| {
-            let result = job.await.map(|read| read.data);
-            this.update(cx, |this, cx| {
-                if let Some(named) = this.named.as_mut() {
-                    named.preview.load = None;
-                    if named.preview.selected.as_ref() == Some(&key) {
-                        let built = match result {
-                            Ok(FileData::Content(Content::Text { text })) => {
-                                let links = Links::Repo {
-                                    repo: key.0.clone(),
-                                    rev: None,
-                                    path: key.1.clone(),
-                                };
-                                let opts =
-                                    markdown_options_in(scope, links, MarkdownMode::File, false);
-                                Ok(cx.new(|cx| Markdown::new(text, opts, cx)))
-                            }
-                            Ok(_) => Err("This file cannot be previewed as markdown.".into()),
-                            Err(e) => Err(e.to_string()),
-                        };
-                        named.preview.loaded = Some((key, built));
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    pub(super) fn render(&self, repos: &[RepoInfo], cx: &Context<Overview>) -> AnyElement {
-        let t = theme(cx);
-        let candidates = self.candidates(repos, cx);
-        if candidates.is_empty() {
-            return div()
-                .id("room.pane.preview")
-                .test_support()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .p(space::XL)
-                .gap(space::MD)
-                .child(
-                    div()
-                        .id("room.preview.empty")
-                        .test_support()
-                        .text_size(text::body())
-                        .text_color(t.muted)
-                        .child("No markdown files found in this session."),
-                )
-                .child(
-                    ui::quiet_button("room.preview.openFile", "Open a file…", cx)
-                        .test_support()
-                        .h(segment::height())
-                        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "file.goto")),
-                )
-                .into_any_element();
-        }
-        let picker =
-            div()
-                .flex()
-                .flex_wrap()
-                .min_w_0()
-                .items_center()
-                .gap(space::XS)
-                .px(space::LG)
-                .py(space::SM)
-                .border_b_1()
-                .border_color(t.line)
-                .children(candidates.iter().take(8).enumerate().map(
-                    |(i, (repo, path, repo_name))| {
-                        let on = self.selected.as_ref() == Some(&(repo.clone(), path.clone()));
-                        let key = (repo.clone(), path.clone());
-                        let label = if repos.len() > 1 {
-                            format!("{repo_name}/{}", util::base_name(path))
-                        } else {
-                            path.clone()
-                        };
-                        let tip = if repos.len() > 1 {
-                            format!("{repo_name}/{path}")
-                        } else {
-                            path.clone()
-                        };
-                        ui::pressable_shrink(("room.preview.pick", i))
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label(path.clone())
-                            .aria_selected(on)
-                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                            .h(room::chip())
-                            .max_w_full()
-                            .px(space::MD)
-                            .rounded(radius::ITEM)
-                            .font_family(mono(cx))
-                            .text_size(text::label())
-                            .text_color(if on { t.fg } else { t.muted })
-                            .bg(if on { t.active_bg } else { t.card })
-                            .when(on, |d| d.shadow(vec![ui::marker(cx)]))
-                            .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
-                            .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(named) = this.named.as_mut() {
-                                    named.preview.pick(key.clone(), cx);
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis_start()
-                                    .child(label),
-                            )
-                    },
-                ));
-        let body: AnyElement = match &self.loaded {
-            Some((_, Ok(md))) => div()
-                .id("room.preview.markdown")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(md.clone())
-                .into_any_element(),
-            Some((_, Err(e))) => div()
-                .p(space::XL)
-                .text_size(text::small())
-                .text_color(t.fail)
-                .child(e.clone())
-                .into_any_element(),
-            None => ui::loading(cx).into_any_element(),
-        };
-        div()
-            .id("room.pane.preview")
-            .test_support()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(picker)
-            .child(body)
-            .into_any_element()
-    }
-}
-
-pub(super) fn council_ci_lens(
-    repos: &[RepoInfo],
-    findings: &[RoomFinding],
-    statuses: Vec<AnyElement>,
-    pipelines: Option<&Entity<forge::Pipelines>>,
-    cx: &Context<Overview>,
-) -> AnyElement {
-    let t = theme(cx);
-    let live_runs: Vec<_> = live::all(cx)
-        .into_iter()
-        .filter(|c| {
-            let c = c.read(cx);
-            repos.iter().any(|r| r.path == c.repo)
-                && matches!(c.phase, live::Phase::Preparing | live::Phase::Running)
-        })
-        .collect();
-
-    let has_live = !live_runs.is_empty();
-    let council_section = div()
-        .id("room.council")
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap(space::SM)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::MD)
-                .child(section_label("room.council.head", "Council", cx))
-                .child(
-                    ui::primary_button("room.council.run", "Run Council", cx)
-                        .test_support()
-                        .h(segment::height())
-                        .on_hint_click(|_, w, cx| dock::open("council", w, cx)),
-                ),
-        )
-        .children(live_runs.into_iter().enumerate().map(|(i, run)| {
-            let c = run.read(cx);
-            let doc = Doc::Council {
-                repo: c.repo.clone(),
-                task: c.task.clone(),
-                round: c.run.clone(),
-            };
-            let title = format!("{} · {}", chat::label(&c.repo, cx), c.title());
-            ui::card_button(("room.council.live", i), cx)
-                .test_support()
-                .w_full()
-                .gap(space::SM)
-                .px(space::MD)
-                .py(space::SM)
-                .on_hint_click(move |_, w, cx| dock::open_doc(doc.clone(), true, w, cx))
-                .child(ui::signal_dot(Signal::Pulse, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text::small())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-        }))
-        .children(findings.iter().enumerate().map(|(i, f)| {
-            let (repo, task, round, id) = (
-                f.repo.clone(),
-                f.task.clone(),
-                f.round.clone(),
-                f.id.clone(),
-            );
-            ui::card(div(), cx)
-                .id(("room.council.finding", i))
-                .test_support()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::MD)
-                .px(space::MD)
-                .py(space::SM)
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(ui::signal_dot(
-                            if f.ready { Signal::Ready } else { Signal::Wait },
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::small())
-                                .child(format!("{} · {}", f.repo_name, f.title)),
-                        ),
-                )
-                .child(
-                    ui::quiet_button(("room.council.open", i), "Inspect", cx)
-                        .test_support()
-                        .h(room::chip())
-                        .on_hint_click(move |_, _, cx| {
-                            council::show_finding(&repo, &task, &round, Some(&id), cx);
-                        }),
-                )
-        }))
-        .when(!has_live && findings.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child("No open Council findings."),
-            )
-        });
-
-    div()
-        .id("room.pane.council")
-        .test_support()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p(space::LG)
-        .gap(space::XL)
-        .child(council_section)
-        .when(!statuses.is_empty(), |d| {
-            d.child(super::status::block(statuses, cx))
-        })
-        .when_some(pipelines, |d, view| {
-            d.child(
-                div()
-                    .id("room.ci.pipelines")
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .child(section_label("room.ci.head", "Pipelines", cx))
-                    .child(
-                        ui::card(div(), cx)
-                            .min_h(room::PROC_MIN)
-                            .overflow_hidden()
-                            .child(view.clone()),
-                    ),
-            )
-        })
-        .into_any_element()
-}
-
-pub(super) fn processes_files_lens(
-    repos: &[RepoInfo],
-    procs_list: &[RoomProcess],
-    proc_repo: &ui::RepoScope,
-    embedded_proc: Option<&AnyView>,
-    window: &mut Window,
-    cx: &mut Context<Overview>,
-) -> AnyElement {
-    let t = theme(cx);
-    let manage_repo = proc_repo.resolve(Workspace::get(cx)).map(String::from);
-    let picker = ui::repo_picker(
-        "room.processes.repo",
-        proc_repo,
-        false,
-        {
-            let entity = cx.entity();
-            move |next, window, cx| {
-                entity.update(cx, |this, cx| this.set_proc_repo(next, window, cx));
-            }
-        },
-        window,
-        cx,
-    );
-    let procs_section = div()
-        .id("room.processes")
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap(space::SM)
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap(space::SM)
-                .child(section_label(
-                    "room.processes.head",
-                    "Defined processes",
-                    cx,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .min_w_0()
-                        .items_center()
-                        .gap(space::XS)
-                        .children(picker)
-                        .when(manage_repo.is_some(), |d| {
-                            let label = if embedded_proc.is_some() {
-                                "Hide manager"
-                            } else {
-                                "Manage inline"
-                            };
-                            d.child(
-                                ui::quiet_button("room.processes.embed", label, cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .on_hint_click(cx.listener(|this, _, w, cx| {
-                                        this.toggle_inline_processes(w, cx);
-                                    })),
-                            )
-                        })
-                        .when_some(manage_repo, |d, repo| {
-                            d.child(
-                                ui::quiet_button("room.processes.manage", "Open Processes…", cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .on_hint_click(move |_, w, cx| {
-                                        dock::open_doc(
-                                            Doc::Process { repo: repo.clone() },
-                                            true,
-                                            w,
-                                            cx,
-                                        );
-                                    }),
-                            )
-                        }),
-                ),
-        )
-        .when(procs_list.is_empty(), |d| {
-            d.child(
-                div()
-                    .id("room.processes.empty")
-                    .test_support()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child("No processes defined in this session."),
-            )
-        })
-        .children(procs_list.iter().enumerate().map(|(i, p)| {
-            let (log_repo, log_name) = (p.repo.clone(), p.name.clone());
-            let (act_repo, act_name) = (p.repo.clone(), p.name.clone());
-            let scope = Workspace::get(cx).scope().clone();
-            let running = p.running;
-            ui::card(div(), cx)
-                .id(("room.proc", i))
-                .test_support()
-                .flex()
-                .items_center()
-                .gap(space::MD)
-                .px(space::MD)
-                .py(space::SM)
-                .child(ui::signal_dot(p.signal, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(text::small())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("{} · {}", p.name, p.repo_name)),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(format!("{} · {}", p.state_text, p.detail)),
-                        ),
-                )
-                .child(
-                    ui::quiet_button(("room.proc.log", i), "Log", cx)
-                        .test_support()
-                        .h(room::chip())
-                        .on_hint_click(move |_, w, cx| {
-                            processes::show_run(log_repo.clone(), log_name.clone(), w, cx);
-                        }),
-                )
-                .child(if running {
-                    ui::quiet_button(("room.proc.stop", i), "Stop", cx)
-                        .test_support()
-                        .h(room::chip())
-                        .on_hint_click(move |_, _, cx| {
-                            processes::control(
-                                &scope,
-                                act_repo.clone(),
-                                act_name.clone(),
-                                detached_core::host::Op::Stop,
-                                cx,
-                            );
-                        })
-                        .into_any_element()
-                } else {
-                    ui::primary_button(("room.proc.start", i), "Start", cx)
-                        .test_support()
-                        .h(room::chip())
-                        .on_hint_click(move |_, _, cx| {
-                            processes::control(
-                                &scope,
-                                act_repo.clone(),
-                                act_name.clone(),
-                                detached_core::host::Op::Start,
-                                cx,
-                            );
-                        })
-                        .into_any_element()
-                })
-        }))
-        .when_some(embedded_proc, |d, view| {
-            d.child(
-                ui::card(div(), cx)
-                    .id("room.processes.view")
-                    .test_support()
-                    .h(room::DIFF_MIN)
-                    .overflow_hidden()
-                    .child(view.clone()),
-            )
-        });
-
-    let mut touched = Vec::new();
-    for repo in repos {
-        if let Some(status) = Repo::get(cx, &repo.path).and_then(Repo::status) {
-            for c in &status.changes {
-                touched.push((repo.path.clone(), repo.name.clone(), c.clone()));
-            }
-        }
-    }
-    let files_section = div()
-        .id("room.files")
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap(space::SM)
-        .child(section_label(
-            "room.files.head",
-            format!("Touched files · {}", touched.len()),
-            cx,
-        ))
-        .when(touched.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child("No modified files in this session."),
-            )
-        })
-        .children(touched.into_iter().enumerate().map(|(i, (repo, name, c))| {
-            let loc = Location {
-                repo: repo.clone(),
-                path: c.path.clone(),
-                rev: None,
-                line: None,
-                doc: None,
-            };
-            let diff = DiffDoc {
-                repo,
-                path: c.path.clone(),
-                orig_path: c.orig_path.clone(),
-                left: Side::Head,
-                right: Side::Worktree,
-            };
-            ui::card(div(), cx)
-                .id(("room.file", i))
-                .test_support()
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .px(space::MD)
-                .py(space::XS)
-                .child(ui::status(util::status_of(&c), cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono(cx))
-                        .text_size(text::small())
-                        .child(format!("{name}/{}", c.path)),
-                )
-                .child(
-                    ui::quiet_button(("room.file.open", i), "Open file", cx)
-                        .test_support()
-                        .h(room::chip())
-                        .on_hint_click(move |_, _, cx| crate::files::open(cx, loc.clone())),
-                )
-                .child(
-                    ui::quiet_button(("room.file.diff", i), "Diff", cx)
-                        .test_support()
-                        .h(room::chip())
-                        .on_hint_click(move |e, w, cx| {
-                            if e.modifiers().alt {
-                                dock::open_beside(Doc::Diff(diff.clone()), true, true, w, cx);
-                            } else {
-                                show_diff(cx, diff.clone(), true);
-                            }
-                        }),
-                )
-        }));
-
-    div()
-        .id("room.pane.processes")
-        .test_support()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p(space::LG)
-        .gap(space::XL)
-        .child(procs_section)
-        .child(files_section)
         .into_any_element()
 }
 

@@ -200,7 +200,8 @@ fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppCont
     assert_eq!(bounds(app, "shell.rail"), rail_b);
     assert_eq!(bounds(app, "sessions.fold"), fold);
 
-    app.press("secondary-3");
+    app.click("explorer.fold");
+    app.click("tree.changes");
     app.click("explorer.fold");
     assert_eq!(
         app.find("explorer.fold").unwrap().label(),

@@ -131,6 +131,7 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     });
     let session = session.unwrap();
     app.click(SharedString::from(format!("sessions.row.{}", session.id)));
+    app.press("secondary-3");
     wait_until(app, |app| {
         label(app, "overview.changeNote").as_deref() == Some("No changes")
     });
@@ -146,7 +147,18 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     let web = member("web-topic");
     let path = std::path::Path::new(&api.path);
     let other_path = std::path::Path::new(&web.path);
-    let row = |repo: &str, file: &str| SharedString::from(format!("overview.file.{repo}/{file}"));
+    let find_row = |app: &mut VisualTestContext, wanted: &str| {
+        (0usize..10)
+            .map(|i| ("room.changes.row", i))
+            .find(|&id| label(app, id).as_deref() == Some(wanted))
+    };
+    let pick_section = |app: &mut VisualTestContext, name: &str| {
+        let sec = (0usize..6)
+            .map(|i| ("room.changes.section", i))
+            .find(|&id| label(app, id).as_deref() == Some(name))
+            .expect("repo section tab");
+        app.click(sec);
+    };
     let has_line = |app: &mut VisualTestContext, wanted: &str| {
         app.update(|w, cx| {
             w.render_frame(cx);
@@ -158,8 +170,6 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     let refresh = |app: &mut VisualTestContext, worktree: &str| {
         app.update(|_, cx| kernel::invalidate::status(cx, worktree).detach());
     };
-    let api_file = row(&api.path, "api-topic.txt");
-    let outside = row(&api.repo, "api-main.txt");
     app.sb.git(path, &["remote", "add", "origin", "."]);
     app.sb
         .git(path, &["update-ref", "refs/remotes/origin/topic", "HEAD^"]);
@@ -191,8 +201,8 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     std::fs::write(path.join("api-topic.txt"), "Updated content\n").unwrap();
     refresh(app, &api.path);
     wait_until(app, |app| has_line(app, "Updated content"));
-    assert!(app.find(api_file.clone()).unwrap().visible());
-    assert!(app.find(outside).is_none());
+    assert!(find_row(app, "api-topic.txt").is_some());
+    assert!(find_row(app, "api-main.txt").is_none());
     let api_stats = SharedString::from(format!("overview.lines.{}/api-topic.txt", api.path));
     wait_until(app, |app| {
         label(app, api_stats.clone()).as_deref() == Some("1 addition, 1 deletion")
@@ -206,49 +216,47 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     std::fs::write(other_path.join("added.txt"), "Fresh file\nWith two lines\n").unwrap();
     std::fs::remove_file(other_path.join("web-topic.txt")).unwrap();
     refresh(app, &web.path);
-    let pick_repo = |app: &mut VisualTestContext, name: &str| {
-        app.click("room.changes.repo");
-        let item = (0usize..6)
-            .find(|&i| label(app, ("menu.item", i)).as_deref() == Some(name))
-            .expect("repo menu item");
-        app.click(("menu.item", item));
-    };
-    pick_repo(app, "web");
+    pick_section(app, "web");
     wait_until(app, |app| {
-        label(app, "room.changes.meta").as_deref() == Some("3 files")
+        find_row(app, "badge.bin").is_some()
+            && find_row(app, "added.txt").is_some()
+            && find_row(app, "web-topic.txt").is_some()
     });
+    assert!(find_row(app, "api-topic.txt").is_none());
+    let row_bin = find_row(app, "badge.bin").unwrap();
+    app.click(row_bin);
+    wait_until(app, |app| {
+        label(app, "diff.placeholder").is_some_and(|s| s.contains("Binary file"))
+    });
+    let row_added = find_row(app, "added.txt").unwrap();
+    app.click(row_added);
+    wait_until(app, |app| has_line(app, "With two lines"));
+    let row_web = find_row(app, "web-topic.txt").unwrap();
+    app.click(row_web);
+    wait_until(app, |app| has_line(app, "Session scope marker"));
     let deleted_stats = SharedString::from(format!("overview.lines.{}/web-topic.txt", web.path));
     wait_until(app, |app| {
         label(app, deleted_stats.clone()).as_deref() == Some("0 additions, 1 deletion")
     });
-    app.click(row(&web.path, "badge.bin"));
-    wait_until(app, |app| {
-        label(app, "diff.placeholder").is_some_and(|s| s.contains("Binary file"))
-    });
-    assert!(app.find(api_file.clone()).is_none());
-    app.click(row(&web.path, "added.txt"));
-    wait_until(app, |app| has_line(app, "With two lines"));
-    app.click(row(&web.path, "web-topic.txt"));
-    wait_until(app, |app| has_line(app, "Session scope marker"));
     app.sb.git(path, &["mv", "api-topic.txt", "renamed.txt"]);
     refresh(app, &api.path);
-    let renamed = row(&api.path, "renamed.txt");
-    pick_repo(app, "api");
-    wait_until(app, |app| app.find(renamed.clone()).is_some());
-    assert!(app.find(api_file).is_none());
-    app.click(renamed.clone());
+    pick_section(app, "api");
+    wait_until(app, |app| {
+        find_row(app, "api-topic.txt → renamed.txt").is_some()
+    });
+    assert!(find_row(app, "api-topic.txt").is_none());
+    let renamed = find_row(app, "api-topic.txt → renamed.txt").unwrap();
+    app.click(renamed);
     wait_until(app, |app| has_line(app, "Updated again"));
-    assert_eq!(
-        label(app, renamed).as_deref(),
-        Some("api-topic.txt → renamed.txt")
-    );
 
     app.click("overview.fullDiff");
     wait_until(app, |app| app.find("doc.diff.renamed.txt").is_some());
     app.click("doc.session-overview");
-    pick_repo(app, "web");
-    wait_until(app, |app| app.find(row(&web.path, "badge.bin")).is_some());
-    app.click(row(&web.path, "badge.bin"));
+    app.press("secondary-3");
+    pick_section(app, "web");
+    wait_until(app, |app| find_row(app, "badge.bin").is_some());
+    let row_bin = find_row(app, "badge.bin").unwrap();
+    app.click(row_bin);
     app.update(|window, cx| {
         window.click_with_modifiers(
             "overview.fullDiff",
@@ -324,6 +332,7 @@ fn overview_watches_non_current_checkouts_in_main_and_named_sessions(cx: &mut Te
     wait_watched(app, |app| !changed(app, &web.repo));
 
     app.click(SharedString::from(format!("sessions.row.{}", session.id)));
+    app.press("secondary-3");
     wait_watched(app, watching);
     assert!(current_is_other(app, &web.path));
     let member_file = std::path::Path::new(&web.path).join("new.txt");
@@ -1842,7 +1851,9 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
     app.press("secondary-2");
     wait_until(app, |app| app.find("sessions.row.main").is_some());
     assert!(bounds(app, "sessions.row.main").bottom() <= bounds(app, "sessions.archive").top());
-    app.press("secondary-3");
+    app.press("secondary-1");
+    assert_eq!(app.find("tree.files").unwrap().checked(), Some(true));
+    app.click("tree.changes");
     wait_until(app, |app| {
         app.find("tree.changes")
             .is_some_and(|el| el.checked() == Some(true))
