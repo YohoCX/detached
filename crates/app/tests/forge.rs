@@ -2524,17 +2524,17 @@ fn pipeline_badge_shows_worst_across_session_repos_and_opens_that_repo(cx: &mut 
     show(cx, "gitlab");
     let gitlab = repo_path(cx, "gitlab");
 
+    let desc = |cx: &mut VisualTestContext| {
+        cx.find("pipeline.badge")
+            .and_then(|e| e.description().map(String::from))
+            .unwrap_or_default()
+    };
+    // Each repo's pipelines land on their own; the tooltip lists both once both have.
     wait_until(cx, |cx| {
-        label(cx, "pipeline.badge").as_deref() == Some("✕failed")
+        let d = desc(cx);
+        d.contains("gitlab") && d.contains("github")
     });
-    let desc = cx
-        .find("pipeline.badge")
-        .and_then(|e| e.description().map(String::from))
-        .unwrap_or_default();
-    assert!(
-        desc.contains("gitlab") && desc.contains("github"),
-        "tooltip lists all session repos: {desc}"
-    );
+    assert_eq!(label(cx, "pipeline.badge").as_deref(), Some("✕failed"));
 
     cx.click("pipeline.badge");
     settle(cx);
