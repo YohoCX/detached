@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde_json::Value;
 
 use serde::{Deserialize, Serialize};
@@ -501,7 +501,8 @@ pub fn watch(
                 let rel = p.strip_prefix(&root);
                 rel.is_ok_and(|rel| globs.iter().any(|g| names(g, rel)))
             };
-            if !event.paths.iter().any(named) {
+            // Opening a file, as the scan does, is no change.
+            if matches!(event.kind, EventKind::Access(_)) || !event.paths.iter().any(named) {
                 continue;
             }
             let Some(w) = weak.upgrade() else { return };
