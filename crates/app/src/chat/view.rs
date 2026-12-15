@@ -5050,7 +5050,6 @@ fn format_field(k: &str, v: &Value) -> String {
     }
 }
 
-/// Folds long non-command ask inputs into a preview and expand label.
 /// The mission brief as labelled sections, non-empty only, and a summary of its counts.
 fn mission_sections(b: &Brief) -> (String, Vec<(String, String)>) {
     let count = |n: usize, unit| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
@@ -5063,11 +5062,11 @@ fn mission_sections(b: &Brief) -> (String, Vec<(String, String)>) {
             .join(" ")
     };
     let workers = b.workers.iter().map(|w| {
-        let line = format!(
-            "{} — {}",
-            folder_name(&w.repo),
-            w.brief.lines().next().unwrap_or_default()
-        );
+        let brief = w.brief.lines().next().unwrap_or_default();
+        let line = match w.repo.as_deref() {
+            Some(repo) => format!("{} — {brief}", folder_name(repo)),
+            None => brief.to_string(),
+        };
         match agent(&w.agent) {
             a if a.is_empty() => line,
             a => format!("{line} · {a}"),
@@ -5122,6 +5121,7 @@ fn mission_sections(b: &Brief) -> (String, Vec<(String, String)>) {
     (summary, sections)
 }
 
+/// Folds long non-command ask inputs into a preview and expand label.
 fn fold_input(text: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() > ASK_FOLD_LINES {
