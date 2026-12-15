@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tags v<version from Cargo.toml>; .github/workflows/release.yml builds and publishes it.
+# Tags v<version from Cargo.toml>; .github/workflows/release.yml signs and publishes Check's packages.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -15,4 +15,4 @@ sha=$(git rev-parse HEAD)
 
 git tag "v$version"
 git push origin "v$version"
-echo "Building: https://github.com/YohoCX/detached/actions/workflows/release.yml"
+echo "Releasing: https://github.com/YohoCX/detached/actions/workflows/release.yml"

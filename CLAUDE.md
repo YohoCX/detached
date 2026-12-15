@@ -50,9 +50,8 @@ make build    # the packages for this OS under target/package (scripts/package.s
 make deny     # cargo deny over deny.toml (advisories, bans, licenses, sources); by hand, not in CI
 make e2e-app  # macOS: packages Detached.app and runs its --self-test through LaunchServices
 make sign-setup  # once, macOS: the "Detached Dev" signing identity that make build uses
-make release  # tags v<version in Cargo.toml> once Check passed on HEAD; release.yml builds, signs and
-              # publishes it. First run Check by hand, and `gh workflow run release.yml` (build only)
-              # when packaging changed
+make release  # tags v<version in Cargo.toml> once Check passed on HEAD; release.yml signs and
+              # publishes Check's packages. Run `gh workflow run check.yml --ref main` by hand first
 make adapters-sign  # the owner's fallback to adapters.yml, which signs in CI: signs
                     # adapters/adapters.json (entry=<entry.json> adds one); the first run makes the key
 ```

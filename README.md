@@ -149,12 +149,12 @@ make build       # the packages for this OS under target/package
 make e2e-app     # packages Detached.app, starts it like Finder does on a temp config directory,
                  # checks PATH, node and hooks
 make agent-test  # your `claude` on a fake Messages API, no model calls; needs `claude`
-make release     # tags v<version in Cargo.toml>; CI builds every platform and publishes it
+make release     # tags v<version in Cargo.toml>; release.yml signs and publishes Check's packages
 ```
 
 `DETACHED_CONFIG_DIR` points the app at another config directory; the tests use temp ones.
 
-`.github/workflows/release.yml` signs the macOS build with the same "Detached Dev" identity so
+`.github/workflows/check.yml` signs the macOS build with the same "Detached Dev" identity so
 each release satisfies the installed app’s signing requirement. The macOS login Keychain may still
 ask to authorize a new build. Once, export the certificate and key from Keychain Access
 (My Certificates, Detached Dev, Export, `.p12` with an empty password), store it and delete the file:
@@ -186,7 +186,9 @@ sed -n 2p minisign.pub                          # the PUBLIC_KEY value; commit i
 Then keep `minisign.key` in a password manager and delete the file: an installed copy only takes
 updates signed with the key it was built with.
 
-Running the workflow by hand (`gh workflow run release.yml`) only builds, with the files as run artifacts.
+`.github/workflows/check.yml` (`gh workflow run check.yml --ref <branch>`) builds the packages and
+uploads them as run artifacts; `.github/workflows/release.yml` runs on `v*` tags only and signs and
+publishes the packages from that commit's green Check run.
 
 The adapters catalog, from which Codex's adapter installs, is signed by
 `.github/workflows/adapters.yml` in the `adapters` environment; its setup is in

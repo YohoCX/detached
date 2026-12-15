@@ -1,4 +1,4 @@
-# The merge gate on macOS and Linux, run by hand: `gh workflow run check.yml --ref <branch>`.
+# Merge gate and packages on macOS and Linux, run by hand: `gh workflow run check.yml --ref <branch>`.
 name: Check
 
 on:
@@ -91,3 +91,84 @@ jobs:
           name: screenshot-${{ runner.os }}
           path: smoke.png
           if-no-files-found: ignore
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install --no-self-update
+      - run: echo "GHOSTTY_VT_DIR=$RUNNER_TEMP/ghostty-vt" >> "$GITHUB_ENV"
+      # Separate key from check so release artifacts do not evict the debug cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: package-${{ hashFiles('crates/app/build.rs') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-directories: ${{ runner.temp }}/ghostty-vt
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        if: runner.os != 'macOS'
+        with:
+          version: 0.17.1
+          use-cache: false
+
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev rpm
+
+      # Keep the installed app’s designated requirement across releases.
+      - name: Import signing identity
+        if: runner.os == 'macOS'
+        env:
+          CERT: ${{ secrets.MACOS_CERTIFICATE }}
+        run: |
+          [ -n "$CERT" ] || { echo "::error::Set the MACOS_CERTIFICATE secret (see README)."; exit 1; }
+          kc=$RUNNER_TEMP/signing.keychain-db
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/id.p12"
+          security create-keychain -p ci "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p ci "$kc"
+          security import "$RUNNER_TEMP/id.p12" -k "$kc" -P "" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/id.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci "$kc"
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security find-certificate -c "Detached Dev" -p "$kc" > "$RUNNER_TEMP/cert.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
+
+      - run: scripts/package.sh
+
+      - name: Package and check the relay
+        if: runner.os == 'Linux'
+        run: |
+          scripts/package.sh relay
+          sudo sh crates/server/packaging/check.sh
+
+      # package.sh falls back to an ad-hoc signature, which a release must not ship.
+      - name: Check signature
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict target/package/arm64/Detached.app
+          codesign -dvv target/package/arm64/Detached.app 2>&1 | grep 'Authority=Detached Dev'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ runner.os }}
+          path: target/package/Detached-*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: relay
+          path: target/relay-package/Detached-server-*
+          compression-level: 0
+          if-no-files-found: error

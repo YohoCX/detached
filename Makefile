@@ -98,7 +98,7 @@ e2e-app:
 adapters-sign:
 	./scripts/adapters-sign.sh $(entry)
 
-# Tags v<version from Cargo.toml> once Check passed on HEAD; CI builds every platform and publishes it.
+# Tags v<version from Cargo.toml> once Check passed on HEAD; release.yml signs and publishes Check's packages.
 release:
 	./scripts/release.sh
 
