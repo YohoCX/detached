@@ -236,16 +236,18 @@ impl Host {
         let target = match &e.2 {
             Some(OpenTarget::Repo(repo)) => RepoTarget::Pinned(repo.clone()),
             Some(OpenTarget::SharingCheck(check)) => RepoTarget::Pinned(check.repo.clone()),
-            _ => RepoTarget::Unpinned,
+            _ => match crate::dock::active_repo(cx) {
+                Some(repo) if Some(repo.as_str()) != Workspace::get(cx).session_current() => {
+                    RepoTarget::Pinned(repo)
+                }
+                _ => RepoTarget::Unpinned,
+            },
         };
-        let pinned = match &target {
+        let key_repo = match &target {
             RepoTarget::Pinned(repo) => Some(repo.clone()),
-            _ => None,
+            _ => crate::dock::active_repo(cx),
         };
-        let key = (
-            Workspace::get(cx).scope().id().clone(),
-            pinned.or_else(|| crate::dock::bound_repo(cx)),
-        );
+        let key = (Workspace::get(cx).scope().id().clone(), key_repo);
         if let Some((dialog, _)) = &self.dialog
             && dialog.read(cx).context == key
             && current_repo_target(cx).as_ref() == Some(&target)
@@ -325,6 +327,7 @@ impl Render for Host {
 
 struct Dialog {
     context: DraftContext,
+    repo_scope: ui::RepoScope,
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     scroll: ScrollHandle,
@@ -334,6 +337,7 @@ struct Dialog {
     pages: Vec<(Page, AnyView)>,
     agent_pages: HashMap<AgentPageKey, AnyView>,
     agent_target: Option<AgentPageKey>,
+    _workspace: Subscription,
 }
 
 impl EventEmitter<DismissEvent> for Dialog {}
@@ -362,8 +366,14 @@ impl Dialog {
             })
             .collect();
         let known = pages.iter().find(|p| p.0.id == id);
+        let repo_scope = match current_repo_target(cx) {
+            Some(RepoTarget::Pinned(repo)) => ui::RepoScope::Pinned(repo),
+            _ => ui::RepoScope::Follow,
+        };
+        let _workspace = Workspace::observe(cx, |_, cx| cx.notify());
         Dialog {
             context,
+            repo_scope,
             focus,
             return_focus,
             scroll: ScrollHandle::new(),
@@ -372,6 +382,7 @@ impl Dialog {
             pages,
             agent_pages: drafts.agents,
             agent_target: None,
+            _workspace,
         }
     }
 
@@ -425,7 +436,7 @@ impl Dialog {
         cx.notify();
     }
 
-    fn nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let mut nav = div()
             .id("settings.nav")
@@ -464,6 +475,31 @@ impl Dialog {
                         .pb(ui::space::XS)
                         .px(ui::space::MD),
                 );
+                if p.group == Group::Repo
+                    && let Some(picker) = ui::repo_picker(
+                        "settings.repoPicker",
+                        &self.repo_scope,
+                        false,
+                        {
+                            let this = cx.weak_entity();
+                            move |next, _, cx| {
+                                if let ui::RepoScope::Pinned(repo) = &next {
+                                    let repo = repo.clone();
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.repo_scope = next;
+                                        this.context.1 = Some(repo.clone());
+                                        set_repo_target(RepoTarget::Pinned(repo), cx);
+                                        cx.notify();
+                                    });
+                                }
+                            }
+                        },
+                        window,
+                        cx,
+                    )
+                {
+                    nav = nav.child(div().px(ui::space::MD).pb(ui::space::XS).child(picker));
+                }
             }
             let (id, title, on) = (p.id, p.title, self.page == p.id);
             nav = nav.child(
@@ -564,7 +600,7 @@ impl Render for Dialog {
                     cx.emit(DismissEvent);
                 }
             }))
-            .child(self.nav(cx))
+            .child(self.nav(window, cx))
             .child(content);
         let all = div().w(vp.width).h(vp.height).child(scrim).child(dialog);
         // After the top bar's popups at their priority; its own selects nest, so they draw over it.

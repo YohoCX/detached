@@ -99,7 +99,13 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
         cx.find("rail.plugin.local-postgres.databases").is_some()
     });
     app.click("rail.plugin.local-postgres.databases");
-    assert!(app.find("doc.plugin.local-postgres.databases").is_some());
+    let cwd = app.sb.path("repos/api").display().to_string();
+    assert!(
+        app.find(gpui_kit::SharedString::from(format!(
+            "doc.plugin.local-postgres.databases.{cwd}"
+        )))
+        .is_some()
+    );
     let second_label = format!("Database {second} · Owner operator");
     wait_until(app, |app| {
         app.find("plugin.row.1")
@@ -411,4 +417,135 @@ fn plugin_actions_wrap_in_subrow_within_page_at_130_percent(cx: &mut TestAppCont
             "{id} overflows plugins page: {b:?} vs {page:?}"
         );
     }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn plugin_tab_targets_active_repo_switches_repo_in_place_and_disambiguates_tabs(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+        let plugin = sb.path("cwd-probe");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(
+            plugin.join("plugin.toml"),
+            r#"detached = 1
+id = "cwd-probe"
+name = "Cwd Probe"
+
+[[tabs]]
+id = "rows"
+title = "Rows"
+source = ["sh", "-c", "printf '[{\"name\":\"%s\",\"owner\":\"ok\"}]' \"$(basename \"$PWD\")\""]
+columns = [["name", "Repo"], ["owner", "Status"]]
+
+[[tabs]]
+id = "broken"
+title = "Broken"
+tui = ["definitely-missing-tui-bin"]
+"#,
+        )
+        .unwrap();
+    });
+    let api = app.sb.path("repos/api").display().to_string();
+    let web = app.sb.path("repos/web").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+
+    let plugin = app.sb.path("cwd-probe");
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(app, |cx| cx.find("plugins.add.global").is_some());
+    app.click("plugins.add.global");
+    wait_until(app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(app, |cx| {
+        cx.find("plugins.disable.cwd-probe").is_some()
+            && cx.find("plugins.review.cwd-probe").is_none()
+    });
+    app.update(|_, cx| detached_app::settings::close(cx));
+
+    // Focus a `web`-picked view while `current` remains `api`, then launch the plugin tab.
+    open_tab(app, "bottom.Log");
+    wait_until(app, |cx| cx.find("log.repo").is_some());
+    app.click("log.repo");
+    let web_item = (0usize..4)
+        .find(|&i| {
+            app.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .expect("web menu item");
+    app.click(("menu.item", web_item));
+    wait_until(app, |cx| {
+        cx.find("log.repo")
+            .is_some_and(|e| e.label() == Some("web"))
+            && cx.find("rail.plugin.cwd-probe.rows").is_some()
+    });
+    app.click("rail.plugin.cwd-probe.rows");
+
+    let web_tab = gpui_kit::SharedString::from(format!("doc.plugin.cwd-probe.rows.{web}"));
+    wait_until(app, |cx| {
+        cx.find(web_tab.clone())
+            .is_some_and(|e| e.label() == Some("Rows · web"))
+            && cx
+                .find("plugin.row.0")
+                .is_some_and(|e| e.label() == Some("Repo web · Status ok"))
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // Switch the plugin tab's RepoPicker in place to `api`: rows and title update, current stays `api`.
+    app.click("plugin.repo");
+    let api_item = (0usize..4)
+        .find(|&i| {
+            app.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some("api"))
+        })
+        .expect("api menu item");
+    app.click(("menu.item", api_item));
+    wait_until(app, |cx| {
+        cx.find(web_tab.clone())
+            .is_some_and(|e| e.label() == Some("Rows · api"))
+            && cx
+                .find("plugin.row.0")
+                .is_some_and(|e| e.label() == Some("Repo api · Status ok"))
+    });
+
+    // Launch a second plugin tab while `api` is active: distinct DOM IDs let both coexist.
+    app.click("rail.plugin.cwd-probe.rows");
+    let api_tab = gpui_kit::SharedString::from(format!("doc.plugin.cwd-probe.rows.{api}"));
+    wait_until(app, |cx| {
+        cx.find(web_tab.clone()).is_some() && cx.find(api_tab.clone()).is_some()
+    });
+
+    // A TUI plugin tab that fails to start still renders `plugin.repo` so the user can switch repos.
+    app.click("rail.plugin.cwd-probe.broken");
+    let broken_tab = gpui_kit::SharedString::from(format!("doc.plugin.cwd-probe.broken.{api}"));
+    wait_until(app, |cx| {
+        cx.find(broken_tab.clone()).is_some()
+            && cx
+                .find("plugin.repo")
+                .is_some_and(|e| e.label() == Some("api"))
+            && cx.find("terminal").is_none()
+    });
+    app.click("plugin.repo");
+    let web_item = (0usize..4)
+        .find(|&i| {
+            app.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .expect("web menu item");
+    app.click(("menu.item", web_item));
+    wait_until(app, |cx| {
+        cx.find("plugin.repo")
+            .is_some_and(|e| e.label() == Some("web"))
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
 }

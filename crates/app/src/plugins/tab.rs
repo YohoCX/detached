@@ -50,12 +50,18 @@ impl DocKind for Docs {
             let sub = cx.observe_in(list.resource(), window, |v: &mut View, _, window, cx| {
                 v.sync(window, cx);
             });
+            let repo_scope = if cwd.is_empty() {
+                ui::RepoScope::Follow
+            } else {
+                ui::RepoScope::Pinned(cwd.clone())
+            };
             let mut view = View {
                 doc: doc.clone(),
                 scope,
                 plugin,
                 tab,
                 cwd,
+                repo_scope,
                 readonly,
                 list,
                 current: None,
@@ -76,21 +82,43 @@ impl DocKind for Docs {
     }
 
     fn id(&self, doc: &Doc) -> SharedString {
-        let Doc::Plugin { plugin, tab, .. } = doc else {
+        let Doc::Plugin {
+            plugin, tab, cwd, ..
+        } = doc
+        else {
             unreachable!()
         };
-        format!("doc.plugin.{plugin}.{tab}").into()
+        if cwd.is_empty() {
+            format!("doc.plugin.{plugin}.{tab}").into()
+        } else {
+            format!("doc.plugin.{plugin}.{tab}.{cwd}").into()
+        }
     }
 
     fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
-        let Doc::Plugin { tab, .. } = doc else {
+        let Doc::Plugin { tab, cwd, .. } = doc else {
             unreachable!()
         };
-        view.and_then(|v| v.clone().downcast::<View>().ok())
+        let view = view.and_then(|v| v.clone().downcast::<View>().ok());
+        let name = view
+            .as_ref()
             .and_then(|v| v.read(cx).current.as_ref())
-            .map_or(tab.as_str(), |(_, t)| t.title.as_str())
-            .to_owned()
-            .into()
+            .map_or(tab.as_str(), |(_, t)| t.title.as_str());
+        let cwd = view
+            .as_ref()
+            .map(|v| v.read(cx).cwd.as_str())
+            .unwrap_or(cwd.as_str());
+        let w = Workspace::get(cx);
+        if w.session_repos().len() >= 2 && !cwd.is_empty() {
+            format!("{name} · {}", w.name_of(cwd)).into()
+        } else {
+            name.to_owned().into()
+        }
+    }
+
+    fn repo(&self, view: &AnyView, cx: &App) -> Option<String> {
+        let cwd = view.clone().downcast::<View>().ok()?.read(cx).cwd.clone();
+        (!cwd.is_empty()).then_some(cwd)
     }
 
     fn category(&self, _: &Doc) -> &'static str {
@@ -131,6 +159,7 @@ struct View {
     plugin: String,
     tab: String,
     cwd: String,
+    repo_scope: ui::RepoScope,
     readonly: bool,
     list: Interest<Vec<Plugin>>,
     current: Option<(Plugin, Tab)>,
@@ -244,6 +273,26 @@ impl View {
                     )
                 })
                 .collect();
+        }
+        cx.notify();
+    }
+
+    fn switch_cwd(&mut self, cwd: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cwd == cwd || self.readonly {
+            return;
+        }
+        self.cwd = cwd.clone();
+        self.repo_scope = ui::RepoScope::Pinned(cwd);
+        self.selected = None;
+        self.error = None;
+        if let Some((p, tab)) = self.current.clone() {
+            if tab.tui.is_some() {
+                self.stop_tui(cx);
+                self.start_tui(window, cx);
+            } else {
+                let rows = kernel::plugins::rows(cx, self.scope.clone(), self.target(&p));
+                self.rows = Some(Interest::view(rows, cx));
+            }
         }
         cx.notify();
     }
@@ -457,9 +506,42 @@ impl View {
 }
 
 impl gpui_kit::Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let picker = (!self.readonly)
+            .then(|| {
+                let entity = cx.entity();
+                ui::repo_picker(
+                    "plugin.repo",
+                    &self.repo_scope,
+                    false,
+                    move |next, window, cx| {
+                        if let ui::RepoScope::Pinned(cwd) = next {
+                            entity.update(cx, |v, cx| v.switch_cwd(cwd, window, cx));
+                        }
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .flatten();
         if let Some(terminal) = &self.terminal {
-            return div().size_full().child(terminal.clone());
+            let Some(picker) = picker else {
+                return div().size_full().child(terminal.clone());
+            };
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(ui::band(
+                    div()
+                        .flex()
+                        .items_center()
+                        .px(space::MD)
+                        .py(space::XS)
+                        .child(picker),
+                    cx,
+                ))
+                .child(div().flex_1().min_h_0().child(terminal.clone()));
         }
         let content = div()
             .size_full()
@@ -499,21 +581,29 @@ impl gpui_kit::Render for View {
             ));
         };
         let Some(rows) = &self.rows else {
-            return content.child(self.error.clone().unwrap_or_else(|| "Starting…".into()));
+            return content
+                .children(picker.map(|p| div().flex().items_center().child(p)))
+                .child(self.error.clone().unwrap_or_else(|| "Starting…".into()));
         };
         let rows = rows.read(cx);
-        let mut toolbar = div().flex().flex_wrap().gap(space::SM).child(page::button(
-            "plugin.refresh",
-            "Refresh",
-            !self.busy,
-            cx,
-            |v, _, cx| {
-                if let Some(rows) = &v.rows {
-                    rows.refresh(cx);
-                }
-                v.list.refresh(cx);
-            },
-        ));
+        let mut toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::SM)
+            .children(picker)
+            .child(page::button(
+                "plugin.refresh",
+                "Refresh",
+                !self.busy,
+                cx,
+                |v, _, cx| {
+                    if let Some(rows) = &v.rows {
+                        rows.refresh(cx);
+                    }
+                    v.list.refresh(cx);
+                },
+            ));
         for action in &tab.actions {
             let id = action.id.clone();
             let enabled = !self.busy && (!action.needs_row() || self.selected(cx).is_some());

@@ -63,6 +63,7 @@ fn page(kind: Kind, window: &mut Window, cx: &mut App) -> AnyView {
         .0
         .get(&id)
         .and_then(WeakEntity::upgrade)
+        .filter(|m| m.read(cx).repo == id.2)
     {
         Some(m) => m,
         None => {
@@ -74,6 +75,12 @@ fn page(kind: Kind, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page {
         kind,
         _model: cx.observe(&model, |_, _, cx| cx.notify()),
+        _repo: matches!(kind, Kind::Repository).then(|| {
+            let model = model.clone();
+            crate::settings::observe_repo_in(window, cx, move |_, window, cx| {
+                model.update(cx, |m, cx| m.follow_repo(window, cx));
+            })
+        }),
         model,
     })
     .into()
@@ -83,6 +90,7 @@ struct Page {
     kind: Kind,
     model: Entity<Model>,
     _model: Subscription,
+    _repo: Option<Subscription>,
 }
 
 impl Render for Page {
@@ -102,10 +110,18 @@ impl Render for Page {
                 Kind::Repository => {
                     let repo = m.repo.clone();
                     let mrs = repo.clone().filter(|_| m.data.forge.is_some());
+                    let title = match &repo {
+                        Some(r) => format!(
+                            "Repository · {}",
+                            Workspace::get(cx).name_of_in(m.scope.id(), r)
+                        ),
+                        None => "Repository".into(),
+                    };
                     let about = "The accounts and remote this repository uses, and the \
                                  repositories taken off the sidebar.";
                     page.child(
-                        layout("settings.repository", "Repository", about, None, cx)
+                        layout("settings.repository", &title, about, None, cx)
+                            .aria_label(title)
                             .children(repo.map(|r| m.repo_view(&r, cx)))
                             .children(mrs.map(|r| m.mrs_view(&r, cx)))
                             .child(m.removed_view(cx)),
@@ -433,6 +449,34 @@ impl Model {
         })
         .detach();
         cx.notify();
+    }
+
+    fn follow_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Workspace::get(cx).scope().id() != self.scope.id() {
+            return;
+        }
+        let repo = crate::settings::target_repo(cx);
+        if self.repo != repo {
+            let win = window.window_handle().window_id();
+            let scope = self.scope.id().clone();
+            let old = (win, scope.clone(), self.repo.clone());
+            let new = (win, scope, repo.clone());
+            let weak = cx.weak_entity();
+            let open = &mut cx.default_global::<Open>().0;
+            if open
+                .get(&old)
+                .is_some_and(|w| w.entity_id() == weak.entity_id())
+            {
+                open.remove(&old);
+            }
+            open.insert(new, weak);
+            self.repo = repo;
+            self.picks = Picks::default();
+            self.data.hosts.clear();
+            self.data.forge = None;
+            self.reload(window, cx);
+            cx.notify();
+        }
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {

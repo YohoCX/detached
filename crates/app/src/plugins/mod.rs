@@ -46,7 +46,7 @@ fn open(plugin: &str, tab: &str, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     let scope = w.scope().id();
     let workspace = scope.workspace.clone();
-    let cwd = dock::bound_repo(cx)
+    let cwd = dock::active_repo(cx)
         .or_else(|| {
             Settings::in_scope(cx, scope)?
                 .workspaces

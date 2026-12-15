@@ -162,8 +162,8 @@ fn sync(scope: Scope, kind: Kind, repo: String, expected: Option<RepoStatus>, cx
 
 pub fn sync_repos(kind: Kind, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
-    let repos = w.repos().iter().map(|r| r.path.clone()).collect();
-    let target = w.name(cx).unwrap_or("Workspace").to_string();
+    let repos = w.session_repos().iter().map(|r| r.path.clone()).collect();
+    let target = w.session_name().to_string();
     preview_batch(w.scope().clone(), kind, repos, target, window, cx);
 }
 
@@ -289,12 +289,59 @@ pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
     .detach();
 }
 
-fn sync_session(kind: Kind, window: &mut Window, cx: &mut App) {
+pub fn prune_repos(cx: &mut App) {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let repos: Vec<_> = w.session_repos().iter().map(|r| r.path.clone()).collect();
-    let target = w.session_name().to_string();
-    preview_batch(scope, kind, repos, target, window, cx);
+    if repos.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let cx = &*cx;
+        let results = pool(repos, 4, |repo| {
+            let done = cx.update(|cx| scope.sync(cx, repo.clone(), SyncOp::Prune));
+            async move { (repo, done.await) }
+        })
+        .await;
+        cx.update(|cx| {
+            let failed: Vec<_> = results
+                .iter()
+                .filter_map(|(r, res)| Some((r, res.as_ref().err()?)))
+                .collect();
+            let n = results.len();
+            let said = format!("Pruned {} of {n} repositories", n - failed.len());
+            if failed.is_empty() {
+                super::say(said, false, cx);
+                return;
+            }
+            let w = Workspace::get(cx);
+            let mut summaries = Vec::new();
+            let mut details = Vec::new();
+            for (repo, err) in failed {
+                let name = super::feedback_name(w, scope.id(), repo);
+                let text = err.to_string();
+                let summary = error_summary(&text);
+                summaries.push(format!("{name}: {summary}"));
+                if summary != text {
+                    details.push(format!("{name}: {text}"));
+                }
+            }
+            let notice = Notice {
+                level: Level::Error,
+                title: said,
+                body: Some(summaries.join("\n")),
+                ..Notice::default()
+            };
+            Activity::global(cx).update(cx, |a, cx| {
+                a.report(
+                    notice,
+                    (!details.is_empty()).then(|| details.join("\n")),
+                    cx,
+                );
+            });
+        });
+    })
+    .detach();
 }
 
 pub(super) fn preview_batch(
@@ -422,7 +469,7 @@ impl Render for SyncButtons {
                 .aria_description(title.clone())
                 .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
                 .when(idle, |b| {
-                    b.on_hint_click(move |_, w, cx| sync_session(kind, w, cx))
+                    b.on_hint_click(move |_, w, cx| sync_repos(kind, w, cx))
                 })
                 .when(!idle && progress.is_none(), |b| b.opacity(0.5))
         };

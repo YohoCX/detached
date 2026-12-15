@@ -1123,6 +1123,7 @@ fn checkout_over_conflicting_local_changes_keeps_the_stash_and_names_it(cx: &mut
 #[gpui_kit::test]
 fn deleting_an_unmerged_branch_lists_its_commits_and_asks_first(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
+    open_repositories(cx);
     select(cx, "app");
     // The VCS palette is V3's: its Delete Branch runs this action.
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.deleteBranch")));
@@ -1267,6 +1268,7 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
 #[gpui_kit::test]
 fn new_branch_opens_the_form_and_an_unticked_checkout_leaves_head(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
+    open_repositories(cx);
     select(cx, "lib");
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.newBranch")));
     settle(cx);

@@ -1266,17 +1266,52 @@ pub(super) fn menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoEleme
 
 type OpenCheckout = fn(String, &mut Window, &mut App);
 
+fn choose_for_pane(
+    node: NodeId,
+    title: &'static str,
+    open: OpenCheckout,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let layout = super::layout_key(cx);
+    let run = move |repo, w: &mut Window, cx: &mut App| {
+        if super::layout_key(cx) == layout
+            && super::current_area(cx).is_some_and(|area| {
+                area.read(cx)
+                    .layout(DockPlacement::Center)
+                    .is_some_and(|tree| tree.find_node(node).is_some())
+            })
+        {
+            click(node, w, cx);
+            open(repo, w, cx);
+        }
+    };
+    crate::search::choose_checkout(title, run, w, cx);
+}
+
 pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let mut menu = DrawnMenu::default();
     let remote = crate::remote::active_host(cx);
+    let repos = Workspace::get(cx).session_repos();
     if let Some(host) = &remote {
+        let has_repos = !repos.is_empty();
         menu = menu
             .item_if(
                 host.state == kernel::remote::LinkState::Online,
                 format!("Terminal on {}", host.name),
                 move |w, cx| {
-                    click(node, w, cx);
-                    crate::terminal::open_current(None, w, cx);
+                    if !has_repos {
+                        click(node, w, cx);
+                        crate::terminal::open_current(None, w, cx);
+                    } else {
+                        choose_for_pane(
+                            node,
+                            "Choose checkout for terminal",
+                            crate::terminal::open_tab,
+                            w,
+                            cx,
+                        );
+                    }
                 },
             )
             .hint(div().child(crate::keymap::chord_for("panel.terminal", cx)))
@@ -1287,7 +1322,6 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
             .hint(div().child(crate::keymap::chord_for("panel.terminalLocal", cx)))
             .separator();
     }
-    let repos = Workspace::get(cx).session_repos();
     let provider = repos
         .iter()
         .any(|repo| crate::chat::worktree_repo(&repo.path, cx).is_some());
@@ -1330,20 +1364,7 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
             continue;
         }
         menu = menu.item_if(!repos.is_empty(), label, move |w, cx| {
-            let layout = super::layout_key(cx);
-            let run = move |repo, w: &mut Window, cx: &mut App| {
-                if super::layout_key(cx) == layout
-                    && super::current_area(cx).is_some_and(|area| {
-                        area.read(cx)
-                            .layout(DockPlacement::Center)
-                            .is_some_and(|tree| tree.find_node(node).is_some())
-                    })
-                {
-                    click(node, w, cx);
-                    open(repo, w, cx);
-                }
-            };
-            crate::search::choose_checkout(title, run, w, cx);
+            choose_for_pane(node, title, open, w, cx);
         });
     }
     menu = menu

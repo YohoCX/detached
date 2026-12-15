@@ -201,3 +201,36 @@ fn skills_untrusted_review_subrow_and_long_name_hold_layout_at_130_percent(
         "Review in Sharing stays inside page: {review_b:?} vs {page:?}"
     );
 }
+
+#[gpui_kit::test]
+fn skills_repo_picker_switches_to_other_repo_without_changing_current(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let a = repo(sb, "api");
+        let w = repo(sb, "web");
+        skill(&a.join(".detached/skills/api-only"), "api skill");
+        skill(&w.join(".detached/skills/web-only"), "web skill");
+    });
+    let api = cx.sb.path("repos/api").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    cx.update(|_, cx| settings::open(cx, "skills"));
+    wait_until(cx, |cx| {
+        cx.find("settings.repoPicker").is_some() && cx.find("skills.Shared.api-only").is_some()
+    });
+    assert!(cx.find("skills.Shared.web-only").is_none());
+
+    cx.click("settings.repoPicker");
+    let chosen = (0usize..4)
+        .find(|&n| {
+            cx.find(("menu.item", n))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .unwrap();
+    cx.click(("menu.item", chosen));
+    wait_until(cx, |cx| {
+        cx.find("skills.Shared.web-only").is_some() && cx.find("skills.Shared.api-only").is_none()
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}

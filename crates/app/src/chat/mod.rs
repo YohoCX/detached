@@ -220,15 +220,20 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "agent.chat",
             "New chat",
             actions::Group::View,
-            |_, cx| {
+            |w, cx| {
                 if Workspace::get(cx).session_id() != MAIN {
                     new_session_chat(cx);
-                } else if let Some(repo) = Workspace::get(cx).current().map(String::from) {
-                    new_chat(repo, cx);
-                } else {
+                } else if Workspace::get(cx).session_repos().is_empty() {
                     Activity::global(cx).update(cx, |a, cx| {
                         a.say("Select a repository to chat about", false, cx)
                     });
+                } else {
+                    dock::with_active_repo(
+                        "Choose checkout for new chat",
+                        |repo, _, cx| new_chat(repo, cx),
+                        w,
+                        cx,
+                    );
                 }
             },
         ),
@@ -1666,7 +1671,7 @@ pub(crate) fn ensure_session_chat(cx: &mut App) -> Option<(String, u32, Entity<C
         return None;
     }
     let repo = if Workspace::get(cx).session_id() == MAIN {
-        dock::bound_repo(cx).or_else(|| {
+        dock::active_repo(cx).or_else(|| {
             Workspace::get(cx)
                 .session_repos()
                 .first()

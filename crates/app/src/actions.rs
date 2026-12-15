@@ -51,6 +51,7 @@ pub const ACTIONS: &[Action] = &[
     a("vcs.newBranch", "New Branch…", Group::Vcs),
     a("vcs.deleteBranch", "Delete Branch…", Group::Vcs),
     a("vcs.prune", "Prune Remote Branches", Group::Vcs),
+    a("vcs.pruneAll", "Prune All Repositories", Group::Vcs),
     a("diff.show", "Show Diff", Group::Diff),
     a("diff.next", "Next Change", Group::Diff),
     a("diff.prev", "Previous Change", Group::Diff),

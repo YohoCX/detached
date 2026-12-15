@@ -21,6 +21,7 @@ fn open(cx: &mut TestAppContext) -> TestApp {
     let mut app = open_app_with(cx, layout);
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
+    open_tab(&mut app, "tab.repos");
     app.press("secondary-t");
     app
 }
@@ -891,4 +892,123 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     wait_until(cx, |cx| {
         sessions(cx) == 2 && cx.find(host_tab.clone()).is_none()
     });
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::Arc;
+
+    use detached_core::api;
+    use kernel::remote::{LinkState, Remote};
+
+    plain_shell();
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+    });
+    let api = app.sb.path("repos/api").display().to_string();
+    let web = app.sb.path("repos/web").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    settle(app);
+
+    // On Overview with 2 repos, Cmd+T and Cmd+Shift+T ask via choose_checkout.
+    app.press("secondary-t");
+    wait_until(app, |cx| cx.find("palette").is_some());
+    assert_eq!(sessions(app), 0);
+    app.press("escape");
+    wait_until(app, |cx| cx.find("palette").is_none());
+
+    app.press("secondary-shift-t");
+    wait_until(app, |cx| cx.find("palette").is_some());
+    app.input("web");
+    app.press("enter");
+    wait_until(app, |cx| sessions(cx) == 1);
+    session(app, |s| assert_eq!(s.cwd, std::path::Path::new(&web)));
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // Focus a `web`-picked view while `current` stays `api`: Cmd+T opens bottom terminal on `web`.
+    open_tab(app, "bottom.Log");
+    wait_until(app, |cx| cx.find("log.repo").is_some());
+    app.click("log.repo");
+    let web_item = (0usize..4)
+        .find(|&i| {
+            app.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .expect("web menu item");
+    app.click(("menu.item", web_item));
+    wait_until(app, |cx| {
+        cx.find("log.repo")
+            .is_some_and(|e| e.label() == Some("web"))
+    });
+    app.press("secondary-t");
+    wait_until(app, |cx| cx.find("terminal").is_some());
+    assert!(app.find("palette").is_none());
+    session(app, |s| assert_eq!(s.cwd, std::path::Path::new(&web)));
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+
+    // Remote pane '+' -> "Terminal on Home" prompts with choose_checkout when 2+ repos exist.
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let h_api = repo(&sb, "api");
+    let h_web = repo(&sb, "web");
+    let (ws, _) = api::add_folder_in(
+        &sb.state,
+        None,
+        h_api.parent().unwrap().display().to_string(),
+    )
+    .unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    host.update(|cx| {
+        kernel::init(Arc::new(state), cx);
+        detached_app::register(cx);
+    });
+    let remote =
+        host.read(|host| app.update(|_, cx| Remote::loopback("Home".into(), ws, host, cx)));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    let h_api_str = h_api.display().to_string();
+    app.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(h_api_str.clone()), cx);
+    });
+    wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 2));
+
+    let before = sessions(app);
+    app.click("pane.new");
+    assert_eq!(
+        app.find(("menu.item", 0usize)).unwrap().label(),
+        Some("Terminal on Home")
+    );
+    app.click(("menu.item", 0usize));
+    wait_until(app, |cx| cx.find("palette").is_some());
+    app.input("web");
+    app.press("enter");
+    wait_until(app, |cx| sessions(cx) == before + 1);
+    let opened_cwd = app.update(|_, cx| {
+        Terminals::global(cx)
+            .read(cx)
+            .docked
+            .last()
+            .unwrap()
+            .read(cx)
+            .cwd
+            .clone()
+    });
+    assert_eq!(opened_cwd, h_web);
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(h_api_str)
+    );
 }

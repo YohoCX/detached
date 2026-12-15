@@ -320,3 +320,50 @@ fn worktree_confirm_row_and_long_branch_stay_within_page_at_130_percent(cx: &mut
         "path stays inside page: {path_b:?} vs {page:?}"
     );
 }
+
+#[gpui_kit::test]
+fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+    });
+    let api = cx.sb.path("repos/api").display().to_string();
+    let web = cx.sb.path("repos/web");
+    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    wait_until(cx, |cx| {
+        cx.find("settings.repoPicker").is_some() && cx.find("worktrees.branch").is_some()
+    });
+
+    cx.click("settings.repoPicker");
+    let chosen = (0usize..4)
+        .find(|&n| {
+            cx.find(("menu.item", n))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .unwrap();
+    cx.click(("menu.item", chosen));
+    wait_until(cx, |cx| {
+        cx.find("settings.repoPicker")
+            .is_some_and(|e| e.label() == Some("web"))
+    });
+
+    cx.click("worktrees.branch");
+    cx.input("web-wt");
+    cx.click("worktrees.create");
+    wait_until(cx, |cx| listed_worktree(cx).is_some());
+    assert!(
+        !cx.sb.git(&web, &["branch", "--list", "web-wt"]).is_empty(),
+        "worktree branch created in web"
+    );
+    assert!(
+        cx.sb
+            .git(&cx.sb.path("repos/api"), &["branch", "--list", "web-wt"])
+            .is_empty(),
+        "api must not get web's worktree"
+    );
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}

@@ -71,11 +71,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "panel.log",
             "Git Log",
             Group::View,
-            |cx| dock::bound_repo(cx).is_some(),
+            |cx| dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty(),
             |w, cx| {
-                if let Some(repo) = dock::bound_repo(cx) {
-                    dock::open_doc(Doc::Log { repo }, true, w, cx);
-                }
+                dock::with_active_repo(
+                    "Choose checkout for log",
+                    |repo, w, cx| dock::open_doc(Doc::Log { repo }, true, w, cx),
+                    w,
+                    cx,
+                );
             },
         ),
     ]

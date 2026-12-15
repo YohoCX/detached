@@ -20,7 +20,7 @@ impl Group {
         match self {
             Group::App => "App",
             Group::Modules => "Modules",
-            Group::Repo => "Current repository",
+            Group::Repo => "Repository",
         }
     }
 }
@@ -104,9 +104,9 @@ pub(crate) fn pinned_repo(cx: &App) -> Option<String> {
     }
 }
 
-/// The repo Settings pages act on: explicit target if set, else `Workspace::current()`.
+/// The repo Settings pages act on: explicit target if set, else `dock::active_repo()`.
 pub(crate) fn target_repo(cx: &App) -> Option<String> {
-    pinned_repo(cx).or_else(|| Workspace::get(cx).current().map(String::from))
+    pinned_repo(cx).or_else(|| crate::dock::active_repo(cx))
 }
 
 fn is_active_page(id: EntityId, cx: &App) -> bool {
@@ -133,6 +133,44 @@ pub(crate) fn observe_repo<V: 'static>(
             cx.observe(&pinned, move |v, _, cx| {
                 if is_active_page(cx.entity_id(), cx) {
                     g(v, cx);
+                }
+            }),
+        ),
+        None => workspace,
+    }
+}
+
+pub(crate) fn observe_repo_in<V: 'static>(
+    window: &mut Window,
+    cx: &mut Context<V>,
+    f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Subscription {
+    let f = Rc::new(f);
+    let g = f.clone();
+    let h = f.clone();
+    let w = Workspace::global(cx);
+    let workspace = Subscription::join(
+        cx.observe_in(&w, window, move |v, _, window, cx| {
+            if is_active_page(cx.entity_id(), cx) {
+                f(v, window, cx);
+            }
+        }),
+        cx.subscribe_in(
+            &w,
+            window,
+            move |v, _, _: &kernel::workspace::Event, window, cx| {
+                if is_active_page(cx.entity_id(), cx) {
+                    g(v, window, cx);
+                }
+            },
+        ),
+    );
+    match cx.try_global::<GlobalPinnedRepo>().map(|p| p.0.clone()) {
+        Some(pinned) => Subscription::join(
+            workspace,
+            cx.observe_in(&pinned, window, move |v, _, window, cx| {
+                if is_active_page(cx.entity_id(), cx) {
+                    h(v, window, cx);
                 }
             }),
         ),

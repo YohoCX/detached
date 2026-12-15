@@ -215,7 +215,7 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         "Plugins",
         "Modules",
         "Stub",
-        "Current repository",
+        "Repository",
         "Repository",
         "Sharing",
         "Skills",
@@ -731,5 +731,175 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
     assert!(
         metric_100.size.width >= px(43.),
         "textSize reserves mono metric slot: {metric_100:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mut TestAppContext) {
+    use detached_core::types::{AccountInput, Provider};
+    use detached_core::{api, secrets};
+
+    let app = &mut open_app_with(cx, |sb| {
+        let a = repo(sb, "api");
+        let w = repo(sb, "web");
+        sb.git(
+            &a,
+            &["remote", "add", "origin", "https://api.example/org/api.git"],
+        );
+        sb.git(
+            &w,
+            &["remote", "add", "origin", "https://web.example/org/web.git"],
+        );
+        for (label, base_url) in [
+            ("API Account", "https://api.example"),
+            ("Web Account", "https://web.example"),
+        ] {
+            api::save_account(
+                &sb.state,
+                AccountInput {
+                    id: None,
+                    provider: Provider::GitlabSelfHosted,
+                    label: label.into(),
+                    base_url: base_url.into(),
+                    username: "dev".into(),
+                    token: Some("tok".into()),
+                },
+            )
+            .unwrap();
+        }
+    });
+    let (api, web) = app.workspace(|w, _| {
+        let by = |name| {
+            w.repos()
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .path
+                .clone()
+        };
+        (by("api"), by("web"))
+    });
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    settle(app);
+
+    let pick_settings_repo = |app: &mut VisualTestContext, name: &str| {
+        app.click("settings.repoPicker");
+        let item = (0usize..4)
+            .find(|&i| {
+                app.find(("menu.item", i))
+                    .and_then(|e| e.label().map(str::to_owned))
+                    .as_deref()
+                    == Some(name)
+            })
+            .expect("repo menu item");
+        app.click(("menu.item", item));
+    };
+
+    // Switch Settings RepoPicker to `web`: Repository page reloads in place and saves to `web`.
+    app.update(|_, cx| settings::open(cx, "repository"));
+    wait_until(app, |cx| {
+        cx.find("settings.repoPicker").is_some()
+            && cx
+                .find("settings.repository")
+                .is_some_and(|e| e.label() == Some("Repository · api"))
+            && cx
+                .find(("settings.account", 0usize))
+                .is_some_and(|e| e.value() == Some("API Account"))
+    });
+    assert_eq!(
+        app.find("settings.repoPicker").unwrap().label(),
+        Some("api")
+    );
+    pick_settings_repo(app, "web");
+    wait_until(app, |cx| {
+        cx.find("settings.repoPicker")
+            .is_some_and(|e| e.label() == Some("web"))
+            && cx
+                .find("settings.repository")
+                .is_some_and(|e| e.label() == Some("Repository · web"))
+            && cx
+                .find(("settings.account", 0usize))
+                .is_some_and(|e| e.value() == Some("Web Account"))
+    });
+    let option = gpui_kit::ElementId::Name("option:Web Account".into());
+    wait_until(app, |cx| {
+        cx.click(("settings.account", 0usize));
+        cx.find(option.clone()).is_some()
+    });
+    app.click(option);
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    wait_until(app, |_| {
+        api::get_settings(&core).repo_accounts.contains_key(&web)
+    });
+    assert!(!api::get_settings(&core).repo_accounts.contains_key(&api));
+    app.click("settings.nav.env");
+    wait_until(app, |cx| cx.find("env.scope.repository").is_some());
+    app.click("env.scope.repository");
+    wait_until(app, |cx| cx.find("env.new").is_some());
+    app.click("env.new");
+    app.click("env.name");
+    app.input("web-env");
+    app.click("env.var.0.name");
+    app.input("PORT");
+    app.click("env.var.0.value");
+    app.input("4001");
+    app.click("env.save");
+    wait_until(app, |cx| cx.find("env.profile.web-env").is_some());
+    assert_eq!(
+        secrets::overrides(&app.sb.state, std::path::Path::new(&web)).unwrap()[0]
+            .get("web-env")
+            .cloned(),
+        Some(vec!["PORT".to_string()])
+    );
+    assert!(
+        !secrets::overrides(&app.sb.state, std::path::Path::new(&api)).unwrap()[0]
+            .contains_key("web-env")
+    );
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+    app.update(|_, cx| settings::close(cx));
+    wait_until(app, |cx| cx.find("settings").is_none());
+
+    // Reopening Repository on `api` must not reuse the cached model mutated to `web`.
+    app.update(|_, cx| settings::open(cx, "repository"));
+    wait_until(app, |cx| {
+        cx.find("settings.repoPicker")
+            .is_some_and(|e| e.label() == Some("api"))
+            && cx
+                .find("settings.repository")
+                .is_some_and(|e| e.label() == Some("Repository · api"))
+            && cx
+                .find(("settings.account", 0usize))
+                .is_some_and(|e| e.value() == Some("API Account"))
+    });
+    app.update(|_, cx| settings::close(cx));
+    wait_until(app, |cx| cx.find("settings").is_none());
+
+    // Opening Settings while a `web`-picked view is focused defaults Settings to `web`.
+    open_tab(app, "bottom.Log");
+    wait_until(app, |cx| cx.find("log.repo").is_some());
+    app.click("log.repo");
+    let item = (0usize..4)
+        .find(|&i| {
+            app.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .expect("web menu item");
+    app.click(("menu.item", item));
+    wait_until(app, |cx| {
+        cx.find("log.repo")
+            .is_some_and(|e| e.label() == Some("web"))
+    });
+    app.update(|_, cx| settings::open(cx, "env"));
+    wait_until(app, |cx| cx.find("settings.repoPicker").is_some());
+    assert_eq!(
+        app.find("settings.repoPicker").unwrap().label(),
+        Some("web")
+    );
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
     );
 }

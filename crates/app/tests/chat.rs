@@ -1434,8 +1434,7 @@ fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn the_new_chat_command_requires_a_selected_checkout(cx: &mut TestAppContext) {
-    let mut app = open_app_with(cx, layout);
-    app.workspace(|w, cx| w.set_current(None, cx));
+    let mut app = open_app(cx);
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "agent.chat"));
     assert!(!app.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { .. }))));
     assert!(app.activity(|s, _| s.message.is_some()));

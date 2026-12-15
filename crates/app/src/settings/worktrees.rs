@@ -159,7 +159,11 @@ impl Page {
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let about = "Extra checkouts of this repository, each on its own branch.";
-        let mut page = layout("settings.worktrees", "Worktrees", about, None, cx);
+        let title = match &self.target {
+            Some((scope, r)) => format!("Worktrees · {}", Workspace::get(cx).name_of_in(scope, r)),
+            None => "Worktrees".into(),
+        };
+        let mut page = layout("settings.worktrees", &title, about, None, cx);
         let Some((scope, repo)) = &self.target else {
             return page.child(
                 muted("Select a repository to manage its worktrees.", cx)

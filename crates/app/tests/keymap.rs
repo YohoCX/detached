@@ -287,3 +287,166 @@ fn keymap_recorder_keeps_buttons_on_one_row_as_chords_grow(cx: &mut TestAppConte
     assert_eq!(cancel_after.top(), cancel_before.top());
     assert!(cancel_after.right() <= page.right() + gpui_kit::px(1.));
 }
+
+#[gpui_kit::test]
+fn global_vcs_and_panel_chords_target_focused_view_repo_without_changing_current(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::actions;
+    use detached_core::sessions;
+    use kernel::doc::Doc;
+
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let a = sb.clone_pair("api");
+        let w = sb.clone_pair("web");
+        detached_core::api::add_folder(&sb.state, None, a.display().to_string()).unwrap();
+        detached_core::api::add_folder(&sb.state, None, w.display().to_string()).unwrap();
+        sb.git(&w, &["branch", "web-only"]);
+        let tree = sb.path("web-session-wt").display().to_string();
+        sb.git(&w, &["worktree", "add", "-b", "wt", &tree]);
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        session = sessions::adopt(&sb.state, &ws, "WebOnly", &[tree])
+            .unwrap()
+            .id;
+    });
+    let api = app.sb.path("api").display().to_string();
+    let web = app.sb.path("web").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    settle(app);
+
+    // On Overview with 2 repos, Cmd+9 and vcs.fetch ask via choose_checkout.
+    app.press("secondary-9");
+    wait_until(app, |cx| cx.find("palette").is_some());
+    app.press("escape");
+    wait_until(app, |cx| cx.find("palette").is_none());
+
+    assert!(app.update(|w, cx| actions::run(w, cx, "vcs.fetch")));
+    wait_until(app, |cx| cx.find("palette").is_some());
+    app.press("escape");
+    wait_until(app, |cx| cx.find("palette").is_none());
+
+    // Focus Processes picked to `web` while `current` stays `api`.
+    open_tab(app, "bottom.Processes");
+    wait_until(app, |cx| cx.find("processes.repo").is_some());
+    app.click("processes.repo");
+    let web_item = (0usize..4)
+        .find(|&i| {
+            app.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .expect("web menu item");
+    app.click(("menu.item", web_item));
+    wait_until(app, |cx| {
+        cx.find("processes.repo")
+            .is_some_and(|e| e.label() == Some("web"))
+    });
+
+    // VCS popup (Ctrl+V / Alt+`) -> Fetch targets `web`, not `api`.
+    app.update(|w, cx| actions::dispatch(w, cx, "vcs.popup"));
+    wait_until(app, |cx| cx.find("palette").is_some());
+    app.input("Fetch");
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize))
+            .is_some_and(|r| r.label() == Some("Fetch"))
+    });
+    app.press("enter");
+    wait_until(app, |cx| {
+        cx.activity(|a, _| a.message.as_ref().is_some_and(|m| m.text == "web: Fetched"))
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // vcs.prune and vcs.checkout target `web`.
+    assert!(app.update(|w, cx| actions::run(w, cx, "vcs.prune")));
+    wait_until(app, |cx| {
+        cx.activity(|a, _| {
+            a.message
+                .as_ref()
+                .is_some_and(|m| m.text == "web: pruned stale remote branches")
+        })
+    });
+    assert!(app.update(|w, cx| actions::run(w, cx, "vcs.checkout")));
+    wait_until(app, |cx| {
+        cx.find("branches.repo")
+            .is_some_and(|r| r.label() == Some("web"))
+            && (0usize..6).any(|i| {
+                cx.find(("branches.row", i))
+                    .is_some_and(|r| r.label() == Some("web-only"))
+            })
+    });
+    app.press("escape");
+    wait_until(app, |cx| cx.find("branches.popup").is_none());
+
+    // Cmd+9 (`panel.log`) opens Log on `web`, keeping `current == api`.
+    app.press("secondary-9");
+    wait_until(app, |cx| {
+        cx.find("doc.log")
+            .is_some_and(|e| e.label() == Some("Log · web"))
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // `agent.chat` opens a chat on `web` while `web` Log is focused, keeping `current == api`.
+    app.update(|w, cx| actions::dispatch(w, cx, "agent.chat"));
+    wait_until(app, |cx| {
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == web))
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // `vcs.pruneAll` acts on session repos (2 in Main, 1 in a single-repo named session).
+    assert!(app.update(|w, cx| actions::run(w, cx, "vcs.pruneAll")));
+    wait_until(app, |cx| {
+        cx.activity(|a, _| {
+            a.message
+                .as_ref()
+                .is_some_and(|m| m.text == "Pruned 2 of 2 repositories")
+        })
+    });
+    app.workspace(|w, cx| w.switch_session(&session, cx));
+    wait_until(app, |cx| cx.workspace(|w, _| w.session_repos().len() == 1));
+    assert!(app.update(|w, cx| actions::run(w, cx, "vcs.pruneAll")));
+    wait_until(app, |cx| {
+        cx.activity(|a, _| {
+            a.message
+                .as_ref()
+                .is_some_and(|m| m.text == "Pruned 1 of 1 repositories")
+        })
+    });
+
+    // Switch back to Main and verify sidebar "Prune Remote Branches" on `web` keeps `current == api`.
+    app.workspace(|w, cx| w.switch_session(sessions::MAIN, cx));
+    settle(app);
+    app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    open_tab(app, "tab.repos");
+    let web_row = app.update(|w, cx| {
+        w.render_frame(cx);
+        (0usize..10)
+            .find(|&i| {
+                w.try_find(("sidebar.row", i))
+                    .and_then(|e| e.description().map(str::to_owned))
+                    .is_some_and(|d| d.lines().next() == Some(web.as_str()))
+            })
+            .expect("web row in sidebar")
+    });
+    app.update(|w, cx| w.right_click(("sidebar.row", web_row), cx));
+    app.update(|w, cx| assert!(detached_app::ui::menu::pick("Prune Remote Branches", w, cx)));
+    wait_until(app, |cx| {
+        cx.activity(|a, _| {
+            a.message
+                .as_ref()
+                .is_some_and(|m| m.text == "web: pruned stale remote branches")
+        })
+    });
+    assert_eq!(
+        app.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}

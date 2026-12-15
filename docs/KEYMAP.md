@@ -54,7 +54,7 @@ press, scrolling or a focus change dismisses the labels.
 | `vcs.fetch` | Fetch the current repo | | M1 | V1 |
 | `vcs.fetchAll` / `vcs.pullAll` | Fetch / pull all repos | | M1 | V1 |
 | `vcs.checkout` / `vcs.newBranch` / `vcs.deleteBranch` | Checkout, new, delete branch | | M1 | V1 |
-| `vcs.prune` | Prune remote branches | | M1 | V1 |
+| `vcs.prune` / `vcs.pruneAll` | Prune remote branches (focused / all session repos) | | M1 | V1 |
 | `vcs.popup` | VCS operations popup | Ctrl+V / `` Alt+` `` on Linux | M1 | V3 |
 | `diff.show` | Show diff | Cmd+D | M1 | V2 |
 | `diff.next` / `diff.prev` | Next / previous change | F7 / Shift+F7 | M1 | V2 |

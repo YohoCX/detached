@@ -94,7 +94,14 @@ impl Render for Page {
             }
         });
         let about = "What the agents can load in this repository, and where it comes from.";
-        let mut page = layout("settings.skills", "Skills", about, Some(refresh), cx);
+        let title = match &self.repo {
+            Some(r) => format!(
+                "Skills · {}",
+                Workspace::get(cx).name_of_in(self.scope.id(), r)
+            ),
+            None => "Skills".into(),
+        };
+        let mut page = layout("settings.skills", &title, about, Some(refresh), cx);
         if let Machine::Host(host) = &self.scope.id().machine {
             page = page.child(tag("settings.skills.host", host.clone(), cx));
         }

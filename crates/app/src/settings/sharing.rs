@@ -686,7 +686,14 @@ impl Render for Page {
                 input.update(cx, |input, cx| input.set_value(value, window, cx));
             }
         }
-        let mut page = layout("settings.sharing", "Sharing", about, refresh, cx);
+        let title = match &self.target.1 {
+            Some(r) => format!(
+                "Sharing · {}",
+                Workspace::get(cx).name_of_in(&self.target.0, r)
+            ),
+            None => "Sharing".into(),
+        };
+        let mut page = layout("settings.sharing", &title, about, refresh, cx);
         let linked = self.check.as_ref().filter(|check| {
             self.target.0 == check.scope && self.target.1.as_ref() == Some(&check.repo)
         });

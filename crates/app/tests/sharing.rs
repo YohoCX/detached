@@ -318,3 +318,51 @@ fn sharing_trust_and_untrusted_item_subrows_hold_layout_at_130_percent(cx: &mut 
         "Make local stays inside page: {move_b:?} vs {page:?}"
     );
 }
+
+#[gpui_kit::test]
+fn sharing_repo_picker_switches_to_other_repo_and_writes_without_changing_current(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let w = repo(sb, "web");
+        std::fs::create_dir_all(w.join(".detached/roles")).unwrap();
+        std::fs::write(w.join(".detached/roles/web-role.md"), "web role").unwrap();
+    });
+    let api = cx.sb.path("repos/api").display().to_string();
+    let web = cx.sb.path("repos/web").display().to_string();
+    let web_store = RepoStore::open(&cx.sb.state, std::path::Path::new(&web)).unwrap();
+    let api_store = RepoStore::open(&cx.sb.state, std::path::Path::new(&api)).unwrap();
+    let web_local = web_store.local.display().to_string();
+
+    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    cx.update(|_, cx| settings::open(cx, "sharing"));
+    wait_until(cx, |cx| cx.find("settings.repoPicker").is_some());
+    assert!(cx.find("sharing.roles.web-role.md.Shared.accept").is_none());
+
+    cx.click("settings.repoPicker");
+    let chosen = (0usize..4)
+        .find(|&n| {
+            cx.find(("menu.item", n))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .unwrap();
+    cx.click(("menu.item", chosen));
+    wait_until(cx, |cx| {
+        cx.find("sharing.local")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some(web_local.as_str())
+            && cx.find("sharing.roles.web-role.md.Shared.accept").is_some()
+    });
+    reveal_setting(cx, "sharing.default.roles");
+    cx.click("sharing.default.roles");
+    wait_until(cx, |_| {
+        web_store.defaults().unwrap().get(&Kind::Roles) == Some(&Scope::Shared)
+    });
+    assert_eq!(api_store.defaults().unwrap().get(&Kind::Roles), None);
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api)
+    );
+}

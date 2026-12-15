@@ -62,9 +62,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         "Processes",
         Group::View,
         |w, cx| {
-            if let Some(repo) = dock::bound_repo(cx) {
-                dock::open_doc(Doc::Process { repo }, true, w, cx);
-            }
+            dock::with_active_repo(
+                "Choose checkout for processes",
+                |repo, w, cx| dock::open_doc(Doc::Process { repo }, true, w, cx),
+                w,
+                cx,
+            );
         },
     )]
 }

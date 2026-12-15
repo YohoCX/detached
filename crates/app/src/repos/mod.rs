@@ -94,11 +94,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 fn register_actions(cx: &mut App) -> Vec<Registration> {
     use actions::Group::{Vcs, View};
     use actions::register;
-    let current = |f: fn(String, &mut App)| {
-        move |_: &mut _, cx: &mut App| {
-            if let Some(repo) = Workspace::get(cx).current() {
-                f(repo.to_string(), cx)
-            }
+    let has_repo = |cx: &App| {
+        dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty()
+    };
+    let has_session_repos = |cx: &App| !Workspace::get(cx).session_repos().is_empty();
+    let targeted = |title: &'static str, f: fn(String, &mut App)| {
+        move |w: &mut Window, cx: &mut App| {
+            dock::with_active_repo(title, move |repo, _, cx| f(repo, cx), w, cx);
         }
     };
     vec![
@@ -107,23 +109,27 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.update",
             "Update Project (Pull)",
             Vcs,
-            |cx| Workspace::get(cx).current().is_some(),
-            current(|r, cx| sync::sync_one(Kind::Pull, r, cx)),
+            has_repo,
+            targeted("Choose checkout to update", |r, cx| {
+                sync::sync_one(Kind::Pull, r, cx)
+            }),
         ),
         actions::register_when(
             cx,
             "vcs.fetch",
             "Fetch",
             Vcs,
-            |cx| Workspace::get(cx).current().is_some(),
-            current(|r, cx| sync::sync_one(Kind::Fetch, r, cx)),
+            has_repo,
+            targeted("Choose checkout to fetch", |r, cx| {
+                sync::sync_one(Kind::Fetch, r, cx)
+            }),
         ),
         actions::register_when(
             cx,
             "vcs.fetchAll",
             "Fetch All Repositories",
             Vcs,
-            |cx| !Workspace::get(cx).repos().is_empty(),
+            has_session_repos,
             |window, cx| sync::sync_repos(Kind::Fetch, window, cx),
         ),
         actions::register_when(
@@ -131,7 +137,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.pullAll",
             "Pull All Repositories",
             Vcs,
-            |cx| !Workspace::get(cx).repos().is_empty(),
+            has_session_repos,
             |window, cx| sync::sync_repos(Kind::Pull, window, cx),
         ),
         actions::register_when(
@@ -139,32 +145,46 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.checkout",
             "Checkout Branch…",
             Vcs,
-            |cx| Workspace::get(cx).current().is_some(),
-            |_, cx| branches::open(Some(Intent::Checkout), cx),
+            has_repo,
+            targeted("Choose checkout for branch", |r, cx| {
+                branches::open_for(Intent::Checkout, Some(r), cx)
+            }),
         ),
         actions::register_when(
             cx,
             "vcs.newBranch",
             "New Branch…",
             Vcs,
-            |cx| Workspace::get(cx).current().is_some(),
-            |_, cx| branches::open(Some(Intent::New), cx),
+            has_repo,
+            targeted("Choose checkout for new branch", |r, cx| {
+                branches::open_for(Intent::New, Some(r), cx)
+            }),
         ),
         actions::register_when(
             cx,
             "vcs.deleteBranch",
             "Delete Branch…",
             Vcs,
-            |cx| Workspace::get(cx).current().is_some(),
-            |_, cx| branches::open(Some(Intent::Delete), cx),
+            has_repo,
+            targeted("Choose checkout to delete branch", |r, cx| {
+                branches::open_for(Intent::Delete, Some(r), cx)
+            }),
         ),
         actions::register_when(
             cx,
             "vcs.prune",
             "Prune Remote Branches",
             Vcs,
-            |cx| Workspace::get(cx).current().is_some(),
-            current(sync::prune),
+            has_repo,
+            targeted("Choose checkout to prune", sync::prune),
+        ),
+        actions::register_when(
+            cx,
+            "vcs.pruneAll",
+            "Prune All Repositories",
+            Vcs,
+            has_session_repos,
+            |_, cx| sync::prune_repos(cx),
         ),
         register(cx, "app.settings", "Settings…", View, |_, cx| {
             settings::open(cx, "accounts")

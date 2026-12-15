@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::branches::{self, Intent};
-use super::sync::{Kind, preview_batch, sync_one_in};
+use super::sync::{Kind, preview_batch, prune_in, sync_one_in};
 use super::{State, add_folders, say, workspace_then};
 use crate::ui::key_hints::HintClick;
 use crate::ui::menu::copy_path;
@@ -802,6 +802,11 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
         .separator()
         .item("Fetch", one(Kind::Fetch))
         .item("Pull", one(Kind::Pull))
+        .item("Prune Remote Branches", {
+            let r = repo.to_string();
+            let scope = scope.clone();
+            move |_: &mut Window, cx: &mut App| prune_in(scope.clone(), r.clone(), cx)
+        })
         .separator()
         .item("Compare with Base Branch", compare)
         .item("Branches…", branches(Intent::Checkout))

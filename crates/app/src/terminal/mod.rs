@@ -145,7 +145,7 @@ impl Terminals {
 
 /// Types `line` into a shell in a new tab.
 pub fn run(line: &str, window: &mut Window, cx: &mut App) {
-    let cwd = dock::bound_repo(cx).or_else(home);
+    let cwd = dock::active_repo(cx).or_else(home);
     if let Some(cwd) = cwd
         && let Some(session) = open_local_tab(cwd, window, cx)
     {
@@ -160,7 +160,7 @@ pub(crate) fn run_host_agent(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let cwd = dock::bound_repo(cx);
+    let cwd = dock::active_repo(cx);
     open_hosted(scope, cwd, window, cx, move |scope, cx, cwd| {
         scope.open_agent_terminal(cx, cwd, id, install)
     });
@@ -250,7 +250,7 @@ pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) {
 
 pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
-    let cwd = cwd.or_else(|| dock::bound_repo(cx));
+    let cwd = cwd.or_else(|| dock::active_repo(cx));
     if scope.id().is_local() {
         if let Some(cwd) = local_shell_folder(cwd, false, cx) {
             if Ptys::get(cx).broker_available() {
@@ -266,7 +266,20 @@ pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut Ap
 }
 
 fn open_default(window: &mut Window, cx: &mut App) {
-    if Workspace::get(cx).scope().id().is_local() {
+    if dock::repo_ambiguous(cx) {
+        crate::search::choose_checkout(
+            "Choose checkout for terminal",
+            |repo, w, cx| {
+                if Workspace::get(cx).scope().id().is_local() {
+                    dock::terminal_below_in(Some(repo), w, cx);
+                } else {
+                    open_tab(repo, w, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    } else if Workspace::get(cx).scope().id().is_local() {
         dock::terminal_below(window, cx);
     } else {
         open_current(None, window, cx);
@@ -274,12 +287,22 @@ fn open_default(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
+    let local = Workspace::get(cx).scope().id().is_local();
+    if local && dock::repo_ambiguous(cx) {
+        crate::search::choose_checkout(
+            "Choose checkout for terminal",
+            |repo, w, cx| open_local_in(Some(repo), w, cx),
+            window,
+            cx,
+        );
+        return;
+    }
+    let repo = local.then(|| dock::active_repo(cx)).flatten();
+    open_local_in(repo, window, cx);
+}
+
+fn open_local_in(repo: Option<String>, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
-    let repo = if w.scope().id().is_local() {
-        dock::bound_repo(cx)
-    } else {
-        None
-    };
     let remote = !w.scope().id().is_local();
     let scope = w.scope().clone();
     if let Some(cwd) = local_shell_folder(repo, remote, cx) {

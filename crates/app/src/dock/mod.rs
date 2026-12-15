@@ -1259,8 +1259,21 @@ pub fn active_repo(cx: &App) -> Option<String> {
     w.session_current().map(String::from)
 }
 
-pub(crate) fn bound_repo(cx: &App) -> Option<String> {
-    active_repo(cx)
+/// Runs `f` on the focused view's repo, or asks via `choose_checkout` when focus is on
+/// Overview or an "All repos" view in a multi-repo session.
+pub(crate) fn with_active_repo(
+    title: &'static str,
+    f: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if repo_ambiguous(cx) {
+        crate::search::choose_checkout(title, f, window, cx);
+    } else if let Some(repo) = active_repo(cx) {
+        f(repo, window, cx);
+    } else {
+        crate::search::choose_checkout(title, f, window, cx);
+    }
 }
 
 pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx: &mut App) {
@@ -1274,12 +1287,16 @@ pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx:
     );
 }
 
-/// In the current repo, else the workspace's first folder; a missing worktree is skipped.
-pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
+pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut App) {
     crate::shell::enter_session(w, cx);
-    if let Some(cwd) = crate::terminal::local_shell_folder(bound_repo(cx), false, cx) {
+    if let Some(cwd) = crate::terminal::local_shell_folder(cwd, false, cx) {
         panes::terminal_below(cwd, w, cx);
     }
+}
+
+/// In the active repo, else the workspace's first folder; a missing worktree is skipped.
+pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
+    terminal_below_in(active_repo(cx), w, cx);
 }
 
 pub(crate) fn show_terminal_below(doc: Doc, w: &mut Window, cx: &mut App) {
