@@ -8,7 +8,7 @@ type Query {
   availableSearch(path: String!, pattern: String!, source: ReadSource!, rev: String, limit: Int): [Match!]
   playbook(name: String!, repo: String): String # conductor, work, brainstorm, plan-review, loop or cookbook; omit repo for the built-in
   sessions(repo: String): [Session!]!
-  councils(run: String): [Council!]!         # this session's runs and its conductor's; a participant its own run alone
+  councils(run: String, repo: String): [Council!]! # this session's runs and its conductor's; a participant its own run alone
   inbox(all: Boolean): [Message!]!           # this session's unread messages, or all; read once returned
   inboxPage(after: String, limit: Int, all: Boolean): [Message!]! # up to 32 KiB of text, default 50 rows (1-100). Pass the last cursor to continue.
   group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group
@@ -21,7 +21,7 @@ type Mission {
 enum MissionStage { NEW DRAFT AGREED }
 type Workspace {
   repos: [Repo!]! # attached checkouts visible to this session
-  current: Repo
+  current: Repo # this chat's repo when single-repo, null in multi-repo chats
   available: [WorkspaceRepo!] # main repositories available to attach in this workspace
   awaitingRepos: [AwaitingRepo!]! # checkouts with provisioning or availability issues
   nextStep: String
@@ -46,7 +46,7 @@ type Commit { sha: String!  author: String!  subject: String! }
 enum ReadSource { REVISION WORKTREE }
 type Match { path: String!  line: Int!  text: String!  repo: String!  source: ReadSource!  revision: String }
 type FileRead { path: String  text: String  repo: String!  source: ReadSource!  revision: String }
-type Council { run: String!  mode: String!  stage: String  participants: [Participant!]!
+type Council { run: String!  repo: String!  mode: String!  stage: String  participants: [Participant!]!
                findings: [Finding!]! }
 type Participant { name: String!  role: String!  model: String!  state: String! }
 type Finding { id: ID!  severity: String!  file: String!  line: Int!  title: String!  body: String!

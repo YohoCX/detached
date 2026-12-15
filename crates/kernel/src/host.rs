@@ -2,6 +2,7 @@
 //! Phase one, on the main thread, holds every Resource the query found not loaded and waits up to
 //! 10 s; phase two runs the query again over a new snapshot on the pool.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use detached_core::backend::Kind;
@@ -45,6 +46,8 @@ pub struct Identity {
     pub workset: Option<(String, String)>,
     /// The repos it works in. None reads the current workspace's.
     pub repos: Option<Vec<RepoInfo>>,
+    /// The chat's own repo when single-repo.
+    pub repo: Option<String>,
 }
 
 /// What a participant reads of its run: its own findings, and in verify the one it judges.
@@ -72,6 +75,7 @@ impl Identity {
             session: None,
             workset: None,
             repos: None,
+            repo: None,
         }
     }
 
@@ -85,6 +89,7 @@ impl Identity {
             session: None,
             workset: None,
             repos: None,
+            repo: None,
         }
     }
 
@@ -105,6 +110,7 @@ impl Identity {
                 can: &[
                     "proc", "define", "gate", "send", "watch", "council", "title",
                 ],
+                repo: (!repo.is_empty()).then(|| repo.into()),
                 ..Identity::owner()
             },
             Kind::Verifier | Kind::Untrusted => Identity::subject(repo, None),
@@ -123,11 +129,77 @@ impl Identity {
         }
     }
 
+    pub(crate) fn scope(&self, cx: &App) -> ScopeId {
+        self.workset.as_ref().map_or_else(
+            || Workspace::get(cx).local_id().clone(),
+            |(workspace, _)| ScopeId::local(workspace.clone()),
+        )
+    }
+
     /// The repos it reads: its own, or the current workspace's.
     pub fn repos<'a>(&'a self, cx: &'a App) -> &'a [RepoInfo] {
+        self.repos_in(Workspace::get(cx).local_id(), cx)
+    }
+
+    /// The repos it reads in `scope`: its own, or `scope`'s repos.
+    pub fn repos_in<'a>(&'a self, scope: &ScopeId, cx: &'a App) -> &'a [RepoInfo] {
         self.repos
             .as_deref()
-            .unwrap_or_else(|| Workspace::get(cx).local_repos())
+            .unwrap_or_else(|| Workspace::get(cx).repos_in(scope))
+    }
+
+    pub(crate) fn resolve_repo(
+        &self,
+        scope: &ScopeId,
+        defaults: Option<&[String]>,
+        repo: Option<&str>,
+        cx: &App,
+    ) -> std::result::Result<RepoInfo, String> {
+        let sees = |path: &str| self.subject.as_ref().is_none_or(|s| s.repo == path);
+        let all: Vec<&RepoInfo> = self
+            .repos_in(scope, cx)
+            .iter()
+            .filter(|r| sees(&r.path))
+            .collect();
+        let list = || {
+            all.iter()
+                .map(|r| r.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let target = match repo {
+            Some(r) => r,
+            None => {
+                if all.is_empty() {
+                    return Err("This session has no repos.".into());
+                }
+                let default = match defaults {
+                    Some([sole]) => Some(sole.as_str()),
+                    Some(_) => None,
+                    None => self
+                        .repo
+                        .as_deref()
+                        .filter(|c| all.iter().any(|r| r.path == *c))
+                        .or_else(|| (all.len() == 1).then_some(all[0].path.as_str())),
+                };
+                match default {
+                    Some(r) => r,
+                    None => {
+                        return Err(format!(
+                            "Specify repo: this session has multiple repos. Its repos: {}.",
+                            list()
+                        ));
+                    }
+                }
+            }
+        };
+        all.iter()
+            .find(|r| r.path == target)
+            .map(|r| (*r).clone())
+            .ok_or_else(|| match list() {
+                l if l.is_empty() => format!("{target} is not a repo of this session."),
+                l => format!("{target} is not a repo of this session. Its repos: {l}."),
+            })
     }
 
     pub fn may(&self, act: &Act) -> std::result::Result<(), String> {
@@ -152,11 +224,7 @@ impl Identity {
 
 /// Answers `query` as `who` sees the app: `{data, errors?}`, or why it was refused.
 pub fn query(cx: &mut App, who: &Identity, query: &str) -> Task<Result<Value>> {
-    let scope = who.workset.as_ref().map_or_else(
-        || Workspace::get(cx).local_id().clone(),
-        |(workspace, _)| ScopeId::local(workspace.clone()),
-    );
-    query_in(cx, scope, who, query)
+    query_in(cx, who.scope(cx), who, query)
 }
 
 pub(crate) fn query_in(
@@ -209,8 +277,12 @@ struct Held {
 
 fn hold(cx: &mut App, scope: &ScopeId, needs: &[Need]) -> Held {
     let mut held = Held::default();
+    let mut statuses = HashSet::new();
     for n in needs {
         match n {
+            Need::Status(repo) if statuses.insert(repo.as_str()) => {
+                crate::invalidate::status_in(cx, scope, repo).detach();
+            }
             Need::Mrs(repo, open) if !held.mrs.iter().any(|(r, o, _)| r == repo && o == open) => {
                 let filter = if *open { MrFilter::Open } else { MrFilter::All };
                 let route = crate::calls::Scope::local(scope.workspace.clone());
@@ -285,11 +357,8 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         })
     };
     let workspace = Workspace::get(cx);
-    let visible_repos = who
-        .repos
-        .as_deref()
-        .unwrap_or_else(|| workspace.repos_in(scope));
-    let repos = visible_repos
+    let visible_repos = who.repos_in(scope, cx);
+    let repos: Vec<RepoSnap> = visible_repos
         .iter()
         .filter(|r| sees(&r.path))
         .map(|info| RepoSnap {
@@ -299,7 +368,8 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
             skills: skills(&info.path),
             docs: docs(&info.path),
             processes: processes(&info.path),
-        });
+        })
+        .collect();
     let sessions = session::all(cx)
         .filter(|_| who.subject.is_none())
         .filter_map(|s| {
@@ -355,16 +425,26 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         .as_ref()
         .is_some_and(|(_, id)| id != detached_core::sessions::MAIN);
     let session_needs_repos = catalog.is_some() && named && visible_repos.is_empty();
+    let has = |path: &str| repos.iter().any(|r| r.info.path == path);
+    let current = if *who == Identity::owner() {
+        workspace
+            .current_in(scope)
+            .filter(|c| has(c))
+            .map(String::from)
+    } else {
+        who.repo
+            .as_deref()
+            .filter(|c| has(c))
+            .map(String::from)
+            .or_else(|| (repos.len() == 1).then(|| repos[0].info.path.clone()))
+    };
     Snap {
-        repos: repos.collect(),
+        repos,
         catalog,
         mission: who.workset.clone().filter(|_| who.can.contains(&"mission")),
         awaiting_repos,
         session_needs_repos,
-        current: workspace
-            .current_in(scope)
-            .filter(|c| sees(c) && visible_repos.iter().any(|r| r.path == *c))
-            .map(String::from),
+        current,
         sessions: sessions.collect(),
         inbox: me
             .and_then(|id| m.saved.inboxes.get(id))
@@ -442,6 +522,7 @@ fn councils(cx: &App, who: &Identity, visible_repos: &[RepoInfo]) -> Vec<Council
         });
         all.push(CouncilSnap {
             run: p.run.clone(),
+            repo: p.repo.clone(),
             mode: p.start.mode.clone(),
             stage: p.state.stage.map(|s| format!("{s:?}").to_lowercase()),
             participants: participants.collect(),

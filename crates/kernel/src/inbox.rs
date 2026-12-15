@@ -1359,11 +1359,25 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
 /// `watcher`'s `watch`: one message into its inbox once the process is ready or the pipeline
 /// ended.
 pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Result<String> {
-    let found = who.repos(cx).iter().find(|r| r.path == w.repo);
-    let repo = found.map(|r| r.name.clone());
-    let repo = repo.ok_or_else(|| Error::Other(format!("This session has no repo {}.", w.repo)))?;
+    let scope = who.scope(cx);
+    watch_in(cx, watcher, &scope, who, None, &mut w.clone())
+}
+
+pub(crate) fn watch_in(
+    cx: &mut App,
+    watcher: &str,
+    scope: &ScopeId,
+    who: &Identity,
+    defaults: Option<&[String]>,
+    w: &mut WatchAct,
+) -> Result<String> {
+    let found = who
+        .resolve_repo(scope, defaults, w.repo.as_deref(), cx)
+        .map_err(Error::Other)?;
+    w.repo = Some(found.path.clone());
+    let (repo_path, repo) = (found.path, found.name);
     if let Some(name) = &w.process {
-        let p = proc::get(cx, &w.repo, name).filter(|p| p.read(cx).running());
+        let p = proc::get(cx, &repo_path, name).filter(|p| p.read(cx).running());
         let p = p.ok_or_else(|| Error::Other(format!("{name} does not run in {repo}.")))?;
         let said = format!("The process {name} in {repo}");
         let run = p.clone();
@@ -1371,7 +1385,7 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
         on_change(
             cx,
             watcher,
-            &w.repo,
+            &repo_path,
             target,
             &p,
             (),
@@ -1400,19 +1414,10 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
     });
     let target = given.map_or_else(|| "pipeline".into(), |p| format!("pipeline #{p}"));
     let said = format!("Watching {which} in {repo}: one message once it ends.");
-    let workspace = who.workset.as_ref().map_or_else(
-        || {
-            crate::workspace::Workspace::get(cx)
-                .local_id()
-                .workspace
-                .clone()
-        },
-        |(workspace, _)| workspace.clone(),
-    );
     let r = forge::pipelines(
         cx,
-        crate::calls::Scope::local(workspace),
-        &w.repo,
+        crate::calls::Scope::local(scope.workspace.clone()),
+        &repo_path,
         None,
         false,
     );
@@ -1456,7 +1461,7 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
         let (id, on) = (p.id, &p.ref_);
         Some(format!("Pipeline {id} on {on} in {repo}: {status}."))
     };
-    on_change(cx, watcher, &w.repo, target, &r, poll, check);
+    on_change(cx, watcher, &repo_path, target, &r, poll, check);
     Ok(said)
 }
 

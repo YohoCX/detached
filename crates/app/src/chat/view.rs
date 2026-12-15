@@ -2406,10 +2406,24 @@ impl ChatView {
                 .into_any_element(),
             Item::Act(act) => {
                 let text = match act {
-                    Act::Proc(p) => format!("{:?} the process {} in {}", p.op, p.name, p.repo),
-                    Act::Define(d) => format!("Defined the process {} in {}", d.name, d.repo),
-                    Act::Gate(g) => format!("Checked {}", g.repo),
-                    Act::Work(work) => format!("Started a worker in {}", work.repo),
+                    Act::Proc(p) => format!(
+                        "{:?} the process {} in {}",
+                        p.op,
+                        p.name,
+                        p.repo.as_deref().unwrap_or_default()
+                    ),
+                    Act::Define(d) => format!(
+                        "Defined the process {} in {}",
+                        d.name,
+                        d.repo.as_deref().unwrap_or_default()
+                    ),
+                    Act::Gate(g) => format!("Checked {}", g.repo.as_deref().unwrap_or_default()),
+                    Act::Work(work) => {
+                        format!(
+                            "Started a worker in {}",
+                            work.repo.as_deref().unwrap_or_default()
+                        )
+                    }
                     Act::Loop(plan) => format!("Started a plan loop on {}", plan.branch),
                     Act::Track(_) => "Updated the task list".into(),
                     Act::Name(n) => format!("Named the mission {}", n.name),
@@ -2419,8 +2433,14 @@ impl ChatView {
                     }
                     Act::Send(m) => format!("To {}: {}", super::name_of(&m.to, cx), m.text),
                     Act::Watch(w) => match &w.process {
-                        Some(p) => format!("Watching the process {p} in {}", w.repo),
-                        None => format!("Watching the pipeline in {}", w.repo),
+                        Some(p) => format!(
+                            "Watching the process {p} in {}",
+                            w.repo.as_deref().unwrap_or_default()
+                        ),
+                        None => format!(
+                            "Watching the pipeline in {}",
+                            w.repo.as_deref().unwrap_or_default()
+                        ),
                     },
                     act => format!("{act:?}"),
                 };

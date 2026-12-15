@@ -463,12 +463,12 @@ fn host_tools(
     who: Identity,
     me: WeakEntity<Session>,
     tx: mpsc::UnboundedSender<Job>,
-    room: Option<Arc<AppState>>,
+    core: Option<Arc<AppState>>,
 ) -> backend::Tools {
     let step = who.can.contains(&"report_step");
     let role = if step {
         tools::Role::Step
-    } else if room.is_some() {
+    } else if who.can.contains(&"mission") {
         tools::Role::Mission
     } else if who.can.contains(&"work") {
         tools::Role::Session
@@ -478,7 +478,7 @@ fn host_tools(
     let answer = move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
-        let repos = match (&room, &who.workset) {
+        let repos = match (&core, &who.workset) {
             (Some(core), Some((ws, id))) => {
                 Some(sessions::chat_repos(core, ws, id).map_err(|e| e.to_string())?)
             }
@@ -491,13 +491,18 @@ fn host_tools(
         let job: Job = match call {
             Call::Read(q) => Box::new(move |cx| {
                 let session = me.upgrade();
-                let who = Identity {
-                    session: session.as_ref().and_then(|s| s.read(cx).id.clone()),
-                    ..who
-                };
                 let read = match session {
                     Some(session) => {
-                        let scope = session.read(cx).workspace.clone();
+                        let s = session.read(cx);
+                        let scope = s.workspace.clone();
+                        let who = Identity {
+                            session: s.id.clone(),
+                            repo: match s.repos(cx).as_slice() {
+                                [sole] => Some(sole.clone()),
+                                _ => None,
+                            },
+                            ..who
+                        };
                         crate::host::query_in(cx, scope, &who, &q)
                     }
                     None => crate::host::query(cx, &who, &q),
@@ -505,14 +510,22 @@ fn host_tools(
                 cx.spawn(async move |_| _ = said.send(read.await.map_err(|e| e.to_string())))
                     .detach();
             }),
-            Call::Act(Act::Proc(p)) => {
+            Call::Act(Act::Proc(mut p)) => {
                 who.may(&Act::Proc(p.clone()))?;
                 Box::new(move |cx| {
-                    if step && !me.upgrade().is_some_and(|s| s.read(cx).step_active()) {
+                    let Some(session) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let (scope, defaults, active) = {
+                        let s = session.read(cx);
+                        (s.workspace.clone(), s.repos(cx), s.step_active())
+                    };
+                    if step && !active {
                         _ = said.send(Err("The plan step is no longer running.".into()));
                         return;
                     }
-                    let done = crate::proc::act(cx, &who, &p);
+                    let done = crate::proc::act_in(cx, &scope, &who, Some(&defaults), &mut p);
                     cx.spawn(async move |cx| {
                         let done = done.await;
                         if done.is_ok() {
@@ -538,35 +551,51 @@ fn host_tools(
                         .detach();
                 })
             }
-            Call::Act(Act::Gate(check)) => {
+            Call::Act(Act::Gate(mut check)) => {
                 who.may(&Act::Gate(check.clone()))?;
                 Box::new(move |cx| {
                     let Some(session) = me.upgrade() else {
                         _ = said.send(Err("The session is gone.".into()));
                         return;
                     };
-                    if who.subject.is_some() || !who.repos(cx).iter().any(|r| r.path == check.repo)
-                    {
-                        _ = said.send(Err(format!("This session has no checkout {}.", check.repo)));
+                    let (scope, defaults, ready) = {
+                        let s = session.read(cx);
+                        (
+                            s.workspace.clone(),
+                            s.repos(cx),
+                            s.state == State::Running && !s.cancelled && s.gate_op.is_none(),
+                        )
+                    };
+                    if who.subject.is_some() {
+                        _ = said.send(Err("This session cannot gate.".into()));
                         return;
                     }
-                    let s = session.read(cx);
-                    if s.state != State::Running || s.cancelled || s.gate_op.is_some() {
+                    let repo = match who.resolve_repo(
+                        &scope,
+                        Some(&defaults),
+                        check.repo.as_deref(),
+                        cx,
+                    ) {
+                        Ok(r) => r.path,
+                        Err(e) => {
+                            _ = said.send(Err(e));
+                            return;
+                        }
+                    };
+                    if !ready {
                         _ = said.send(Err("The session cannot start a check right now.".into()));
                         return;
                     }
+                    check.repo = Some(repo.clone());
                     let op = blocking::QueryId::new(cx);
                     let id = op.id;
                     session.update(cx, |s, _| s.gate_op = Some(op));
-                    let (core, repo) = (crate::core(cx).clone(), check.repo.clone());
-                    let done = blocking::run(cx, move || gate::run(&core, Path::new(&repo), id));
+                    let (core, run_repo) = (crate::core(cx).clone(), repo.clone());
+                    let done =
+                        blocking::run(cx, move || gate::run(&core, Path::new(&run_repo), id));
                     cx.spawn(async move |cx| {
                         let done = done.await;
-                        let repo = check.repo.clone();
-                        cx.update(|cx| {
-                            let scope = Workspace::get(cx).local_id().clone();
-                            crate::invalidate::checked(cx, &scope, &repo);
-                        });
+                        cx.update(|cx| crate::invalidate::checked(cx, &scope, &repo));
                         me.update(cx, |s, cx| {
                             s.gate_op = None;
                             if done.is_ok() && !s.cancelled {
@@ -760,16 +789,26 @@ fn host_tools(
                     .detach();
                 })
             }
-            Call::Act(act @ (Act::Send(_) | Act::Watch(_) | Act::Title(_))) => {
+            Call::Act(mut act @ (Act::Send(_) | Act::Watch(_) | Act::Title(_))) => {
                 who.may(&act)?;
                 Box::new(move |cx| {
-                    let Some(id) = me.upgrade().and_then(|s| s.read(cx).id.clone()) else {
+                    let Some(session) = me.upgrade() else {
                         _ = said.send(Err("The session is gone.".into()));
                         return;
                     };
-                    let done = match &act {
+                    let (id, scope, defaults) = {
+                        let s = session.read(cx);
+                        (s.id.clone(), s.workspace.clone(), s.repos(cx))
+                    };
+                    let Some(id) = id else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = match &mut act {
                         Act::Send(m) => inbox::send(cx, &id, m),
-                        Act::Watch(w) => Task::ready(inbox::watch(cx, &id, &who, w)),
+                        Act::Watch(w) => {
+                            Task::ready(inbox::watch_in(cx, &id, &scope, &who, Some(&defaults), w))
+                        }
                         Act::Title(t) => retitle(id, t.title.clone(), cx),
                         _ => unreachable!("matched above"),
                     };
@@ -1241,11 +1280,11 @@ impl Session {
                     ],
                 };
             }
-            let core = spec.session_chat.then(|| crate::core(cx).clone());
-            let repos = if core.is_some() {
+            let core = (workset.is_some() && worker.is_none()).then(|| crate::core(cx).clone());
+            let repos = if spec.session_chat {
                 vec![]
             } else {
-                repos.unwrap_or_else(|| who.repos(cx).to_vec())
+                repos.unwrap_or_else(|| who.repos_in(&scope, cx).to_vec())
             };
             workspace.update(cx, |w, cx| {
                 for repo in &repos {
@@ -1869,7 +1908,7 @@ impl Session {
 
     /// The repos the session snapshots: its own, or each one of its workspace in its folder.
     pub fn repos(&self, cx: &App) -> Vec<String> {
-        let all = self.who.repos(cx);
+        let all = self.who.repos_in(&self.workspace, cx);
         if self.spec.session_chat {
             return all.iter().map(|r| r.path.clone()).collect();
         }
@@ -3654,7 +3693,7 @@ impl Snapshot {
             model: s.spec.model.clone(),
             effort: s.spec.effort.clone(),
             workset: s.who.workset.clone(),
-            repos: s.who.repos(cx).to_vec(),
+            repos: s.who.repos_in(&s.workspace, cx).to_vec(),
             worker: s.is_worker(),
             metrics: s.turn_metrics().cloned(),
             queued: s.queued(),

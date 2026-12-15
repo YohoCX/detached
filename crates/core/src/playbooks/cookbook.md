@@ -1,8 +1,9 @@
 # Cookbook
 
 Recipes for Detached's host tools; how to conduct a mission is in `{ playbook(name: "conductor") }`. A `graphql` block is a `detached_read` query; a `json` block is
-`detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are
-absolute; take them from the first recipe. An action your session lacks is refused by name.
+`detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are absolute; take them from the first recipe. `repo` may be omitted in single-repo
+chats for `proc`, `define`, `gate`, `watch`, `council` and `work`, and must be given when a session
+has multiple repos. An action your session lacks is refused by name.
 Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. The owner approves
 the mission scope once, in every mode. Each recipe describes the action-specific confirmation.
 
@@ -170,9 +171,9 @@ Other subjects: `{"mr": 7}` (review, gate, triage), `{"issue": 3}` (triage), `{"
 ```
 
 ### Read a Council's result
-The result arrives in your inbox when the run ends; read one run's findings only to act on them:
+The result arrives in your inbox when the run ends; read one run's findings (or filter by `repo`) only to act on them:
 ```graphql
-{ councils(run: "<run id>") { run mode stage findings { id severity file line title verdict } } }
+{ councils(run: "<run id>") { run repo mode stage findings { id severity file line title verdict } } }
 ```
 
 ## Session and mission (a named session's chat)

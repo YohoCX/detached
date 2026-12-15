@@ -659,7 +659,7 @@ fn a_subject_reads_its_repo_alone_and_its_mr_alone(cx: &mut TestAppContext) {
     let out = ask(cx, &Identity::subject(&b, None), &q);
     assert_eq!(
         out["data"],
-        json!({"workspace": {"repos": [{"name": "b", "mrs": null}], "current": null},
+        json!({"workspace": {"repos": [{"name": "b", "mrs": null}], "current": {"name": "b"}},
             "other": {"name": "b"}, "mine": null})
     );
     let out = ask(
@@ -877,4 +877,525 @@ fn only_a_chat_may_start_a_council() {
         reply_to: None,
     });
     assert_eq!(Identity::fix().may(&send), Ok(()));
+}
+
+#[gpui::test]
+fn identity_repos_in_respects_session_scope(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let api = sb.path("api");
+    let web = sb.path("web");
+    for path in [&api, &web] {
+        std::fs::create_dir_all(path).unwrap();
+        sb.git(path, &["init", "-q"]);
+        sb.commit(path, "f", "x\n", "initial");
+    }
+    let (ws1, _) = api::add_folder_in(&sb.state, None, api.display().to_string()).unwrap();
+    let ws2 = api::save_workspace(&sb.state, "Web".into(), None).unwrap();
+    api::add_folder_in(&sb.state, Some(ws2.clone()), web.display().to_string()).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    let s1 = ScopeId::local(ws1.clone());
+    let s2 = ScopeId::local(ws2.clone());
+    wait_until(cx, |cx| !Workspace::get(cx).repos_in(&s1).is_empty());
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(ws2.clone(), cx)));
+    wait_until(cx, |cx| !Workspace::get(cx).repos_in(&s2).is_empty());
+
+    let who = Identity::owner();
+    cx.read(|cx| {
+        assert_eq!(
+            who.repos_in(&s1, cx)
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["api"]
+        );
+        assert_eq!(
+            who.repos_in(&s2, cx)
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["web"]
+        );
+    });
+}
+
+#[gpui::test]
+fn unloaded_repo_status_loads_on_demand_for_detached_read(cx: &mut TestAppContext) {
+    let (_dir, _forge, a, b) = boot(cx);
+    std::fs::write(Path::new(&b).join("dirty.txt"), "changed\n").unwrap();
+    cx.update(|cx| {
+        Repo::update(cx, &b, |r, _| r.status = None);
+        assert!(Repo::get(cx, &b).unwrap().status.is_none());
+    });
+    let q = format!(
+        r#"{{ repo(path: {b:?}) {{ name branch ahead behind status {{ changed files {{ path kind }} }} }} }}"#
+    );
+    let out = ask(cx, &Identity::of(Kind::Chat, &a), &q);
+    assert!(out.get("errors").is_none(), "{out}");
+    assert_eq!(out["data"]["repo"]["name"], "b");
+    assert_eq!(out["data"]["repo"]["branch"], "main");
+    assert_eq!(out["data"]["repo"]["status"]["changed"], 1);
+    assert_eq!(
+        out["data"]["repo"]["status"]["files"],
+        json!([{"path": "dirty.txt", "kind": "UNTRACKED"}])
+    );
+}
+
+#[gpui::test]
+fn workspace_current_ignores_ui_clicks_for_agents_and_is_null_in_multi_repo_sessions(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, _forge, a, b) = boot(cx);
+    let q = "{ workspace { current { path name } } }";
+    let single = Identity::of(Kind::Chat, &a);
+    let multi = Identity {
+        workset: Some((
+            cx.read(|cx| Workspace::get(cx).local_id().workspace.clone()),
+            "s1".into(),
+        )),
+        repos: Some(cx.read(|cx| Workspace::get(cx).repos().to_vec())),
+        ..Identity::of(Kind::Chat, "")
+    };
+
+    assert_eq!(
+        ask(cx, &single, q)["data"]["workspace"]["current"]["path"],
+        a
+    );
+    assert_eq!(
+        ask(cx, &multi, q)["data"]["workspace"]["current"],
+        Value::Null
+    );
+    assert_eq!(
+        ask(cx, &Identity::owner(), q)["data"]["workspace"]["current"]["path"],
+        a
+    );
+
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.set_current(Some(b.clone()), cx)));
+    assert_eq!(
+        cx.read(|cx| Workspace::get(cx).current().map(String::from)),
+        Some(b.clone())
+    );
+
+    assert_eq!(
+        ask(cx, &single, q)["data"]["workspace"]["current"]["path"],
+        a,
+        "agent current stays on its own repo"
+    );
+    assert_eq!(
+        ask(cx, &multi, q)["data"]["workspace"]["current"],
+        Value::Null
+    );
+    assert_eq!(
+        ask(cx, &Identity::owner(), q)["data"]["workspace"]["current"]["path"],
+        b
+    );
+}
+
+#[gpui::test]
+fn councils_exposes_repo_and_filters_by_repo(cx: &mut TestAppContext) {
+    use detached_core::adapters::{BLOCK, CLAUDE, Config, CouncilStart};
+    use detached_core::backend::Spec;
+    use detached_core::council::run::{Over, Start};
+
+    let sb = Sandbox::new();
+    let cli = detached_core::testutil::claude::fake();
+    let claude_dir = sb.path("claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    {
+        let mut env = sb.state.env.write().unwrap();
+        env.vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude_dir.display().to_string()));
+        for &k in CLAUDE.env {
+            if !env.vars.iter().any(|(n, _)| n == k) {
+                env.vars.push((k.into(), String::new()));
+            }
+        }
+    }
+    sb.state
+        .set_block(
+            BLOCK,
+            Config {
+                cli: [(CLAUDE.id.into(), cli.display().to_string())].into(),
+                council: CouncilStart::Free,
+                ..Config::default()
+            },
+        )
+        .unwrap();
+    let folder = sb.path("repos");
+    for name in ["api", "web"] {
+        let repo = folder.join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.commit(&repo, "f", "x\n", "initial");
+    }
+    sb.state
+        .add_folder(None, folder.display().to_string())
+        .unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| {
+        let repos = Workspace::get(cx).repos();
+        repos.iter().any(|r| r.name == "api") && repos.iter().any(|r| r.name == "web")
+    });
+    let path = |name: &str| {
+        cx.read(|cx| {
+            Workspace::get(cx)
+                .repos()
+                .iter()
+                .find(|r| r.name == name && r.worktree_of.is_none())
+                .unwrap()
+                .path
+                .clone()
+        })
+    };
+    let (api, web) = (path("api"), path("web"));
+    let start = |repo: &str, cx: &mut TestAppContext| {
+        let s = Start {
+            repo: repo.into(),
+            mode: "dialectic".into(),
+            over: Over::Question(format!("Question for {repo}?")),
+            branch: "main".into(),
+            remote: false,
+            base: "main".into(),
+            untrusted: false,
+            head: None,
+            budget: None,
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+            roles: vec![],
+            codex: false,
+        };
+        cx.update(|cx| crate::council::live::start(s, cx))
+    };
+    let c_api = start(&api, cx);
+    let c_web = start(&web, cx);
+    let run_api = c_api.read_with(cx, |p, _| p.run.clone());
+    let run_web = c_web.read_with(cx, |p, _| p.run.clone());
+    let chat =
+        cx.update(|cx| session::Session::open(Spec::new(&CLAUDE, &api, Kind::Chat), None, cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let sid = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    c_api.update(cx, |p, _| p.askers.push(sid.clone()));
+    c_web.update(cx, |p, _| p.askers.push(sid.clone()));
+
+    let who = Identity {
+        session: Some(sid),
+        ..Identity::of(Kind::Chat, &api)
+    };
+    let all = ask(cx, &who, "{ councils { run repo } }");
+    assert_eq!(
+        all["data"]["councils"].as_array().unwrap().len(),
+        2,
+        "{all}"
+    );
+    let only_web = ask(
+        cx,
+        &who,
+        &format!("{{ councils(repo: {web:?}) {{ run repo }} }}"),
+    );
+    assert_eq!(
+        only_web["data"]["councils"],
+        json!([{"run": run_web, "repo": web}])
+    );
+    let only_api = ask(
+        cx,
+        &who,
+        &format!("{{ councils(repo: {api:?}) {{ run repo }} }}"),
+    );
+    assert_eq!(
+        only_api["data"]["councils"],
+        json!([{"run": run_api, "repo": api}])
+    );
+    c_api.update(cx, |p, cx| p.cancel(cx));
+    c_web.update(cx, |p, cx| p.cancel(cx));
+    drop(chat);
+    cx.update(|_| {});
+}
+
+#[gpui::test]
+fn detached_act_defaults_in_single_repo_accepts_other_and_rejects_ambiguous(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::{BLOCK, CLAUDE, Config, CouncilStart};
+    use detached_core::backend::Spec;
+    use detached_core::council::marks;
+    use detached_core::host::{CouncilAct, CouncilOver};
+    use detached_core::processes::{self, Agents, Definition, gate};
+    use detached_core::sessions;
+
+    let sb = Sandbox::new();
+    let cli = detached_core::testutil::claude::fake();
+    let claude_dir = sb.path("claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    {
+        let mut env = sb.state.env.write().unwrap();
+        env.vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude_dir.display().to_string()));
+        for &k in CLAUDE.env {
+            if !env.vars.iter().any(|(n, _)| n == k) {
+                env.vars.push((k.into(), String::new()));
+            }
+        }
+    }
+    sb.state
+        .set_block(
+            BLOCK,
+            Config {
+                cli: [(CLAUDE.id.into(), cli.display().to_string())].into(),
+                council: CouncilStart::Free,
+                ..Config::default()
+            },
+        )
+        .unwrap();
+    let folder = sb.path("repos");
+    for name in ["api", "web"] {
+        let repo = folder.join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.commit(&repo, "f", "x\n", "initial");
+        let cmd = format!("echo ok-{name}");
+        processes::save(
+            &sb.state,
+            &repo,
+            &Definition {
+                name: gate::NAME.into(),
+                command: cmd,
+                agents: Agents::Start,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        marks::mark_repo(&sb.state, &repo.display().to_string()).unwrap();
+    }
+    let (ws, _) = api::add_folder_in(&sb.state, None, folder.display().to_string()).unwrap();
+    let mut wts = vec![];
+    for name in ["api", "web"] {
+        let main = folder.join(name);
+        let wt = sb.path(&format!("{name}-wt"));
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "topic", wt.to_str().unwrap()],
+        );
+        marks::mark_repo(&sb.state, &wt.display().to_string()).unwrap();
+        wts.push(wt.display().to_string());
+    }
+    let set = sessions::adopt(&sb.state, &ws, "Both", &wts).unwrap();
+    let scratch = sessions::chat_root(&sb.state, &ws, &set.id)
+        .unwrap()
+        .join("chat-0");
+    std::fs::create_dir_all(&scratch).unwrap();
+
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| {
+        let repos = Workspace::get(cx).repos();
+        repos.iter().any(|r| r.name == "api") && repos.iter().any(|r| r.name == "web")
+    });
+    let path = |name: &str| {
+        cx.read(|cx| {
+            Workspace::get(cx)
+                .repos()
+                .iter()
+                .find(|r| r.name == name && r.worktree_of.is_none())
+                .unwrap()
+                .path
+                .clone()
+        })
+    };
+    let (api, web) = (path("api"), path("web"));
+
+    let turn = |chat: &gpui::Entity<session::Session>, prompt: &str, cx: &mut TestAppContext| {
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+        wait_until(cx, |cx| {
+            let s = chat.read(cx);
+            s.state == State::Idle && s.items.len() > from + 1
+        });
+        chat.read_with(cx, |s, _| {
+            s.items[from..]
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+        })
+    };
+
+    // Single-repo chat on `api` in a two-repo workspace: omitted `repo` defaults to `api`, explicit `web` works.
+    let single =
+        cx.update(|cx| session::Session::open(Spec::new(&CLAUDE, &api, Kind::Chat), None, cx));
+    wait_until(cx, |cx| single.read(cx).state == State::Idle);
+
+    let default_gate: Value = serde_json::from_str(&turn(
+        &single,
+        &format!("act {}", json!({"action": "gate", "args": {}})),
+        cx,
+    ))
+    .unwrap();
+    assert_eq!(default_gate["passed"], true);
+    assert!(default_gate["logQuery"].as_str().unwrap().contains(&api));
+
+    let web_gate: Value = serde_json::from_str(&turn(
+        &single,
+        &format!("act {}", json!({"action": "gate", "args": {"repo": web}})),
+        cx,
+    ))
+    .unwrap();
+    assert_eq!(web_gate["passed"], true);
+    assert!(web_gate["logQuery"].as_str().unwrap().contains(&web));
+
+    // Omitting `repo` on `proc` and `watch` defaults to `api` (fails on missing proc, not repo validation).
+    let proc_out = turn(
+        &single,
+        &format!(
+            "act {}",
+            json!({"action": "proc", "args": {"op": "stop", "name": "dev"}})
+        ),
+        cx,
+    );
+    assert!(
+        !proc_out.contains("Specify repo") && !proc_out.contains("not a repo"),
+        "{proc_out}"
+    );
+    let watch_out = turn(
+        &single,
+        &format!(
+            "act {}",
+            json!({"action": "watch", "args": {"process": "dev"}})
+        ),
+        cx,
+    );
+    assert!(watch_out.contains("does not run in api"), "{watch_out}");
+
+    // Multi-repo named session chat: omitted `repo` is rejected listing both repos.
+    let multi_spec = Spec::new(&CLAUDE, scratch.to_str().unwrap(), Kind::Chat);
+    let multi = cx.update(|cx| {
+        session::Session::open_in_workset(
+            multi_spec,
+            None,
+            vec![],
+            (ws.clone(), set.id.clone()),
+            cx,
+        )
+    });
+    wait_until(cx, |cx| multi.read(cx).state == State::Idle);
+    // Sync session repos by running one host query first.
+    let multi_cur: Value = serde_json::from_str(&turn(
+        &multi,
+        "query { workspace { current { path } repos { path } } }",
+        cx,
+    ))
+    .unwrap();
+    assert_eq!(multi_cur["data"]["workspace"]["current"], Value::Null);
+    assert_eq!(
+        multi_cur["data"]["workspace"]["repos"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    for (name, args) in [
+        ("gate", json!({})),
+        ("proc", json!({"op": "stop", "name": "dev"})),
+        ("define", json!({"name": "dev", "command": "echo hi"})),
+        ("watch", json!({"process": "dev"})),
+        ("work", json!({"brief": "do it"})),
+    ] {
+        let out = turn(
+            &multi,
+            &format!("act {}", json!({"action": name, "args": args})),
+            cx,
+        );
+        assert!(
+            out.contains("Specify repo") && out.contains(&wts[0]) && out.contains(&wts[1]),
+            "{name}: {out}"
+        );
+    }
+
+    let council_err = {
+        let task = cx.update(|cx| {
+            crate::council::launch::start(
+                cx,
+                multi.clone(),
+                CouncilAct {
+                    mode: "dialectic".into(),
+                    over: CouncilOver::Question("Which?".into()),
+                    repo: None,
+                    budget: None,
+                    intent: Some("pick".into()),
+                    focus: Some("cost".into()),
+                    criteria: None,
+                    paths: vec![],
+                    depth: None,
+                    lenses: vec![],
+                },
+            )
+        });
+        cx.foreground_executor().block_test(task).unwrap_err()
+    };
+    assert!(
+        council_err.contains("Specify repo")
+            && council_err.contains(&wts[0])
+            && council_err.contains(&wts[1]),
+        "{council_err}"
+    );
+    // `resolve_repo` with `defaults: None` honors `Identity.repo`, and empty `all` reports no repos.
+    cx.read(|cx| {
+        let scope = Workspace::get(cx).local_id().clone();
+        let chat_who = Identity::of(Kind::Chat, &api);
+        assert_eq!(
+            chat_who.resolve_repo(&scope, None, None, cx).unwrap().path,
+            api
+        );
+        let empty = Identity {
+            repos: Some(vec![]),
+            ..Identity::owner()
+        };
+        let bogus = [api.clone(), web.clone()];
+        assert_eq!(
+            empty
+                .resolve_repo(&scope, Some(&bogus), None, cx)
+                .unwrap_err(),
+            "This session has no repos."
+        );
+    });
+
+    // Non-session_chat in a named session syncs workset repos on host tool calls.
+    let member_chat = cx.update(|cx| {
+        session::Session::open_in_workset(
+            Spec::new(&CLAUDE, &wts[0], Kind::Chat),
+            None,
+            vec![],
+            (ws.clone(), set.id.clone()),
+            cx,
+        )
+    });
+    wait_until(cx, |cx| member_chat.read(cx).state == State::Idle);
+    assert!(!member_chat.read_with(cx, |s, _| s.spec.session_chat));
+    let other_watch = turn(
+        &member_chat,
+        &format!(
+            "act {}",
+            json!({"action": "watch", "args": {"repo": wts[1], "process": "dev"}})
+        ),
+        cx,
+    );
+    assert!(other_watch.contains("does not run in web"), "{other_watch}");
+    let own_watch = turn(
+        &member_chat,
+        &format!(
+            "act {}",
+            json!({"action": "watch", "args": {"process": "dev"}})
+        ),
+        cx,
+    );
+    assert!(own_watch.contains("does not run in api"), "{own_watch}");
+
+    drop(member_chat);
+    drop(single);
+    drop(multi);
+    cx.update(|_| {});
 }

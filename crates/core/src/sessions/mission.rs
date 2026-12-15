@@ -323,7 +323,7 @@ mod tests {
 
     fn work(request_id: Option<&str>, brief: &str) -> Act {
         Act::Work(WorkAct {
-            repo: "/fixture".into(),
+            repo: Some("/fixture".into()),
             brief: brief.into(),
             request_id: request_id.map(str::to_owned),
             agent: Default::default(),

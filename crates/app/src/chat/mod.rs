@@ -364,7 +364,7 @@ pub(crate) fn foreground_worker(worker: Entity<kernel::session::Session>, cx: &m
             owner.1.clone(),
             run.spec.repo.clone(),
             n,
-            run.who.repos(cx).to_vec(),
+            run.who.repos_in(run.workspace(), cx).to_vec(),
             cx,
         );
         session::track(&chat, cx);

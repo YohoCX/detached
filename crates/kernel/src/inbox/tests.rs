@@ -792,7 +792,7 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
     };
     processes::save(&f.core, Path::new(&f.repo), &def).unwrap();
     let w = |process: Option<&str>| WatchAct {
-        repo: f.repo.clone(),
+        repo: Some(f.repo.clone()),
         process: process.map(String::from),
         pipeline: None,
     };
@@ -869,7 +869,7 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     });
     wait_until(cx, |cx| held.loaded(cx).is_some_and(|r| r.value.is_some()));
     let w = WatchAct {
-        repo: a.clone(),
+        repo: Some(a.clone()),
         process: None,
         pipeline: None,
     };

@@ -51,6 +51,7 @@ pub struct Snap {
 
 pub struct CouncilSnap {
     pub run: String,
+    pub repo: String,
     pub mode: String,
     pub stage: Option<String>,
     /// Name, role, model and state.
@@ -334,7 +335,9 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Message", "read", |_, n, _| val(n.message().read)),
     ("Message", "report", |_, n, _| val(n.message().report)),
     ("Query", "councils", |c, _, a| {
-        let of = |p: &&CouncilSnap| text(a, "run").is_none_or(|r| p.run == r);
+        let of = |p: &&CouncilSnap| {
+            text(a, "run").is_none_or(|r| p.run == r) && text(a, "repo").is_none_or(|r| p.repo == r)
+        };
         Ok(Out::List(
             c.snap
                 .councils
@@ -345,6 +348,7 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         ))
     }),
     ("Council", "run", |_, n, _| val(&n.council().run)),
+    ("Council", "repo", |_, n, _| val(&n.council().repo)),
     ("Council", "mode", |_, n, _| val(&n.council().mode)),
     ("Council", "stage", |_, n, _| val(&n.council().stage)),
     ("Council", "participants", |_, n, _| {

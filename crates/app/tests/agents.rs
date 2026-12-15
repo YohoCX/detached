@@ -273,3 +273,214 @@ fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
             .claude
     }));
 }
+
+#[gpui_kit::test]
+fn agent_host_tools_work_across_two_repos_without_moving_ui_current(cx: &mut TestAppContext) {
+    use detached_core::adapters::CouncilStart;
+    use detached_core::backend::{Kind, Spec};
+    use detached_core::council::marks;
+    use detached_core::processes::{self, Agents as ProcAgents, Definition, gate};
+    use detached_core::sessions;
+    use kernel::repo::Repo;
+    use kernel::session::{Item, Session, State};
+    use kernel::workspace::Workspace;
+    use serde_json::{Value, json};
+
+    let cli = detached_core::testutil::claude::fake();
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &cli);
+        sb.state
+            .change_block(adapters::BLOCK, |c: &mut Config| {
+                c.council = CouncilStart::Free
+            })
+            .unwrap();
+        for name in ["api", "web"] {
+            let r = common::repo(sb, name);
+            processes::save(
+                &sb.state,
+                &r,
+                &Definition {
+                    name: gate::NAME.into(),
+                    command: format!("echo ok-{name}"),
+                    agents: ProcAgents::Start,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let path = r.canonicalize().unwrap().display().to_string();
+            marks::mark_repo(&sb.state, &path).unwrap();
+        }
+    });
+    wait_until(app, |cx| {
+        cx.update(|_, cx| Workspace::get(cx).repos().len() == 2)
+    });
+    let repo_path = |name: &str, app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            Workspace::get(cx)
+                .repos()
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .path
+                .clone()
+        })
+    };
+    let (api, web) = (repo_path("api", app), repo_path("web", app));
+
+    // Unload web's status and write an untracked file to prove detached_read refreshes it on demand.
+    std::fs::write(Path::new(&web).join("fresh.txt"), "hello\n").unwrap();
+    app.update(|_, cx| Repo::update(cx, &web, |r, _| r.status = None));
+    assert!(app.update(|_, cx| Repo::get(cx, &web).unwrap().status.is_none()));
+
+    let chat = app.update(|_, cx| Session::open(Spec::new(&CLAUDE, &api, Kind::Chat), None, cx));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| chat.read(cx).state == State::Idle)
+    });
+    let turn = |session: &gpui_kit::Entity<Session>, prompt: &str, app: &mut VisualTestContext| {
+        let from = app.update(|_, cx| session.read(cx).items.len());
+        app.update(|_, cx| session.update(cx, |s, cx| s.prompt(prompt.into(), cx)));
+        wait_until(app, |cx| {
+            cx.update(|_, cx| {
+                let s = session.read(cx);
+                s.state == State::Idle && s.items.len() > from + 1
+            })
+        });
+        app.update(|_, cx| {
+            session.read(cx).items[from..]
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+        })
+    };
+
+    // 1. Unloaded `web` status loads on demand via detached_read without changing UI current (`api`).
+    let status_read: Value = serde_json::from_str(&turn(
+        &chat,
+        &format!("query {{ repo(path: {web:?}) {{ branch status {{ changed }} }} }}"),
+        app,
+    ))
+    .unwrap();
+    assert!(status_read.get("errors").is_none(), "{status_read}");
+    assert_eq!(status_read["data"]["repo"]["branch"], "main");
+    assert_eq!(status_read["data"]["repo"]["status"]["changed"], 1);
+    assert_eq!(
+        app.update(|_, cx| Workspace::get(cx).current().map(String::from)),
+        Some(api.clone())
+    );
+
+    // 2. Switching UI current to `web` does not change `workspace.current` for the `api` chat.
+    app.workspace(|w, cx| w.set_current(Some(web.clone()), cx));
+    assert_eq!(
+        app.update(|_, cx| Workspace::get(cx).current().map(String::from)),
+        Some(web.clone())
+    );
+    let current_read: Value = serde_json::from_str(&turn(
+        &chat,
+        "query { workspace { current { path } } }",
+        app,
+    ))
+    .unwrap();
+    assert_eq!(current_read["data"]["workspace"]["current"]["path"], api);
+
+    // 3. detached_act defaults to `api` when repo is omitted and accepts explicit `web`.
+    let default_gate: Value = serde_json::from_str(&turn(
+        &chat,
+        &format!("act {}", json!({"action": "gate", "args": {}})),
+        app,
+    ))
+    .unwrap();
+    assert_eq!(default_gate["passed"], true);
+    assert!(default_gate["logQuery"].as_str().unwrap().contains(&api));
+
+    let web_gate: Value = serde_json::from_str(&turn(
+        &chat,
+        &format!("act {}", json!({"action": "gate", "args": {"repo": web}})),
+        app,
+    ))
+    .unwrap();
+    assert_eq!(web_gate["passed"], true);
+    assert!(web_gate["logQuery"].as_str().unwrap().contains(&web));
+
+    // 4. Council started on `web` is returned by `councils(repo: web)` with its `repo` field.
+    let council_act = json!({
+        "action": "council",
+        "args": {
+            "mode": "dialectic",
+            "repo": web,
+            "over": {"question": "Cache?"},
+            "intent": "choose",
+            "focus": "latency"
+        }
+    });
+    let started: Value =
+        serde_json::from_str(&turn(&chat, &format!("act {council_act}"), app)).unwrap();
+    let run_id = started["run"].as_str().unwrap().to_string();
+    let web_councils: Value = serde_json::from_str(&turn(
+        &chat,
+        &format!("query {{ councils(repo: {web:?}) {{ run repo }} }}"),
+        app,
+    ))
+    .unwrap();
+    assert_eq!(
+        web_councils["data"]["councils"],
+        json!([{"run": run_id, "repo": web}])
+    );
+    let api_councils: Value = serde_json::from_str(&turn(
+        &chat,
+        &format!("query {{ councils(repo: {api:?}) {{ run repo }} }}"),
+        app,
+    ))
+    .unwrap();
+    assert_eq!(api_councils["data"]["councils"], json!([]));
+
+    // 5. Multi-repo session chat has null `workspace.current` and rejects omitted `repo`.
+    let ws = app.update(|_, cx| Workspace::get(cx).local_id().workspace.clone());
+    let mut wts = vec![];
+    for (name, main) in [("api", &api), ("web", &web)] {
+        let wt = app.sb.path(&format!("{name}-session-wt"));
+        app.sb.git(
+            Path::new(main),
+            &["worktree", "add", "-qb", "s-topic", wt.to_str().unwrap()],
+        );
+        wts.push(wt.canonicalize().unwrap().display().to_string());
+    }
+    let set = app.update(|_, cx| sessions::adopt(kernel::core(cx), &ws, "Multi", &wts).unwrap());
+    let scratch = app.update(|_, cx| {
+        sessions::chat_root(kernel::core(cx), &ws, &set.id)
+            .unwrap()
+            .join("chat-0")
+    });
+    fs::create_dir_all(&scratch).unwrap();
+    let spec = Spec::new(&CLAUDE, scratch.to_str().unwrap(), Kind::Chat);
+    let multi = app.update(|_, cx| {
+        Session::open_in_workset(spec, None, vec![], (ws.clone(), set.id.clone()), cx)
+    });
+    wait_until(app, |cx| {
+        cx.update(|_, cx| multi.read(cx).state == State::Idle)
+    });
+    let multi_cur: Value = serde_json::from_str(&turn(
+        &multi,
+        "query { workspace { current { path } } }",
+        app,
+    ))
+    .unwrap();
+    assert_eq!(multi_cur["data"]["workspace"]["current"], Value::Null);
+    let rejected = turn(
+        &multi,
+        &format!("act {}", json!({"action": "gate", "args": {}})),
+        app,
+    );
+    assert!(
+        rejected.contains("Specify repo")
+            && rejected.contains(&wts[0])
+            && rejected.contains(&wts[1]),
+        "{rejected}"
+    );
+    assert_eq!(
+        app.update(|_, cx| Workspace::get(cx).current().map(String::from)),
+        Some(web)
+    );
+}

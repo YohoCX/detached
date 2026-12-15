@@ -644,24 +644,33 @@ impl Queue {
 /// An agent's `proc` action as `who`, on a repo of the workspace it reads: what it did, also in
 /// Events.
 pub fn act(cx: &mut App, who: &Identity, act: &ProcAct) -> Task<Result<String>> {
-    let (repo, name) = (act.repo.as_str(), act.name.as_str());
-    let sees = who.subject.as_ref().is_none_or(|s| s.repo == repo);
-    let mut repos = who.repos(cx).iter();
-    let Some(shown) = repos
-        .find(|r| r.path == repo)
-        .filter(|_| sees)
-        .map(|r| r.name.clone())
-    else {
-        let e = format!("This session has no repo {repo}.");
-        return Task::ready(Err(Error::Other(e)));
+    let scope = who.scope(cx);
+    act_in(cx, &scope, who, None, &mut act.clone())
+}
+
+pub(crate) fn act_in(
+    cx: &mut App,
+    scope: &ScopeId,
+    who: &Identity,
+    defaults: Option<&[String]>,
+    act: &mut ProcAct,
+) -> Task<Result<String>> {
+    let repo = match who.resolve_repo(scope, defaults, act.repo.as_deref(), cx) {
+        Ok(r) => r,
+        Err(e) => return Task::ready(Err(Error::Other(e))),
     };
+    act.repo = Some(repo.path.clone());
+    let name = act.name.as_str();
     let local_git = who.can.contains(&"report_step");
     let (done, verb) = match act.op {
-        Op::Start => (start_with(cx, repo, name, true, local_git), "started"),
-        Op::Stop => (stop(cx, repo, name, true), "stopped"),
-        Op::Restart => (restart_with(cx, repo, name, true, local_git), "restarted"),
+        Op::Start => (start_with(cx, &repo.path, name, true, local_git), "started"),
+        Op::Stop => (stop(cx, &repo.path, name, true), "stopped"),
+        Op::Restart => (
+            restart_with(cx, &repo.path, name, true, local_git),
+            "restarted",
+        ),
     };
-    let said = format!("An agent {verb} the process {name} in {shown}.");
+    let said = format!("An agent {verb} the process {name} in {}.", repo.name);
     cx.spawn(async move |cx| {
         done.await?;
         let event = said.clone();
@@ -676,15 +685,18 @@ pub(crate) fn define(
     cx: &mut App,
     who: &Identity,
     me: Entity<Session>,
-    act: DefineAct,
+    mut act: DefineAct,
 ) -> Task<std::result::Result<String, String>> {
-    let Some(shown) = (who.repos(cx).iter())
-        .find(|r| r.path == act.repo)
-        .map(|r| r.name.clone())
-    else {
-        return Task::ready(Err(format!("This session has no repo {}.", act.repo)));
+    let (scope, defaults, at) = {
+        let s = me.read(cx);
+        (s.workspace().clone(), s.repos(cx), s.turn_at())
     };
-    let at = me.read(cx).turn_at();
+    let resolved = match who.resolve_repo(&scope, Some(&defaults), act.repo.as_deref(), cx) {
+        Ok(r) => r,
+        Err(e) => return Task::ready(Err(e)),
+    };
+    let (repo_path, shown) = (resolved.path, resolved.name);
+    act.repo = Some(repo_path.clone());
     let def = Definition {
         name: act.name.clone(),
         command: act.command.clone(),
@@ -697,7 +709,7 @@ pub(crate) fn define(
         return Task::ready(Err(e.to_string()));
     }
     let core = crate::core(cx).clone();
-    let (repo, name) = (act.repo.clone(), act.name.clone());
+    let (repo, name) = (repo_path.clone(), act.name.clone());
     let was = blocking::run(cx, move || existing(&core, &repo, &name));
     cx.spawn(async move |cx| {
         let was = was.await.map_err(|e| e.to_string())?;
@@ -706,8 +718,7 @@ pub(crate) fn define(
             && access != Agents::Start
         {
             return Err(format!(
-                "{name} in {} has {access:?} access. Its owner keeps it out of agents' reach.",
-                act.repo
+                "{name} in {repo_path} has {access:?} access. Its owner keeps it out of agents' reach."
             ));
         }
         let free = was.is_none() && def.profile.is_none() && name != gate::NAME;
@@ -735,7 +746,7 @@ pub(crate) fn define(
         let mut result = match answer {
             Answer::Allow if cx.update(|cx| me.read(cx).same_turn(at)) => {
                 let saved = cx.update(|cx| {
-                    let (core, repo) = (crate::core(cx).clone(), act.repo.clone());
+                    let (core, repo) = (crate::core(cx).clone(), repo_path.clone());
                     blocking::run(cx, move || save_definition(&core, &repo, &def, was))
                 });
                 saved
@@ -747,8 +758,7 @@ pub(crate) fn define(
         };
         cx.update(|cx| {
             if result.is_ok() {
-                let scope = me.read(cx).workspace().clone();
-                crate::invalidate::process_definitions_changed(cx, &scope, &act.repo);
+                crate::invalidate::process_definitions_changed(cx, &scope, &repo_path);
             }
             me.update(cx, |s, cx| {
                 let ask = s

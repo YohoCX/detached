@@ -177,18 +177,16 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
     }
     let (scope, repo, name, at) = {
         let s = me.read(cx);
-        let all = s.who.repos(cx);
-        let repo = act.repo.clone().or_else(|| s.repos(cx).into_iter().next());
-        let repo = repo.unwrap_or_else(|| s.spec.repo.clone());
-        let Some(r) = all.iter().find(|r| r.path == repo) else {
-            let valid: Vec<_> = all.iter().map(|r| r.path.as_str()).collect();
-            let said = format!(
-                "{repo} is not a repo of this session. Its repos: {}.",
-                valid.join(", ")
-            );
-            return Task::ready(Err(said));
+        let scope = s.workspace().clone();
+        let defaults = s.repos(cx);
+        let r = match s
+            .who
+            .resolve_repo(&scope, Some(&defaults), act.repo.as_deref(), cx)
+        {
+            Ok(r) => r,
+            Err(e) => return Task::ready(Err(e)),
         };
-        (s.workspace().clone(), repo, r.name.clone(), s.turn_at())
+        (scope, r.path, r.name, s.turn_at())
     };
     let core = crate::core(cx).clone();
     let codex = {

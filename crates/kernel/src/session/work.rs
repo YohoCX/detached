@@ -99,7 +99,10 @@ impl Live {
         let previous = self.session.clone();
         let s = previous.read(cx);
         let (spec, id, worker) = (s.spec.clone(), s.id.clone(), s.worker.clone());
-        let (repos, owner) = (s.who.repos(cx).to_vec(), s.who.workset.clone());
+        let (repos, owner) = (
+            s.who.repos_in(s.workspace(), cx).to_vec(),
+            s.who.workset.clone(),
+        );
         let session = Session::open_with(spec, id, None, Some(repos), owner, worker, cx);
         session.update(cx, |s, cx| s.take_over(&previous, cx));
         *self = Self::watch(session, cx);
@@ -165,7 +168,7 @@ impl Live {
 pub(super) fn start(
     cx: &mut App,
     me: Entity<Session>,
-    act: WorkAct,
+    mut act: WorkAct,
 ) -> Task<Result<Value, String>> {
     let s = me.read(cx);
     let (Some(at), Some(conductor), Some(owner)) =
@@ -185,12 +188,20 @@ pub(super) fn start(
     if act.brief.trim().is_empty() {
         return Task::ready(Err("Give the worker a brief.".into()));
     }
+    let repo = match s
+        .who
+        .resolve_repo(s.workspace(), Some(&s.repos(cx)), act.repo.as_deref(), cx)
+    {
+        Ok(r) => r.path,
+        Err(e) => return Task::ready(Err(e)),
+    };
+    act.repo = Some(repo.clone());
     let operation = Act::Work(act.clone());
     let mission_revision = match super::mission::authorize(s, &operation, cx) {
         Ok(revision) => revision,
         Err(error) => return Task::ready(Err(error)),
     };
-    let asked = match spec(s, &act.repo, &act.agent, cx) {
+    let asked = match spec(s, &repo, &act.agent, cx) {
         Ok(spec) => spec,
         Err(e) => return Task::ready(Err(e)),
     };
@@ -217,7 +228,7 @@ pub(super) fn start(
         let checkout = cx.update(|cx| {
             let core = crate::core(cx).clone();
             let (ws, id) = owner.clone();
-            let repo = act.repo.clone();
+            let repo = repo.clone();
             let (scope, provider, effort) = (act.scope, asked.provider.id, asked.effort.clone());
             blocking::run(cx, move || {
                 let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
@@ -242,11 +253,11 @@ pub(super) fn start(
             None
         });
         let answer = cx.update(|cx| {
-            check_plan(cx, &act.repo)?;
+            check_plan(cx, &repo)?;
             if policy(&me, cx)? != CouncilStart::Ask {
                 return Ok::<_, String>(None);
             }
-            let mut input = json!({"checkout": act.repo, "brief": act.brief});
+            let mut input = json!({"checkout": repo, "brief": act.brief});
             if !act.agent.is_empty() {
                 input["agent"] = json!(act.agent);
             }
@@ -257,7 +268,7 @@ pub(super) fn start(
             let tool = Tool {
                 id: KIND.into(),
                 kind: Some(KIND.into()),
-                title: Some(format!("Start a worker in {}", act.repo)),
+                title: Some(format!("Start a worker in {repo}")),
                 input: Some(input),
                 ..Default::default()
             };
@@ -275,16 +286,16 @@ pub(super) fn start(
         }
         let baseline = cx.update(|cx| {
             let core = crate::core(cx).clone();
-            let path = act.repo.clone();
+            let path = repo.clone();
             blocking::run(cx, move || GitSnapshot::capture(&core, Path::new(&path)))
         }).await;
         let mut worker = cx.update(|cx| {
             policy(&me, cx)?;
-            check_plan(cx, &act.repo)?;
+            check_plan(cx, &repo)?;
             if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)? != mission_revision {
                 return Err("The mission scope changed before the worker opened.".into());
             }
-            let spec = spec(me.read(cx), &act.repo, &act.agent, cx)?;
+            let spec = spec(me.read(cx), &repo, &act.agent, cx)?;
             Ok::<_, String>(Live::open(spec, None, checkout, owner, Worker::Brief, cx))
         })?;
         let id = worker.ready(cx).await?;
@@ -294,7 +305,7 @@ pub(super) fn start(
         let (joined, dispatch) = cx.update(|cx| {
             policy(&me, cx)?;
             let dispatch = Dispatch {
-                conductor: conductor.clone(), checkout: act.repo.clone(), brief: act.brief.clone(),
+                conductor: conductor.clone(), checkout: repo.clone(), brief: act.brief.clone(),
                 revision: mission_revision, started_at: Some(detached_core::os::now()),
                 baseline: Some(baseline), ..Dispatch::default()
             };
@@ -326,7 +337,7 @@ pub(super) fn start(
                  something.",
                 act.brief
             );
-            let mut result = json!({"worker": id, "repo": act.repo});
+            let mut result = json!({"worker": id, "repo": repo});
             if act.scope.is_some() {
                 result["estimate"] = json!(estimate);
             }

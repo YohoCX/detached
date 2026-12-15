@@ -97,7 +97,13 @@ pub(super) fn authorize(run: &Session, act: &Act, cx: &App) -> Result<Option<u64
     }
     let allowed = match act {
         Act::Work(work) => current.brief.workers.iter().any(|approved| {
-            approved.repo == work.repo
+            let approved_repo = approved.repo.clone().or_else(|| {
+                run.who
+                    .resolve_repo(run.workspace(), Some(&run.repos(cx)), None, cx)
+                    .ok()
+                    .map(|r| r.path)
+            });
+            approved_repo == work.repo
                 && approved.brief == work.brief
                 && approved.scope == work.scope
                 && approved.agent == work.agent

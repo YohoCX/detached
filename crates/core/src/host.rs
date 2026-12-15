@@ -255,7 +255,8 @@ pub struct Done {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProcAct {
     pub op: Op,
-    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub name: String,
 }
 
@@ -263,7 +264,8 @@ pub struct ProcAct {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefineAct {
-    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub name: String,
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,13 +279,15 @@ pub struct DefineAct {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GateAct {
-    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkAct {
-    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub brief: String,
     #[serde(default, rename = "requestId", skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -348,7 +352,8 @@ pub struct SendAct {
 /// branch ends: `pipeline`'s, else the newest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WatchAct {
-    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub process: Option<String>,
     pub pipeline: Option<String>,
 }
@@ -534,9 +539,10 @@ fn tools(role: Role) -> Value {
         &["nothing_found"],
     );
     let proc = object(
-        json!({"op": one_of(&["start", "stop", "restart"]), "repo": s("The repo's path"),
+        json!({"op": one_of(&["start", "stop", "restart"]),
+            "repo": s("The repo's path; this session's when left out"),
             "name": s("The process's name")}),
-        &["op", "repo", "name"],
+        &["op", "name"],
     );
     if role == Role::Step {
         let report = object(
@@ -556,9 +562,10 @@ fn tools(role: Role) -> Value {
         &["to", "text"],
     );
     let watch = object(
-        json!({"repo": s("The repo's path"), "process": s("A running process's name"),
+        json!({"repo": s("The repo's path; this session's when left out"),
+            "process": s("A running process's name"),
             "pipeline": s("A pipeline's id; the branch's newest when neither is given")}),
-        &["repo"],
+        &[],
     );
     let council = object(
         json!({"mode": one_of(&["review", "gate", "triage", "plan-review", "dialectic", "brainstorm"]),
@@ -604,17 +611,17 @@ fn tools(role: Role) -> Value {
         &["query"],
     );
     let gate = object(
-        json!({"repo": s("The scoped checkout's absolute path")}),
-        &["repo"],
+        json!({"repo": s("The scoped checkout's absolute path; this session's when left out")}),
+        &[],
     );
     let define = object(
-        json!({"repo": s("The repo's path"),
+        json!({"repo": s("The repo's path; this session's when left out"),
             "name": s("The process's name: letters, digits, '.', '_' or '-'"),
             "command": s("The shell command that runs it"),
             "folder": s("Where it runs, relative to the repo; the repo when left out"),
             "ready": s("A regex: the first line of output it matches makes the process ready"),
             "profile": s("The env profile it runs with")}),
-        &["repo", "name", "command"],
+        &["name", "command"],
     );
     let mut actions = vec![
         "report_finding",
@@ -695,10 +702,10 @@ fn tools(role: Role) -> Value {
         );
         args.extend([
             object(
-                json!({"repo": s("The session worktree's absolute path"),
+                json!({"repo": s("The session worktree's absolute path; this session's when left out"),
                     "brief": s("Goal, allowed changes, expected result and check"),
                     "agent": agent, "scope": scope, "requestId": request}),
-                &["repo", "brief"],
+                &["brief"],
             ),
             object(
                 json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
@@ -893,6 +900,8 @@ mod tests {
         assert!(action["description"].as_str().unwrap().contains("logQuery"));
         let args = json!({"action": "gate", "args": {"repo": "/api"}});
         assert_eq!(call(&tools, ACT, args)["content"][0]["text"], "/api");
+        let omitted = json!({"action": "gate", "args": {}});
+        assert_eq!(call(&tools, ACT, omitted)["isError"], false);
         let extra = json!({"action": "gate", "args": {"repo": "/api", "command": "echo replaced"}});
         assert_eq!(call(&tools, ACT, extra)["isError"], true);
     }
@@ -942,6 +951,8 @@ mod tests {
         assert_eq!(got, args);
         let missing = json!({"action": "work", "args": {"repo": "/checkout"}});
         assert_eq!(call(&tools, ACT, missing)["isError"], true);
+        let default_repo = json!({"action": "work", "args": {"brief": "Change it"}});
+        assert_eq!(call(&tools, ACT, default_repo)["isError"], false);
         let mut scoped = args;
         scoped["args"]["scope"] = json!({
             "items": 1, "files": 2, "repos": 1, "owner_decisions": 1, "fits_context": true
@@ -969,12 +980,15 @@ mod tests {
         let i = names.iter().position(|n| n == "define").unwrap();
         assert_eq!(
             act["args"]["anyOf"][i]["required"],
-            json!(["repo", "name", "command"])
+            json!(["name", "command"])
         );
         let args = json!({"action": "define", "args": {"repo": "/api", "name": "dev",
             "command": "npm run dev", "ready": "listening"}});
         let answer = call(&tools, ACT, args);
         assert_eq!(answer["content"][0]["text"], r#"["dev",null,"listening"]"#);
+        let omitted =
+            json!({"action": "define", "args": {"name": "dev", "command": "npm run dev"}});
+        assert_eq!(call(&tools, ACT, omitted)["isError"], false);
         let extra = json!({"action": "define", "args": {"repo": "/api", "name": "dev",
             "command": "npm run dev", "agents": "start"}});
         assert_eq!(call(&tools, ACT, extra)["isError"], true);

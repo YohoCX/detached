@@ -473,7 +473,7 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
             &conv_id,
             &Identity::owner(),
             &WatchAct {
-                repo: api_path.clone(),
+                repo: Some(api_path.clone()),
                 process: Some("serve".into()),
                 pipeline: None,
             },
@@ -1373,7 +1373,7 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
             &conv_id,
             &Identity::owner(),
             &WatchAct {
-                repo: paths[0].clone(),
+                repo: Some(paths[0].clone()),
                 process: Some(proc_name.into()),
                 pipeline: None,
             },

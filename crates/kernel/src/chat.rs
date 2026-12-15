@@ -316,7 +316,7 @@ impl Chat {
         let run = worker.read(cx);
         self.provider = run.spec.provider;
 
-        self.checkouts = run.who.repos(cx).to_vec();
+        self.checkouts = run.who.repos_in(run.workspace(), cx).to_vec();
         self.track(worker, cx);
     }
 

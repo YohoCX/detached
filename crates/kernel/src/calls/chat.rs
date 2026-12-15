@@ -445,7 +445,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
         let workset: String = s.who.workset.as_ref().map_or(MAIN, |(_, id)| id).into();
         let repo = s.spec.repo.clone();
         let number = chat::next_number(&scope, &repo, cx);
-        let checkouts = s.who.repos(cx).to_vec();
+        let checkouts = s.who.repos_in(&scope, cx).to_vec();
         let chat = chat::local(
             scope.workspace.clone(),
             workset.clone(),

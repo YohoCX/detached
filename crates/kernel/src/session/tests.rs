@@ -557,7 +557,7 @@ fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
     let got: Value = serde_json::from_str(&turn(&s, query, cx)).unwrap();
     assert_eq!(
         got["data"],
-        json!({"workspace": {"repos": [{"path": member}], "current": null},
+        json!({"workspace": {"repos": [{"path": member}], "current": {"path": member}},
                "sessions": [{"id": id}]})
     );
     drop(other);
@@ -2373,7 +2373,7 @@ fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
     let chat = open(&f, Kind::Chat, cx);
     let act = |repo: &str| format!("act {}", json!({"action": "gate", "args": {"repo": repo}}));
     let out = turn(&chat, &act("another-checkout"), cx);
-    assert!(out.contains("This session has no checkout"), "{out}");
+    assert!(out.contains("is not a repo of this session"), "{out}");
     let out = turn(&chat, &act(&f.repo), cx);
     assert!(out.contains("trusted checkout"), "{out}");
     marks::mark_repo(&f.core, &f.repo).unwrap();
@@ -2573,21 +2573,21 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
     let who = s.read_with(cx, |s, _| s.who.clone());
     let act = ProcAct {
         op: Op::Stop,
-        repo: f.repo.clone(),
+        repo: Some(f.repo.clone()),
         name: "dev".into(),
     };
     let done = cx.update(|cx| crate::proc::act(cx, &who, &act));
     let e = cx.foreground_executor().block_test(done).unwrap_err();
-    assert!(!e.to_string().contains("has no repo"), "{e}");
+    assert!(!e.to_string().contains("not a repo"), "{e}");
     let w = WatchAct {
-        repo: f.repo.clone(),
+        repo: Some(f.repo.clone()),
         process: Some("dev".into()),
         pipeline: None,
     };
     let e = cx
         .update(|cx| crate::inbox::watch(cx, "w", &who, &w))
         .unwrap_err();
-    assert!(!e.to_string().contains("has no repo"), "{e}");
+    assert!(!e.to_string().contains("not a repo"), "{e}");
     drop(s);
     // Its release, and so the workspace's, runs on the next flush of effects.
     cx.update(|_| {});

@@ -23,7 +23,8 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
   refuses a call without them), `criteria`, `paths`, `depth` (standard when left out) and `lenses`.
 - `ProcAct`, `DefineAct`, `GateAct`, `SendAct`, `WatchAct`, `CouncilAct`, `AssembleAct`, `WorkAct`,
   `NameAct`, `FinishAct` (goal, result, checks, remaining), `TitleAct`, `ResumeLoop` — typed args; `define`, `gate`, `work`, `name`, `title`,
-  `resume_loop` refuse unknown fields.
+  `resume_loop` refuse unknown fields. `repo` is optional on `proc`, `define`, `gate`, `watch`,
+  `council` and `work` (defaults to the session's sole repo in single-repo chats).
 - `Role` — `Chat`, which may `title` its own chat at any time; `Session` (any chat of a named session) adds `work`, `loop`, `resume_loop`, `stop_loop`;
   `Mission` (the session's own chat) adds `track`, `name`, `mission`, `finish` and the conductor's guidance and playbooks.
 - `Role::Step` — a plan step's worker: `detached_act` alone, with `proc` and `report_step`.

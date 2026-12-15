@@ -13,8 +13,9 @@ The host tools behind an agent: who asks (`Identity`), `detached_read` queries o
 assembly and `gate`. The session's tools and `detached-cli q` share this path; `core::host` wraps it for MCP.
 
 ## Public API
-- `Identity { subject, can, council, session, workset, repos }` — the caller's subject, allowed acts,
-  Council corner (`Scope`), session id (inbox, group), named session and repo scope.
+- `Identity { subject, can, council, session, workset, repos, repo }` — the caller's subject, allowed acts,
+  Council corner (`Scope`), session id (inbox, group), named session, repo scope and chat repo.
+- `Identity::repos_in(scope, cx)` — the repos visible to `self` in `scope`, falling back to `workspace.repos_in(scope)`.
 - `Identity::owner()` — the workspace, no acts. `subject(repo, mr)` — that repo and MR alone; may
   `report_finding`, `report_verdict`, `done` (verifier and untrusted sessions).
 - `Identity::of(kind, repo)` — a chat may `proc`, `define`, `gate`, `send`, `watch`, `council`, `title`.
@@ -25,13 +26,14 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 - `workset::assembly::start` (crate) — the `assemble` act; an empty repo list returns the workspace's repos.
 
 ## Flow
-1. `query` takes a `Snap` on the main thread, cut to `who`: repos, current repo, statuses as
-   loaded, sessions, inbox, group and Councils; no MRs, skills, docs or processes yet.
+1. `query` takes a `Snap` on the main thread, cut to `who`: repos, current repo (`workspace.current_in`
+   for `owner`, the chat's sole repo for single-repo agent chats, `null` in multi-repo chats), statuses as
+   loaded, sessions, inbox, group and Councils (with `repo` and `councils(repo)` filter); no MRs, skills, docs or processes yet.
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
    through `RESOLVERS`. A field lacking data records a `Need` and is `null` with an error.
 3. With needs, `hold` takes one `Interest` per distinct need (`forge::mrs` open or all,
-   `skills::get`, `docs::get`, `proc::definitions`; statuses load on their own) and polls every
-   `FRAME` until `ready` or 10 s.
+   `skills::get`, `docs::get`, `proc::definitions`) and triggers `invalidate::status_in` once per
+   repo for `Need::Status`, polling every `FRAME` until `ready` or 10 s.
 4. A second snapshot reads the held resources and the query runs again; its needs are ignored.
 5. Inbox messages the answer returned are marked read once it is final.
 6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`;
