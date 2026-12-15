@@ -156,6 +156,7 @@ pub(crate) fn scoped_gradle(
     let root = crate::store::real_root(&core.cache_dir)?;
     std::fs::create_dir_all(&root)?;
     let mut scope = root;
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut dirs = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
