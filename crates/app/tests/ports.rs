@@ -120,7 +120,6 @@ fn stop_web(home: &mut TestApp, repo_path: &str) {
     home.foreground_executor().block_test(stopped).unwrap();
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[gpui_kit::test]
 fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut TestAppContext) {
     let mut host_app = cx.new_app();
@@ -296,7 +295,6 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     cx.foreground_executor().block_test(client_link.close());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[gpui_kit::test]
 fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
     cx: &mut TestAppContext,
@@ -430,7 +428,6 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
     cx.foreground_executor().block_test(client_link.close());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[gpui_kit::test]
 fn ready_toast_appears_when_host_process_becomes_ready_and_forwards_on_click(
     cx: &mut TestAppContext,
@@ -529,7 +526,6 @@ fn manage(host: &TestAppContext, command: Command) -> Reply {
     host.foreground_executor().block_test(task).unwrap()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[gpui_kit::test]
 fn refused_host_tears_down_forwards_rejects_new_ones_and_clears_saved_on_revoke(
     cx: &mut TestAppContext,
