@@ -1,4 +1,4 @@
-# Merge gate and packages on macOS and Linux, run by hand: `gh workflow run check.yml --ref <branch>`.
+# Merge gate and packages on macOS, Linux and Windows, run by hand: `gh workflow run check.yml --ref <branch>`.
 name: Check
 
 on:
@@ -16,9 +16,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04]
+        os: [macos-latest, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Windows builds and runs the UI tests slowest.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 60 }}
     defaults:
       run:
         shell: bash
@@ -50,6 +51,10 @@ jobs:
           sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
             libzstd-dev libvulkan1 zsh xvfb mesa-vulkan-drivers mesa-utils pciutils vulkan-tools \
             x11-utils x11-xserver-utils
+
+      - name: Windows make
+        if: runner.os == 'Windows'
+        run: command -v make || choco install make --no-progress -y
 
       # The tests' sandboxes on a RAM disk; without one they run on disk.
       - name: RAM disk
@@ -96,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04]
+        os: [macos-latest, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:

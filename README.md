@@ -1,6 +1,6 @@
 # Detached
 
-Detached is a native Git client for macOS and Linux. Browse several repositories at once, work
+Detached is a native Git client for macOS, Linux and Windows. Browse several repositories at once, work
 in separate checkouts and run Claude Code, Codex or Antigravity beside your code.
 
 ## Install
@@ -23,6 +23,10 @@ On Linux x86-64 with a Vulkan or GL driver, download `Detached-linux-amd64.deb`,
 `Detached-linux-x86_64.rpm` or `Detached-linux-x86_64.AppImage`. Use the `.deb` or `.rpm` for the
 systemd host service; on Fedora, `sudo dnf install ./Detached-linux-x86_64.rpm`. App updates appear
 in Settings › Updates. Update a deb or rpm install with the new package.
+
+On Windows 10 or later (x86-64), run `Detached-windows-x64-setup.exe`. It is unsigned, so SmartScreen
+asks once. Windows is back in 0.9.2 and so far tested by CI only; a Council on an untrusted subject
+needs WSL, which is not built yet, so it refuses to start there.
 [Downloads and release notes](https://github.com/YohoCX/detached/releases/latest)
 
 ## Work with your repositories
@@ -136,7 +140,7 @@ send that exited with 74.
 Needs rustup (`rust-toolchain.toml` pins the toolchain), git and curl; on macOS the Xcode command
 line tools, on Linux the packages `.github/workflows/check.yml` installs. The terminal's emulator, libghostty-vt 1.0, is fetched by
 the build: prebuilt on macOS, built from Ghostty's source with [Zig](https://ziglang.org) 0.17 on
-`PATH` on Linux (a few minutes, once per target directory; `GHOSTTY_VT_DIR` keeps it
+`PATH` on Linux and Windows (a few minutes, once per target directory; `GHOSTTY_VT_DIR` keeps it
 in a directory of your choice).
 
 ```sh

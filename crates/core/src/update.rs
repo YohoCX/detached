@@ -490,6 +490,7 @@ mod tests {
             ("macos-aarch64", "Detached-macos-arm64.zip"),
             ("linux-x86_64", "Detached-linux-x86_64.AppImage"),
             ("linux-x86_64-deb", "Detached-linux-amd64.deb"),
+            ("windows-x86_64", "Detached-windows-x64-setup.exe"),
         ];
         for (_, file) in packages {
             fs::write(

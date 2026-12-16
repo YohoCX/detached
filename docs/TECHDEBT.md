@@ -33,9 +33,9 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 | Token pull not checked against GitHub or from the Finder-started bundle | accounts, `make build` | Same code path as the GitLab check; run once with a GitHub PAT. |
 | A Codex start crash may not return its prompt on Linux | `tests/chat.rs` `a_codex_start_that_crashes_returns_its_message`, `Chat::changed` `returned` | Failed once on Check's Ubuntu job (main 975e40c): the composer did not get `hello` back within 30 s; macOS, Windows and the owner's `make check` pass. Not reproduced yet. |
 
-## Windows, paused (2026-11-30)
+## Windows (resumed 2026-12-16)
 
-Windows support is paused ([decision](decisions/2026-11-30-windows-paused.md)): no Windows CI, package or release. The Windows code stays where it was, behind `cfg(windows)` (mainly `core::os`, `core::processes`, `core::proc`, `core::owner`, `app::owner`, `files::markdown`, `crates/app/build.rs`), with the NSIS branch of `scripts/package.sh`, the WSL pass of `scripts/agent-ci.sh` and `windows-sys` in core's manifest. It is neither built nor tested, so expect it to rot; resuming starts with `cargo check --target x86_64-pc-windows-msvc` and these rows. The `#[cfg(unix)]` tests below are listed for that day; on macOS and Linux they run.
+Windows was paused from 2026-11-30 to 2026-12-16 ([pause](decisions/2026-11-30-windows-paused.md), [resume](decisions/2026-12-16-windows-resumed.md)); Check builds, tests and packages it again. The Windows code lives behind `cfg(windows)` (mainly `core::os`, `core::processes`, `core::proc`, `core::owner`, `app::owner`, `files::markdown`, `crates/app/build.rs`), with the NSIS branch of `scripts/package.sh` and `windows-sys` in core's manifest. The WSL pass of `scripts/agent-ci.sh` and Agent's Windows jobs are not back. The `#[cfg(unix)]` tests below run on macOS and Linux only.
 
 | Issue | Where | Notes |
 | --- | --- | --- |
