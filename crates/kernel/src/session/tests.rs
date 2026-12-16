@@ -4838,6 +4838,7 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
             .is_none()
     );
     assert!(sessions::get(&f.core, &ws, &id).unwrap().archived.is_none());
+}
 
 #[gpui::test]
 fn main_folder_chat_lists_repos_snapshots_touched_repos_and_skips_non_repo_folders(
