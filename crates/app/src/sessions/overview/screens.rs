@@ -17,7 +17,7 @@ use gpui_kit::{
     ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     div, prelude::FluentBuilder,
 };
-use kernel::calls::{FileData, FileSource, Machine, PipelineHosts, PreviewDocs};
+use kernel::calls::{FileData, FileSource, Machine, PreviewDocs};
 use kernel::council::{self, live};
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::forge as kforge;
@@ -675,7 +675,7 @@ pub(crate) fn toggle_council(window: &mut Window, cx: &mut App) {
 
 struct CiState {
     pipelines: HashMap<String, (Interest<Vec<Pipeline>>, Subscription)>,
-    hosts: HashMap<String, (Interest<PipelineHosts>, Subscription)>,
+    default_branches: HashMap<String, (Interest<Option<String>>, Subscription)>,
     mrs: HashMap<String, (String, Interest<Option<MergeRequest>>, Subscription)>,
     mr_pipelines: HashMap<String, (u64, Interest<Vec<Pipeline>>, Subscription)>,
     jobs: HashMap<(String, u64), Interest<Vec<Stage>>>,
@@ -689,7 +689,7 @@ impl CiState {
         let _workspace = Workspace::observe(cx, |this: &mut Self, cx| this.sync(cx));
         let mut this = Self {
             pipelines: HashMap::new(),
-            hosts: HashMap::new(),
+            default_branches: HashMap::new(),
             mrs: HashMap::new(),
             mr_pipelines: HashMap::new(),
             jobs: HashMap::new(),
@@ -705,7 +705,8 @@ impl CiState {
         let repos = screen_repos(cx);
         let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
         self.pipelines.retain(|p, _| active.contains(p.as_str()));
-        self.hosts.retain(|p, _| active.contains(p.as_str()));
+        self.default_branches
+            .retain(|p, _| active.contains(p.as_str()));
         self.mrs.retain(|p, _| active.contains(p.as_str()));
         self.mr_pipelines.retain(|p, _| active.contains(p.as_str()));
         self.jobs.retain(|(p, _), _| active.contains(p.as_str()));
@@ -716,11 +717,13 @@ impl CiState {
                 let sub = cx.observe(&res, |this: &mut Self, _, cx| this.sync(cx));
                 (Interest::shared_view(res, cx), sub)
             });
-            self.hosts.entry(r.path.clone()).or_insert_with(|| {
-                let res = kforge::pipeline_hosts(cx, scope.clone(), &r.path);
-                let sub = cx.observe(&res, |this: &mut Self, _, cx| this.sync(cx));
-                (Interest::shared_view(res, cx), sub)
-            });
+            self.default_branches
+                .entry(r.path.clone())
+                .or_insert_with(|| {
+                    let res = kforge::default_branch(cx, scope.clone(), &r.path);
+                    let sub = cx.observe(&res, |this: &mut Self, _, cx| this.sync(cx));
+                    (Interest::shared_view(res, cx), sub)
+                });
             let branch_key = Repo::get(cx, &r.path)
                 .and_then(Repo::status)
                 .and_then(|s| Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?)));
@@ -797,11 +800,11 @@ impl CiState {
     }
 
     fn default_branch<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a str> {
-        self.hosts
+        self.default_branches
             .get(repo)
             .and_then(|(i, _)| i.loaded(cx))
             .filter(|r| r.error.is_none())
-            .and_then(|r| r.value.as_ref()?.default_branch.as_deref())
+            .and_then(|r| r.value.as_ref()?.as_deref())
     }
 
     fn current_mr<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a MergeRequest> {

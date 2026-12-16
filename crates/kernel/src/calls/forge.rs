@@ -31,6 +31,7 @@ pub enum ForgeRead {
         all: bool,
     },
     PipelineHosts,
+    DefaultBranch,
     Jobs {
         project: Project,
         pipeline: u64,
@@ -61,6 +62,7 @@ pub enum ForgeView {
     Mr(MrDetail),
     Pipelines(Vec<Pipeline>),
     PipelineHosts(PipelineHosts),
+    DefaultBranch(Option<String>),
     Jobs(Vec<Stage>),
     Log(JobLogChunk),
     NewMr(std::result::Result<NewMr, String>),
@@ -101,8 +103,6 @@ pub struct MrDetail {
 pub struct PipelineHosts {
     pub github: HashSet<String>,
     pub setup: Option<String>,
-    #[serde(default)]
-    pub default_branch: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -280,6 +280,9 @@ pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply
             None => api::list_pipelines(core, repo, all)?,
         }),
         ForgeRead::PipelineHosts => ForgeView::PipelineHosts(pipeline_hosts(core, repo)?),
+        ForgeRead::DefaultBranch => {
+            ForgeView::DefaultBranch(forge::default_branch(core, std::path::Path::new(repo)))
+        }
         ForgeRead::Jobs { project, pipeline } => {
             ForgeView::Jobs(api::pipeline_jobs(core, repo, &project, pipeline)?)
         }
@@ -352,12 +355,7 @@ fn pipeline_hosts(core: &AppState, repo: &str) -> Result<PipelineHosts> {
         .filter(|h| h.account_id.as_ref().is_some_and(|id| ids.contains(id)))
         .map(|h| h.host)
         .collect();
-    let default_branch = forge::default_branch(core, std::path::Path::new(repo));
-    Ok(PipelineHosts {
-        github,
-        setup,
-        default_branch,
-    })
+    Ok(PipelineHosts { github, setup })
 }
 
 fn comparison(core: &AppState, repo: &str, mr: &MergeRequest, head: String) -> Result<ForgeView> {
