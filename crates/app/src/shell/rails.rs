@@ -88,6 +88,15 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     .test_support()
     .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"));
 
+    let (main_repos, worktrees) = util::repo_counts(w.repos());
+    let repos_detail = (worktrees > 0).then(|| {
+        format!(
+            "{} · {}",
+            util::count_label(main_repos, "repo", "repos"),
+            util::count_label(worktrees, "worktree", "worktrees"),
+        )
+    });
+
     let nav = div()
         .flex()
         .flex_col()
@@ -119,15 +128,22 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             |_, w, cx| actions::dispatch(w, cx, "panel.review"),
             cx,
         ))
-        .child(nav_item(
-            "rail.repos",
-            Icon::Repo,
-            "Repositories",
-            repos_active,
-            (!w.repos().is_empty()).then_some((w.repos().len(), None)),
-            |_, w, cx| actions::dispatch(w, cx, "panel.repositories"),
-            cx,
-        ));
+        .child(
+            nav_item(
+                "rail.repos",
+                Icon::Repo,
+                "Repositories",
+                repos_active,
+                (main_repos > 0).then_some((main_repos, None)),
+                |_, w, cx| actions::dispatch(w, cx, "panel.repositories"),
+                cx,
+            )
+            .when_some(repos_detail, |d, tip| {
+                let tip = SharedString::from(tip);
+                d.aria_description(tip.clone())
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            }),
+        );
 
     let add_session = ui::titled_action(
         ui::icon_button(
@@ -1078,7 +1094,7 @@ fn nav_item(
     count: Option<(usize, Option<Signal>)>,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
-) -> AnyElement {
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>> {
     let t = theme(cx);
     ui::pressable(id)
         .test_support()
@@ -1122,7 +1138,6 @@ fn nav_item(
                     .child(n.to_string()),
             )
         })
-        .into_any_element()
 }
 
 fn slim_button(

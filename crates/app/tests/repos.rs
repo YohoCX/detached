@@ -2242,3 +2242,138 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     cx.press("secondary-3");
     wait_until(cx, |cx| current_branch(cx).as_deref() == Some("main"));
 }
+
+#[gpui_kit::test]
+fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "console/api");
+        repo(sb, "console/web");
+        let sick = repo(sb, "sick-leave");
+        let wt1 = sb.path("wt/api-1");
+        let wt2 = sb.path("wt/api-2");
+        let wt3 = sb.path("wt/sick-1");
+        sb.git(
+            &api,
+            &["worktree", "add", "-b", "a1", wt1.to_str().unwrap()],
+        );
+        sb.git(
+            &api,
+            &["worktree", "add", "-b", "a2", wt2.to_str().unwrap()],
+        );
+        sb.git(
+            &sick,
+            &["worktree", "add", "-b", "s1", wt3.to_str().unwrap()],
+        );
+
+        let detached = sb.path("detached");
+        std::fs::create_dir_all(&detached).unwrap();
+        sb.git(&detached, &["init", "-q"]);
+        sb.commit(&detached, "README.md", "detached\n", "initial");
+        let other = api::save_workspace(&sb.state, "Detached".into(), None).unwrap();
+        api::add_folder_in(&sb.state, Some(other), detached.display().to_string()).unwrap();
+    });
+    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 6));
+
+    let desc = |cx: &mut VisualTestContext, id: ElementId| {
+        cx.find(id)
+            .and_then(|e| e.description().map(String::from))
+            .unwrap_or_default()
+    };
+    let repos_root = detached_app::util::shorten_home(&path(cx.sb.path("repos")));
+    let detached_path = detached_app::util::shorten_home(&path(cx.sb.path("detached")));
+    let sick_path = path(cx.sb.path("repos/sick-leave"));
+    let default_id = cx.workspace(|w, _| w.scope().id().workspace.clone());
+
+    assert_eq!(label(cx, "rail.repos.count"), "3");
+    assert_eq!(desc(cx, "rail.repos".into()), "3 repos · 3 worktrees");
+
+    cx.press("secondary-o");
+    wait_until(cx, |cx| cx.find("places").is_some());
+    assert_eq!(label(cx, ("places.row", 0usize)), "Default");
+    assert_eq!(
+        desc(cx, ("places.row", 0usize).into()),
+        format!("3 repos · {repos_root}")
+    );
+    assert_eq!(label(cx, ("places.row", 1usize)), "Detached");
+    assert_eq!(
+        desc(cx, ("places.row", 1usize).into()),
+        format!("1 repo · {detached_path}")
+    );
+    for hint in [
+        "places.key.enter",
+        "places.key.drill",
+        "places.key.c",
+        "places.key.n",
+        "places.key.r",
+        "places.key.d",
+    ] {
+        assert!(cx.find(hint).is_some(), "missing footer hint {hint}");
+    }
+
+    cx.press("right");
+    wait_until(cx, |cx| {
+        labels(cx, "places.section") == ["Sessions", "Folders", "Repositories"]
+    });
+    cx.press("tab");
+    assert_eq!(label(cx, ("places.row", 0usize)), repos_root);
+    assert_eq!(
+        desc(cx, ("places.row", 0usize).into()),
+        "3 repos · 3 worktrees"
+    );
+
+    cx.press("tab");
+    assert_eq!(
+        labels(cx, "places.row"),
+        ["console/api", "console/web", "sick-leave"]
+    );
+    assert!(
+        desc(cx, ("places.row", 0usize).into()).ends_with(" · 2 worktrees"),
+        "got {}",
+        desc(cx, ("places.row", 0usize).into())
+    );
+    assert!(
+        !desc(cx, ("places.row", 1usize).into()).contains("worktree"),
+        "got {}",
+        desc(cx, ("places.row", 1usize).into())
+    );
+    assert!(
+        desc(cx, ("places.row", 2usize).into()).ends_with(" · 1 worktree"),
+        "got {}",
+        desc(cx, ("places.row", 2usize).into())
+    );
+
+    cx.press("/");
+    cx.input("sick-leave");
+    wait_until(cx, |cx| labels(cx, "places.row") == ["sick-leave"]);
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("places").is_none());
+
+    cx.press("secondary-o");
+    wait_until(cx, |cx| cx.find("places").is_some());
+    cx.press("down");
+    cx.press("enter");
+    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 1));
+    assert_eq!(label(cx, "rail.repos.count"), "1");
+
+    cx.press("secondary-o");
+    wait_until(cx, |cx| cx.find("places").is_some());
+    cx.press("up");
+    cx.press("right");
+    wait_until(cx, |cx| {
+        labels(cx, "places.section") == ["Sessions", "Folders", "Repositories"]
+    });
+    cx.press("tab");
+    cx.press("tab");
+    cx.press("/");
+    cx.input("sick-leave");
+    wait_until(cx, |cx| labels(cx, "places.row") == ["sick-leave"]);
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| {
+            w.scope().id().workspace == default_id
+                && w.session_id() == sessions::MAIN
+                && w.current() == Some(sick_path.as_str())
+        })
+    });
+    assert!(cx.find("overview.page").is_none());
+}

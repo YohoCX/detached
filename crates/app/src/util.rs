@@ -1,3 +1,7 @@
+use std::path::{Path, PathBuf};
+
+use detached_core::types::RepoInfo;
+
 pub use ui::util::{Status, base_name, dir_name, fuzzy, letter, now, span, status_of};
 
 /// The first line, cut to fit a tab.
@@ -21,6 +25,35 @@ pub fn folder_name(p: &str) -> &str {
 pub fn in_folder(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+}
+
+/// Normalizes trailing separators and replaces a matching `home` prefix with `~`.
+pub(crate) fn shorten_path(path: &str, home: Option<&Path>) -> String {
+    let norm: PathBuf = Path::new(path).components().collect();
+    if let Some(home) = home
+        && let Ok(rel) = norm.strip_prefix(home)
+    {
+        return if rel.as_os_str().is_empty() {
+            "~".into()
+        } else {
+            Path::new("~").join(rel).to_string_lossy().into_owned()
+        };
+    }
+    norm.to_string_lossy().into_owned()
+}
+
+pub fn shorten_home(path: &str) -> String {
+    shorten_path(path, std::env::home_dir().as_deref())
+}
+
+/// Counts `(main_repos, worktrees)` in a workspace's listing.
+pub(crate) fn repo_counts(repos: &[RepoInfo]) -> (usize, usize) {
+    let main = repos.iter().filter(|r| r.worktree_of.is_none()).count();
+    (main, repos.len() - main)
+}
+
+pub(crate) fn count_label(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Unix seconds as local "Nov 4, 2026, 3:05 PM".
@@ -93,6 +126,44 @@ mod tests {
         assert_eq!(folder_name(r"C:\Users\me\dev\"), "dev");
         assert!(in_folder(r"C:\dev\a\b", r"C:\dev\a"));
         assert!(!in_folder(r"C:\dev\ab", r"C:\dev\a"));
+        assert!(in_folder("/a", "/".trim_end_matches(['/', '\\'])));
+        assert!(in_folder(
+            r"C:\dev\a",
+            r"C:\dev\".trim_end_matches(['/', '\\'])
+        ));
+        assert!(in_folder(
+            "/a//b/repo",
+            "/a//b/".trim_end_matches(['/', '\\'])
+        ));
+    }
+
+    #[test]
+    fn shortens_paths_and_counts_repos_separately_from_worktrees() {
+        let home = Some(Path::new("/Users/me"));
+        assert_eq!(
+            shorten_path("/Users/me/dev/work/typescript/", home),
+            "~/dev/work/typescript"
+        );
+        assert_eq!(shorten_path("/Users/me", home), "~");
+        assert_eq!(shorten_path("/Users/me2/dev", home), "/Users/me2/dev");
+        assert_eq!(shorten_path("/srv/app/", None), "/srv/app");
+
+        let info = |path: &str, worktree_of: Option<&str>| RepoInfo {
+            path: path.into(),
+            name: path.into(),
+            folder: "/ws".into(),
+            worktree_of: worktree_of.map(Into::into),
+        };
+        let list = [
+            info("/ws/a", None),
+            info("/ws/b/c", None),
+            info("/wt/a-1", Some("/ws/a")),
+            info("/wt/b-1", Some("/ws/b/c")),
+            info("/wt/b-2", Some("/ws/b/c")),
+        ];
+        assert_eq!(repo_counts(&list), (2, 3));
+        assert_eq!(count_label(1, "repo", "repos"), "1 repo");
+        assert_eq!(count_label(2, "repo", "repos"), "2 repos");
     }
 
     #[test]

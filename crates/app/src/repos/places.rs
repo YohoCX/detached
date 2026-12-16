@@ -1,5 +1,8 @@
 //! Places picker (Mod+O): machine → workspaces → sessions, plus the title-bar `machine / workspace` pill.
 
+use std::collections::HashSet;
+
+use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -24,6 +27,7 @@ use ui::{self, Menu, Signal, radius, space, text, theme};
 
 use super::{State, caret, say, workspace_then};
 use crate::remote::{self, HostView, Hosts};
+use crate::util::{count_label, in_folder, repo_counts, shorten_home};
 use crate::{actions, dock, keymap, settings, shell, terminal};
 
 const SCREEN_ID: &str = "places";
@@ -188,7 +192,8 @@ pub(crate) fn open_sessions(query: String, window: &mut Window, cx: &mut App) {
         vec![
             machines_screen(cx),
             workspaces_screen(active.machine.clone(), cx),
-            sessions_screen(active.machine, active.workspace, query, cx),
+            sessions_screen(active.machine, active.workspace, query, cx)
+                .search_rows(all_places_rows),
         ],
         window,
         cx,
@@ -200,6 +205,7 @@ enum Landing {
     Stay,
     Overview,
     Session(String),
+    Repo(String),
     NewMission,
 }
 
@@ -225,21 +231,38 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
     if target.is_local() {
         Workspace::global(cx).update(cx, |w, cx| {
             w.switch_scope(&target, cx);
-            if let Landing::Session(sid) = &landing {
-                w.select_saved_session(&target, sid, cx);
+            match &landing {
+                Landing::Session(sid) => w.select_saved_session(&target, sid, cx),
+                Landing::Repo(repo) => {
+                    w.select_saved_session(&target, MAIN, cx);
+                    if !w.switching() && w.scope().id() == &target {
+                        w.set_current(Some(repo.clone()), cx);
+                    }
+                }
+                _ => {}
             }
         });
         if let Some(window) = window {
-            if matches!(landing, Landing::NewMission) && Workspace::get(cx).switching() {
+            let defer = matches!(landing, Landing::NewMission | Landing::Repo(_)) && {
+                let w = Workspace::get(cx);
+                w.switching() || w.scope().id() != &target
+            };
+            if defer {
                 let handle = window.window_handle();
                 let ws = Workspace::global(cx);
                 let target_obs = target;
                 let selection = cx.observe(&ws, move |w, cx| {
-                    let w = w.read(cx);
-                    if !w.switching() && w.scope().id() == &target_obs {
+                    let ready = {
+                        let w = w.read(cx);
+                        !w.switching() && w.scope().id() == &target_obs
+                    };
+                    if ready {
                         State::global(cx).update(cx, |s, _| s.selection = None);
+                        if let Landing::Repo(repo) = &landing {
+                            w.update(cx, |w, cx| w.set_current(Some(repo.clone()), cx));
+                        }
                         let _ = handle.update(cx, |_, window, cx| {
-                            actions::dispatch(window, cx, "mission.new");
+                            apply_landing(&landing, window, cx);
                         });
                     }
                 });
@@ -290,8 +313,17 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
 fn finish_remote(remote: Entity<Remote>, target: &ScopeId, landing: &Landing, cx: &mut App) {
     remote::update_host_remote(remote.clone(), cx);
     remote::switch_to_host(remote, cx);
-    if let Landing::Session(sid) = landing {
-        Workspace::global(cx).update(cx, |w, cx| w.select_saved_session(target, sid, cx));
+    match landing {
+        Landing::Session(sid) => {
+            Workspace::global(cx).update(cx, |w, cx| w.select_saved_session(target, sid, cx));
+        }
+        Landing::Repo(repo) => {
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.select_saved_session(target, MAIN, cx);
+                w.set_current(Some(repo.clone()), cx);
+            });
+        }
+        _ => {}
     }
 }
 
@@ -299,7 +331,7 @@ fn apply_landing(landing: &Landing, window: &mut Window, cx: &mut App) {
     match landing {
         Landing::Stay => {}
         Landing::Overview => shell::show_overview(window, cx),
-        Landing::Session(_) => shell::enter_session(window, cx),
+        Landing::Session(_) | Landing::Repo(_) => shell::enter_session(window, cx),
         Landing::NewMission => actions::dispatch(window, cx, "mission.new"),
     }
 }
@@ -321,20 +353,60 @@ fn host_by_id(host_id: &str, cx: &App) -> Option<HostView> {
     )
 }
 
-fn host_workspaces(host: &HostView, cx: &App) -> Vec<(String, String, Option<usize>)> {
+fn host_workspaces(host: &HostView, cx: &App) -> Vec<(String, String, Option<Vec<String>>)> {
     if host.state != LinkState::Down
         && let Some(s) = Settings::in_scope(cx, &host.scope)
     {
         return s
             .workspaces
             .iter()
-            .map(|w| (w.id.clone(), w.name.clone(), Some(w.folders.len())))
+            .map(|w| (w.id.clone(), w.name.clone(), Some(w.folders.clone())))
             .collect();
     }
     host.workspaces
         .iter()
         .map(|(id, name)| (id.clone(), name.clone(), None))
         .collect()
+}
+
+fn workspace_folders(target: &ScopeId, cx: &App) -> Option<Vec<String>> {
+    match &target.machine {
+        Machine::Local => Settings::get(cx)
+            .workspaces
+            .iter()
+            .find(|w| w.id == target.workspace)
+            .map(|w| w.folders.clone()),
+        Machine::Host(host_id) => host_by_id(host_id, cx).and_then(|h| {
+            host_workspaces(&h, cx)
+                .into_iter()
+                .find(|(id, _, _)| id == &target.workspace)
+                .and_then(|(_, _, folders)| folders)
+        }),
+    }
+}
+
+fn display_path(path: &str, local: bool) -> String {
+    if local {
+        return shorten_home(path);
+    }
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        path[..path.len().min(trimmed.len() + 1)].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn folder_summary(folders: &[String], local: bool) -> Option<String> {
+    let [first, rest @ ..] = folders else {
+        return None;
+    };
+    let shown = display_path(first, local);
+    Some(if rest.is_empty() {
+        shown
+    } else {
+        format!("{shown} +{} more", rest.len())
+    })
 }
 
 fn workspace_name(machine: &Machine, ws_id: &str, cx: &App) -> String {
@@ -386,7 +458,6 @@ fn base_screen(title: impl Into<SharedString>, cx: &mut App) -> Screen {
         .picker()
         .list_first()
         .action("workspace.switch")
-        .search_rows(all_places_rows)
         .watch(&Hosts::global(cx))
         .watch(&remote::ports::Forwards::global(cx))
         .watch(&Settings::global(cx))
@@ -402,6 +473,7 @@ fn machines_screen(cx: &mut App) -> Screen {
         Machine::Host(id) => hosts.iter().position(|h| &h.id == id).map_or(0, |i| i + 1),
     };
     base_screen("Places", cx)
+        .search_rows(all_places_rows)
         .selected(selected)
         .open_label("Open")
         .section("Machines", machine_rows)
@@ -632,6 +704,7 @@ fn workspaces_screen(machine: Machine, cx: &mut App) -> Screen {
     };
     let rows_machine = machine.clone();
     let mut screen = base_screen(title, cx)
+        .search_rows(all_places_rows)
         .selected(selected)
         .empty("No workspaces.")
         .open_label("Switch")
@@ -687,7 +760,7 @@ fn workspace_rows(machine: &Machine, cx: &App) -> Vec<Row> {
                 let target = ScopeId::local(w.id.clone());
                 let current = active == target;
                 let asks = asks_for_scope(&target, cx);
-                let detail = workspace_detail(Some(w.folders.len()), &target, asks, cx);
+                let detail = workspace_detail(Some(&w.folders), &target, asks, cx);
                 let ws_id = w.id.clone();
                 let open_target = target.clone();
                 let drill_id = ws_id.clone();
@@ -765,7 +838,7 @@ fn workspace_rows(machine: &Machine, cx: &App) -> Vec<Row> {
                 };
                 let current = active == target;
                 let asks = asks_for_scope(&target, cx);
-                let detail = workspace_detail(folders, &target, asks, cx);
+                let detail = workspace_detail(folders.as_deref(), &target, asks, cx);
                 let open_target = target.clone();
                 let mut row = Row::new(ws_name)
                     .id(format!("ws:host:{host_id}:{ws_id}"))
@@ -816,22 +889,27 @@ fn workspace_rows(machine: &Machine, cx: &App) -> Vec<Row> {
     rows
 }
 
-fn workspace_detail(folders: Option<usize>, target: &ScopeId, asks: usize, cx: &App) -> String {
+fn workspace_detail(folders: Option<&[String]>, target: &ScopeId, asks: usize, cx: &App) -> String {
     let mut parts = Vec::new();
+    let ws = Workspace::get(cx);
+    if ws.loaded_in(target) {
+        let (repos, _) = repo_counts(ws.repos_in(target));
+        parts.push(count_label(repos, "repo", "repos"));
+    }
+    if let Some(summary) = folders.and_then(|f| folder_summary(f, target.is_local())) {
+        parts.push(summary);
+    }
     if let Some(sessions) = kplaces::loaded_sessions(cx, target) {
         let missions = sessions.iter().filter(|s| s.mission).count();
         if missions > 0 {
-            parts.push(format!(
-                "{missions} session{}",
-                if missions == 1 { "" } else { "s" }
-            ));
+            parts.push(count_label(missions, "session", "sessions"));
         }
-    }
-    if let Some(n) = folders {
-        parts.push(format!("{n} folder{}", if n == 1 { "" } else { "s" }));
     }
     if asks > 0 {
         parts.push(format!("{asks}!"));
+    }
+    if parts.is_empty() && folders.is_some() {
+        parts.push("Empty".into());
     }
     parts.join(" · ")
 }
@@ -846,29 +924,108 @@ fn sessions_screen(
         machine: machine.clone(),
         workspace: workspace.clone(),
     };
+    let loaded = Workspace::get(cx).loaded_in(&target);
     let title = format!(
-        "{} ▸ {} ▸ Sessions",
+        "{} ▸ {}",
         machine_name(&machine, cx),
         workspace_name(&machine, &workspace, cx)
     );
     let mut screen = base_screen(title, cx)
-        .empty("Loading sessions…")
+        .empty("Nothing here yet.")
         .open_label("Open");
     if !initial_query.is_empty() {
         screen = screen.query(initial_query);
     }
-    if !Workspace::get(cx).loaded_in(&target) {
+    if !loaded {
         let res = kplaces::sessions(cx, machine.clone(), workspace.clone());
         let holder = cx.new(|cx| Interest::view(res.clone(), cx));
         screen = screen.watch(&res).watch(&holder);
     }
-    let rows_target = target.clone();
+    let sessions_target = target.clone();
+    let folders_target = target.clone();
+    let repos_target = target.clone();
     let new_target = target;
-    screen
-        .section("Sessions", move |cx| session_rows(&rows_target, cx))
-        .screen_key("n", "New session", move |w, cx| {
-            open_new_session(new_target.clone(), w, cx);
+    screen = screen
+        .section("Sessions", move |cx| session_rows(&sessions_target, cx))
+        .section("Folders", move |cx| {
+            workspace_folder_rows(&folders_target, cx)
+        });
+    if loaded || new_target.is_local() {
+        screen = screen.section("Repositories", move |cx| {
+            workspace_repo_rows(&repos_target, cx)
+        });
+    }
+    screen.screen_key("n", "New session", move |w, cx| {
+        open_new_session(new_target.clone(), w, cx);
+    })
+}
+
+fn workspace_folder_rows(target: &ScopeId, cx: &App) -> Vec<Row> {
+    let Some(folders) = workspace_folders(target, cx) else {
+        return vec![];
+    };
+    let ws = Workspace::get(cx);
+    let loaded = ws.loaded_in(target);
+    let repos = ws.repos_in(target);
+    folders
+        .into_iter()
+        .enumerate()
+        .map(|(i, folder)| {
+            let label = display_path(&folder, target.is_local());
+            let open_target = target.clone();
+            let mut row = Row::new(label)
+                .id(format!("ws.folder:{i}"))
+                .open(move |win, cx| open(open_target.clone(), None, win, cx));
+            if loaded {
+                let norm = folder.trim_end_matches(['/', '\\']);
+                let mains: HashSet<&str> = repos
+                    .iter()
+                    .filter(|r| r.worktree_of.is_none() && in_folder(&r.path, norm))
+                    .map(|r| r.path.as_str())
+                    .collect();
+                let wts = repos
+                    .iter()
+                    .filter(|r| r.worktree_of.as_deref().is_some_and(|m| mains.contains(m)))
+                    .count();
+                let mut detail = count_label(mains.len(), "repo", "repos");
+                if wts > 0 {
+                    detail.push_str(&format!(" · {}", count_label(wts, "worktree", "worktrees")));
+                }
+                row = row.detail(detail);
+            }
+            row
         })
+        .collect()
+}
+
+fn workspace_repo_rows(target: &ScopeId, cx: &App) -> Vec<Row> {
+    let repos = Workspace::get(cx).repos_in(target);
+    repos
+        .iter()
+        .filter(|r| r.worktree_of.is_none())
+        .enumerate()
+        .map(|(i, r)| {
+            let wts = repos
+                .iter()
+                .filter(|wt| wt.worktree_of.as_deref() == Some(r.path.as_str()))
+                .count();
+            let mut detail = display_path(&r.path, target.is_local());
+            if wts > 0 {
+                detail.push_str(&format!(" · {}", count_label(wts, "worktree", "worktrees")));
+            }
+            let open_target = target.clone();
+            let repo_path = r.path.clone();
+            Row::new(r.name.clone())
+                .id(format!("ws.repo:{i}"))
+                .detail(detail)
+                .open(move |win, cx| open_repo(open_target.clone(), repo_path.clone(), win, cx))
+        })
+        .collect()
+}
+
+fn open_repo(target: ScopeId, repo: String, window: &mut Window, cx: &mut App) {
+    overlay::close(window, cx);
+    open_target(target, Landing::Repo(repo), Some(window), cx);
 }
 
 fn session_rows(target: &ScopeId, cx: &App) -> Vec<Row> {
@@ -945,17 +1102,20 @@ fn all_places_rows(cx: &App) -> Vec<Row> {
     for ws in &Settings::get(cx).workspaces {
         let target = ScopeId::local(ws.id.clone());
         let label = format!("{LOCAL_NAME} › {}", ws.name);
+        let detail = workspace_detail(Some(&ws.folders), &target, asks_for_scope(&target, cx), cx);
         let open_t = target.clone();
         let drill_id = ws.id.clone();
-        rows.push(
-            Row::new(label)
-                .id(format!("ws:local:{}", ws.id))
-                .search(format!("local {LOCAL_NAME} {}", ws.name))
-                .open(move |w, cx| open(open_t.clone(), None, w, cx))
-                .drill(move |_, cx| {
-                    sessions_screen(Machine::Local, drill_id.clone(), String::new(), cx)
-                }),
-        );
+        let mut row = Row::new(label)
+            .id(format!("ws:local:{}", ws.id))
+            .search(format!("local {LOCAL_NAME} {}", ws.name))
+            .open(move |w, cx| open(open_t.clone(), None, w, cx))
+            .drill(move |_, cx| {
+                sessions_screen(Machine::Local, drill_id.clone(), String::new(), cx)
+            });
+        if !detail.is_empty() {
+            row = row.detail(detail);
+        }
+        rows.push(row);
         if let Some(sessions) = kplaces::loaded_sessions(cx, &target) {
             for s in sessions {
                 let slabel = format!("{LOCAL_NAME} › {} › {}", ws.name, s.name);
@@ -1015,7 +1175,7 @@ fn all_places_rows(cx: &App) -> Vec<Row> {
         if revoked {
             continue;
         }
-        for (ws_id, ws_name, _) in host_workspaces(&host, cx) {
+        for (ws_id, ws_name, folders) in host_workspaces(&host, cx) {
             let target = ScopeId {
                 machine: Machine::Host(host_id.clone()),
                 workspace: ws_id.clone(),
@@ -1030,12 +1190,17 @@ fn all_places_rows(cx: &App) -> Vec<Row> {
                 );
                 continue;
             }
+            let detail =
+                workspace_detail(folders.as_deref(), &target, asks_for_scope(&target, cx), cx);
             let open_t = target.clone();
             let dm = Machine::Host(host_id.clone());
             let dw = ws_id.clone();
             let mut wrow = Row::new(label)
                 .id(format!("ws:host:{host_id}:{ws_id}"))
                 .open(move |w, cx| open(open_t.clone(), None, w, cx));
+            if !detail.is_empty() {
+                wrow = wrow.detail(detail);
+            }
             if host.state == LinkState::Online {
                 wrow = wrow
                     .drill(move |_, cx| sessions_screen(dm.clone(), dw.clone(), String::new(), cx));
@@ -1445,4 +1610,17 @@ fn open_remove_host(id: String, name: String, window: &mut Window, cx: &mut App)
             .into_any_element()
     });
     overlay.update(cx, |o, cx| o.open(layer, window, cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_path;
+
+    #[test]
+    fn remote_display_path_strips_trailing_separators_except_roots() {
+        assert_eq!(display_path("/srv/app/", false), "/srv/app");
+        assert_eq!(display_path("/", false), "/");
+        assert_eq!(display_path(r"C:\dev\", false), r"C:\dev");
+        assert_eq!(display_path(r"C:\", false), r"C:\");
+    }
 }

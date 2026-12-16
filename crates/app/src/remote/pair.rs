@@ -2400,7 +2400,7 @@ fn host_fingerprint_card(fp: String, cx: &App) -> AnyElement {
 
 fn synced_summary(scope: &ScopeId, cx: &App) -> String {
     let ws = Workspace::get(cx);
-    let repos = ws.repos_in(scope).len();
+    let (repos, _) = crate::util::repo_counts(ws.repos_in(scope));
     let sessions = ws.sessions_in(scope).len();
     let asks = Waiting::get(cx)
         .entries()
