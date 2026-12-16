@@ -2338,8 +2338,14 @@ fn pipelines_run_prefers_configured_repo_and_reports_unconfigured_switch(cx: &mu
     cx.click("pipelines.project.all");
     wait_until(cx, |cx| cx.find(("pipeline", 100u64)).is_some());
     cx.click("pipelines.run");
+    let mut seen = None;
     wait_until(cx, |cx| {
-        value(cx, "run.project").as_deref() == Some("gitlab")
+        let v = value(cx, "run.project");
+        if v != seen {
+            eprintln!("run.project {v:?}");
+            seen = v.clone();
+        }
+        v.as_deref() == Some("gitlab")
     });
 
     // Switching run.project to unconfigured github closes the form and surfaces the setup error.

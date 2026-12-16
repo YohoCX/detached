@@ -459,7 +459,12 @@ fn agent_host_tools_work_across_two_repos_without_moving_ui_current(cx: &mut Tes
             Path::new(main),
             &["worktree", "add", "-qb", "s-topic", wt.to_str().unwrap()],
         );
-        wts.push(wt.canonicalize().unwrap().display().to_string());
+        wts.push(
+            detached_core::os::canonical(&wt)
+                .unwrap()
+                .display()
+                .to_string(),
+        );
     }
     let set = app.update(|_, cx| sessions::adopt(kernel::core(cx), &ws, "Multi", &wts).unwrap());
     let scratch = app.update(|_, cx| {

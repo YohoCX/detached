@@ -191,7 +191,7 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
         cx.find("remote.setup.relay.public").is_some()
     });
     assert!(app.update(|_, cx| devices::snapshot(cx).is_some_and(|d| d.enabled)));
-    if cfg!(target_os = "macos") {
+    if !cfg!(target_os = "linux") {
         assert!(login_calls.lock().unwrap().is_empty());
     } else {
         assert_eq!(*login_calls.lock().unwrap(), [true]);

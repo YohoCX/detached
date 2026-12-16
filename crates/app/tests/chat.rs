@@ -7507,7 +7507,9 @@ fn reveal_in_chat_covers_tool_rows_file_links_attachments_and_chord(cx: &mut Tes
     // Agent replies with a repo file link and an external path link.
     say(cx, "say [Open readme](README.md#L1)");
     idle(cx);
-    say(cx, &format!("say [Open outside]({})", outside.display()));
+    // Markdown reads a backslash before punctuation as an escape, so the link spells it with slashes.
+    let link = outside.display().to_string().replace('\\', "/");
+    say(cx, &format!("say [Open outside]({link})"));
     idle(cx);
 
     // Add a Read tool row for README.md to the session.
@@ -7555,7 +7557,10 @@ fn reveal_in_chat_covers_tool_rows_file_links_attachments_and_chord(cx: &mut Tes
 
     right_click_agent_link(cx, "Open outside");
     assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
-    assert_eq!(take(cx, &recorded), outside.canonicalize().unwrap());
+    assert_eq!(
+        take(cx, &recorded).canonicalize().unwrap(),
+        outside.canonicalize().unwrap()
+    );
 
     // Attachment chip in the composer, then in the sent message.
     let dir = tempfile::tempdir().unwrap();

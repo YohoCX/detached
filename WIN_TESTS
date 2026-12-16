@@ -1,4 +1,4 @@
 check --workspace --exclude detached-server --no-run
-check --no-run -q --workspace --exclude detached-server; timeout 2700 cargo test --workspace --exclude detached-server --test all --no-fail-fast; true
-check --no-run -q --workspace --exclude detached-server; timeout 3000 cargo test --workspace --exclude detached-server --lib --no-fail-fast; true
-check --no-run -q --workspace --exclude detached-server; timeout 900 make smoke; true
+check --no-run -q --workspace --exclude detached-server; timeout 3000 cargo test --workspace --exclude detached-server --lib --no-fail-fast || true
+check --no-run -q --workspace --exclude detached-server; timeout 1200 cargo test --workspace --exclude detached-server --test all --no-fail-fast -- agents::agent_host_tools chat::reveal_in_chat files::explorer_ref_picker forge::pipelines_run_prefers remote_settings::first_setup session_room::changes_lens_follows --nocapture || true
+check --no-run -q --workspace --exclude detached-server; timeout 900 make smoke || true

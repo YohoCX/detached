@@ -977,8 +977,8 @@ fn changes_lens_follows_worktree_edits_without_a_fetch(cx: &mut TestAppContext) 
     std::fs::write(api.join("edit.txt"), "first edit\n").unwrap();
     wait_watched(app, |cx| {
         label(cx, ("room.changes.row", 0usize)).as_deref() == Some("edit.txt")
-            && has_line(cx, "first edit")
     });
+    wait_watched(app, |cx| has_line(cx, "first edit"));
     std::fs::write(api.join("edit.txt"), "second edit\n").unwrap();
     wait_watched(app, |cx| has_line(cx, "second edit"));
 }
