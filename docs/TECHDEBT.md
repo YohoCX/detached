@@ -32,7 +32,7 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 | Native Linux packages never started on a desktop | `release.yml`, `scripts/package.sh`, `core::update::Install` | Checked from CI's files only: the deb installs on a bare Ubuntu 22.04 and its binary runs, the AppImage bundles its libraries. Unchecked: the window on X11 and Wayland, the AppImage outside Ubuntu, the update from an AppImage (`Install::apply`), which needs two releases to try. |
 | Token pull not checked against GitHub or from the Finder-started bundle | accounts, `make build` | Same code path as the GitLab check; run once with a GitHub PAT. |
 | A Codex start crash may not return its prompt on Linux | `tests/chat.rs` `a_codex_start_that_crashes_returns_its_message`, `Chat::changed` `returned` | Failed once on Check's Ubuntu job (main 975e40c): the composer did not get `hello` back within 30 s; macOS, Windows and the owner's `make check` pass. Not reproduced yet. |
-| A UI test can end before a spawned task finishes | `tests/remote.rs` `remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting`, `tests/session_chats.rs` `switcher_reopens_host_history_in_the_host_workset` | Failed once each, on macOS and on Windows CI, with gpui's `app was released before async operation completed`: a task the test started outlives its app. Not reproduced. |
+| A UI test can end before a spawned task finishes | `tests/remote.rs` `remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting`, `tests/session_chats.rs` `switcher_reopens_host_history_in_the_host_workset`, `tests/review.rs` `remote_review_keeps_confirmation_until_reconnected_and_sends_once` | Failed once each, on macOS and on Windows CI, with gpui's `app was released before async operation completed`: a task the test started outlives its app. Not reproduced. |
 
 ## Windows (resumed 2026-12-16)
 
@@ -40,6 +40,7 @@ Windows was paused from 2026-11-30 to 2026-12-16 ([pause](decisions/2026-11-30-w
 
 | Issue | Where | Notes |
 | --- | --- | --- |
+| The Explorer's repo picker misses its items on Windows CI | `tests/files.rs` `explorer_ref_picker_inline_reset_and_clicks_keep_current_repo` (`#[cfg(unix)]`), `ui::repo_picker` | Two Check runs out of three: the opened picker never listed `web` within 90 s. Not reproduced. |
 | The session room's Changes lens does not follow worktree edits on Windows CI | `tests/session_room.rs` `changes_lens_follows_worktree_edits_without_a_fetch` (`#[cfg(unix)]`), `core::watch` | A file written into a session worktree never reached the Changes rows within 60 s on `windows-latest`; Refresh still shows it. Unchecked on a Windows desktop. |
 | Pipelines' Run form does not open in All projects on Windows CI | `tests/forge.rs` `pipelines_run_prefers_configured_repo_and_reports_unconfigured_switch` (`#[cfg(unix)]`) | After Run…, `run.project` never appeared on `windows-latest`. Not reproduced elsewhere. |
 | A forward to a closed port on a Windows host reports a timeout | `remote::forward`, `link::tests::tcp_forward_closed_port_returns_status_1_with_reason` (`#[cfg(unix)]`) | Windows retries a refused loopback connect for about 2 s, longer than the tunnel's header timeout, so the client sees "Port tunnel header timed out" instead of "refused". |

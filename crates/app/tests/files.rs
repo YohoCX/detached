@@ -3080,6 +3080,7 @@ fn changes_repo_picker_all_repos_and_open_compare_for_keep_current_repo(cx: &mut
 }
 
 #[gpui_kit::test]
+#[cfg(unix)] // The repo picker misses its items on Windows CI; see TECHDEBT.
 fn explorer_ref_picker_inline_reset_and_clicks_keep_current_repo(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let api = repo(sb, "api");
