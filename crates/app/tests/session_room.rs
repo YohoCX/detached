@@ -2825,3 +2825,178 @@ fn archived_session_council_findings_do_not_leak_into_live_session_or_right_rail
         "only live session findings appear in right rail"
     );
 }
+
+#[gpui_kit::test]
+fn board_card_shows_checkout_relative_file_for_worker_in_worktree(cx: &mut TestAppContext) {
+    use detached_app::chat::board::{self, Lane};
+    use detached_core::adapters::{self, CouncilStart};
+    use detached_core::backend::Tool;
+    use detached_core::chat_settings::Preset;
+    use kernel::workset::{self, MissionStage};
+
+    let mut session = String::new();
+    let mut api = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        api = worktree(sb, "api", "feat-sick-leave").display().to_string();
+        let api_repo = detached_core::os::canonical(&sb.path("repos/api")).unwrap();
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, ws, "Short paths", &[api.clone()])
+            .unwrap()
+            .id;
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state
+            .change_block(adapters::BLOCK, |cfg: &mut adapters::Config| {
+                cfg.council = CouncilStart::Free
+            })
+            .unwrap();
+        Preset::save(&sb.state, |p| p.choices("claude").mode = Some("ask".into())).unwrap();
+        detached_core::council::marks::mark_repo(&sb.state, api_repo.to_str().unwrap()).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let scope = app.workspace(|w, _| w.scope().id().clone());
+
+    let working = serde_json::json!({
+        "action": "work",
+        "args": {"repo": api, "brief": "fake: wait path-work; say Done"}
+    });
+    approve_mission_fixture(app, std::slice::from_ref(&working));
+    app.update(|_, cx| {
+        let scope_handle = kernel::workspace::Workspace::get(cx).scope().clone();
+        workset::mission(cx, scope_handle, &session).update(cx, |r, cx| r.refresh(cx));
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            workset::mission_view(cx, &scope, &session)
+                .is_some_and(|m| matches!(m.stage, MissionStage::Approved(_)))
+        })
+    });
+
+    app.click("room.prompt.input");
+    app.input(&format!(
+        "act {}",
+        working.to_string().replace(';', r"\u003b")
+    ));
+    app.click("room.prompt.send");
+    let conductor_doc = app.workspace(|w, _| w.shown().cloned());
+    let conductor_chat = app.update(|_, cx| match conductor_doc.as_ref() {
+        Some(Doc::Chat { repo, n }) => chat::find(repo, *n, cx).unwrap(),
+        other => panic!("expected conductor chat, got {other:?}"),
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx)
+                .iter()
+                .any(|c| c.lane == Lane::Working)
+                && !conductor_chat.read(cx).busy(cx)
+        })
+    });
+    let worker_key = app.update(|_, cx| {
+        board::cards(&scope, &session, cx)
+            .into_iter()
+            .find(|c| c.lane == Lane::Working)
+            .unwrap()
+            .key
+    });
+
+    let tail = std::path::Path::new(&api)
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let climbed = format!("File ../../../../../../../{tail}/docs/reviews/2026-12-16.md");
+    let find_worker = |cx: &gpui_kit::App| {
+        kernel::inbox::workers(&scope, cx)
+            .find(|s| {
+                let s = s.read(cx);
+                s.id.as_deref() == Some(worker_key.as_str()) || s.entry_id() == worker_key
+            })
+            .unwrap()
+    };
+    app.update(|_, cx| {
+        let worker = find_worker(cx);
+        worker.update(cx, |s, cx| {
+            s.items.push(Item::Tool(Tool {
+                id: "read-review".into(),
+                kind: Some("read".into()),
+                title: Some(climbed.clone()),
+                status: Some("in_progress".into()),
+                ..Tool::default()
+            }));
+            cx.notify();
+        });
+    });
+
+    app.press("secondary-7");
+    let card_id = SharedString::from(format!("room.board.card.{worker_key}"));
+    wait_until(app, |app| {
+        app.find(card_id.clone())
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|d| d.starts_with("File docs/reviews/2026-12-16.md") && !d.contains(".."))
+    });
+
+    let long_climbed = format!(
+        "File ../../../../../../../{tail}/packages/console/web/src/features/sick-leave/components/SickLeaveFormModal.tsx"
+    );
+    app.update(|_, cx| {
+        let worker = find_worker(cx);
+        worker.update(cx, |s, cx| {
+            s.items.push(Item::Tool(Tool {
+                id: "read-long".into(),
+                kind: Some("read".into()),
+                title: Some(long_climbed.clone()),
+                status: Some("in_progress".into()),
+                ..Tool::default()
+            }));
+            cx.notify();
+        });
+    });
+    wait_until(app, |app| {
+        app.find(card_id.clone())
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|d| {
+                d.starts_with("File ")
+                    && d.contains("SickLeaveFormModal.tsx")
+                    && d.contains('…')
+                    && !d.contains("..")
+            })
+    });
+
+    app.update(|_, cx| {
+        let worker = find_worker(cx);
+        worker.update(cx, |s, cx| {
+            s.items.push(Item::Tool(Tool {
+                id: "run-gradle".into(),
+                kind: Some("Bash".into()),
+                title: Some("./gradlew test".into()),
+                status: Some("in_progress".into()),
+                ..Tool::default()
+            }));
+            cx.notify();
+        });
+    });
+    wait_until(app, |app| {
+        app.find(card_id.clone())
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|d| d.starts_with("./gradlew test"))
+    });
+    settle(app);
+    let after = app
+        .find(card_id.clone())
+        .and_then(|e| e.description().map(String::from));
+    assert!(
+        after
+            .as_deref()
+            .is_some_and(|d| d.starts_with("./gradlew test")),
+        "after settle: {after:?}"
+    );
+
+    app.update(|_, cx| {
+        for s in kernel::session::all(cx).collect::<Vec<_>>() {
+            s.update(cx, |s, cx| s.cancel(cx));
+        }
+    });
+}

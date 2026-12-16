@@ -543,7 +543,8 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
 fn active_detail(s: &Session) -> Option<String> {
     s.items.iter().rev().find_map(|item| match item {
         Item::Tool(tool) => {
-            Some(util::clip(&chat::tool_summary(tool), 64)).filter(|t| !t.is_empty())
+            let summary = chat::tool_summary_in(tool, Some(&s.spec.repo), Some(64));
+            (!summary.is_empty()).then_some(summary)
         }
         Item::User(u) => {
             let line = u.lines().next()?.trim();

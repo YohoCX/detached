@@ -646,12 +646,12 @@ impl AskSheet {
                             primary = "Allow once";
                             secondary = "Deny";
                             scope = rule.map(|rule| format!("Always allows {rule}."));
-                            let diff = chat::ask_diff(tool);
+                            let diff = chat::ask_diff_in(tool, Some(&entry.repo));
                             let command = diff
                                 .as_deref()
                                 .map(chat::diff_text)
                                 .or_else(|| chat::ask_input(tool).map(|(text, _)| text))
-                                .or_else(|| tool.title.clone())
+                                .or_else(|| chat::tool_title_in(tool, Some(&entry.repo), None))
                                 .unwrap_or_default();
                             let body = match &diff {
                                 Some(lines) => chat::render_diff(lines, cx).into_any_element(),

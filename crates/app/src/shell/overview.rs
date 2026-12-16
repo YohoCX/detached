@@ -624,7 +624,7 @@ fn waiting_card(
     let preview = match &entry.kind {
         Kind::Ask {
             question: false, ..
-        } => ask.map(|(tool, _, _)| chat::tool_summary(tool)),
+        } => ask.map(|(tool, _, _)| chat::tool_summary_in(tool, Some(&entry.repo), Some(72))),
         Kind::Ask { question: true, .. } => ask
             .and_then(|(_, _, questions)| questions.first())
             .filter(|_| choice.is_none())

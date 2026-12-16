@@ -47,6 +47,7 @@ pub struct Card {
     pub repo: Option<String>,
     pub step: Option<String>,
     pub ask: Option<String>,
+    pub(crate) detail_shown: Option<String>,
     /// When work began, in Unix milliseconds.
     pub started: Option<i64>,
     pub tokens: u64,
@@ -106,7 +107,33 @@ fn repo_label(path: &str, scope: &ScopeId, set: Option<&Workset>, cx: &App) -> S
     }
 }
 
-fn waiting_reason(worker: &Session) -> &str {
+const CARD_DETAIL_MAX: usize = 52;
+
+fn shorten_pair(text: &str, checkout: &str) -> (String, String) {
+    let full = crate::util::short_text_paths(text, Some(checkout), None);
+    let shown = if full.chars().count() > CARD_DETAIL_MAX {
+        crate::util::short_text_paths(text, Some(checkout), Some(CARD_DETAIL_MAX))
+    } else {
+        full.clone()
+    };
+    (full, shown)
+}
+
+fn tool_title_pair(
+    tool: &detached_core::backend::Tool,
+    checkout: &str,
+) -> Option<(String, String)> {
+    let full = super::tool_title_in(tool, Some(checkout), None)?;
+    let shown = if full.chars().count() > CARD_DETAIL_MAX {
+        super::tool_title_in(tool, Some(checkout), Some(CARD_DETAIL_MAX))
+            .unwrap_or_else(|| full.clone())
+    } else {
+        full.clone()
+    };
+    Some((full, shown))
+}
+
+fn waiting_reason(worker: &Session, checkout: &str) -> (String, String) {
     worker
         .items
         .iter()
@@ -122,27 +149,20 @@ fn waiting_reason(worker: &Session) -> &str {
                     .iter()
                     .map(|q| q.question.trim())
                     .find(|q| !q.is_empty())
-                    .or_else(|| {
-                        tool.title
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|t| !t.is_empty())
-                    })
-                    .unwrap_or("Waiting for approval"),
+                    .map(|q| (q.to_owned(), q.to_owned()))
+                    .or_else(|| tool_title_pair(tool, checkout))
+                    .unwrap_or_else(|| {
+                        ("Waiting for approval".into(), "Waiting for approval".into())
+                    }),
             ),
             _ => None,
         })
-        .unwrap_or("Waiting for approval")
+        .unwrap_or_else(|| ("Waiting for approval".into(), "Waiting for approval".into()))
 }
 
-fn last_tool_title(worker: &Session) -> Option<String> {
+fn last_tool_title(worker: &Session, checkout: &str) -> Option<(String, String)> {
     worker.items.iter().rev().find_map(|item| match item {
-        Item::Tool(t) => t
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
+        Item::Tool(t) => tool_title_pair(t, checkout),
         _ => None,
     })
 }
@@ -167,29 +187,45 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
         };
         let worker = worker_entity.read(cx);
         let dispatch = messages.and_then(|m| m.saved.dispatches.get(&id));
-        let (lane, status, ask, outcome) = if worker.is_waiting() {
-            let reason = waiting_reason(worker).to_owned();
-            (Lane::NeedsYou, reason.clone(), Some(reason), None)
+        let repo_path = dispatch.map_or(worker.spec.repo.as_str(), |d| d.checkout.as_str());
+        let (lane, status, ask, ask_shown, outcome) = if worker.is_waiting() {
+            let (full, shown) = waiting_reason(worker, repo_path);
+            (
+                Lane::NeedsYou,
+                full.clone(),
+                Some(full),
+                Some(format!("\"{shown}\"")),
+                None,
+            )
         } else if worker.state == State::Starting {
-            (Lane::Working, "Starting".into(), None, None)
+            (Lane::Working, "Starting".into(), None, None, None)
         } else if worker.busy() && worker.state != State::Running {
-            let reason = worker
+            let raw = worker
                 .failure
                 .as_ref()
-                .map_or("Waiting to resume", |failure| &failure.text);
-            (Lane::NeedsYou, reason.to_owned(), None, None)
+                .map_or("Waiting to resume", |failure| failure.text.as_str());
+            let (full, shown) = shorten_pair(raw, repo_path);
+            (Lane::NeedsYou, full, None, Some(shown), None)
         } else if worker.busy() {
-            (Lane::Working, "Working".into(), None, None)
+            (Lane::Working, "Working".into(), None, None, None)
         } else {
             let out = worker.worker_outcome();
-            (Lane::Done, outcome_label(out).into(), None, Some(out))
+            (Lane::Done, outcome_label(out).into(), None, None, Some(out))
         };
-        let step = dispatch
-            .and_then(|d| d.activity.as_ref().map(|a| a.title.trim()))
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned)
-            .or_else(|| last_tool_title(worker));
-        let repo_path = dispatch.map_or(worker.spec.repo.as_str(), |d| d.checkout.as_str());
+        let (step, step_shown) = match last_tool_title(worker, repo_path).or_else(|| {
+            dispatch
+                .and_then(|d| d.activity.as_ref().map(|a| a.title.trim()))
+                .filter(|t| !t.is_empty())
+                .map(|t| shorten_pair(t, repo_path))
+        }) {
+            Some((full, shown)) => (Some(full), Some(shown)),
+            None => (None, None),
+        };
+        let detail_shown = match lane {
+            Lane::NeedsYou => ask_shown,
+            Lane::Working => step_shown,
+            Lane::Planned | Lane::Done => None,
+        };
         let started = dispatch
             .and_then(|d| d.started_at)
             .map(to_ms)
@@ -205,6 +241,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 repo: Some(repo_label(repo_path, scope, set, cx)),
                 step,
                 ask,
+                detail_shown,
                 started,
                 tokens: worker.tokens,
                 usage: worker.usage,
@@ -226,28 +263,41 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
         };
         let update = match &plan.state {
             StepState::Paused(reason) => {
-                Some((Lane::NeedsYou, reason.as_str(), Some(reason.as_str())))
+                let (full, shown) = shorten_pair(reason, &plan.repo);
+                Some((Lane::NeedsYou, full.clone(), Some(full), Some(shown)))
             }
-            StepState::Sleeping(_) => {
-                Some((Lane::NeedsYou, "Waiting to retry", Some("Waiting to retry")))
-            }
-            StepState::Checking => {
-                Some((Lane::Working, "Checking changes", Some("Checking changes")))
-            }
-            StepState::Stopping => Some((Lane::Working, "Stopping", Some("Stopping"))),
+            StepState::Sleeping(_) => Some((
+                Lane::NeedsYou,
+                "Waiting to retry".into(),
+                Some("Waiting to retry".into()),
+                None,
+            )),
+            StepState::Checking => Some((
+                Lane::Working,
+                "Checking changes".into(),
+                Some("Checking changes".into()),
+                None,
+            )),
+            StepState::Stopping => Some((
+                Lane::Working,
+                "Stopping".into(),
+                Some("Stopping".into()),
+                None,
+            )),
             StepState::Settled(_) => continue,
             _ if cards.contains_key(id) => None,
-            _ => Some((Lane::Working, "Working", None)),
+            _ => Some((Lane::Working, "Working".into(), None, None)),
         };
         let card = cards.entry(id.clone()).or_insert_with(|| Card {
             key: id.clone(),
             kind: kind.clone(),
             lane: Lane::Working,
-            title: plan.step.item.clone(),
+            title: crate::util::short_text_paths(&plan.step.item, Some(&plan.repo), None),
             status: String::new(),
             repo: Some(repo_label(&plan.repo, scope, set, cx)),
             step: None,
             ask: None,
+            detail_shown: None,
             started: None,
             tokens: 0,
             usage: None,
@@ -263,12 +313,13 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
         if card.repo.is_none() {
             card.repo = Some(repo_label(&plan.repo, scope, set, cx));
         }
-        if let Some((lane, status, step)) = update {
+        if let Some((lane, status, step, detail_shown)) = update {
             card.lane = lane;
-            card.status = status.into();
+            card.status = status;
             if let Some(step) = step {
-                card.step = Some(step.into());
+                card.step = Some(step);
             }
+            card.detail_shown = detail_shown;
             if lane != Lane::Done {
                 card.outcome = None;
             }
@@ -322,6 +373,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 repo,
                 step: None,
                 ask: None,
+                detail_shown: None,
                 started: dispatch.and_then(|d| d.started_at).map(to_ms),
                 tokens: 0,
                 usage: None,
@@ -342,12 +394,14 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
             card.outcome = Some(worker.outcome);
             card.lane = Lane::Done;
             card.ask = None;
+            card.detail_shown = None;
         } else if !matches!(card.kind, CardKind::Loop { .. }) {
             if card.lane != Lane::Done || card.status.is_empty() {
                 card.status = "Report ready".into();
             }
             card.lane = Lane::Done;
             card.ask = None;
+            card.detail_shown = None;
         }
         card.report = Some(report.text.clone());
     }
@@ -373,10 +427,23 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 .iter()
                 .filter(|l| matches!(l.status, council::Status::Running))
                 .count();
-            let (lane, status, ask, outcome) = if let Some(reason) = &c.state.paused {
-                (Lane::NeedsYou, reason.clone(), Some(reason.clone()), None)
+            let (lane, status, ask, detail_shown, outcome) = if let Some(reason) = &c.state.paused {
+                let (full, shown) = shorten_pair(reason, &c.repo);
+                (
+                    Lane::NeedsYou,
+                    full.clone(),
+                    Some(full),
+                    Some(format!("\"{shown}\"")),
+                    None,
+                )
             } else if let council::Phase::Failed(err) = &c.phase {
-                (Lane::Done, err.clone(), None, Some(WorkerOutcome::Failed))
+                (
+                    Lane::Done,
+                    err.clone(),
+                    None,
+                    None,
+                    Some(WorkerOutcome::Failed),
+                )
             } else if matches!(c.phase, council::Phase::Ended) {
                 let status = c
                     .state
@@ -391,9 +458,9 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                         WorkerOutcome::Failed
                     }
                 };
-                (Lane::Done, status, None, Some(outcome))
+                (Lane::Done, status, None, None, Some(outcome))
             } else {
-                (Lane::Working, "Running".into(), None, None)
+                (Lane::Working, "Running".into(), None, None, None)
             };
             let step = c.state.stage.map_or_else(
                 || "Preparing".into(),
@@ -423,6 +490,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                 repo: Some(repo_label(&c.repo, scope, set, cx)),
                 step: Some(step),
                 ask,
+                detail_shown,
                 started: (c.state.at > 0).then_some(c.state.at),
                 tokens: c.tokens(cx),
                 usage: None,
@@ -452,6 +520,7 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
                     .map(|r| repo_label(r, scope, set, cx)),
                 step: None,
                 ask: None,
+                detail_shown: None,
                 started: None,
                 tokens: 0,
                 usage: None,
@@ -464,4 +533,52 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use detached_core::backend::Tool;
+
+    #[test]
+    fn card_detail_preserves_commands_and_elides_paths_before_quoting() {
+        let checkout = "/Users/me/repo";
+        let cmd = Tool {
+            kind: Some("Bash".into()),
+            title: Some("./gradlew test".into()),
+            ..Tool::default()
+        };
+        assert_eq!(
+            tool_title_pair(&cmd, checkout),
+            Some(("./gradlew test".into(), "./gradlew test".into()))
+        );
+
+        let run_ask = Tool {
+            kind: Some("other".into()),
+            title: Some("Run /Users/me/scripts/very-long-build-and-deploy-script.sh".into()),
+            ..Tool::default()
+        };
+        assert_eq!(
+            tool_title_pair(&run_ask, checkout),
+            Some((
+                "Run /Users/me/scripts/very-long-build-and-deploy-script.sh".into(),
+                "Run /Users/me/scripts/very-long-build-and-deploy-script.sh".into(),
+            ))
+        );
+
+        let win_ask = Tool {
+            kind: Some("read".into()),
+            title: Some(r"D:\Shared\very\deep\folder\nested\extra\tools\check.exe".into()),
+            ..Tool::default()
+        };
+        let (full, shown) = tool_title_pair(&win_ask, checkout).unwrap();
+        assert_eq!(
+            full,
+            r"D:\Shared\very\deep\folder\nested\extra\tools\check.exe"
+        );
+        assert!(shown.starts_with(r"D:\"), "{shown}");
+        assert!(shown.ends_with(r"\check.exe"), "{shown}");
+        assert!(shown.contains('…'), "{shown}");
+        assert!(!shown.contains('/'), "{shown}");
+    }
 }

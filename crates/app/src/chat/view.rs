@@ -2393,11 +2393,26 @@ impl ChatView {
                 line(label, icon, format!("Blocked {name}"), reason.into()).into_any_element()
             }
             Item::Tool(tool) => {
-                let (name, detail, output) = (kind(tool), title(tool), output(tool));
-                let file = self.file_of(&name, &detail, tool, cx);
-                let detail = first_line(detail);
+                let (name, raw_detail, output) = (kind(tool), title(tool), output(tool));
+                let file = self.file_of(&name, &raw_detail, tool, cx);
+                let line_detail = first_line(raw_detail);
+                let checkout = file
+                    .as_ref()
+                    .map(|loc| loc.repo.as_str())
+                    .unwrap_or_else(|| self.session.read(cx).repo.as_str());
+                let (full_detail, shown_detail) = if is_command_tool(tool) {
+                    (line_detail.clone(), line_detail)
+                } else {
+                    let full = crate::util::short_text_paths(&line_detail, Some(checkout), None);
+                    let shown = if full.chars().count() > 72 {
+                        crate::util::short_text_paths(&line_detail, Some(checkout), Some(72))
+                    } else {
+                        full.clone()
+                    };
+                    (full, shown)
+                };
                 let status = self.tool_state(at, tool, cx);
-                let label = format!("{name} {detail} {}", status.label());
+                let label = format!("{name} {full_detail} {}", status.label());
                 let shown = self.outputs.contains(&tool.id);
                 let key = tool.id.clone();
                 let stats = tool.lines.map(|(add, del)| {
@@ -2438,7 +2453,7 @@ impl ChatView {
                     }
                     focus
                 });
-                let mut head = line(label, status.icon(cx), name, detail)
+                let mut head = line(label, status.icon(cx), name, shown_detail)
                     .children(stats)
                     .when_some(row_focus.clone(), |d, focus| {
                         d.relative()
@@ -2901,8 +2916,9 @@ impl ChatView {
             (true, _, Answer::Rejected) | (_, true, Answer::Rejected) => "declined",
             _ => state,
         };
+        let session_repo = self.session.read(cx).repo.clone();
         let name = self.session.read(cx).provider.name;
-        let tool_title = title(tool);
+        let tool_title = tool_title_in(tool, Some(&session_repo), None).unwrap_or_default();
         let title = match (council, assembly, asking) {
             (true, _, _) => format!("{name} asks to start a Council"),
             (_, true, _) => format!("{name} asks to assemble this session"),
@@ -2968,9 +2984,16 @@ impl ChatView {
         let lines = said
             .into_iter()
             .map(|l| div().text_size(text::small()).text_color(t.muted).child(l));
-        let detail = title_of(tool, asking);
+        let detail = if tool_title.is_empty() && asking {
+            tool.input
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default()
+        } else {
+            tool_title.clone()
+        };
         let diff = (asking && !council && !assembly)
-            .then(|| ask_diff(tool))
+            .then(|| ask_diff_in(tool, Some(&session_repo)))
             .flatten();
         let body = (asking && !council && !assembly && brief.is_none() && diff.is_none())
             .then(|| ask_input(tool))
@@ -4427,8 +4450,8 @@ impl ChatView {
                                 Some("pending" | "in_progress")
                             ) =>
                         {
-                            let summary = tool_summary(tool);
-                            (!summary.is_empty()).then(|| crate::util::clip(&summary, 96))
+                            let summary = tool_summary_in(tool, Some(&s.spec.repo), Some(96));
+                            (!summary.is_empty()).then_some(summary)
                         }
                         _ => None,
                     })
@@ -4536,23 +4559,56 @@ fn kind(t: &Tool) -> String {
         .to_string()
 }
 
+fn is_command_tool(t: &Tool) -> bool {
+    matches!(t.kind.as_deref(), Some("Bash" | "execute"))
+}
+
 fn title(t: &Tool) -> String {
     t.title.clone().unwrap_or_default()
 }
 
-/// A tool call in one line, its kind and target: `Write notes.txt`.
-pub(crate) fn tool_summary(t: &Tool) -> String {
-    let title = title(t);
-    format!("{} {}", kind(t), title.lines().next().unwrap_or_default())
-        .trim()
-        .to_string()
+pub(crate) fn tool_title_in(
+    t: &Tool,
+    checkout: Option<&str>,
+    max_chars: Option<usize>,
+) -> Option<String> {
+    let raw = t
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(if is_command_tool(t) {
+        raw.to_owned()
+    } else {
+        crate::util::short_text_paths(raw, checkout, max_chars)
+    })
 }
 
-/// What an ask is about: its title, else its whole input, which the host shows and never reads.
-fn title_of(t: &Tool, asking: bool) -> String {
-    match (title(t), &t.input) {
-        (title, Some(input)) if title.is_empty() && asking => input.to_string(),
-        (title, _) => title,
+/// A tool call in one line, its kind and target: `Write notes.txt`.
+pub(crate) fn tool_summary_in(
+    t: &Tool,
+    checkout: Option<&str>,
+    max_chars: Option<usize>,
+) -> String {
+    let k = kind(t);
+    let first = title(t).lines().next().unwrap_or_default().to_owned();
+    let target = if is_command_tool(t) {
+        first
+    } else {
+        let budget = max_chars.map(|m| {
+            let overhead = if k.is_empty() {
+                0
+            } else {
+                k.chars().count() + 1
+            };
+            m.saturating_sub(overhead).max(12)
+        });
+        crate::util::short_text_paths(&first, checkout, budget)
+    };
+    let joined = format!("{k} {target}").trim().to_string();
+    match max_chars {
+        Some(max) => crate::util::clip(&joined, max),
+        None => joined,
     }
 }
 
@@ -4645,7 +4701,12 @@ pub(crate) enum DiffLine {
     Removed,
 }
 
+#[cfg(test)]
 pub(crate) fn ask_diff(tool: &Tool) -> Option<Vec<(DiffLine, String)>> {
+    ask_diff_in(tool, None)
+}
+
+pub(crate) fn ask_diff_in(tool: &Tool, checkout: Option<&str>) -> Option<Vec<(DiffLine, String)>> {
     let input = tool.input.as_ref().filter(|v| !v.is_null())?;
     let kind = tool.kind.as_deref()?;
     if !matches!(kind, "Edit" | "MultiEdit" | "Write" | "edit") {
@@ -4654,7 +4715,9 @@ pub(crate) fn ask_diff(tool: &Tool) -> Option<Vec<(DiffLine, String)>> {
     let path = input["file_path"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .or_else(|| tool.title.as_deref().filter(|s| !s.is_empty()));
+        .or_else(|| tool.title.as_deref().filter(|s| !s.is_empty()))
+        .map(|p| crate::util::short_path(p, checkout));
+    let path = path.as_deref();
     let mut out = Vec::new();
     match kind {
         "Write" => {
@@ -4702,6 +4765,7 @@ pub(crate) fn ask_diff(tool: &Tool) -> Option<Vec<(DiffLine, String)>> {
                         && !patch.starts_with("--- ")
                         && !patch.starts_with("+++ ")
                     {
+                        let p = crate::util::short_path(p, checkout);
                         out.push((DiffLine::Header, format!("--- {p}")));
                     }
                     parse_unified_diff(patch, &mut out);
@@ -5987,5 +6051,46 @@ mod tests {
         assert!(resolve_file(&repos, &api, "Edit notes.txt", false).is_none());
         assert!(resolve_file(&repos, &api, &at("/etc/hosts"), true).is_none());
         assert!(resolve_file(&repos, &api, "../api-v2/src/main.rs", true).is_none());
+    }
+
+    #[test]
+    fn tool_summary_clips_long_non_paths_and_ask_diff_shortens_change_paths() {
+        use super::{ask_diff_in, diff_text, tool_summary_in, tool_title_in};
+
+        let search = Tool {
+            kind: Some("WebSearch".into()),
+            title: Some("rust gpui ".repeat(20)),
+            ..Tool::default()
+        };
+        let clipped = tool_summary_in(&search, Some("/Users/me/repo"), Some(64));
+        assert!(clipped.ends_with('…'), "{clipped}");
+        assert!(clipped.chars().count() <= 65, "{clipped}");
+
+        let cmd = Tool {
+            kind: Some("Bash".into()),
+            title: Some("./gradlew test".into()),
+            ..Tool::default()
+        };
+        assert_eq!(
+            tool_title_in(&cmd, Some("/Users/me/repo"), Some(52)).as_deref(),
+            Some("./gradlew test")
+        );
+
+        let changes = Tool {
+            kind: Some("edit".into()),
+            input: Some(json!({
+                "changes": [
+                    {
+                        "path": "/Users/me/repo/src/lib.rs",
+                        "diff": "@@ -1 +1 @@\n-old\n+new"
+                    }
+                ]
+            })),
+            ..Tool::default()
+        };
+        assert_eq!(
+            diff_text(&ask_diff_in(&changes, Some("/Users/me/repo")).unwrap()),
+            "--- src/lib.rs\n@@ -1 +1 @@\n-old\n+new"
+        );
     }
 }

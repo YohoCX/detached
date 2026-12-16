@@ -252,7 +252,11 @@ fn preview(scope: &Scope, workspace_name: &str, target: &Target, cx: &App) -> Pr
         if run.workspace() != scope.id() || !selected(target, id) || !(run.busy() || plan_active) {
             return None;
         }
-        let name = format!("{} · {}", run.spec.provider.name, run.spec.repo);
+        let name = format!(
+            "{} · {}",
+            run.spec.provider.name,
+            crate::util::short_path(&run.spec.repo, None)
+        );
         Some(Job::Agent {
             session: id.to_string(),
             entry: run.entry_id().to_string(),
@@ -282,7 +286,7 @@ fn preview(scope: &Scope, workspace_name: &str, target: &Target, cx: &App) -> Pr
             format!(
                 "Plan step {} · {} · {:?}",
                 plan.step.index + 1,
-                plan.step.item,
+                crate::util::short_text_paths(&plan.step.item, Some(&plan.repo), Some(64)),
                 plan.state
             )
         })
@@ -304,7 +308,9 @@ fn label(job: &Job) -> String {
     match job {
         Job::Draft { title, .. } => format!("Unsaved file · {title}"),
         Job::Agent { name, .. } => format!("Active agent · {name}"),
-        Job::Process { repo, name } => format!("Process {name} · {repo}"),
+        Job::Process { repo, name } => {
+            format!("Process {name} · {}", crate::util::short_path(repo, None))
+        }
         Job::Archive { name, .. } => format!("Archive session {name}"),
         Job::Tabs { session } => format!("Close tabs · {session}"),
     }
