@@ -152,6 +152,27 @@ pub fn pipeline_hosts(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource
     })
 }
 
+pub fn default_branch(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Option<String>>> {
+    let key = format!("default-branch\0{repo}");
+    let on = vec![On::MrRemote(repo.into())];
+    let repo = repo.to_string();
+    let policy = Policy {
+        fresh_for: Some(FRESH),
+        poll: None,
+    };
+    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
+        scope.forge_read(
+            cx,
+            repo.clone(),
+            ForgeRead::DefaultBranch,
+            |view| match view {
+                ForgeView::DefaultBranch(branch) => Some(branch),
+                _ => None,
+            },
+        )
+    })
+}
+
 pub fn jobs(
     cx: &mut App,
     scope: Scope,
