@@ -93,6 +93,8 @@ pub struct Started {
     pub depth: super::mode::Depth,
     #[serde(default)]
     pub lenses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

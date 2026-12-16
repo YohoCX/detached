@@ -276,7 +276,7 @@ pub(crate) fn checkout_label_in(
     }
 }
 
-pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String)> {
+pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)> {
     let w = Workspace::get(cx);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -289,13 +289,18 @@ pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String)> {
                 } else {
                     name.to_string()
                 };
-                out.push((m.path.clone(), name, set.name.clone()));
+                out.push((m.path.clone(), name, set.name.clone(), set.id.clone()));
             }
         }
     }
     for r in w.repos().iter().filter(|r| r.worktree_of.is_none()) {
         if seen.insert(r.path.clone()) {
-            out.push((r.path.clone(), r.name.clone(), "Main checkouts".into()));
+            out.push((
+                r.path.clone(),
+                r.name.clone(),
+                "Main checkouts".into(),
+                MAIN.into(),
+            ));
         }
     }
     out
@@ -995,13 +1000,18 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
                 }
             }
             if let Some(rd) = rounds(cx, &m.path) {
-                council_runs += rd.runs.len();
-                let gates = rd.records.values().filter_map(|round| {
-                    let subject = &round.started.as_ref()?.subject;
-                    match &round.ended {
-                        Some(End::Done { gate: Some(gate) }) if subject.repo == m.path => {
-                            Some((round.last, *gate))
-                        }
+                let sid = Some(card.session_id.as_str());
+                council_runs += rd
+                    .records
+                    .keys()
+                    .filter(|(task, round)| rd.belongs_to(task, round, &m.path, sid, cx))
+                    .count();
+                let gates = rd.records.iter().filter_map(|((task, round), state)| {
+                    if !rd.belongs_to(task, round, &m.path, sid, cx) {
+                        return None;
+                    }
+                    match &state.ended {
+                        Some(End::Done { gate: Some(gate) }) => Some((state.last, *gate)),
                         _ => None,
                     }
                 });
@@ -1009,13 +1019,7 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
                     .into_iter()
                     .chain(gates)
                     .max_by_key(|(at, _)| *at);
-                council_open += rd
-                    .tasks
-                    .values()
-                    .filter_map(|e| e.track.as_ref())
-                    .flat_map(|t| &t.threads)
-                    .filter(|th| matches!(th.fate, Fate::Open | Fate::FixReady))
-                    .count();
+                council_open += rd.open_finding_count(&m.path, sid, true, cx);
             }
             repos.push(MissionPeekRepo {
                 name,
@@ -1167,32 +1171,37 @@ pub(crate) fn council_status(cx: &App, path: &str) -> (String, Signal) {
     let Some(rd) = rounds(cx, path) else {
         return ("No run".into(), Signal::Neutral);
     };
+    let w = Workspace::get(cx);
+    let key = w.path_key(path);
+    let session = Some(
+        w.sessions()
+            .iter()
+            .find(|s| s.visible() && s.members.iter().any(|m| w.path_key(&m.path) == key))
+            .map_or(MAIN, |s| s.id.as_str()),
+    );
+    let mut has_run = false;
     let gate = rd
         .records
-        .values()
-        .filter_map(|round| match (&round.started, &round.ended) {
-            (Some(started), Some(End::Done { gate: Some(gate) }))
-                if started.subject.repo == path =>
-            {
-                Some((round.last, *gate))
+        .iter()
+        .filter_map(|((task, round), state)| {
+            if !rd.belongs_to(task, round, path, session, cx) {
+                return None;
             }
-            _ => None,
+            has_run = true;
+            match &state.ended {
+                Some(End::Done { gate: Some(gate) }) => Some((state.last, *gate)),
+                _ => None,
+            }
         })
         .max_by_key(|(at, _)| *at)
         .map(|(_, gate)| gate);
-    let open = rd
-        .tasks
-        .values()
-        .filter_map(|e| e.track.as_ref())
-        .flat_map(|t| &t.threads)
-        .filter(|th| matches!(th.fate, Fate::Open | Fate::FixReady))
-        .count();
+    let open = rd.open_finding_count(path, session, true, cx);
     match (gate, open) {
         (Some(Gate::Block), _) => ("Gate blocked".into(), Signal::Fail),
         (_, n) if n > 0 => (format!("{n} open"), Signal::Wait),
         (Some(Gate::Ship), _) => ("Gate passed".into(), Signal::Ready),
         (Some(Gate::Incomplete), _) => ("Gate incomplete".into(), Signal::Wait),
-        (None, _) if rd.records.is_empty() => ("No run".into(), Signal::Neutral),
+        (None, _) if !has_run => ("No run".into(), Signal::Neutral),
         (None, _) => ("No open findings".into(), Signal::Neutral),
     }
 }
@@ -1210,7 +1219,7 @@ pub(crate) fn right_rail_events(cx: &App) -> Vec<RailEvent> {
     let now = util::now();
     let mut structured = Vec::new();
 
-    for (repo, repo_name, session_label) in &repos {
+    for (repo, repo_name, session_label, session_id) in &repos {
         if let Some(res) = kernel::forge::loaded_pipelines(cx, repo) {
             let r = res.read(cx);
             if r.error.is_none()
@@ -1255,6 +1264,9 @@ pub(crate) fn right_rail_events(cx: &App) -> Vec<RailEvent> {
                     else {
                         continue;
                     };
+                    if !rd.belongs_to(task, round, repo, Some(session_id), cx) {
+                        continue;
+                    }
                     let Some(run) = rd
                         .runs
                         .iter()

@@ -157,6 +157,74 @@ impl Rounds {
         let tokens: Vec<u64> = runs.map(State::tokens).collect();
         (!tokens.is_empty()).then(|| tokens.iter().sum::<u64>() / tokens.len() as u64)
     }
+
+    pub fn belongs_to(
+        &self,
+        task: &str,
+        round: &str,
+        checkout: &str,
+        session: Option<&str>,
+        cx: &App,
+    ) -> bool {
+        let w = Workspace::get(cx);
+        self.belongs_to_with(task, round, checkout, session, |p| w.path_key(p))
+    }
+
+    pub fn belongs_to_with<'a>(
+        &'a self,
+        task: &str,
+        round: &str,
+        checkout: &'a str,
+        session: Option<&str>,
+        norm: impl Fn(&'a str) -> &'a str,
+    ) -> bool {
+        let Some(started) = self
+            .records
+            .get(&(task.to_owned(), round.to_owned()))
+            .and_then(|s| s.started.as_ref())
+        else {
+            return false;
+        };
+        if let (Some(rec), Some(want)) = (started.session.as_deref(), session)
+            && rec != want
+        {
+            return false;
+        }
+        norm(&started.subject.repo) == norm(checkout)
+    }
+
+    pub fn open_finding_count(
+        &self,
+        checkout: &str,
+        session: Option<&str>,
+        include_running: bool,
+        cx: &App,
+    ) -> usize {
+        self.tasks
+            .iter()
+            .filter_map(|(task, e)| {
+                Some((
+                    task,
+                    e.track.as_ref().filter(|t| include_running || !t.running)?,
+                ))
+            })
+            .flat_map(|(task, track)| {
+                track.threads.iter().filter_map(move |th| {
+                    if !matches!(th.fate, Fate::Open | Fate::FixReady) {
+                        return None;
+                    }
+                    let round = track
+                        .rounds
+                        .iter()
+                        .zip(&th.marks)
+                        .rev()
+                        .find_map(|(r, mark)| mark.as_ref()?.finding().map(|_| r))?;
+                    self.belongs_to(task, round, checkout, session, cx)
+                        .then_some(())
+                })
+            })
+            .count()
+    }
 }
 
 pub fn rounds(cx: &mut App, repo: &str) -> Entity<Resource<Rounds>> {
@@ -354,6 +422,60 @@ mod by_pair {
         d: D,
     ) -> std::result::Result<BTreeMap<Key, T>, D::Error> {
         Ok(Vec::<(Key, T)>::deserialize(d)?.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod scoping_tests {
+    use super::*;
+    use detached_core::council::record::{Event, Started, Subject};
+
+    fn rounds_with(repo: &str, session: Option<&str>) -> Rounds {
+        let started = Started {
+            subject: Subject {
+                repo: repo.into(),
+                branch: "feat".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: "a".into(),
+                head_sha: "b".into(),
+                of: Default::default(),
+            },
+            mode: "review".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: BTreeMap::new(),
+            cli: None,
+            schema: record::SCHEMA,
+            limits: vec![],
+            priors: vec![],
+            untrusted: false,
+            budget: None,
+            codex: false,
+            ask: None,
+            depth: Default::default(),
+            lenses: vec![],
+            session: session.map(str::to_owned),
+        };
+        let state = State::replay(&[(1, Event::RunStarted(Box::new(started)))]);
+        Rounds {
+            runs: vec![],
+            errors: vec![],
+            tasks: BTreeMap::new(),
+            records: [(("t".into(), "r1".into()), state)].into(),
+        }
+    }
+
+    #[test]
+    fn belongs_to_scopes_by_checkout_and_session() {
+        let same = rounds_with("/wt/live/api", Some("s-live"));
+        assert!(same.belongs_to_with("t", "r1", "/wt/live/api", Some("s-live"), |p| p));
+        assert!(!same.belongs_to_with("t", "r1", "/wt/live/api", Some("s-other"), |p| p));
+        assert!(!same.belongs_to_with("t", "r1", "/wt/other/api", Some("s-live"), |p| p));
+
+        let legacy = rounds_with("/wt/archived/api", None);
+        assert!(legacy.belongs_to_with("t", "r1", "/wt/archived/api", Some("s-old"), |p| p));
+        assert!(!legacy.belongs_to_with("t", "r1", "/wt/live/api", Some("s-live"), |p| p));
     }
 }
 

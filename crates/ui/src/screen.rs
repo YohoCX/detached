@@ -142,6 +142,7 @@ pub struct Row {
     pub chord: Option<SharedString>,
     pub search: Option<SharedString>,
     pub signal: Option<Signal>,
+    pub group: Option<bool>,
     pub disabled: bool,
     pub open: Option<Action>,
     pub peek: Option<Action>,
@@ -159,6 +160,7 @@ impl Row {
             chord: None,
             search: None,
             signal: None,
+            group: None,
             disabled: false,
             open: None,
             peek: None,
@@ -199,6 +201,12 @@ impl Row {
 
     pub fn signal(mut self, signal: Signal) -> Self {
         self.signal = Some(signal);
+        self
+    }
+
+    /// Renders as a collapsible group header row.
+    pub fn group(mut self, expanded: bool) -> Self {
+        self.group = Some(expanded);
         self
     }
 
@@ -581,6 +589,7 @@ struct ScreenView {
     screen: Screen,
     section: usize,
     selected: usize,
+    touched: bool,
     filter: Entity<InputState>,
     list_focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -689,6 +698,7 @@ impl ScreenView {
                     let cleared = !this.last_query.is_empty() && now.is_empty();
                     this.last_query = now;
                     this.selected = 0;
+                    this.touched = false;
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     if cleared && this.list_mode() && this.filter_focused(window, cx) {
                         window.focus(&this.list_focus, cx);
@@ -713,6 +723,7 @@ impl ScreenView {
             screen,
             section,
             selected,
+            touched: false,
             filter,
             list_focus: cx.focus_handle(),
             scroll,
@@ -772,6 +783,7 @@ impl ScreenView {
             (cur + delta as usize).min(len - 1)
         };
         self.selected = next;
+        self.touched = true;
         self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -780,6 +792,7 @@ impl ScreenView {
         if index < self.screen.sections.len() {
             self.section = index;
             self.selected = 0;
+            self.touched = false;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             cx.notify();
         }
@@ -800,6 +813,7 @@ impl ScreenView {
             return;
         };
         self.selected = index;
+        self.touched = true;
         self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         if !item.row.disabled
             && let Some(open) = &item.row.open
@@ -949,6 +963,14 @@ impl Render for ScreenView {
             self.selected = 0;
         } else if self.selected >= active_rows.len() {
             self.selected = active_rows.len() - 1;
+        }
+        if !self.touched
+            && active_rows
+                .get(self.selected)
+                .is_some_and(|r| r.row.group.is_some())
+            && let Some(first) = active_rows.iter().position(|r| r.row.group.is_none())
+        {
+            self.selected = first;
         }
         let selected_ix = self.selected;
         let selected_row = active_rows.get(selected_ix).map(|f| &f.row);
@@ -1124,20 +1146,27 @@ impl Render for ScreenView {
                             let sel = i == selected_ix;
                             let menu_fn = row.menu.clone();
                             let disabled = row.disabled;
+                            let group = row.group;
+                            let is_group = group.is_some();
                             let fg = if disabled { t.muted } else { t.fg };
+                            let (label_size, label_weight) = if is_group {
+                                (text::small(), FontWeight::SEMIBOLD)
+                            } else {
+                                (text::body(), FontWeight::MEDIUM)
+                            };
                             let label_el: AnyElement = if item.indices.is_empty() {
                                 div()
                                     .truncate()
-                                    .text_size(text::body())
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(label_size)
+                                    .font_weight(label_weight)
                                     .text_color(fg)
                                     .child(row.label.clone())
                                     .into_any_element()
                             } else {
                                 div()
                                     .truncate()
-                                    .text_size(text::body())
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(label_size)
+                                    .font_weight(label_weight)
                                     .text_color(fg)
                                     .child(highlighted(row.label.clone(), &item.indices, cx))
                                     .into_any_element()
@@ -1150,13 +1179,18 @@ impl Render for ScreenView {
                             )
                             .role(Role::ListItem)
                             .aria_label(row.label.clone())
+                            .when_some(group, |el, expanded| el.aria_expanded(expanded))
                             .when_some(row.detail.clone(), |el, d| el.aria_description(d))
                             .aria_selected(sel)
                             .h(row_h)
                             .mx(space::SM)
                             .when(disabled, |el| el.opacity(0.6))
                             .on_hint_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                                if is_picker || (this.selected == i && e.click_count() >= 2) {
+                                this.touched = true;
+                                if is_picker
+                                    || is_group
+                                    || (this.selected == i && e.click_count() >= 2)
+                                {
                                     this.run_open(i, window, cx);
                                 } else {
                                     this.selected = i;
@@ -1171,6 +1205,7 @@ impl Render for ScreenView {
                                     }
                                 })
                             })
+                            .children(group.map(super::tree::chevron))
                             .children(row.signal.map(|s| signal_dot(s, cx)))
                             .child(
                                 div()
@@ -1260,7 +1295,11 @@ impl Render for ScreenView {
         let this = cx.weak_entity();
         if let Some(item) = rows_rc.get(selected_ix) {
             if !item.row.disabled && item.row.open.is_some() {
-                let open_label = self.screen.open_label.unwrap_or("Open");
+                let open_label = match item.row.group {
+                    Some(true) => "Collapse",
+                    Some(false) => "Expand",
+                    None => self.screen.open_label.unwrap_or("Open"),
+                };
                 let me = this.clone();
                 chips.push(footer_chip(
                     SharedString::from(format!("{id}.key.enter")),

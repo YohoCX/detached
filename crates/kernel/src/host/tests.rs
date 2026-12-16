@@ -1065,6 +1065,7 @@ fn councils_exposes_repo_and_filters_by_repo(cx: &mut TestAppContext) {
             lenses: vec![],
             roles: vec![],
             codex: false,
+            session: None,
         };
         cx.update(|cx| crate::council::live::start(s, cx))
     };

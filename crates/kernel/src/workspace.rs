@@ -104,6 +104,10 @@ impl Workspace {
         cx.global::<GlobalWorkspace>().0.clone()
     }
 
+    pub(crate) fn try_get(cx: &App) -> Option<&Workspace> {
+        cx.try_global::<GlobalWorkspace>().map(|g| g.0.read(cx))
+    }
+
     /// Calls `f` when the workspace changes or emits: its list, current repo or shown doc, or a
     /// listed repo's state.
     pub fn observe<V: 'static>(
@@ -476,7 +480,7 @@ impl Workspace {
         &self.sources[&self.local].session_repos
     }
 
-    pub(crate) fn path_key<'a>(&'a self, path: &'a str) -> &'a str {
+    pub fn path_key<'a>(&'a self, path: &'a str) -> &'a str {
         self.source().path_key(path)
     }
 

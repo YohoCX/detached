@@ -4,7 +4,7 @@
 
 - **Mod+letter does the usual thing:** N new, T terminal, W close, S save, F find, D diff, B branches, J needs-you, E recent files, L line, `,` settings, `.` stop.
 - **The pickers:** Mod+P files, Mod+Shift+P commands, Mod+K sessions and tabs, Mod+O places, Ctrl+Tab recent, Shift Shift everything.
-- **Mod+1…9 open screens:** 1 files, 2 sessions, 3 changes, 4 preview, 5 checks, 6 processes, 7 workers, 8 events, 9 log. The same chord closes the screen.
+- **Mod+1…9 open screens:** 1 files, 2 sessions, 3 changes, 4 preview, 5 council, 6 processes, 7 workers, 8 events, 9 log. The same chord closes the screen.
 - **Mod+Shift+Space is the leader.** A letter for every screen and app follows it, and which-key lists them.
 - **Arrows:** Alt+↑/↓ switch sessions; panes and tabs move with the platform's own keys.
 - **In a terminal on Linux and Windows, add Shift** (as you do for copy and paste).
@@ -34,7 +34,7 @@ chords.
 
 Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux) to see the which-key hint. Follow it with O for
 Overview, R for Review, S for Switch Session or Tab, T for Terminal, F for navigation labels, H for
-Places, J for Needs you, N for New chat, C for Changes, V for Preview, I for Council & CI, X for
+Places, J for Needs you, N for New chat, C for Changes, V for Preview, K for Council Findings, I for CI, X for
 Processes & Files, W for Workers, E for Events, B for Branches, M for Merge Requests, G for Pipelines, U for
 Council, D for Docs, A for Session Archive, P for Ports, Space (or the leader again) for Find Action, Z to
 maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split. Esc dismisses the hint.
@@ -102,7 +102,8 @@ scrolling or a focus change dismisses the labels.
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
 | `panel.changes` | Changes screen | Cmd+3, Cmd+Shift+Space C | Sessions | F |
 | `room.preview` | Preview screen | Cmd+4, Cmd+Shift+Space V | Sessions | F |
-| `room.checks` | Council & CI screen | Cmd+5, Cmd+Shift+Space I | Sessions | F |
+| `room.council` | Council Findings screen | Cmd+5, Cmd+Shift+Space K | Sessions | F |
+| `room.ci` | CI screen | Cmd+I, Cmd+Shift+Space I | Sessions | F |
 | `room.processes` | Processes & Files screen | Cmd+6, Cmd+Shift+Space X | Sessions | F |
 | `chat.workers` | Workers board in the session room | Cmd+7, Cmd+Shift+Space W | Sessions | F |
 | `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |

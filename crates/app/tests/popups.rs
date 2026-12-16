@@ -69,6 +69,7 @@ fn seed_council_finding(sb: &Sandbox, repo: &Path) {
             ask: None,
             depth: Default::default(),
             lenses: vec![],
+            session: None,
         })),
     )
     .unwrap();

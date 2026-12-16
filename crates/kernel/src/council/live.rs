@@ -19,6 +19,7 @@ use detached_core::council::{track, tree};
 use detached_core::error::{Error, Result};
 use detached_core::host::{Act, Judged, Severity};
 use detached_core::run_record::TurnRecord;
+use detached_core::sessions::{MAIN, Workset};
 use detached_core::state::AppState;
 use futures::channel::oneshot;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task, WeakEntity};
@@ -307,7 +308,45 @@ pub fn start(s: Start, cx: &mut App) -> Entity<Council> {
     start_in(Workspace::get(cx).local_id().clone(), s, cx)
 }
 
-pub(crate) fn start_in(scope: ScopeId, s: Start, cx: &mut App) -> Entity<Council> {
+fn session_for_repo(w: &Workspace, scope: &ScopeId, repo: &str) -> Option<String> {
+    let key = w.path_key_in(scope, repo);
+    let sessions = w.sessions_in(scope);
+    let active = w.session_id_in(scope);
+    let has_key = |set: &Workset| {
+        set.visible()
+            && set
+                .members
+                .iter()
+                .any(|m| w.path_key_in(scope, &m.path) == key)
+    };
+    let is_main = || {
+        w.repos_in(scope)
+            .iter()
+            .any(|r| r.worktree_of.is_none() && w.path_key_in(scope, &r.path) == key)
+    };
+    if active == MAIN {
+        is_main().then(|| MAIN.to_owned()).or_else(|| {
+            sessions
+                .iter()
+                .find(|set| has_key(set))
+                .map(|set| set.id.clone())
+        })
+    } else {
+        sessions
+            .iter()
+            .find(|set| set.id == active && has_key(set))
+            .or_else(|| sessions.iter().find(|set| has_key(set)))
+            .map(|set| set.id.clone())
+            .or_else(|| is_main().then(|| MAIN.to_owned()))
+    }
+}
+
+pub(crate) fn start_in(scope: ScopeId, mut s: Start, cx: &mut App) -> Entity<Council> {
+    if s.session.is_none()
+        && let Some(w) = Workspace::try_get(cx)
+    {
+        s.session = session_for_repo(w, &scope, &s.repo);
+    }
     let run = run::id(&s.mode);
     let task = run::task_of(&s);
     let p = cx.new(|cx| {
@@ -592,6 +631,7 @@ impl Council {
             ask: self.start.ask.clone(),
             depth: self.start.depth,
             lenses: self.start.lenses.clone(),
+            session: self.start.session.clone(),
         };
         self.record = Some(p.record.clone());
         self.emit(Event::RunStarted(Box::new(started)), cx);

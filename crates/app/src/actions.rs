@@ -85,7 +85,7 @@ pub const ACTIONS: &[Action] = &[
     a("panel.sessions", "Show or Hide Sessions", Group::View),
     a("panel.changes", "Changes", Group::View),
     a("room.preview", "Preview", Group::View),
-    a("room.checks", "Council & CI", Group::View),
+    a("room.council", "Council Findings", Group::View),
     a("room.processes", "Processes & Files", Group::View),
     a("chat.workers", "Workers board", Group::View),
     a("session.switch", "Switch Session or Tab", Group::View),
@@ -141,6 +141,7 @@ pub const ACTIONS: &[Action] = &[
     a("chat.stop", "Stop Agent", Group::View),
     a("file.reveal", crate::files::REVEAL_LABEL, Group::Navigate),
     a("app.quit", "Quit", Group::View),
+    a("room.ci", "CI", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

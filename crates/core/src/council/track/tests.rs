@@ -84,6 +84,7 @@ impl Rounds {
                 ask: None,
                 depth: Default::default(),
                 lenses: vec![],
+                session: None,
             })),
             Event::ParticipantStarted {
                 participant: "f1".into(),

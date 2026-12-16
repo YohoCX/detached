@@ -101,6 +101,8 @@ pub struct MrDetail {
 pub struct PipelineHosts {
     pub github: HashSet<String>,
     pub setup: Option<String>,
+    #[serde(default)]
+    pub default_branch: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -350,7 +352,12 @@ fn pipeline_hosts(core: &AppState, repo: &str) -> Result<PipelineHosts> {
         .filter(|h| h.account_id.as_ref().is_some_and(|id| ids.contains(id)))
         .map(|h| h.host)
         .collect();
-    Ok(PipelineHosts { github, setup })
+    let default_branch = forge::default_branch(core, std::path::Path::new(repo));
+    Ok(PipelineHosts {
+        github,
+        setup,
+        default_branch,
+    })
 }
 
 fn comparison(core: &AppState, repo: &str, mr: &MergeRequest, head: String) -> Result<ForgeView> {

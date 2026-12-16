@@ -80,7 +80,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("panel.sessions", "Cmd+2"),
     ("panel.changes", "Cmd+3"),
     ("room.preview", "Cmd+4"),
-    ("room.checks", "Cmd+5"),
+    ("room.council", "Cmd+5"),
     ("room.processes", "Cmd+6"),
     ("chat.workers", "Cmd+7"),
     ("panel.events", "Cmd+8"),
@@ -127,6 +127,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("keymap.sheet", "Cmd+/"),
     ("keymap.sheet", "?"),
     ("chat.stop", "Cmd+."),
+    ("room.ci", "Cmd+I"),
 ];
 
 const LEADER: &str = "Cmd+Shift+Space";
@@ -141,7 +142,7 @@ const LEADER_DEFAULTS: &[(&str, &str)] = &[
     ("agent.chat", "N"),
     ("panel.changes", "C"),
     ("room.preview", "V"),
-    ("room.checks", "I"),
+    ("room.ci", "I"),
     ("room.processes", "X"),
     ("chat.workers", "W"),
     ("panel.events", "E"),
@@ -157,6 +158,7 @@ const LEADER_DEFAULTS: &[(&str, &str)] = &[
     ("action.find", "Space"),
     ("pane.maximize", "Z"),
     ("keymap.sheet", "?"),
+    ("room.council", "K"),
 ];
 
 /// Hidden aliases kept for one release; not shown in the palette, tooltips or KEYMAP rows.
