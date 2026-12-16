@@ -524,6 +524,8 @@ async fn tcp_forward_preserves_half_close() {
     host.close().await;
 }
 
+// Windows retries a refused loopback connect for about two seconds, past the header timeout.
+#[cfg(unix)]
 #[tokio::test]
 async fn tcp_forward_closed_port_returns_status_1_with_reason() {
     use tokio::io::AsyncReadExt;

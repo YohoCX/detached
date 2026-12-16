@@ -1051,7 +1051,13 @@ mod tests {
         let cache = first.writable_gradle_home().unwrap().to_path_buf();
         assert_eq!(Some(cache.as_path()), second.writable_gradle_home());
         assert_ne!(Some(cache.as_path()), different.writable_gradle_home());
-        assert!(cache.starts_with(core.cache_dir.canonicalize().unwrap().join("gradle-auto")));
+        assert!(
+            cache.starts_with(
+                crate::os::canonical(&core.cache_dir)
+                    .unwrap()
+                    .join("gradle-auto")
+            )
+        );
         std::fs::write(cache.join("download"), "fixture").unwrap();
         drop(first);
         assert_eq!(
