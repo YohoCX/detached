@@ -171,6 +171,28 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     dock::register_app(cx, chats);
     dock::register_doc(cx, "chat", ChatDocs);
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "chat",
+            since: "0.9.0",
+            welcome: true,
+            order: 40,
+            title: "Chat composer",
+            steps: vec![crate::tour::Step {
+                target: "chat.composer",
+                title: "Chat composer & controls",
+                body: "Write prompts here. Use the controls below the prompt to switch model, reasoning effort, and permissions.",
+                chord: Some(crate::tour::Chord::Action("agent.chat")),
+                prepare: Some(|window, cx| {
+                    crate::tour::prepare_session(window, cx);
+                    if let Some((repo, n, _)) = ensure_session_chat(cx) {
+                        dock::open_doc(Doc::Chat { repo, n }, false, window, cx);
+                    }
+                }),
+            }],
+        },
+    );
     // A chat that ended closes its tab, but in an archived session, whose tabs reopen on Resume.
     cx.observe_global::<Chats>(|cx| {
         dock::unmount_where(

@@ -178,6 +178,23 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_page(cx, "sharing", "Sharing", Group::Repo, sharing::page);
     register_page(cx, "skills", "Skills", Group::Repo, skills::page);
     register_page(cx, "worktrees", "Worktrees", Group::Repo, worktrees::page);
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "settings",
+            since: "0.9.0",
+            welcome: true,
+            order: 110,
+            title: "Settings",
+            steps: vec![crate::tour::Step {
+                target: "rail.settings",
+                title: "Settings & Help",
+                body: "Configure themes, keymaps, agents, remote hosts, and restart tours anytime from Help.",
+                chord: Some(crate::tour::Chord::Action("app.settings")),
+                prepare: Some(crate::tour::prepare_overview),
+            }],
+        },
+    );
     crate::appearance::register(cx)
 }
 

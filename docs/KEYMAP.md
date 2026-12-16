@@ -148,6 +148,8 @@ scrolling or a focus change dismisses the labels.
 | `workspace.switch` | Places (machine, workspace, session) | Cmd+O, Cmd+Shift+Space H | 0.8.0 | RM31 |
 | `remote.connect` | Connect to a host… | — | 0.8.0 | RM31 |
 | `ports.open` | Ports screen | Cmd+Shift+Space P | 0.9.0 | RM31 |
+| `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
+| `tour.whatsNew` | What's new | — | 0.9.3 | tour |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F

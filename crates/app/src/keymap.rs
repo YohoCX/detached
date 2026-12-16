@@ -802,6 +802,23 @@ impl ui::KeyTips for Tips {
 }
 
 pub fn register(cx: &mut App) -> Vec<actions::Registration> {
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "leader",
+            since: "0.9.0",
+            welcome: true,
+            order: 80,
+            title: "Leader key",
+            steps: vec![crate::tour::Step {
+                target: "rail.overview",
+                title: "The leader key",
+                body: "Press the leader anywhere—including text fields and terminals—then a single key to jump to any screen.",
+                chord: Some(crate::tour::Chord::Keys(LEADER)),
+                prepare: Some(crate::tour::prepare_overview),
+            }],
+        },
+    );
     vec![actions::register(
         cx,
         "keymap.sheet",

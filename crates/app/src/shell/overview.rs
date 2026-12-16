@@ -425,7 +425,8 @@ pub(super) fn render(
                 )
                 .when(!switch_chord.is_empty(), |b| {
                     b.child(ui::kbd(switch_chord, cx))
-                }),
+                })
+                .child(ui::anchor("overview.dispatch")),
         );
 
     div()

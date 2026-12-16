@@ -620,6 +620,24 @@ pub mod settings {
     }
 }
 
+pub mod tour {
+    use gpui_kit::{Pixels, px};
+
+    pub fn card_width() -> Pixels {
+        super::scale(px(320.))
+    }
+
+    pub fn card_min_width() -> Pixels {
+        super::scale(px(220.))
+    }
+
+    pub fn card_est_height() -> Pixels {
+        super::scale(px(176.))
+    }
+
+    pub const RING: Pixels = px(2.);
+}
+
 pub mod chat {
     use gpui_kit::{Pixels, px};
 

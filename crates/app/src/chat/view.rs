@@ -5494,6 +5494,7 @@ impl Render for ChatView {
                             .test_support()
                             .relative()
                             .flex_none()
+                            .child(ui::anchor("chat.composer"))
                             .track_focus(&self.composer_focus)
                             // A click beside the text puts the caret in it.
                             .on_mouse_down(

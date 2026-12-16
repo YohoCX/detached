@@ -26,6 +26,57 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "session-overview", overview::OverviewDoc);
     dock::register_doc(cx, "session-archive", archive::ArchiveDocs);
     dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "sessions",
+            since: "0.9.0",
+            welcome: true,
+            order: 20,
+            title: "Sessions & Main checkouts",
+            steps: vec![crate::tour::Step {
+                target: "sessions.row.main",
+                title: "Sessions & Main checkouts",
+                body: "Main checkouts holds your repos as-is. Add sessions to isolate work in their own worktrees and tabs.",
+                chord: Some(crate::tour::Chord::Action("panel.sessions")),
+                prepare: Some(crate::tour::prepare_overview),
+            }],
+        },
+    );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "missions",
+            since: "0.9.0",
+            welcome: true,
+            order: 30,
+            title: "New mission",
+            steps: vec![crate::tour::Step {
+                target: "title.newMission",
+                title: "New mission",
+                body: "Start a mission to pair a task with isolated worktrees and an AI agent.",
+                chord: Some(crate::tour::Chord::Action("mission.new")),
+                prepare: Some(crate::tour::prepare_overview),
+            }],
+        },
+    );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "screens",
+            since: "0.9.0",
+            welcome: true,
+            order: 90,
+            title: "Screens",
+            steps: vec![crate::tour::Step {
+                target: "rail.review",
+                title: "Screens",
+                body: "Open files, sessions, changes, preview, checks, processes, workers, events, and git log from the number row.",
+                chord: Some(crate::tour::Chord::Keys("Mod+1..9")),
+                prepare: Some(crate::tour::prepare_overview),
+            }],
+        },
+    );
     let has_session = |cx: &App| {
         let workspace = Workspace::get(cx);
         workspace

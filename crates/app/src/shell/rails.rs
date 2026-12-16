@@ -372,7 +372,8 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .child("Settings")
         .when(!d.narrow && !settings_chord.is_empty(), |b| {
             b.child(ui::kbd(settings_chord, cx))
-        });
+        })
+        .child(ui::anchor("rail.settings"));
 
     let quota: Vec<_> = d
         .quota
@@ -599,6 +600,7 @@ pub(super) fn slim_left(
                 .shadow(vec![ui::marker(cx)])
         })
         .when_some(signal, |b, sig| b.child(pip(sig, cx)))
+        .when(set.is_none(), |b| b.child(ui::anchor("sessions.row.main")))
         .on_hint_click(move |_, w, cx| sessions::select_from_rail(&id, w, cx))
     });
 
@@ -633,6 +635,7 @@ pub(super) fn slim_left(
         "app.settings",
     )
     .test_support()
+    .child(ui::anchor("rail.settings"))
     .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"));
 
     ui::panel(div(), cx)
@@ -1100,6 +1103,7 @@ fn nav_item(
         .when(active, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .when(!active, |d| d.hover(|s| s.bg(t.hover).text_color(t.fg)))
         .on_hint_click(on_click)
+        .child(ui::anchor(id))
         .child(icon.size(control::ICON))
         .child(div().flex_1().min_w_0().truncate().child(label))
         .when_some(count, |d, (n, sig)| {
@@ -1143,7 +1147,8 @@ fn slim_button(
                 .text_color(t.fg)
                 .shadow(vec![ui::marker(cx)])
         })
-        .when_some(pip, |b, sig| b.child(self::pip(sig, cx)));
+        .when_some(pip, |b, sig| b.child(self::pip(sig, cx)))
+        .child(ui::anchor(id));
     let b = match action {
         Some(a) => ui::titled_action(base, title, a),
         None => ui::titled(base, title),
@@ -1175,6 +1180,7 @@ fn explorer_fold_button(id: &'static str, shown: bool, cx: &App) -> AnyElement {
     .aria_toggled(shown.into());
     button
         .test_support()
+        .child(ui::anchor("rail.files"))
         .on_hint_click(|_, w, cx| {
             let in_session =
                 super::shell(w, cx).is_some_and(|s| s.read(cx).view == ShellView::Session);
@@ -1558,6 +1564,7 @@ fn session_row(
                     }
                 })
                 .on_hint_click(move |_, window, cx| sessions::select_from_rail(&id, window, cx))
+                .when(set.is_none(), |d| d.child(ui::anchor("sessions.row.main")))
                 .on_context_menu(move |_| {
                     let mut menu = ui::Menu::default().item("New chat", menu_chat.clone());
                     if let Some(set) = operations.clone() {

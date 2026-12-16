@@ -22,6 +22,7 @@ pub mod settings;
 pub mod shell;
 pub mod status_bar;
 pub mod terminal;
+pub mod tour;
 pub mod util;
 mod waiting;
 
@@ -51,6 +52,7 @@ pub fn register(cx: &mut App) {
         processes::register(cx),
         plugins::register(cx),
         sessions::register(cx),
+        tour::register(cx),
     ];
     cx.set_global(Kept {
         _actions: kept.into_iter().flatten().collect(),

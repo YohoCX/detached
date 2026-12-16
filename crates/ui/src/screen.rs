@@ -1074,7 +1074,8 @@ impl Render for ScreenView {
                             .child(close),
                     ),
             )
-            .children(sections_bar);
+            .children(sections_bar)
+            .child(super::anchor(id));
 
         let has_detail = !self.screen.picker
             && (self.screen.detail.is_some() || self.screen.detail_empty.is_some());
