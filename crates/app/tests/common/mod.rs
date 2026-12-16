@@ -657,12 +657,14 @@ pub fn settle(cx: &TestAppContext) {
 /// Opens a `ui::repo_picker` dropdown by id and clicks the item matching `label`.
 pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) {
     cx.click(picker);
-    let item = (0usize..16)
-        .find(|&i| {
+    let find = |cx: &mut VisualTestContext| {
+        (0usize..16).find(|&i| {
             cx.find(("menu.item", i))
                 .is_some_and(|e| e.label() == Some(label))
         })
-        .unwrap_or_else(|| panic!("repo picker {picker} missing item {label:?}"));
+    };
+    wait_until(cx, |cx| find(cx).is_some());
+    let item = find(cx).unwrap_or_else(|| panic!("repo picker {picker} missing item {label:?}"));
     cx.click(("menu.item", item));
     settle(cx);
 }
