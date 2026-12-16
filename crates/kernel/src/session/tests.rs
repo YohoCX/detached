@@ -4634,3 +4634,285 @@ fn a_mirrored_turn_carries_its_start_time(cx: &mut TestAppContext) {
             .is_some_and(|s| s.read(cx).turn_began_ms().is_none())
     });
 }
+
+#[gpui::test]
+fn main_folder_chat_lists_repos_snapshots_touched_repos_and_skips_non_repo_folders(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::git::runner::{Kind as Git, out};
+
+    let f = boot_fake(cx, Fake::Claude);
+    let root = f.dir.path().join("work");
+    let api = root.join("api");
+    let web = root.join("web");
+    for dir in [&api, &web] {
+        std::fs::create_dir_all(dir).unwrap();
+        out(&f.core.env(), dir, &["init", "-q"], Git::Write).unwrap();
+        out(
+            &f.core.env(),
+            dir,
+            &["config", "user.email", "test@example.com"],
+            Git::Write,
+        )
+        .unwrap();
+        out(
+            &f.core.env(),
+            dir,
+            &["config", "user.name", "Test"],
+            Git::Write,
+        )
+        .unwrap();
+        std::fs::write(dir.join("README.md"), "base\n").unwrap();
+        out(&f.core.env(), dir, &["add", "-A"], Git::Write).unwrap();
+        out(&f.core.env(), dir, &["commit", "-qm", "init"], Git::Write).unwrap();
+    }
+    let ws = f.core.save_workspace("Work".into(), None).unwrap();
+    f.core
+        .add_folder(Some(ws.clone()), root.display().to_string())
+        .unwrap();
+    cx.read(Workspace::global)
+        .update(cx, |w, cx| w.switch(ws.clone(), cx));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(ws.as_str())
+            && Workspace::get(cx).session_repos().len() == 2
+    });
+    let repos = cx.read(|cx| Workspace::get(cx).session_repos().to_vec());
+    let root_str = root.display().to_string();
+    let api_str = api.display().to_string();
+    let web_str = web.display().to_string();
+
+    let mut spec = Spec::new(&CLAUDE, &root_str, Kind::Chat);
+    spec.session_repos = repos
+        .iter()
+        .map(|r| (r.name.clone(), r.path.clone()))
+        .collect();
+    let s = cx.update(|cx| {
+        Session::open_in_workset(
+            spec,
+            None,
+            repos.clone(),
+            (ws.clone(), sessions::MAIN.into()),
+            cx,
+        )
+    });
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+
+    // System prompt names all session repos and snapshots cover only touched repos.
+    turn(&s, "argv;write api/note.txt touched;say done", cx);
+    let change_id = s.read_with(cx, |s, _| {
+        let text: String = s
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("--append-system-prompt"), "{text}");
+        assert!(text.contains(&api_str), "{text}");
+        assert!(text.contains(&web_str), "{text}");
+        let changes: Vec<_> = s
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Changes { id, repo, .. } => Some((id.clone(), repo.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].1, api_str);
+        changes[0].0.clone()
+    });
+    assert!(api.join("note.txt").is_file());
+    let plan = s.update(cx, |s, cx| s.restore(&change_id, RestoreAction::Plan, cx));
+    cx.foreground_executor().block_test(plan).unwrap();
+    let preview = s.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Changes {
+                    id,
+                    back: Back::Planned { id: plan_id, .. },
+                    ..
+                } if *id == change_id => Some(plan_id.clone()),
+                _ => None,
+            })
+            .expect("restore preview")
+    });
+    let apply = s.update(cx, |s, cx| {
+        s.restore(&change_id, RestoreAction::Confirm(preview), cx)
+    });
+    cx.foreground_executor().block_test(apply).unwrap();
+    assert!(!api.join("note.txt").exists());
+
+    // A non-repo folder with no git repos inside skips snapshots cleanly without errors.
+    let plain = f.dir.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let plain_spec = Spec::new(&CLAUDE, &plain.display().to_string(), Kind::Chat);
+    let plain_session = cx.update(|cx| Session::open_scoped(plain_spec, None, vec![], cx));
+    wait_until(cx, |cx| plain_session.read(cx).state == State::Idle);
+    turn(&plain_session, "say ok", cx);
+    plain_session.read_with(cx, |s, _| {
+        assert!(
+            !s.items.iter().any(|i| matches!(i, Item::Error(_))),
+            "non-repo folder should skip snapshots cleanly: {:?}",
+            s.items
+        );
+    });
+}
+
+#[gpui::test]
+fn multi_folder_main_chat_covers_sibling_repos_and_explicit_repo_chat_stays_scoped(
+    cx: &mut TestAppContext,
+) {
+    use crate::chat::{self, State as ChatState};
+    use detached_core::git::runner::{Kind as Git, out};
+
+    let f = boot_fake(cx, Fake::Claude);
+    let dir_a = f.dir.path().join("folder-a");
+    let dir_b = f.dir.path().join("folder-b");
+    let api = dir_a.join("api");
+    let web = dir_b.join("web");
+    for dir in [&api, &web] {
+        std::fs::create_dir_all(dir).unwrap();
+        out(&f.core.env(), dir, &["init", "-q"], Git::Write).unwrap();
+        out(
+            &f.core.env(),
+            dir,
+            &["config", "user.email", "test@example.com"],
+            Git::Write,
+        )
+        .unwrap();
+        out(
+            &f.core.env(),
+            dir,
+            &["config", "user.name", "Test"],
+            Git::Write,
+        )
+        .unwrap();
+        std::fs::write(dir.join("README.md"), "base\n").unwrap();
+        out(&f.core.env(), dir, &["add", "-A"], Git::Write).unwrap();
+        out(&f.core.env(), dir, &["commit", "-qm", "init"], Git::Write).unwrap();
+    }
+    let ws = f.core.save_workspace("Multi".into(), None).unwrap();
+    f.core
+        .add_folder(Some(ws.clone()), dir_a.display().to_string())
+        .unwrap();
+    f.core
+        .add_folder(Some(ws.clone()), dir_b.display().to_string())
+        .unwrap();
+    cx.read(Workspace::global)
+        .update(cx, |w, cx| w.switch(ws.clone(), cx));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(ws.as_str())
+            && Workspace::get(cx).session_repos().len() == 2
+    });
+    let repos = cx.read(|cx| Workspace::get(cx).session_repos().to_vec());
+    let api_str = api.display().to_string();
+    let web_str = web.display().to_string();
+
+    // Session-level Main chat falls back to `api` as cwd, grants `web` via extra_dirs, and
+    // snapshots + restores edits made in sibling repo `web`.
+    let main_chat = cx.update(|cx| {
+        let c = chat::local(
+            ws.clone(),
+            sessions::MAIN.into(),
+            api_str.clone(),
+            0,
+            repos.clone(),
+            cx,
+        );
+        c.update(cx, |c, _| c.all_repos = true);
+        c
+    });
+    let note = web.join("note.txt");
+    main_chat.update(cx, |c, cx| {
+        c.send(
+            format!("argv;write {} touched;say done", note.display()),
+            cx,
+        );
+    });
+    wait_until(cx, |cx| main_chat.read(cx).state(cx) == ChatState::Done);
+    let run = main_chat.read_with(cx, |c, _| c.current().unwrap().clone());
+    let change_id = run.read_with(cx, |s, cx| {
+        assert_eq!(s.spec.extra_dirs, vec![web_str.clone()]);
+        let scoped = s.repos(cx);
+        assert!(scoped.contains(&api_str), "{scoped:?}");
+        assert!(scoped.contains(&web_str), "{scoped:?}");
+        let text: String = s
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("--add-dir"), "{text}");
+        assert!(text.contains(&api_str), "{text}");
+        assert!(text.contains(&web_str), "{text}");
+        let changes: Vec<_> = s
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Changes { id, repo, .. } => Some((id.clone(), repo.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].1, web_str);
+        changes[0].0.clone()
+    });
+    assert!(note.is_file());
+    let plan = run.update(cx, |s, cx| s.restore(&change_id, RestoreAction::Plan, cx));
+    cx.foreground_executor().block_test(plan).unwrap();
+    let preview = run.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Changes {
+                    id,
+                    back: Back::Planned { id: plan_id, .. },
+                    ..
+                } if *id == change_id => Some(plan_id.clone()),
+                _ => None,
+            })
+            .expect("restore preview")
+    });
+    let apply = run.update(cx, |s, cx| {
+        s.restore(&change_id, RestoreAction::Confirm(preview), cx)
+    });
+    cx.foreground_executor().block_test(apply).unwrap();
+    assert!(!note.exists());
+
+    // Explicit single-repo chat in Main stays scoped to its chosen checkout.
+    let single_chat = cx.update(|cx| {
+        chat::local(
+            ws.clone(),
+            sessions::MAIN.into(),
+            web_str.clone(),
+            0,
+            repos,
+            cx,
+        )
+    });
+    single_chat.update(cx, |c, cx| {
+        c.send("argv;say done", cx);
+    });
+    wait_until(cx, |cx| single_chat.read(cx).state(cx) == ChatState::Done);
+    let single_run = single_chat.read_with(cx, |c, _| c.current().unwrap().clone());
+    single_run.read_with(cx, |s, cx| {
+        assert!(s.spec.session_repos.is_empty());
+        assert!(s.spec.extra_dirs.is_empty());
+        assert_eq!(s.repos(cx), vec![web_str.clone()]);
+        let text: String = s
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(!text.contains("Session repositories"), "{text}");
+        assert!(!text.contains(&api_str), "{text}");
+    });
+}

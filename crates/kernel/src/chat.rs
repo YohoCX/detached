@@ -55,6 +55,7 @@ pub struct Chat {
     pub repo: String,
     pub owner: Option<(String, String)>,
     pub checkouts: Vec<RepoInfo>,
+    pub all_repos: bool,
     pub provider: &'static Provider,
     pub sessions: Vec<Entity<Session>>,
     pub topic: Option<String>,
@@ -111,6 +112,7 @@ impl Chat {
             repo,
             owner,
             checkouts,
+            all_repos: false,
             provider,
             sessions: vec![],
             topic: None,
@@ -178,7 +180,22 @@ impl Chat {
         spec.model = self.model.clone();
         spec.effort = self.effort.clone();
         spec.validate_choices = !self.resumed;
-        let repos = self.checkouts.clone();
+        let repos = if self.all_repos
+            && self.scope.is_local()
+            && self.owner.as_ref().is_some_and(|(ws, id)| {
+                let w = Workspace::get(cx);
+                id == MAIN && w.id() == Some(ws.as_str()) && w.session_id() == MAIN
+            }) {
+            Workspace::get(cx).session_repos().to_vec()
+        } else {
+            self.checkouts.clone()
+        };
+        if self.all_repos {
+            spec.session_repos = repos
+                .iter()
+                .map(|r| (r.name.clone(), r.path.clone()))
+                .collect();
+        }
         let s = match self.owner.clone() {
             Some(owner) => Session::open_in_workset(spec, past, repos, owner, cx),
             None => Session::open_scoped(spec, past, repos, cx),
@@ -231,6 +248,7 @@ impl Chat {
                 self.mode = home.mode.or(self.mode.take());
                 self.model = home.model;
                 self.effort = home.effort;
+                self.all_repos = home.all_repos;
             }
             self.open(Some(id), cx);
         }
@@ -558,6 +576,7 @@ impl Chat {
             mode: self.mode.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            all_repos: self.all_repos,
             ..Home::default()
         };
         if self.home.as_ref() == Some(&(id.clone(), home.clone())) || !self.shows(&id, cx) {
@@ -967,8 +986,11 @@ impl Chat {
         self.end(cx);
         self.apply(p, Choices::default());
         let saved = index(cx).and_then(|all| all.get(&id)?.home.clone());
-        if let Some(h) = saved.filter(|h| h.provider.as_deref() == Some(p.id)) {
-            (self.mode, self.model, self.effort) = (h.mode, h.model, h.effort);
+        if let Some(h) = saved {
+            self.all_repos = h.all_repos;
+            if h.provider.as_deref() == Some(p.id) {
+                (self.mode, self.model, self.effort) = (h.mode, h.model, h.effort);
+            }
         }
         self.resumed = true;
         let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
@@ -1373,6 +1395,8 @@ pub(crate) struct Snapshot {
     repo: String,
     owner: Option<(String, String)>,
     checkouts: Vec<RepoInfo>,
+    #[serde(default)]
+    all_repos: bool,
     provider: String,
     sessions: Vec<session::Snapshot>,
     topic: Option<String>,
@@ -1399,6 +1423,7 @@ pub(crate) fn capture(
                 repo: chat.repo.clone(),
                 owner: chat.owner.clone(),
                 checkouts: chat.checkouts.clone(),
+                all_repos: chat.all_repos,
                 provider: chat.provider.id.into(),
                 sessions: chat
                     .sessions
@@ -1500,6 +1525,7 @@ pub(crate) fn project(
                 .collect::<Result<_>>()?;
             chat.owner = snapshot.owner;
             chat.checkouts = snapshot.checkouts;
+            chat.all_repos = snapshot.all_repos;
             chat.provider = provider(&snapshot.provider);
             chat.topic = snapshot.topic;
             chat.title = snapshot.title;

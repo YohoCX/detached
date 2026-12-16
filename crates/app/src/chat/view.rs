@@ -4907,17 +4907,21 @@ fn chat_scoped_repos(chat: &Chat, cx: &App) -> Vec<String> {
         }
     }
     drop(push);
-    let session_chat = chat.current().map_or_else(
-        || {
-            chat.owner().is_some_and(|(ws, id)| {
-                id != detached_core::sessions::MAIN
-                    && (detached_core::sessions::chat_owner(kernel::core(cx), &chat.repo)
-                        == Some((ws, id))
-                        || (chat.is_mirror() && !all.iter().any(|r| r == &chat.repo)))
-            })
-        },
-        |s| s.read(cx).spec.session_chat,
-    );
+    let session_chat = chat.all_repos
+        || chat.current().map_or_else(
+            || {
+                chat.owner().is_some_and(|(ws, id)| {
+                    id != detached_core::sessions::MAIN
+                        && (detached_core::sessions::chat_owner(kernel::core(cx), &chat.repo)
+                            == Some((ws, id))
+                            || (chat.is_mirror() && !all.iter().any(|r| r == &chat.repo)))
+                })
+            },
+            |s| {
+                let spec = &s.read(cx).spec;
+                spec.session_chat || !spec.session_repos.is_empty()
+            },
+        );
     if session_chat {
         return if all.is_empty() {
             vec![chat.repo.clone()]

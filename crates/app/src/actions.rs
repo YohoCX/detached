@@ -141,6 +141,7 @@ pub const ACTIONS: &[Action] = &[
     a("chat.stop", "Stop Agent", Group::View),
     a("file.reveal", crate::files::REVEAL_LABEL, Group::Navigate),
     a("app.quit", "Quit", Group::View),
+    a("agent.chatInRepo", "New chat in a repo…", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

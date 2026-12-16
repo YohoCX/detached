@@ -917,7 +917,7 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
         .child(
             ui::quiet_button("overview.chat", "New chat", cx)
                 .test_support()
-                .on_hint_click(|_, w, cx| crate::chat::choose_chat(w, cx)),
+                .on_hint_click(|_, _, cx| crate::chat::new_session_chat(cx)),
         )
         .child(
             ui::button("overview.openFile", "Open a file…", cx)

@@ -532,6 +532,7 @@ pub struct Spec {
     pub repo: String,
     pub session_chat: bool,
     pub extra_dirs: Vec<String>,
+    pub session_repos: Vec<(String, String)>,
     pub kind: Kind,
     /// Whether the repo's trust items are trusted; the kernel sets it at each open.
     pub trusted: bool,
@@ -564,6 +565,7 @@ impl Spec {
             repo: repo.into(),
             session_chat: false,
             extra_dirs: vec![],
+            session_repos: vec![],
             kind,
             trusted: false,
             mode: Mode::Ask.as_str().into(),
@@ -590,13 +592,23 @@ impl Spec {
     }
 
     pub fn instructions(&self) -> Option<String> {
-        let temp = "Use TMPDIR for temporary files created by your commands.";
-        match (self.session_chat, self.uses_agent_temp()) {
-            (true, true) => Some(format!("{SESSION_CHAT_INSTRUCTIONS}\n{temp}")),
-            (true, false) => Some(SESSION_CHAT_INSTRUCTIONS.into()),
-            (false, true) => Some(temp.into()),
-            (false, false) => None,
+        let mut parts = Vec::new();
+        if self.session_chat {
+            parts.push(SESSION_CHAT_INSTRUCTIONS.into());
         }
+        if !self.session_repos.is_empty() {
+            let mut repos = String::from(
+                "Session repositories (choose the ones you need; use detached_read for git status, diffs, and branches):",
+            );
+            for (name, path) in &self.session_repos {
+                repos.push_str(&format!("\n- {name} ({path})"));
+            }
+            parts.push(repos);
+        }
+        if self.uses_agent_temp() {
+            parts.push("Use TMPDIR for temporary files created by your commands.".into());
+        }
+        (!parts.is_empty()).then(|| parts.join("\n"))
     }
 
     /// Ordinary trusted local agents own their process scratch. Probes and sandboxed runs retain
@@ -1266,5 +1278,22 @@ mod tests {
         assert_eq!(tool_label("edit"), "Edit");
         assert_eq!(tool_label("Read"), "Read");
         assert_eq!(tool_label("read"), "Read");
+    }
+
+    #[test]
+    fn instructions_list_session_repos_when_present() {
+        use super::{Kind, Spec};
+        use crate::adapters::CLAUDE;
+
+        let mut spec = Spec::new(&CLAUDE, "/work", Kind::Chat);
+        assert_eq!(spec.instructions(), None);
+        spec.session_repos = vec![
+            ("api".into(), "/work/api".into()),
+            ("web".into(), "/work/web".into()),
+        ];
+        let text = spec.instructions().unwrap();
+        assert!(text.contains("- api (/work/api)"));
+        assert!(text.contains("- web (/work/web)"));
+        assert!(text.contains("detached_read"));
     }
 }

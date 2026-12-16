@@ -78,15 +78,11 @@ fn session_row_actions_create_a_chat_in_their_own_session(cx: &mut TestAppContex
         w.click("sessions.newChat.main", cx);
     });
     settle(app);
-    assert!(app.find("palette").unwrap().visible());
-    app.input("solo");
-    app.press("enter");
-    let repo = app.sb.solo().display().to_string();
+    assert!(app.find("palette").is_none());
+    let Some(main_doc @ Doc::Chat { .. }) = app.workspace(|w, _| w.shown().cloned()) else {
+        panic!("New chat in Main checkouts should open a chat without the picker");
+    };
     assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
-    assert_eq!(
-        app.workspace(|w, _| w.shown().cloned()),
-        Some(Doc::Chat { repo, n: 0 })
-    );
     assert_eq!(app.update(|_, cx| chat::open(cx).len()), 2);
 
     app.update(|w, cx| w.right_click(row, cx));
@@ -102,9 +98,28 @@ fn session_row_actions_create_a_chat_in_their_own_session(cx: &mut TestAppContex
     app.update(|w, cx| w.right_click("sessions.row.main", cx));
     app.update(|w, cx| assert!(menu::pick("New chat", w, cx)));
     settle(app);
+    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN && w.shown() == Some(&main_doc)));
+    assert!(app.find("palette").is_none());
+
+    app.update(|w, cx| w.right_click("sessions.row.main", cx));
+    app.update(|w, cx| assert!(menu::pick("New chat in a repo…", w, cx)));
+    settle(app);
     assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
-    assert!(app.find("palette").unwrap().visible());
-    app.press("escape");
+    assert_eq!(
+        app.find("palette").unwrap().label(),
+        Some("Choose checkout for new chat")
+    );
+    app.input("solo");
+    app.press("enter");
+    let repo = app.sb.solo().display().to_string();
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: repo.clone(),
+            n: 1,
+        })
+    );
+    assert!(!app.update(|_, cx| chat::find(&repo, 1, cx).unwrap().read(cx).all_repos));
 }
 
 #[gpui_kit::test]
@@ -1411,4 +1426,193 @@ fn chats_plus_menu_lists_all_session_repos_and_routes_worktree_through_chooser(
         app.workspace(|w, _| w.current().map(String::from)),
         Some(api_wt)
     );
+}
+
+#[gpui_kit::test]
+fn main_checkouts_new_chat_opens_without_picker_and_context_lists_repos(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    let root = app.sb.path("repos").display().to_string();
+    let api = app.sb.path("repos/api").display().to_string();
+    let web = app.sb.path("repos/web").display().to_string();
+
+    app.click("sessions.row.main");
+    app.press("secondary-shift-n");
+    settle(app);
+    assert!(app.find("palette").is_none());
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: root.clone(),
+            n: 0,
+        })
+    );
+
+    // Prompt context and host tools both list the session's repos.
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+    app.click("chat.composer");
+    app.input("argv");
+    app.press("enter");
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&root, 0, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+        })
+    });
+    app.update(|_, cx| {
+        let chat = chat::find(&root, 0, cx).unwrap();
+        let run = chat.read(cx).current().unwrap().read(cx);
+        let seen: Vec<_> = run
+            .who
+            .repos_in(run.workspace(), cx)
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect();
+        assert!(seen.contains(&api.as_str()), "{seen:?}");
+        assert!(seen.contains(&web.as_str()), "{seen:?}");
+        let text: String = run
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("--append-system-prompt"), "{text}");
+        assert!(text.contains(&api), "{text}");
+        assert!(text.contains(&web), "{text}");
+    });
+
+    // Explicit repo action still asks via the checkout picker and stays scoped to that checkout.
+    app.update(|w, cx| actions::dispatch(w, cx, "agent.chatInRepo"));
+    settle(app);
+    assert_eq!(
+        app.find("palette").unwrap().label(),
+        Some("Choose checkout for new chat")
+    );
+    app.input("web");
+    app.press("enter");
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: web.clone(),
+            n: 0,
+        })
+    );
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+    app.click("chat.composer");
+    app.input("argv");
+    app.press("enter");
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&web, 0, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+        })
+    });
+    app.update(|_, cx| {
+        let chat = chat::find(&web, 0, cx).unwrap();
+        assert!(!chat.read(cx).all_repos);
+        let run = chat.read(cx).current().unwrap().read(cx);
+        assert!(run.spec.session_repos.is_empty());
+        let text: String = run
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(!text.contains("Session repositories"), "{text}");
+    });
+}
+
+#[gpui_kit::test]
+fn multi_folder_main_new_chat_scopes_sibling_repos_in_ui_and_prompt(cx: &mut TestAppContext) {
+    let mut api = std::path::PathBuf::new();
+    let mut web = std::path::PathBuf::new();
+    let app = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let dir_a = sb.root().join("folder-a");
+        let dir_b = sb.root().join("folder-b");
+        api = dir_a.join("api");
+        web = dir_b.join("web");
+        for dir in [&api, &web] {
+            std::fs::create_dir_all(dir).unwrap();
+            sb.git(dir, &["init", "-q"]);
+            sb.git(dir, &["config", "user.email", "test@example.com"]);
+            sb.git(dir, &["config", "user.name", "Test"]);
+            std::fs::write(dir.join("README.md"), "base\n").unwrap();
+            sb.git(dir, &["add", "-A"]);
+            sb.git(dir, &["commit", "-qm", "init"]);
+        }
+        std::fs::write(web.join("web-only.txt"), "hello\n").unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let old = sb.path("repos").display().to_string();
+        sb.state.remove_folder(ws.clone(), old).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), dir_a.display().to_string())
+            .unwrap();
+        sb.state
+            .add_folder(Some(ws), dir_b.display().to_string())
+            .unwrap();
+    });
+    let api_str = detached_core::os::canonical(&api)
+        .unwrap_or(api)
+        .display()
+        .to_string();
+    let web_str = detached_core::os::canonical(&web)
+        .unwrap_or(web)
+        .display()
+        .to_string();
+    wait_until(app, |cx| {
+        cx.workspace(|w, _| {
+            w.session_repos().iter().any(|r| r.path == api_str)
+                && w.session_repos().iter().any(|r| r.path == web_str)
+        })
+    });
+
+    app.click("sessions.row.main");
+    app.press("secondary-shift-n");
+    settle(app);
+    assert!(app.find("palette").is_none());
+    let Some(Doc::Chat { repo: cwd, n }) = app.workspace(|w, _| w.shown().cloned()) else {
+        panic!("expected a chat tab");
+    };
+    let sibling = if cwd == api_str { &web_str } else { &api_str };
+    assert!(app.update(|_, cx| chat::find(&cwd, n, cx).unwrap().read(cx).all_repos));
+
+    // `@` mentions cover sibling repos before the first turn even when cwd is one repo.
+    wait_until(app, |cx| cx.find("chat.input").is_some());
+    app.click("chat.input");
+    app.input("@web-only");
+    wait_until(app, |cx| {
+        cx.find(("chat.suggest", 0usize))
+            .is_some_and(|n| n.label().is_some_and(|l| l.contains("web-only.txt")))
+    });
+    for _ in 0..10 {
+        app.press("backspace");
+    }
+    app.input("argv");
+    app.press("enter");
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&cwd, n, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+        })
+    });
+    app.update(|_, cx| {
+        let chat = chat::find(&cwd, n, cx).unwrap();
+        let run = chat.read(cx).current().unwrap().read(cx);
+        assert_eq!(run.spec.extra_dirs, vec![sibling.clone()]);
+        let text: String = run
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("--add-dir"), "{text}");
+        assert!(text.contains(sibling), "{text}");
+    });
 }

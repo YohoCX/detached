@@ -221,22 +221,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "agent.chat",
             "New chat",
             actions::Group::View,
-            |w, cx| {
-                if Workspace::get(cx).session_id() != MAIN {
-                    new_session_chat(cx);
-                } else if Workspace::get(cx).session_repos().is_empty() {
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.say("Select a repository to chat about", false, cx)
-                    });
-                } else {
-                    dock::with_active_repo(
-                        "Choose checkout for new chat",
-                        |repo, _, cx| new_chat(repo, cx),
-                        w,
-                        cx,
-                    );
-                }
-            },
+            |_, cx| new_session_chat(cx),
+        ),
+        actions::register(
+            cx,
+            "agent.chatInRepo",
+            "New chat in a repo…",
+            actions::Group::View,
+            choose_repo_chat,
         ),
         actions::register(
             cx,
@@ -594,11 +586,31 @@ pub(crate) fn send_to_host_session(
 }
 
 pub(crate) fn new_session_chat(cx: &mut App) {
+    if Workspace::get(cx).session_id() == MAIN && Workspace::get(cx).session_repos().is_empty() {
+        need_repo(cx);
+        return;
+    }
     if open_in_host(None, None, cx) {
         return;
     }
     if let Some((.., chat)) = fresh_session_chat(cx) {
         show_chat(&chat, cx);
+    }
+}
+
+fn need_repo(cx: &mut App) {
+    Activity::global(cx).update(cx, |a, cx| {
+        a.say("Select a repository to chat about", false, cx)
+    });
+}
+
+fn main_chat_folder(cx: &App) -> Option<String> {
+    let repos = Workspace::get(cx).session_repos();
+    let first = repos.first()?;
+    if repos.iter().all(|r| r.folder == first.folder) {
+        Some(first.folder.clone())
+    } else {
+        dock::active_repo(cx).or_else(|| Some(first.path.clone()))
     }
 }
 
@@ -623,6 +635,16 @@ pub(crate) fn open_in_host(repo: Option<String>, prompt: Option<String>, cx: &mu
 pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {
     if !can_start(cx) {
         return None;
+    }
+    if Workspace::get(cx).session_id() == MAIN {
+        let repo = main_chat_folder(cx)?;
+        let n = fresh_for(&repo, true, cx);
+        let chat = session(&repo, n, cx);
+        chat.update(cx, |s, cx| {
+            s.all_repos = true;
+            s.refresh_defaults(cx);
+        });
+        return Some((repo, n, chat));
     }
     let root = session_chat_root(cx)?;
     if let Some(blank) = session_tabs(cx).into_iter().find_map(|tab| {
@@ -652,17 +674,17 @@ fn session_chat_path(root: &Path) -> String {
         .into_owned()
 }
 
-pub(crate) fn choose_chat(window: &mut Window, cx: &mut App) {
-    if Workspace::get(cx).session_id() != MAIN {
-        new_session_chat(cx);
-    } else {
-        crate::search::choose_checkout(
-            "Choose checkout for new chat",
-            |repo, _, cx| new_chat(repo, cx),
-            window,
-            cx,
-        );
+pub(crate) fn choose_repo_chat(window: &mut Window, cx: &mut App) {
+    if Workspace::get(cx).session_repos().is_empty() {
+        need_repo(cx);
+        return;
     }
+    crate::search::choose_checkout(
+        "Choose checkout for new chat",
+        |repo, _, cx| new_chat(repo, cx),
+        window,
+        cx,
+    );
 }
 
 /// Shows a new chat on `repo`, reusing an untouched blank tab when possible.
@@ -841,10 +863,17 @@ pub fn resume(cwd: String, p: &'static Provider, id: String, cx: &mut App) {
 }
 
 fn fresh(repo: &str, cx: &mut App) -> u32 {
+    fresh_for(repo, false, cx)
+}
+
+fn fresh_for(repo: &str, all_repos: bool, cx: &mut App) -> u32 {
     let mine: Vec<_> = registered(cx).filter(|(r, ..)| *r == repo).collect();
     if let Some((_, n, _)) = mine.iter().find(|(.., chat)| {
         let s = chat.read(cx);
-        owned_here(s, cx) && s.untouched(cx) && !session::has_draft(chat, cx)
+        owned_here(s, cx)
+            && s.all_repos == all_repos
+            && s.untouched(cx)
+            && !session::has_draft(chat, cx)
     }) {
         return *n;
     }
@@ -1668,23 +1697,7 @@ pub(crate) fn ensure_session_chat(cx: &mut App) -> Option<(String, u32, Entity<C
         let chat = tab_session(&tab.repo, tab.n, cx)?;
         return Some((tab.repo, tab.n, chat));
     }
-    if !can_start(cx) {
-        return None;
-    }
-    let repo = if Workspace::get(cx).session_id() == MAIN {
-        dock::active_repo(cx).or_else(|| {
-            Workspace::get(cx)
-                .session_repos()
-                .first()
-                .map(|r| r.path.clone())
-        })?
-    } else {
-        session_chat_path(&session_chat_root(cx)?)
-    };
-    let n = fresh(&repo, cx);
-    let chat = session(&repo, n, cx);
-    chat.update(cx, |s, cx| s.refresh_defaults(cx));
-    Some((repo, n, chat))
+    fresh_session_chat(cx)
 }
 
 fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
