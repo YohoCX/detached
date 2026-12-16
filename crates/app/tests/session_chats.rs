@@ -1480,16 +1480,13 @@ fn main_checkouts_new_chat_opens_without_picker_and_context_lists_repos(cx: &mut
                 _ => None,
             })
             .collect();
-        assert!(text.contains("--append-system-prompt"), "{text}");
-        // The fake echoes its argv as JSON, which doubles Windows' backslashes.
-        let quoted = |p: &str| {
-            serde_json::to_string(p)
-                .unwrap()
-                .trim_matches('"')
-                .to_owned()
-        };
-        assert!(text.contains(&quoted(&api)), "{text}");
-        assert!(text.contains(&quoted(&web)), "{text}");
+        let args: Vec<String> = serde_json::from_str(&text).expect("argv json");
+        assert!(
+            args.iter().any(|a| a == "--append-system-prompt"),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|a| a.contains(&api)), "{args:?}");
+        assert!(args.iter().any(|a| a.contains(&web)), "{args:?}");
     });
 
     // Explicit repo action still asks via the checkout picker and stays scoped to that checkout.
@@ -1619,9 +1616,12 @@ fn multi_folder_main_new_chat_scopes_sibling_repos_in_ui_and_prompt(cx: &mut Tes
                 _ => None,
             })
             .collect();
-        assert!(text.contains("--add-dir"), "{text}");
-        let quoted = serde_json::to_string(sibling).unwrap();
-        assert!(text.contains(quoted.trim_matches('"')), "{text}");
+        let args: Vec<String> = serde_json::from_str(&text).expect("argv json");
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--add-dir" && w[1] == *sibling),
+            "{args:?}"
+        );
     });
 }
 

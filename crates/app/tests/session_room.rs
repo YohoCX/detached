@@ -2801,8 +2801,9 @@ fn archived_session_council_findings_do_not_leak_into_live_session_or_right_rail
     app.click("title.rightRail");
     settle(app);
     assert!(
-        !(0usize..12)
-            .any(|i| label(app, ("right.event", i)).is_some_and(|l| l.contains("Council review"))),
+        !(0usize..12).any(
+            |i| label(app, ("right.event", i)).is_some_and(|l| l.contains("Council review of"))
+        ),
         "archived findings must not appear in right rail"
     );
 
@@ -2827,12 +2828,15 @@ fn archived_session_council_findings_do_not_leak_into_live_session_or_right_rail
     assert!(app.find(("room.council.row", 1usize)).is_none());
     app.press("escape");
     wait_until(app, |cx| {
-        (0usize..12)
-            .any(|i| label(cx, ("right.event", i)).is_some_and(|l| l.contains("Council review")))
+        (0usize..12).any(|i| {
+            label(cx, ("right.event", i))
+                .is_some_and(|l| l.contains("Council review of") && l.contains("live-branch"))
+        })
     });
     assert!(
-        !(0usize..12).any(|i| label(app, ("right.event", i))
-            .is_some_and(|l| l.contains("Archived") || l.contains("Legacy"))),
+        !(0usize..12).any(|i| label(app, ("right.event", i)).is_some_and(|l| {
+            l.contains("archived-branch") || l.contains("Archived") || l.contains("Legacy")
+        })),
         "only live session findings appear in right rail"
     );
 }

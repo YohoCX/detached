@@ -1276,9 +1276,11 @@ pub(crate) fn toggle_ci(window: &mut Window, cx: &mut App) {
                         ui::quiet_button("room.ci.showAll", "Show all pipelines", cx)
                     };
                     btn.test_support()
+                        .relative()
                         .role(Role::Button)
                         .aria_label("Show all pipelines")
                         .aria_selected(show_all)
+                        .child(ui::anchor("room.ci.showAll"))
                         .on_hint_click(move |_, window, cx| {
                             toggle.update(cx, |s, cx| s.toggle_show_all(cx));
                             window.focus(&refocus, cx);

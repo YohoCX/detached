@@ -89,11 +89,18 @@ fn verdict(id: &str, v: &str) -> String {
 }
 
 fn trust(f: &Fixture) {
+    trust_repos(f, &[f.repo.as_str()]);
+}
+
+fn trust_repos(f: &Fixture, repos: &[&str]) {
     let p = marks::Council {
-        repos: vec![Mark {
-            name: f.repo.clone(),
-            ..Mark::default()
-        }],
+        repos: repos
+            .iter()
+            .map(|r| Mark {
+                name: (*r).into(),
+                ..Mark::default()
+            })
+            .collect(),
         ..marks::Council::default()
     };
     f.core.set_block(marks::BLOCK, p).unwrap();
@@ -1803,6 +1810,7 @@ fn starting_a_main_checkout_council_while_a_named_session_is_active_stamps_main(
     let set = detached_core::sessions::adopt(&f.core, &ws, "Topic", &[wt.to_str().unwrap().into()])
         .unwrap();
     let member = set.members[0].path.clone();
+    trust_repos(&f, &[f.repo.as_str(), member.as_str()]);
     cx.update(|cx| {
         crate::workspace::Workspace::global(cx)
             .update(cx, |w, cx| w.session_saved(&ws, set.clone(), true, cx));

@@ -130,6 +130,32 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             }],
         },
     );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "knowledge-base",
+            since: "0.9.3",
+            welcome: false,
+            order: 50,
+            title: "Read-only knowledge base",
+            steps: vec![
+                crate::tour::Step {
+                    target: "rail.repos",
+                    title: "Mark a repo read-only",
+                    body: "Right-click any repository or folder in Repositories and choose \"Use as knowledge base\" to keep it read-only.",
+                    chord: None,
+                    prepare: Some(crate::tour::prepare_overview),
+                },
+                crate::tour::Step {
+                    target: "settings.knowledge",
+                    title: "Agents read, never write",
+                    body: "Agents receive your knowledge base repos as read-only context and never write to them. Manage them or make one writable again here in Settings › Repository.",
+                    chord: None,
+                    prepare: Some(|w, cx| crate::tour::prepare_settings("repository", w, cx)),
+                },
+            ],
+        },
+    );
     vec![]
 }
 

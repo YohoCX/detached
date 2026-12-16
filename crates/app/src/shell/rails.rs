@@ -370,7 +370,9 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             crate::sessions::provision::dismiss_new(cx);
             crate::sessions::open_archive(w, cx);
         })
-        .child(div().min_w_0().truncate().child(archive_label));
+        .child(div().min_w_0().truncate().child(archive_label))
+        .relative()
+        .child(ui::anchor("sessions.archive"));
 
     let settings_chord = keymap::chord_for("app.settings", cx);
     let settings_btn = ui::pressable("rail.settings")
@@ -450,6 +452,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let bottom = div()
         .id("rail.quota")
         .test_support()
+        .relative()
         .flex()
         .flex_col()
         .flex_none()
@@ -459,7 +462,8 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .border_color(t.line)
         .children(keyboard_summary)
         .children(quota)
-        .child(footer);
+        .child(footer)
+        .child(ui::anchor("rail.quota"));
 
     div()
         .id("sessions")
@@ -641,6 +645,8 @@ pub(super) fn slim_left(
             Tooltip::new(format!("Archive ({archive_count})")).build(window, cx)
         })
         .when(archived, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .relative()
+        .child(ui::anchor("sessions.archive"))
         .on_hint_click(|_, w, cx| {
             super::enter_session(w, cx);
             crate::sessions::provision::dismiss_new(cx);
@@ -853,10 +859,12 @@ pub(super) fn right_rail(
     let events = div()
         .id("right.events")
         .test_support()
+        .relative()
         .flex()
         .flex_col()
         .gap(space::XS)
         .child(events_head)
+        .child(ui::anchor("right.events"))
         .when(!has_visible, |d| {
             d.child(
                 div()

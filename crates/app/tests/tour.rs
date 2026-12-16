@@ -116,8 +116,8 @@ fn welcome_tour_steps_through_targets_at_1280x800_and_720x480(cx: &mut TestAppCo
     assert!(wide_titles.contains(&"Chat composer & controls".into()));
     assert!(wide_titles.contains(&"Settings & Help".into()));
     assert_eq!(
-        app.update(|_, cx| tour::seen_version(cx)).as_deref(),
-        Some(tour::CURRENT_VERSION)
+        app.update(|_, cx| tour::seen_version(cx)),
+        Some(app.update(|_, cx| tour::latest_version(cx)))
     );
 
     let narrow_titles = walk_welcome(app, 720., 480.);
@@ -139,8 +139,8 @@ fn skip_and_escape_end_the_tour_and_do_not_come_back(cx: &mut TestAppContext) {
     app.click("tour.skip");
     wait_until(app, |app| app.find("tour.card").is_none());
     assert_eq!(
-        app.update(|_, cx| tour::seen_version(cx)).as_deref(),
-        Some(tour::CURRENT_VERSION)
+        app.update(|_, cx| tour::seen_version(cx)),
+        Some(app.update(|_, cx| tour::latest_version(cx)))
     );
     assert!(
         app.update(|_, cx| tour::completed(cx))
@@ -225,7 +225,7 @@ fn whats_new_shows_only_newer_guides_and_stores_version(cx: &mut TestAppContext)
     wait_until(app, |app| app.find("tour.card").is_some());
 
     let mut seen = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..40 {
         wait_until(app, |app| app.find("tour.title").is_some());
         let title = current_title(app);
         assert_card_in_window_and_next_to_target(app, &title);
@@ -257,8 +257,8 @@ fn whats_new_shows_only_newer_guides_and_stores_version(cx: &mut TestAppContext)
     assert!(seen.contains(&"New feature".into()), "{seen:?}");
     assert!(!seen.contains(&"Old feature".into()), "{seen:?}");
     assert_eq!(
-        app.update(|_, cx| tour::seen_version(cx)).as_deref(),
-        Some(tour::CURRENT_VERSION)
+        app.update(|_, cx| tour::seen_version(cx)),
+        Some(app.update(|_, cx| tour::latest_version(cx)))
     );
 
     // Auto-start does not trigger again once the version is stored.
@@ -407,4 +407,146 @@ fn tab_enter_activates_focused_button_and_folded_rail_keeps_go_to_file(cx: &mut 
     );
     app.press("enter");
     wait_until(app, |app| app.find("tour.card").is_none());
+}
+
+#[gpui_kit::test]
+fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "app");
+    });
+    app.simulate_resize(size(px(1280.), px(800.)));
+    settle(app);
+
+    let guides = app.update(|_, cx| tour::whats_new_guides(cx, Some("0.9.2")));
+    let ids: Vec<&str> = guides.iter().map(|g| g.id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "jira",
+            "council-ci",
+            "rail-events",
+            "main-chat",
+            "knowledge-base",
+            "antigravity-usage",
+            "finish-session",
+        ]
+    );
+    for g in &guides {
+        assert_eq!(g.since, "0.9.3", "guide {}", g.id);
+        assert!(
+            (2..=4).contains(&g.steps.len()),
+            "guide {} should have 2..=4 steps, got {}",
+            g.id,
+            g.steps.len()
+        );
+    }
+    let expected_titles: Vec<String> = guides
+        .iter()
+        .flat_map(|g| g.steps.iter().map(|s| s.title.to_string()))
+        .collect();
+
+    assert!(app.find("right.events").is_none());
+    app.update(|_, cx| {
+        ui_state::set(tour::SEEN_VERSION_KEY, "0.9.2", cx);
+        ui_state::set(tour::COMPLETED_KEY, vec![tour::WELCOME_ID], cx);
+    });
+    app.update(tour::auto_start_in);
+    wait_until(app, |app| app.find("tour.card").is_some());
+
+    let mut seen = Vec::new();
+    for _ in 0..expected_titles.len() + 2 {
+        wait_until(app, |app| app.find("tour.title").is_some());
+        let title = current_title(app);
+        assert_card_in_window_and_next_to_target(app, &title);
+        seen.push(title.clone());
+        let is_done = app
+            .find("tour.next")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Done");
+        app.press("right");
+        if is_done {
+            wait_until(app, |app| app.find("tour.card").is_none());
+            break;
+        }
+        wait_until(app, |app| {
+            app.find("tour.card").is_none()
+                || app
+                    .find("tour.title")
+                    .and_then(|e| e.label().map(String::from))
+                    .as_deref()
+                    != Some(title.as_str())
+        });
+        if app.find("tour.card").is_none() {
+            break;
+        }
+    }
+
+    assert_eq!(seen, expected_titles);
+    assert_eq!(
+        app.update(|_, cx| tour::seen_version(cx)).as_deref(),
+        Some("0.9.3")
+    );
+    assert!(app.find("right.events").is_none());
+    assert_eq!(
+        app.update(|_, cx| ui_state::get::<bool>("shell.right.open", cx)),
+        None
+    );
+    assert_eq!(
+        app.update(|_, cx| ui_state::get::<bool>("shell.left", cx)),
+        None
+    );
+
+    // Escaping on a Settings-backed step closes both the tour and Settings.
+    app.update(|w, cx| actions::dispatch(w, cx, "tour.whatsNew"));
+    wait_until(app, |app| {
+        app.find("tour.card").is_some() && app.find("settings").is_some()
+    });
+    app.press("escape");
+    wait_until(app, |app| app.find("tour.card").is_none());
+    assert!(app.find("settings").is_none());
+
+    // Escaping while a step previews the right rail restores it to closed without persisting.
+    let rail_steps = guides
+        .iter()
+        .find(|g| g.id == "rail-events")
+        .expect("rail-events guide")
+        .steps
+        .clone();
+    app.update(|w, cx| tour::start_steps(vec!["rail-events"], rail_steps, None, w, cx));
+    wait_until(app, |app| {
+        app.find("tour.card").is_some() && app.find("right.events").is_some()
+    });
+    app.press("escape");
+    wait_until(app, |app| app.find("tour.card").is_none());
+    assert!(app.find("right.events").is_none());
+    assert_eq!(
+        app.update(|_, cx| ui_state::get::<bool>("shell.right.open", cx)),
+        None
+    );
+
+    // Escaping while a step previews a folded left rail restores it to folded without persisting.
+    app.update(|w, cx| actions::dispatch(w, cx, "panel.sessions"));
+    wait_until(app, |app| app.find("rail.quota").is_none());
+    let usage_steps = guides
+        .iter()
+        .find(|g| g.id == "antigravity-usage")
+        .expect("antigravity-usage guide")
+        .steps
+        .clone();
+    app.update(|w, cx| tour::start_steps(vec!["antigravity-usage"], usage_steps, None, w, cx));
+    wait_until(app, |app| {
+        app.find("tour.card").is_some() && app.find("rail.quota").is_some()
+    });
+    app.press("escape");
+    wait_until(app, |app| app.find("tour.card").is_none());
+    assert!(app.find("rail.quota").is_none());
+    assert_eq!(
+        app.update(|_, cx| ui_state::get::<bool>("shell.left", cx)),
+        Some(false)
+    );
+
+    app.update(tour::auto_start_in);
+    settle(app);
+    assert!(app.find("tour.card").is_none());
 }

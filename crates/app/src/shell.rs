@@ -86,6 +86,36 @@ impl Global for Slots {}
 
 /// Registers shell navigation actions before the window opens.
 pub fn register(cx: &mut App) -> Vec<Registration> {
+    let open_right = |w: &mut Window, cx: &mut App| {
+        crate::tour::prepare_overview(w, cx);
+        preview_side(Side::Right, true, w, cx);
+    };
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "rail-events",
+            since: "0.9.3",
+            welcome: false,
+            order: 30,
+            title: "Right rail events",
+            steps: vec![
+                crate::tour::Step {
+                    target: "title.rightRail",
+                    title: "Right rail events",
+                    body: "Toggle the right rail to track active work and events grouped per round—one row per Council round, CI failure, or notice.",
+                    chord: Some(crate::tour::Chord::Action("panel.rightRail")),
+                    prepare: Some(open_right),
+                },
+                crate::tour::Step {
+                    target: "right.events",
+                    title: "Warnings and actions",
+                    body: "A warning dot marks open Council findings or a failed pipeline; hover to see why it is there. Click a row to open Council or inspect the failure log, and clear read items when done.",
+                    chord: None,
+                    prepare: Some(open_right),
+                },
+            ],
+        },
+    );
     vec![
         actions::register(
             cx,
@@ -287,12 +317,12 @@ impl Side {
         Size::load(self.size_key(), self.limits().0, cx)
     }
 
-    fn open_width(self, size: &Size, room: Pixels) -> Option<Pixels> {
+    fn open_width(self, size: &Size, room: Pixels, force_fit: bool) -> Option<Pixels> {
         let (_, min, max) = self.limits();
         let preferred = size.pixels(min, max);
         if preferred <= room {
             Some(preferred)
-        } else if size.fit_to_room && px(min) <= room {
+        } else if (size.fit_to_room || force_fit) && px(min) <= room {
             Some(room)
         } else {
             None
@@ -603,6 +633,32 @@ pub(crate) fn toggle_side(side: Side, window: &mut Window, cx: &mut App) {
     set_side(side, !side_open(side, window, cx), window, cx);
 }
 
+pub(crate) fn preview_side(side: Side, open: bool, window: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        shell.update(cx, |s, cx| {
+            s.side_overrides[side as usize] = Some(open);
+            cx.notify();
+        });
+    }
+    window.refresh();
+}
+
+pub(crate) fn clear_side_previews(window: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        let changed = shell.update(cx, |s, cx| {
+            let any = s.side_overrides.iter().any(Option::is_some);
+            if any {
+                s.side_overrides = [None; 3];
+                cx.notify();
+            }
+            any
+        });
+        if changed {
+            window.refresh();
+        }
+    }
+}
+
 pub struct Shell {
     labels: Labels,
     labels_after_palette: bool,
@@ -613,6 +669,7 @@ pub struct Shell {
     branches: Vec<AnyView>,
     explorer: AnyView,
     side_sizes: [Entity<Size>; 3],
+    side_overrides: [Option<bool>; 3],
     center: Vec<AnyView>,
     right: Vec<AnyView>,
     overlays: Vec<AnyView>,
@@ -819,6 +876,7 @@ impl Shell {
             branches: bar(TopBar::Branch),
             explorer: crate::files::explorer(window, cx),
             side_sizes,
+            side_overrides: [None; 3],
             center,
             right,
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
@@ -1051,22 +1109,25 @@ impl Shell {
         let chat_only = self.view == ShellView::ChatOnly;
         let wide = width >= rail::NARROW;
 
-        let prefers_left = !chat_only
-            && ui_state::get(Side::Sessions.key_for(width, self.view), cx).unwrap_or(wide);
+        let open_side = |side: Side, default: bool| {
+            self.side_overrides[side as usize]
+                .or_else(|| ui_state::get(side.key_for(width, self.view), cx))
+                .unwrap_or(default)
+        };
+        let prefers_left = !chat_only && open_side(Side::Sessions, wide);
         let prefers_explorer = !overview
             && !review
             && !provision
             && !empty
-            && ui_state::get(Side::Explorer.key_for(width, self.view), cx)
-                .unwrap_or(!chat_only && wide);
-        let prefers_right = right_rail_allowed(self.view, cx)
-            && ui_state::get(Side::Right.key_for(width, self.view), cx).unwrap_or(false);
+            && open_side(Side::Explorer, !chat_only && wide);
+        let prefers_right = right_rail_allowed(self.view, cx) && open_side(Side::Right, false);
 
         // Reserve outer padding, left gap and the center panel's 1px left+right border.
         let left_room = width - minimum - space::MD * 3. - px(2.);
-        let list = prefers_left
-            .then_some(left_room)
-            .and_then(|room| Side::Sessions.open_width(list_size.read(cx), room));
+        let fit = |side: Side| self.side_overrides[side as usize] == Some(true);
+        let list = prefers_left.then_some(left_room).and_then(|room| {
+            Side::Sessions.open_width(list_size.read(cx), room, fit(Side::Sessions))
+        });
         let left_used = if chat_only {
             px(0.)
         } else {
@@ -1077,13 +1138,13 @@ impl Shell {
         } else {
             left_room - left_used - space::MD
         };
-        let files = prefers_explorer
-            .then_some(files_room)
-            .and_then(|room| Side::Explorer.open_width(files_size.read(cx), room));
+        let files = prefers_explorer.then_some(files_room).and_then(|room| {
+            Side::Explorer.open_width(files_size.read(cx), room, fit(Side::Explorer))
+        });
         let files_used = files.map_or(px(0.), |w| w + space::MD);
         let right = prefers_right
             .then_some(left_room - left_used - files_used - space::MD)
-            .and_then(|room| Side::Right.open_width(right_size.read(cx), room));
+            .and_then(|room| Side::Right.open_width(right_size.read(cx), room, fit(Side::Right)));
         [list, files, right]
     }
 
@@ -1316,6 +1377,7 @@ impl Shell {
                 )
             })
             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail"))
+            .child(ui::anchor("title.rightRail"))
         });
 
         let crumb = (self.view == ShellView::Session).then(|| breadcrumb(cx));

@@ -403,13 +403,15 @@ impl JiraView {
             .children(account_picker)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .capture_action(cx.listener(|this, _: &InputEnter, _, cx| {
                         this.run_jql(cx);
                         cx.stop_propagation();
                     }))
-                    .child(Input::new(&self.jql_input).id("jira.jql").small()),
+                    .child(Input::new(&self.jql_input).id("jira.jql").small())
+                    .child(ui::anchor("jira.jql")),
             )
             .child(
                 ui::button("jira.search", "Search", cx)
@@ -426,6 +428,8 @@ impl JiraView {
                 d.child(
                     ui::quiet_button("jira.openTab", "Open as tab", cx)
                         .test_support()
+                        .relative()
+                        .child(ui::anchor("jira.openTab"))
                         .on_hint_click(move |_, w, cx| {
                             open_as_tab(selected_for_tab.clone(), account_for_tab.clone(), w, cx);
                         }),
