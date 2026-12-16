@@ -535,6 +535,8 @@ impl Overview {
             .test_support()
             .flex()
             .flex_wrap()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .gap(space::XS)
             .child(screens::count_chip(
@@ -620,6 +622,8 @@ impl Overview {
                 div()
                     .flex()
                     .flex_wrap()
+                    .min_w_0()
+                    .max_w_full()
                     .items_center()
                     .gap(space::SM)
                     .child(chips)
