@@ -1744,10 +1744,13 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
             .map(|i| ("room.changes.row", i))
             .find(|&id| label(cx, id).as_deref() == Some("beta.txt"))
     };
-    wait_until(app, |cx| beta_row(cx).is_some());
-    let row_id = beta_row(app).unwrap();
-    app.click(row_id);
+    // The other repo's rows can land later and move beta's, so select it until its diff shows.
     wait_until(app, |cx| {
+        if let Some(row) = beta_row(cx)
+            && cx.find(row).and_then(|e| e.selected()) != Some(true)
+        {
+            cx.click(row);
+        }
         cx.update(|w, cx| {
             w.render_frame(cx);
             w.find_all("source")
