@@ -128,6 +128,7 @@ pub type RowAction = Rc<dyn Fn(Option<&Row>, &mut Window, &mut App)>;
 pub type OpenTabAction = Rc<dyn Fn(usize, Option<&Row>, &mut Window, &mut App)>;
 pub type RowDrill = Rc<dyn Fn(&mut Window, &mut App) -> Screen>;
 pub type RowDetail = Rc<dyn Fn(&Row, &mut Window, &mut App) -> AnyElement>;
+pub type RowBadge = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 pub type EmptyDetail = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 pub type HeaderExtra = Rc<dyn Fn(&FocusHandle, &mut Window, &mut App) -> AnyElement>;
 pub type RowMenuFn = Rc<dyn Fn(&mut App) -> Menu>;
@@ -138,6 +139,7 @@ pub struct Row {
     pub id: SharedString,
     pub label: SharedString,
     pub detail: Option<SharedString>,
+    pub badge: Option<RowBadge>,
     pub meta: Option<SharedString>,
     pub chord: Option<SharedString>,
     pub search: Option<SharedString>,
@@ -156,6 +158,7 @@ impl Row {
             id: SharedString::default(),
             label: label.into(),
             detail: None,
+            badge: None,
             meta: None,
             chord: None,
             search: None,
@@ -181,6 +184,14 @@ impl Row {
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn badge(
+        mut self,
+        f: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.badge = Some(Rc::new(f));
         self
     }
 
@@ -1138,7 +1149,7 @@ impl Render for ScreenView {
             uniform_list(
                 SharedString::from(format!("{id}.list")),
                 row_count,
-                cx.processor(move |_this, range: std::ops::Range<usize>, _, cx| {
+                cx.processor(move |_this, range: std::ops::Range<usize>, window, cx| {
                     let t = active_theme(cx);
                     range
                         .map(|i| {
@@ -1217,6 +1228,9 @@ impl Render for ScreenView {
                                     .gap(space::SM)
                                     .overflow_hidden()
                                     .child(label_el)
+                                    .when_some(row.badge.clone(), |d, badge| {
+                                        d.child(badge(i, window, cx))
+                                    })
                                     .when_some(row.detail.clone(), |d, detail| {
                                         d.child(
                                             div()

@@ -1,12 +1,13 @@
-//! Fake GitLab (under `/gitlab`) and GitHub Enterprise (under `/ghe`) APIs for tests, seeded by
-//! `POST /reset` or [`Forge::reset`]. `GET /__requests` lists every API request since the reset
-//! (method and decoded path, no query), `GET /__writes` the non-GET ones with their bodies except
-//! GraphQL queries; `POST /__delay {ms}` slows API replies and git's files. A project seeded with `git` serves that
-//! bare repo over git's dumb HTTP.
+//! Fake GitLab (under `/gitlab`), GitHub Enterprise (under `/ghe`), and Jira (`/jira-cloud`,
+//! `/jira-dc`) APIs for tests, seeded by `POST /reset` or [`Forge::reset`]. `GET /__requests`
+//! lists every API request since the reset (method and decoded path, no query), `GET /__writes`
+//! the non-GET ones with their bodies except GraphQL queries; `POST /__delay {ms}` slows API
+//! replies and git's files. A project seeded with `git` serves that bare repo over git's dumb HTTP.
 
 mod ghe;
 mod gitlab;
 mod http;
+pub mod jira;
 mod mrs;
 mod seed;
 #[cfg(test)]
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use http::{Reply, Req, decode};
+pub use jira::{JiraCommentSeed, JiraIssueSeed, JiraProjectSeed, JiraSeed, JiraTransitionSeed};
 pub use seed::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -99,6 +101,20 @@ impl Forge {
         format!("{}/ghe", self.url())
     }
 
+    /// The base URL of a Jira Cloud account on the fake.
+    pub fn jira_cloud(&self) -> String {
+        format!("{}/jira-cloud", self.url())
+    }
+
+    /// The base URL of a Jira Data Center account on the fake.
+    pub fn jira_dc(&self) -> String {
+        format!("{}/jira-dc", self.url())
+    }
+
+    pub fn seed_jira(&self, seed: JiraSeed) {
+        lock(&self.state).jira = seed;
+    }
+
     pub fn reset(&self, seed: Seed) {
         lock(&self.state).reset(seed);
     }
@@ -149,11 +165,13 @@ pub(crate) struct State {
     pub next: u64,
     /// By project index and MR number.
     pub live: BTreeMap<(usize, u64), mrs::Live>,
+    pub jira: JiraSeed,
 }
 
 impl State {
     fn reset(&mut self, seed: Seed) {
         let origin = mem::take(&mut self.origin);
+        let jira = mem::take(&mut self.jira);
         let branches = seed.projects.iter().map(|p| {
             let mut b = BTreeMap::new();
             for m in &p.mrs {
@@ -168,6 +186,7 @@ impl State {
             branches: branches.collect(),
             projects: seed.projects,
             next: 1000,
+            jira,
             ..State::default()
         };
     }
@@ -210,6 +229,31 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
     }
     let missing = || Reply::json(404, json!({ "message": "404 Not Found" }));
     let under = |prefix| req.path.strip_prefix(prefix).filter(|r| r.starts_with('/'));
+    let (jc, jdc) = (
+        under("/jira-cloud/rest/api/3"),
+        under("/jira-dc/rest/api/2"),
+    );
+    if jc.is_some() || jdc.is_some() {
+        let path = decode(&req.path);
+        s.requests.push(Request {
+            method: req.method.clone(),
+            path: path.clone(),
+        });
+        let delay = Duration::from_millis(s.delay);
+        drop(s);
+        thread::sleep(delay);
+        let mut s = lock(state);
+        let cloud = jc.is_some();
+        if !jira::check_auth(&s.jira, cloud, req) {
+            return Reply::json(401, json!({ "errorMessages": ["Unauthorized"] }));
+        }
+        if req.method != "GET" {
+            let (method, body) = (req.method.clone(), req.body.clone());
+            s.writes.push(Write { method, path, body });
+        }
+        let rest = jc.or(jdc).unwrap_or_default();
+        return jira::route(&mut s.jira, cloud, req, rest);
+    }
     let (gl, gh, glq) = (
         under("/gitlab/api/v4"),
         under("/ghe/api"),

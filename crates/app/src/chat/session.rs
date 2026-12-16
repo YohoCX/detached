@@ -84,6 +84,19 @@ pub(super) fn set_has_draft(chat: &Entity<Chat>, has_draft: bool, cx: &mut App) 
     }
 }
 
+pub(super) fn seed_draft(chat: &Entity<Chat>, text: String, cx: &mut App) {
+    track(chat, cx);
+    if let Some(composer) = cx
+        .default_global::<Composers>()
+        .0
+        .get_mut(&chat.entity_id())
+    {
+        composer.has_draft = true;
+        composer.returned = Some(text.into());
+        chat.update(cx, |_, cx| cx.notify());
+    }
+}
+
 pub(super) fn returned(chat: &Entity<Chat>, cx: &mut App) -> Option<Prompt> {
     cx.default_global::<Composers>()
         .0

@@ -306,7 +306,17 @@ impl ChatView {
                 .default_global::<HostDrafts>()
                 .0
                 .remove(&key)
-                .unwrap_or_default();
+                .unwrap_or_else(|| {
+                    let prompt = super::session::returned(&session, cx).unwrap_or_default();
+                    Composer {
+                        draft: Draft {
+                            text: prompt.text,
+                            attached: prompt.parts.into_iter().map(Attached::restored).collect(),
+                            ..Draft::default()
+                        },
+                        outgoing: Vec::new(),
+                    }
+                });
             cx.on_release(move |view: &mut Self, cx| {
                 let draft = view.take_draft(cx);
                 if !draft.is_empty() || !view.outgoing.is_empty() {

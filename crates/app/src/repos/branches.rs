@@ -208,8 +208,10 @@ struct BranchState {
     head: String,
     load_seq: u64,
     branches: Option<(Vec<Branch>, Vec<Branch>)>,
+    jira: crate::jira::JiraKeyCache,
     busy: bool,
     _workspace: Subscription,
+    _settings: Subscription,
 }
 
 fn head_branch(scope: &Scope, repo: Option<&str>, cx: &App) -> String {
@@ -238,6 +240,14 @@ impl BranchState {
                 cx.notify();
             }
         });
+        let _settings = cx.observe(
+            &kernel::settings::Settings::global(cx),
+            |this: &mut Self, _, cx| {
+                let scope = this.scope.clone();
+                this.jira.sync(&scope, cx);
+                cx.notify();
+            },
+        );
         let mut this = Self {
             scope,
             repo_scope,
@@ -246,9 +256,12 @@ impl BranchState {
             head,
             load_seq: 0,
             branches: None,
+            jira: crate::jira::JiraKeyCache::default(),
             busy: false,
             _workspace,
+            _settings,
         };
+        this.jira.sync(&this.scope.clone(), cx);
         this.load(cx);
         this
     }
@@ -288,8 +301,8 @@ impl BranchState {
                 }
                 match loaded {
                     Ok(b) => {
-                        let local = b.local.into_iter().map(Branch::Local).collect();
-                        let remote = b
+                        let local: Vec<Branch> = b.local.into_iter().map(Branch::Local).collect();
+                        let remote: Vec<Branch> = b
                             .remote
                             .into_iter()
                             .map(|r| {
@@ -345,7 +358,11 @@ impl BranchState {
     }
 }
 
-fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent) -> Row {
+fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent, cx: &App) -> Row {
+    let jira_key = state
+        .read(cx)
+        .jira
+        .detect_key([b.full(), b.last().subject.as_str()], cx);
     let detail = match &b {
         Branch::Local(l) => match (&l.upstream, l.upstream_gone) {
             (Some(up), true) => Some(format!("{up} (gone)")),
@@ -372,7 +389,7 @@ fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent) -> Row {
     };
     let open_state = state.clone();
     let open_b = b.clone();
-    let drill_state = state;
+    let drill_state = state.clone();
     let drill_b = b.clone();
     let mut row = Row::new(b.full().to_string())
         .id(b.id())
@@ -395,6 +412,25 @@ fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent) -> Row {
     if b.current() {
         row = row.signal(Signal::Ready);
     }
+    if let Some(key) = jira_key {
+        let st = state;
+        row = row.badge(move |ix, window, cx| {
+            let scope = st.read(cx).scope.clone();
+            if !st.read(cx).jira.has_key(&key) {
+                let st = st.clone();
+                let scope = scope.clone();
+                let key = key.clone();
+                window.defer(cx, move |_, cx| {
+                    st.update(cx, |s, cx| {
+                        let _ = s.jira.ensure_key(&scope, &key, cx);
+                    });
+                });
+            }
+            let chip = st.read(cx).jira.state(&key, cx);
+            crate::jira::issue_chip(("branches.row.jira", ix), &key, &chip, scope, window, cx)
+                .into_any_element()
+        });
+    }
     if let Some(detail) = detail {
         row = row.detail(detail);
     }
@@ -404,9 +440,14 @@ fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent) -> Row {
     row
 }
 
-fn section_rows(list: Vec<Branch>, state: Entity<BranchState>, intent: Intent) -> Vec<Row> {
+fn section_rows(
+    list: Vec<Branch>,
+    state: Entity<BranchState>,
+    intent: Intent,
+    cx: &App,
+) -> Vec<Row> {
     list.into_iter()
-        .map(|b| branch_row(b, state.clone(), intent))
+        .map(|b| branch_row(b, state.clone(), intent, cx))
         .collect()
 }
 
@@ -456,7 +497,7 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
         })
         .section("Recent", move |cx| {
             let list = recent_state.read(cx).recent(cx);
-            section_rows(list, recent_state.clone(), intent)
+            section_rows(list, recent_state.clone(), intent, cx)
         })
         .section("Local", move |cx| {
             let list = local_state
@@ -465,7 +506,7 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
                 .as_ref()
                 .map(|(l, _)| l.clone())
                 .unwrap_or_default();
-            section_rows(list, local_state.clone(), intent)
+            section_rows(list, local_state.clone(), intent, cx)
         })
         .section("Remote", move |cx| {
             let list = remote_state
@@ -474,7 +515,7 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
                 .as_ref()
                 .map(|(_, r)| r.clone())
                 .unwrap_or_default();
-            section_rows(list, remote_state.clone(), intent)
+            section_rows(list, remote_state.clone(), intent, cx)
         })
         .search_rows(move |cx| {
             let list = search_state
@@ -483,7 +524,7 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
                 .as_ref()
                 .map(|(l, r)| l.iter().chain(r.iter()).cloned().collect())
                 .unwrap_or_default();
-            section_rows(list, search_state.clone(), intent)
+            section_rows(list, search_state.clone(), intent, cx)
         })
         .screen_key("n", "New", move |window, cx| {
             let head = new_state.read(cx).head.clone();
@@ -523,22 +564,50 @@ fn actions_screen(state: Entity<BranchState>, b: Branch, _cx: &mut App) -> Scree
     let title = b.full().to_string();
     let rows_state = state.clone();
     let rows_b = b.clone();
+    let header_state = state.clone();
+    let header_b = b.clone();
     Screen::new(ACTIONS_ID, title)
         .picker()
         .list_first()
-        .header_extra(move |_, _, cx| {
+        .header_extra(move |_, window, cx| {
             let t = theme(cx);
             let tip: SharedString = summary.clone().into();
+            let scope = header_state.read(cx).scope.clone();
+            let jira_chip = header_state
+                .read(cx)
+                .jira
+                .detect_key([header_b.full(), header_b.last().subject.as_str()], cx)
+                .map(|key| {
+                    if !header_state.read(cx).jira.has_key(&key) {
+                        let st = header_state.clone();
+                        let scope = scope.clone();
+                        let key = key.clone();
+                        window.defer(cx, move |_, cx| {
+                            st.update(cx, |s, cx| {
+                                let _ = s.jira.ensure_key(&scope, &key, cx);
+                            });
+                        });
+                    }
+                    let chip = header_state.read(cx).jira.state(&key, cx);
+                    crate::jira::issue_chip("branches.jira", &key, &chip, scope, window, cx)
+                });
             div()
-                .id("branches.summary")
-                .test_support()
-                .max_w(theme::control::branch_max())
-                .truncate()
-                .font_family(mono(cx))
-                .text_size(text::small())
-                .text_color(t.muted)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(summary.clone())
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .children(jira_chip)
+                .child(
+                    div()
+                        .id("branches.summary")
+                        .test_support()
+                        .max_w(theme::control::branch_max())
+                        .truncate()
+                        .font_family(mono(cx))
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(summary.clone()),
+                )
                 .into_any_element()
         })
         .section("Actions", move |_| {

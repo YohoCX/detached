@@ -17,6 +17,7 @@ pub mod forge;
 pub mod git;
 pub mod host;
 pub mod inbox;
+pub mod jira;
 pub mod knowledge;
 pub mod limits;
 pub mod os;

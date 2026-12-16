@@ -90,7 +90,7 @@ pub struct Api {
     cache: Arc<super::Cache>,
 }
 
-pub(super) fn agent(log: bool) -> Agent {
+pub(crate) fn agent(log: bool) -> Agent {
     let ten = Some(Duration::from_secs(10));
     let c = Agent::config_builder()
         .http_status_as_error(false)

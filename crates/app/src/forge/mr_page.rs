@@ -111,6 +111,7 @@ pub struct MrPage {
     zones: Vec<Entity<Thread>>,
     draft: Option<(DiffSide, u32, Entity<Thread>)>,
     pub(super) discussion_drafts: HashMap<DraftKey, String>,
+    jira: crate::jira::JiraKeyCache,
     _hunks: Task<()>,
     _review: Subscription,
 }
@@ -217,6 +218,7 @@ impl MrPage {
             zones: vec![],
             draft: None,
             discussion_drafts: HashMap::new(),
+            jira: crate::jira::JiraKeyCache::default(),
             _hunks: Task::ready(()),
             _review: typed,
         }
@@ -648,7 +650,17 @@ impl MrPage {
     }
 
     /// Two rows on every tab: the MR, its state and pipeline, the tabs; then who wants what.
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let scope = self.scope.clone();
+        let chip_id = SharedString::from(format!("mr.page.jira.{}.{}", self.repo, self.number));
+        let jira_chip = self
+            .mr
+            .clone()
+            .and_then(|m| {
+                self.jira
+                    .key_for(&scope, [m.source_branch.as_str(), m.title.as_str()], cx)
+            })
+            .map(|(key, chip)| crate::jira::issue_chip(chip_id, &key, &chip, scope, window, cx));
         let t = theme(cx);
         let m = self.mr.as_ref();
         let sign = if m.is_some_and(is_gitlab) { '!' } else { '#' };
@@ -686,6 +698,7 @@ impl MrPage {
                     d.child(pill("mr.draft_pill", "Draft", "Draft", t.muted, t.line))
                 })
                 .child(pill("mr.state", state, shown, ink, ink.opacity(0.5)))
+                .children(jira_chip)
                 .when_some(m.pipeline.clone(), |d, s| {
                     let page = cx.weak_entity();
                     d.child(
@@ -1288,7 +1301,7 @@ impl MrPage {
 }
 
 impl Render for MrPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let body = match (&self.error, &self.mr, self.tab, &self.refs) {
             (Some(e), ..) => note("mr.error", e.clone(), t.error),
@@ -1355,7 +1368,7 @@ impl Render for MrPage {
             .flex()
             .flex_col()
             .size_full()
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .children(failure)
             .children(moved)
             .child(div().flex_1().min_h_0().overflow_hidden().child(body))

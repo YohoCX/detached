@@ -216,6 +216,7 @@ impl Settings {
         check!(crate::store::TRUST, BTreeMap<String, String>);
         check!(crate::plugins::BLOCK, crate::plugins::Block);
         check!(crate::knowledge::BLOCK, crate::knowledge::Map);
+        check!(crate::jira::BLOCK, crate::jira::Config);
         names
     }
 

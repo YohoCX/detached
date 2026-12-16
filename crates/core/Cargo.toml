@@ -47,6 +47,7 @@ zstd = "0.13"
 minisign = { version = "0.10", optional = true }
 
 [dev-dependencies]
+detached-forge-fake = { path = "../forge-fake" }
 minisign = "0.10"
 
 [target.'cfg(unix)'.dependencies]

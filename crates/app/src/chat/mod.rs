@@ -456,6 +456,14 @@ pub(crate) fn new_worktree_chat(path: String, window: &mut Window, cx: &mut App)
 }
 
 pub(crate) fn new_mission(_: &mut Window, cx: &mut App) {
+    new_mission_draft(None, cx);
+}
+
+pub(crate) fn new_mission_with(draft: String, _: &mut Window, cx: &mut App) {
+    new_mission_draft(Some(draft), cx);
+}
+
+fn new_mission_draft(draft: Option<String>, cx: &mut App) {
     if cx.has_global::<CreatingMission>()
         || Workspace::get(cx).switching()
         || !crate::sessions::provision::dismiss_new(cx)
@@ -464,10 +472,14 @@ pub(crate) fn new_mission(_: &mut Window, cx: &mut App) {
     }
     let scope = Workspace::get(cx).scope().clone();
     cx.set_global(CreatingMission);
-    open_chat(scope, OpenChat::Mission, cx);
+    open_chat_with(scope, OpenChat::Mission, draft, cx);
 }
 
 pub(crate) fn open_chat(scope: Scope, open: OpenChat, cx: &mut App) {
+    open_chat_with(scope, open, None, cx);
+}
+
+fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut App) {
     let mission = matches!(open, OpenChat::Mission);
     let selected = Workspace::get(cx).scope().id().clone();
     let done = scope.open_chat(cx, open);
@@ -494,6 +506,9 @@ pub(crate) fn open_chat(scope: Scope, open: OpenChat, cx: &mut App) {
             cx.update(|cx| {
                 if let Some(chat) = model::by_id(&target, &opened.id, cx) {
                     session::track(&chat, cx);
+                    if let Some(draft) = draft {
+                        session::seed_draft(&chat, draft, cx);
+                    }
                     show_chat(&chat, cx);
                 }
             });
@@ -503,6 +518,9 @@ pub(crate) fn open_chat(scope: Scope, open: OpenChat, cx: &mut App) {
         if let Some(chat) = wait.await {
             cx.update(|cx| {
                 if Workspace::get(cx).scope().id() == &selected {
+                    if let Some(draft) = draft {
+                        session::seed_draft(&chat, draft, cx);
+                    }
                     show_chat(&chat, cx);
                 }
             });
@@ -760,6 +778,33 @@ fn reveal(chat: &Entity<Chat>, cx: &mut App) {
     } else {
         show_chat(chat, cx);
     }
+}
+
+/// Opens a fresh chat on `repo` with `draft` prefilled in the composer.
+pub fn compose(repo: String, draft: String, cx: &mut App) {
+    let w = Workspace::get(cx);
+    if !w.scope().id().is_local() {
+        let (scope, workset) = (w.scope().clone(), w.session_id().into());
+        open_chat_with(
+            scope,
+            OpenChat::New {
+                workset,
+                repo: Some(repo),
+                prompt: None,
+            },
+            Some(draft),
+            cx,
+        );
+        return;
+    }
+    if !can_open_here(&repo, cx) || !can_start(cx) {
+        return;
+    }
+    let n = fresh(&repo, cx);
+    let chat = session(&repo, n, cx);
+    chat.update(cx, |s, cx| s.refresh_defaults(cx));
+    session::seed_draft(&chat, draft, cx);
+    reveal(&chat, cx);
 }
 
 /// Sends `prompt` in a chat on `repo` with nothing in it, and shows it.

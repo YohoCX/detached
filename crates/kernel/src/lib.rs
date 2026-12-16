@@ -18,6 +18,7 @@ pub mod forge;
 pub mod host;
 pub mod inbox;
 pub mod invalidate;
+pub mod jira;
 pub mod keep_awake;
 pub mod nav;
 pub mod places;

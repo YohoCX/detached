@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::iter::once;
 
 use detached_core::git::pull::auto_fetch_seconds;
+use detached_core::jira::{self, JiraAccount, JiraAccountInput, JiraFlavor};
 use detached_core::types::{Account, AccountInput, HostAccount, Provider, VerifyResult};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
@@ -17,7 +18,7 @@ use gpui_kit::{
 
 use super::{say, workspace_then};
 use crate::settings::{Group, register_page};
-use kernel::calls::{Machine, Scope, ScopeId, SettingsEdit, SettingsPage, WorkspaceEdit};
+use kernel::calls::{JiraEdit, Machine, Scope, ScopeId, SettingsEdit, SettingsPage, WorkspaceEdit};
 use kernel::settings::Settings as Snapshot;
 use kernel::workspace::Workspace;
 use ui::page::{
@@ -343,6 +344,101 @@ impl Form {
     }
 }
 
+struct JiraForm {
+    id: Option<String>,
+    flavor: Pick<JiraFlavor>,
+    base: Entity<InputState>,
+    email: Entity<InputState>,
+    label: Entity<InputState>,
+    token: Entity<InputState>,
+    _flavor: Subscription,
+}
+
+const JIRA_FLAVORS: [JiraFlavor; 2] = [JiraFlavor::Cloud, JiraFlavor::DataCenter];
+
+fn jira_flavor_name(f: JiraFlavor) -> &'static str {
+    match f {
+        JiraFlavor::Cloud => "Jira Cloud",
+        JiraFlavor::DataCenter => "Jira Data Center",
+    }
+}
+
+fn jira_base_placeholder(f: JiraFlavor) -> &'static str {
+    match f {
+        JiraFlavor::Cloud => "https://your-org.atlassian.net",
+        JiraFlavor::DataCenter => "https://jira.example.com",
+    }
+}
+
+fn jira_token_placeholder(f: JiraFlavor, editing: bool) -> &'static str {
+    if editing {
+        "Leave empty to keep the stored token"
+    } else {
+        match f {
+            JiraFlavor::Cloud => "API token",
+            JiraFlavor::DataCenter => "Personal access token",
+        }
+    }
+}
+
+impl JiraForm {
+    fn new(a: Option<&JiraAccount>, window: &mut Window, cx: &mut Context<Model>) -> Self {
+        let flavor = a.map_or(JiraFlavor::Cloud, |a| a.flavor);
+        let editing = a.is_some();
+        let opts = JIRA_FLAVORS.map(|f| Opt(f, jira_flavor_name(f).into()));
+        let ix = JIRA_FLAVORS
+            .iter()
+            .position(|&q| q == flavor)
+            .map(IndexPath::new);
+        let select = cx.new(|cx| SelectState::new(opts.to_vec(), ix, window, cx));
+        let _flavor = cx.subscribe_in(
+            &select,
+            window,
+            move |this: &mut Model, _, e: &SelectEvent<Vec<Opt<JiraFlavor>>>, window, cx| {
+                let (SelectEvent::Confirm(Some(f)), Some(form)) = (e, &this.jira_form) else {
+                    return;
+                };
+                this.jira_required = [None; 2];
+                form.base.update(cx, |s, cx| {
+                    s.set_placeholder(jira_base_placeholder(*f), window, cx)
+                });
+                form.token.update(cx, |s, cx| {
+                    s.set_placeholder(jira_token_placeholder(*f, editing), window, cx)
+                });
+                cx.notify();
+            },
+        );
+        JiraForm {
+            id: a.map(|a| a.id.clone()),
+            flavor: select,
+            base: field(
+                a.map(|a| a.base_url.clone()).unwrap_or_default(),
+                jira_base_placeholder(flavor),
+                window,
+                cx,
+            ),
+            email: field(
+                a.map(|a| a.email.clone()).unwrap_or_default(),
+                "you@example.com",
+                window,
+                cx,
+            ),
+            label: field(
+                a.map(|a| a.label.clone()).unwrap_or_default(),
+                "Work Jira",
+                window,
+                cx,
+            ),
+            token: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(jira_token_placeholder(flavor, editing))
+            }),
+            _flavor,
+        }
+    }
+}
+
 struct Model {
     scope: Scope,
     repo: Option<String>,
@@ -362,6 +458,11 @@ struct Model {
     /// The Accounts section's write error and the two required fields.
     error: Option<String>,
     required: [Option<&'static str>; 2],
+    jira_checks: HashMap<String, Option<VerifyResult>>,
+    jira_removing: Option<String>,
+    jira_error: Option<String>,
+    jira_required: [Option<&'static str>; 2],
+    jira_form: Option<JiraForm>,
     git_errors: [Option<String>; 2],
     form: Option<Form>,
     _focus_in: Subscription,
@@ -395,6 +496,11 @@ impl Model {
             removing: None,
             error: None,
             required: [None; 2],
+            jira_checks: HashMap::new(),
+            jira_removing: None,
+            jira_error: None,
+            jira_required: [None; 2],
+            jira_form: None,
             git_errors: [None, None],
             form: None,
         };
@@ -638,6 +744,141 @@ impl Model {
         );
     }
 
+    fn jira_check(&mut self, id: String, cx: &mut Context<Self>) {
+        self.jira_checks.insert(id.clone(), None);
+        let done = self.scope.verify_jira_account(cx, id.clone());
+        cx.spawn(async move |this, cx| {
+            let r = done.await.unwrap_or_else(|e| VerifyResult::Failed {
+                status: None,
+                error: e.to_string(),
+            });
+            this.update(cx, |this, cx| {
+                this.jira_checks.insert(id, Some(r));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn jira_edit(&mut self, a: Option<&JiraAccount>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
+        self.jira_removing = None;
+        self.jira_required = [None; 2];
+        self.jira_error = None;
+        self.jira_form = Some(JiraForm::new(a, window, cx));
+        cx.notify();
+    }
+
+    fn close_jira_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.jira_form = None;
+        self.jira_required = [None; 2];
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn jira_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &self.jira_form else { return };
+        if self.writing {
+            return;
+        }
+        let value = |i: &Entity<InputState>| i.read(cx).value().to_string();
+        let flavor = f
+            .flavor
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or(JiraFlavor::Cloud);
+        let base = value(&f.base);
+        let email = value(&f.email);
+        self.jira_required = [
+            if base.trim().is_empty() {
+                Some("Enter a base URL.")
+            } else if !detached_core::accounts::valid_base_url(&base) {
+                Some("Enter a base URL starting with https://.")
+            } else {
+                None
+            },
+            (flavor == JiraFlavor::Cloud && email.trim().is_empty())
+                .then_some("Enter an email address for Jira Cloud."),
+        ];
+        if let Some(index) = self.jira_required.iter().position(Option::is_some) {
+            [&f.base, &f.email][index].update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        let token = Some(value(&f.token).trim().to_string()).filter(|t| !t.is_empty());
+        let check = token.is_some();
+        let input = JiraAccountInput {
+            id: f.id.clone(),
+            flavor,
+            base_url: base,
+            email: if flavor == JiraFlavor::Cloud {
+                email
+            } else {
+                String::new()
+            },
+            label: value(&f.label),
+            token,
+        };
+        self.writing = true;
+        self.jira_error = None;
+        let done = self.scope.save_jira_account(cx, input);
+        cx.spawn_in(window, async move |this, cx| {
+            let done = done.await;
+            this.update_in(cx, |this, window, cx| {
+                this.writing = false;
+                match done {
+                    Ok(saved) => {
+                        this.close_jira_form(window, cx);
+                        this.jira_checks.remove(&saved.id);
+                        if check {
+                            this.jira_check(saved.id, cx);
+                        }
+                        this.reload(window, cx);
+                    }
+                    Err(e) => this.jira_error = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn jira_remove(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
+        self.writing = true;
+        self.jira_error = None;
+        let done = self
+            .scope
+            .edit_jira(cx, JiraEdit::RemoveAccount(id.clone()));
+        cx.spawn_in(window, async move |this, cx| {
+            let done = done.await;
+            this.update_in(cx, |this, window, cx| {
+                this.writing = false;
+                match done {
+                    Ok(()) => {
+                        this.jira_removing = None;
+                        this.jira_checks.remove(&id);
+                        this.reload(window, cx);
+                    }
+                    Err(e) => this.jira_error = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn accounts_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let editing = self.form.is_some();
@@ -767,6 +1008,173 @@ impl Model {
                 .or(self.data.accounts_error.as_ref())
                 .map(|e| error("accounts.error", e.clone(), cx)),
         )
+        .child(self.jira_accounts_view(cx))
+    }
+
+    fn jira_accounts_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = theme(cx);
+        let editing = self.jira_form.is_some();
+        let accounts = jira::config_from(&self.data.settings).accounts;
+        let rows: Vec<_> = accounts
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let check = self.jira_checks.get(&a.id);
+                let state = match check {
+                    Some(None) => Some(("Checking…".to_string(), "Checking…", Tone::Muted)),
+                    Some(Some(VerifyResult::Ok { user })) => {
+                        Some((format!("Token ok: {user}"), "Token ok", Tone::Good))
+                    }
+                    Some(Some(VerifyResult::Failed { status, error })) => {
+                        let status = status.map_or(String::new(), |s| format!(" ({s})"));
+                        Some((
+                            format!("Check failed{status}: {error}"),
+                            "Check failed",
+                            Tone::Bad,
+                        ))
+                    }
+                    None => None,
+                };
+                let title = if a.label.is_empty() {
+                    a.base_url.clone()
+                } else {
+                    a.label.clone()
+                };
+                let about = if a.email.is_empty() {
+                    format!("{} · {}", jira_flavor_name(a.flavor), a.base_url)
+                } else {
+                    format!(
+                        "{} · {} · {}",
+                        jira_flavor_name(a.flavor),
+                        a.base_url,
+                        a.email
+                    )
+                };
+                let (id, edit, rm) = (a.id.clone(), a.clone(), a.id.clone());
+                let label = div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title.clone());
+                let head = item(label, Some(about.clone().into()), cx).children(state.map(
+                    |(full, word, tone)| {
+                        let tip = SharedString::from(full.clone());
+                        ui::page::state(word, tone, cx)
+                            .id("state")
+                            .test_support()
+                            .aria_label(full)
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    },
+                ));
+                let verify = button(
+                    "verify",
+                    "Check token",
+                    check != Some(&None),
+                    cx,
+                    move |this, _, cx| this.jira_check(id.clone(), cx),
+                )
+                .into_any_element();
+                let edit_btn = button(
+                    "edit",
+                    "Edit",
+                    !editing && !self.writing,
+                    cx,
+                    move |this, window, cx| this.jira_edit(Some(&edit), window, cx),
+                )
+                .into_any_element();
+                let row = if self.jira_removing.as_ref() == Some(&a.id) {
+                    item_actions(
+                        item_actions(head, [verify, edit_btn]),
+                        [
+                            button("cancel", "Cancel", true, cx, |this, _, cx| {
+                                this.jira_removing = None;
+                                cx.notify();
+                            })
+                            .into_any_element(),
+                            danger("confirm", "Remove", cx, move |this, window, cx| {
+                                this.jira_remove(rm.clone(), window, cx)
+                            })
+                            .into_any_element(),
+                        ],
+                    )
+                } else {
+                    item_actions(
+                        head,
+                        [
+                            verify,
+                            edit_btn,
+                            button("remove", "Remove", true, cx, move |this, _, cx| {
+                                this.jira_removing = Some(rm.clone());
+                                cx.notify();
+                            })
+                            .into_any_element(),
+                        ],
+                    )
+                };
+                row.id(("jira.accounts.row", i))
+                    .test_support()
+                    .aria_label(title)
+                    .aria_description(about)
+            })
+            .collect();
+        let add = button(
+            "jira.accounts.add",
+            "Add Jira account",
+            !editing && !self.writing,
+            cx,
+            |this, window, cx| this.jira_edit(None, window, cx),
+        );
+        div()
+            .id("settings.jira")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(ui::space::MD)
+            .pt(ui::space::LG)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui::space::MD)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(ui::space::XXS)
+                            .child(
+                                div()
+                                    .text_size(text::heading())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .child("Jira"),
+                            )
+                            .child(div().text_size(text::small()).text_color(t.muted).child(
+                                "Cloud (email + API token) or Data Center (personal access token).",
+                            )),
+                    )
+                    .child(add),
+            )
+            .when(!rows.is_empty(), |d| d.child(card(None, None, rows, cx)))
+            .when(accounts.is_empty() && !editing, |d| {
+                d.child(
+                    labeled(
+                        "jira.accounts.empty",
+                        "No Jira accounts. Add one to browse issues and link keys.",
+                    )
+                    .text_color(t.muted),
+                )
+            })
+            .children(
+                self.jira_form
+                    .as_ref()
+                    .map(|f| jira_form_view(f, self.jira_required, !self.writing, cx)),
+            )
+            .children(
+                self.jira_error
+                    .as_ref()
+                    .map(|e| error("jira.accounts.error", e.clone(), cx)),
+            )
     }
 
     fn knowledge_view(
@@ -1126,6 +1534,94 @@ fn form_view(
                     true,
                     cx,
                     |this, window, cx| this.close_form(window, cx),
+                )),
+        )
+}
+
+fn jira_form_view(
+    f: &JiraForm,
+    required: [Option<&'static str>; 2],
+    enabled: bool,
+    cx: &mut Context<Model>,
+) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    let flavor = f
+        .flavor
+        .read(cx)
+        .selected_value()
+        .copied()
+        .unwrap_or(JiraFlavor::Cloud);
+    let named = |label: &'static str, field: Div| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(ui::space::XS)
+            .text_color(t.muted)
+            .child(label)
+            .child(field)
+    };
+    let input =
+        |state: &Entity<InputState>, id: &'static str| div().child(ui::input(state, cx).id(id));
+    div()
+        .id("jira.accounts.form")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(ui::space::MD)
+        .py(ui::space::MD)
+        .px(ui::space::LG)
+        .bg(t.header_bg)
+        .rounded(radius::FIELD)
+        .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+            this.jira_save(window, cx);
+            cx.stop_propagation();
+        }))
+        .child(named(
+            "Flavor",
+            div().child(select(&f.flavor, "jira.accounts.flavor", cx)),
+        ))
+        .child(named(
+            "Base URL (required)",
+            div()
+                .child(
+                    ui::input(&f.base, cx)
+                        .id("jira.accounts.base")
+                        .aria_label(field_label("Base URL (required)", required[0])),
+                )
+                .children(required[0].map(|e| error("jira.accounts.base.error", e, cx))),
+        ))
+        .when(flavor == JiraFlavor::Cloud, |d| {
+            d.child(named(
+                "Email (required)",
+                div()
+                    .child(
+                        ui::input(&f.email, cx)
+                            .id("jira.accounts.email")
+                            .aria_label(field_label("Email (required)", required[1])),
+                    )
+                    .children(required[1].map(|e| error("jira.accounts.email.error", e, cx))),
+            ))
+        })
+        .child(named("Label", input(&f.label, "jira.accounts.label")))
+        .child(named("Token", input(&f.token, "jira.accounts.token")))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(ui::space::SM)
+                .child(primary(
+                    "jira.accounts.save",
+                    "Save",
+                    enabled,
+                    cx,
+                    Model::jira_save,
+                ))
+                .child(button(
+                    "jira.accounts.cancel",
+                    "Cancel",
+                    true,
+                    cx,
+                    |this, window, cx| this.close_jira_form(window, cx),
                 )),
         )
 }

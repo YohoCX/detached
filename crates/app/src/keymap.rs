@@ -159,6 +159,7 @@ const LEADER_DEFAULTS: &[(&str, &str)] = &[
     ("pane.maximize", "Z"),
     ("keymap.sheet", "?"),
     ("room.council", "K"),
+    ("panel.jira", "L"),
 ];
 
 /// Hidden aliases kept for one release; not shown in the palette, tooltips or KEYMAP rows.

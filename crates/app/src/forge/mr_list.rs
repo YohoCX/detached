@@ -8,9 +8,10 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IndexPath, Sizable};
 use gpui_kit::{
-    App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, relative, transparent_black,
+    AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    relative, transparent_black,
 };
 
 use super::mr::{bare_title, location, number};
@@ -55,6 +56,7 @@ pub struct MrList {
     query: Entity<InputState>,
     pick: Entity<SelectState<SearchableVec<&'static str>>>,
     mrs: HashMap<String, Interest<Listed>>,
+    jira: crate::jira::JiraKeyCache,
     row_focus: HashMap<(String, u64), (FocusHandle, Subscription, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -91,6 +93,7 @@ impl MrList {
             query,
             pick,
             mrs: HashMap::new(),
+            jira: crate::jira::JiraKeyCache::default(),
             row_focus: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -195,9 +198,10 @@ impl MrList {
         (repo, repo_chip): (&str, Option<String>),
         row_id: ElementId,
         m: &MergeRequest,
+        jira_chip: Option<AnyElement>,
         shown: bool,
         focus: &FocusHandle,
-        cx: &App,
+        cx: &mut App,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
         let (num, title) = (number(m), bare_title(m).to_string());
@@ -293,6 +297,7 @@ impl MrList {
                             .child(num),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(title))
+                    .children(jira_chip)
                     .children(draft.map(|d| tag((d, t.muted, t.line))))
                     .children(state.map(tag))
                     .children(pipeline),
@@ -444,6 +449,8 @@ impl Render for MrList {
                     (true, false) => note("mrs.note", "No merge requests match", t.muted),
                     _ => {
                         let mut seen_ids = HashSet::new();
+                        let scope = Workspace::get(cx).scope().clone();
+                        self.jira.sync(&scope, cx);
                         let rows = div()
                             .id("mrs.rows")
                             .flex_1()
@@ -451,10 +458,16 @@ impl Render for MrList {
                             .overflow_y_scroll()
                             .children(hits.iter().enumerate().map(|(ix, h)| {
                                 let (_, repo, repo_name, m) = h.item;
-                                let row_id: ElementId = if seen_ids.insert(m.number) {
+                                let fresh_num = seen_ids.insert(m.number);
+                                let row_id: ElementId = if fresh_num {
                                     ("mr", m.number).into()
                                 } else {
                                     SharedString::from(format!("mr.{ix}.{}", m.number)).into()
+                                };
+                                let chip_id: ElementId = if fresh_num {
+                                    ("mr.jira", m.number).into()
+                                } else {
+                                    SharedString::from(format!("mr.jira.{ix}.{}", m.number)).into()
                                 };
                                 let key = ((*repo).clone(), m.number);
                                 let (handle, _, _) =
@@ -470,10 +483,29 @@ impl Render for MrList {
                                 let is_shown = shown
                                     .as_ref()
                                     .is_some_and(|(r, n)| r == *repo && *n == m.number);
+                                let jira_chip = self
+                                    .jira
+                                    .key_for(
+                                        &scope,
+                                        [m.source_branch.as_str(), m.title.as_str()],
+                                        cx,
+                                    )
+                                    .map(|(key, chip)| {
+                                        crate::jira::issue_chip(
+                                            chip_id,
+                                            &key,
+                                            &chip,
+                                            scope.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                        .into_any_element()
+                                    });
                                 Self::row(
                                     (repo, repo_name.clone()),
                                     row_id,
                                     m,
+                                    jira_chip,
                                     is_shown,
                                     &handle,
                                     cx,

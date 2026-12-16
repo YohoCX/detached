@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 
+use detached_core::jira::{self as core_jira, JiraTransition};
 use detached_core::types::{CreateMr, MergeRequest, NewMr};
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement,
@@ -16,12 +19,14 @@ use super::mr::show_mr;
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use kernel::activity::{Activity, Notice, ToastAction, ToastSignal};
-use kernel::calls::{ForgeRead, ForgeView, Scope};
+use kernel::calls::{ForgeRead, ForgeView, JiraEdit, Scope};
 use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
+use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use ui::key_hints::{HintChange, HintClick};
+use ui::page::{Opt, Pick, select};
 use ui::{self, Icon, RepoScope, text, theme};
 
 const CREATE_MR_ID: &str = "mr.create";
@@ -52,6 +57,16 @@ fn branch_key(repo: &str, cx: &App) -> Option<String> {
     Some(format!("{branch}\0{upstream}"))
 }
 
+struct JiraMove {
+    key: String,
+    project: String,
+    account_id: Option<String>,
+    enabled: bool,
+    transitions: Vec<JiraTransition>,
+    pick: Pick<String>,
+    _pick: Subscription,
+}
+
 struct Form {
     repo: String,
     new: NewMr,
@@ -59,6 +74,8 @@ struct Form {
     target: Entity<InputState>,
     description: Entity<TextareaState>,
     draft: bool,
+    jira: crate::jira::JiraKeyCache,
+    jira_move: Option<JiraMove>,
     pending: Option<CreateMr>,
     hidden: bool,
     error: Option<String>,
@@ -327,7 +344,22 @@ impl MrChip {
             target_branch,
             draft: f.draft,
         };
+        let jira_transition = f.jira_move.as_ref().and_then(|jm| {
+            if !jm.enabled {
+                return None;
+            }
+            let tid = jm.pick.read(cx).selected_value()?.clone();
+            let tr = jm.transitions.iter().find(|t| t.id == tid)?;
+            Some((
+                jm.project.clone(),
+                jm.account_id.clone(),
+                jm.key.clone(),
+                tr.id.clone(),
+                tr.name.clone(),
+            ))
+        });
         let scope = self.scope.id().clone();
+        let jira_scope = self.scope.clone();
         let form = f.title.clone();
         let done = self
             .scope
@@ -338,6 +370,25 @@ impl MrChip {
             let done = done.await;
             cx.update(|_, cx| match &done {
                 Ok(mr) => {
+                    if let Some((project, account_id, key, tid, tname)) = jira_transition.clone() {
+                        jira_scope
+                            .edit_jira(
+                                cx,
+                                JiraEdit::RememberMrTransition {
+                                    project,
+                                    transition_name: Some(tname.clone()),
+                                },
+                            )
+                            .detach();
+                        crate::jira::apply_transition(
+                            jira_scope.clone(),
+                            account_id,
+                            key,
+                            tid,
+                            tname,
+                            cx,
+                        );
+                    }
                     let number = super::mr::number(mr);
                     Activity::global(cx).update(cx, |a, cx| {
                         a.notify(
@@ -438,7 +489,57 @@ impl MrChip {
             .into_any_element()
     }
 
-    fn render_sheet_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn sync_form_jira(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = self.scope.clone();
+        let Some(f) = &mut self.form else {
+            return;
+        };
+        if f.jira_move.is_some() {
+            return;
+        }
+        let branch = f.new.source_branch.clone();
+        let title = f.new.title.clone();
+        let Some((key, chip)) = f
+            .jira
+            .key_for(&scope, [branch.as_str(), title.as_str()], cx)
+        else {
+            return;
+        };
+        let Some(detail) = chip.detail else {
+            return;
+        };
+        if detail.transitions.is_empty() {
+            return;
+        }
+        let project = detail.issue.project.clone();
+        let remembered = Settings::in_scope(cx, scope.id())
+            .and_then(|s| core_jira::remembered_mr_transition(s, &project));
+        let opts: Vec<Opt<String>> = detail
+            .transitions
+            .iter()
+            .map(|t| Opt(t.id.clone(), t.name.clone().into()))
+            .collect();
+        let ix = remembered
+            .as_deref()
+            .and_then(|name| detail.transitions.iter().position(|t| t.name == name))
+            .unwrap_or(0);
+        let pick = cx.new(|cx| SelectState::new(opts, Some(IndexPath::new(ix)), window, cx));
+        let _pick = cx.subscribe(&pick, |_, _, _: &SelectEvent<Vec<Opt<String>>>, cx| {
+            cx.notify();
+        });
+        f.jira_move = Some(JiraMove {
+            key,
+            project,
+            account_id: chip.account_id,
+            enabled: false,
+            transitions: detail.transitions,
+            pick,
+            _pick,
+        });
+    }
+
+    fn render_sheet_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_form_jira(window, cx);
         let Some(f) = &self.form else {
             window.defer(cx, |w, cx| {
                 if crate::shell::overlay_active(w, cx).as_deref() == Some(CREATE_MR_ID) {
@@ -568,6 +669,40 @@ impl MrChip {
                                 }),
                             ),
                     )
+                    .when_some(f.jira_move.as_ref(), |form, jm| {
+                        form.child(
+                            div()
+                                .id("mr.jira")
+                                .test_support()
+                                .flex()
+                                .items_center()
+                                .gap(ui::space::SM)
+                                .child(
+                                    Checkbox::new("mr.jiraMove")
+                                        .label(format!("Move {} to", jm.key))
+                                        .checked(jm.enabled)
+                                        .on_hint_change(
+                                            true,
+                                            cx.listener(|this, on: &bool, _, cx| {
+                                                if let Some(f) = &mut this.form
+                                                    && f.pending.is_none()
+                                                    && let Some(jm) = &mut f.jira_move
+                                                {
+                                                    jm.enabled = *on;
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
+                                )
+                                .child(
+                                    div().w(ui::theme::control::repo_picker_max()).child(select(
+                                        &jm.pick,
+                                        "mr.jiraTransition",
+                                        cx,
+                                    )),
+                                ),
+                        )
+                    })
                 }
             })
             .children(f.error.clone().map(|e| {
@@ -640,6 +775,8 @@ impl Form {
             target,
             description,
             draft: false,
+            jira: crate::jira::JiraKeyCache::default(),
+            jira_move: None,
             pending: None,
             hidden: false,
             error: None,

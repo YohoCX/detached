@@ -33,6 +33,7 @@ mod files;
 mod forge;
 mod git;
 mod history;
+mod jira;
 pub(crate) mod pages;
 mod repos;
 mod review;
@@ -52,6 +53,7 @@ pub use forge::{
 };
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
+pub use jira::{JiraEdit, JiraIssueDetail, JiraRead, JiraView};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
 pub use review::{FindingRef, FixAction};
 pub use settings::{SettingsEdit, SettingsPage};
@@ -138,6 +140,8 @@ pub enum Call {
         repo: String,
         read: ForgeRead,
     },
+    JiraRead(JiraRead),
+    JiraEdit(JiraEdit),
     SessionsForMr {
         number: u64,
     },
@@ -363,6 +367,7 @@ impl Call {
             | Self::CompareFiles { .. }
             | Self::ResolveFiles { .. }
             | Self::Forge { .. }
+            | Self::JiraRead(_)
             | Self::SessionsForMr { .. }
             | Self::ReadSettings { .. }
             | Self::Skills { .. }
@@ -429,6 +434,7 @@ impl Call {
             | Self::CouncilAction { .. }
             | Self::CreateMr { .. }
             | Self::EditForge { .. }
+            | Self::JiraEdit(_)
             | Self::FetchMr { .. }
             | Self::CancelOp { .. }
             | Self::OpenPty { .. }
@@ -1426,6 +1432,8 @@ pub(crate) enum Reply {
     OpenedFiles(Vec<OpenedFile>),
     AvailableFiles(Vec<Location>),
     Forge(Box<ForgeView>),
+    JiraRead(Box<JiraView>),
+    JiraAccountSaved(detached_core::jira::JiraAccount),
     MrCreated(Box<detached_core::types::MergeRequest>),
     MrFetched(String),
     SessionsForMr(Vec<String>),
@@ -1848,6 +1856,7 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             source,
         } => forge::create(repo, input, *source, scope, cx),
         Call::EditForge { repo, edit } => forge::edit(repo, edit, scope, cx),
+        Call::JiraEdit(edit) => jira::edit(edit, scope, cx),
         Call::FetchMr {
             repo,
             project,
@@ -2027,6 +2036,7 @@ fn dispatch(
                     Ok(Reply::AvailableFiles(files))
                 }
                 Call::Forge { repo, read } => forge::read(&core, &repo, read),
+                Call::JiraRead(read) => jira::read(&core, read),
                 Call::SessionsForMr { number } => Ok(Reply::SessionsForMr(api::sessions_for_mr(
                     &core, &sessions, number, id,
                 ))),
