@@ -228,9 +228,10 @@ pub fn scaled(limit: Duration) -> Duration {
         unsafe { libc::getloadavg(&mut avg, 1) };
         avg
     };
-    #[cfg(not(unix))]
-    let load = 0.0;
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // Windows has no load average, and its CI runs the UI tests about three times slower.
+    #[cfg(not(unix))]
+    let load = 3.0 * cores as f64;
     limit.mul_f64((load / cores as f64).max(1.0))
 }
 
