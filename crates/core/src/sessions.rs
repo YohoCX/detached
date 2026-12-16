@@ -622,7 +622,11 @@ fn candidates_for(
     let mut rows = vec![];
     let mut seen = HashSet::new();
     for RepoInfo {
-        path, name, folder, ..
+        path,
+        name,
+        folder,
+        read_only,
+        ..
     } in repos.iter().filter(|r| r.worktree_of.is_none())
     {
         let repo = Path::new(path);
@@ -648,7 +652,9 @@ fn candidates_for(
                 .then(|| registration(&env, &common, &actual))
                 .flatten();
             let valid = registration.is_some();
-            let refusal = if actual.starts_with(&council_trees) {
+            let refusal = if *read_only {
+                Some("Read-only knowledge base repository".into())
+            } else if actual.starts_with(&council_trees) {
                 Some("A Council run's worktree".into())
             } else if let Err(error) = &records {
                 Some(format!("Could not read Council records: {error}"))
@@ -766,6 +772,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         if let Some(reason) = row.refusal {
             return Err(Error::Other(format!("{}: {reason}", row.path)));
         }
+        crate::knowledge::require_writable(core, Path::new(&row.repo))?;
         if !repos.insert(real(Path::new(&row.repo))) {
             return Err(Error::Other("Select one worktree per repository".into()));
         }

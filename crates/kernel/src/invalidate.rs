@@ -651,6 +651,7 @@ impl Watched {
                                 name: String::new(),
                                 folder: path.clone(),
                                 worktree_of: None,
+                                read_only: false,
                             });
                         repo(&entry.scope, &info, true);
                     }

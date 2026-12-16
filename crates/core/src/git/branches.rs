@@ -68,6 +68,7 @@ pub fn list(state: &AppState, repo: &Path) -> Result<Branches> {
 }
 
 pub fn create(state: &AppState, repo: &Path, name: &str, start: &str, switch: bool) -> Result<()> {
+    crate::knowledge::require_writable(state, repo)?;
     let env = state.env();
     let valid = ["check-ref-format", "--branch", arg(name)?];
     if run(&env, repo, &valid, Kind::Read, Opts::default())?.code != 0 {
@@ -99,6 +100,7 @@ pub fn set_upstream(
     branch: &str,
     upstream: Option<&str>,
 ) -> Result<()> {
+    crate::knowledge::require_writable(state, repo)?;
     arg(branch)?;
     let set = upstream
         .map(arg)
@@ -112,6 +114,7 @@ pub fn set_upstream(
 }
 
 pub fn delete(state: &AppState, repo: &Path, name: &str, force: bool) -> Result<DeleteResult> {
+    crate::knowledge::require_writable(state, repo)?;
     arg(name)?;
     let env = state.env();
     locked(state, repo, || {
@@ -148,6 +151,7 @@ pub fn delete_remote(
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
+    crate::knowledge::require_writable(state, repo)?;
     let args = ["push", arg(remote)?, "--delete", arg(name)?];
     locked(state, repo, || {
         network(state, repo, &args, Some(remote), cancel, progress)
@@ -161,6 +165,7 @@ pub fn prune(
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
+    crate::knowledge::require_writable(state, repo)?;
     let args = ["fetch", "--prune", "--all"];
     locked(state, repo, || {
         network(state, repo, &args, None, cancel, progress)

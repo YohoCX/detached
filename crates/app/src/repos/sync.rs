@@ -292,7 +292,12 @@ pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
 pub fn prune_repos(cx: &mut App) {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
-    let repos: Vec<_> = w.session_repos().iter().map(|r| r.path.clone()).collect();
+    let repos: Vec<_> = w
+        .session_repos()
+        .iter()
+        .filter(|r| !r.read_only)
+        .map(|r| r.path.clone())
+        .collect();
     if repos.is_empty() {
         return;
     }

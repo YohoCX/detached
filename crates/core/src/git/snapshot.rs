@@ -85,6 +85,7 @@ impl Drop for TempIndex {
 
 /// Stores the worktree, ignored files left out, and returns its tree.
 pub fn snapshot(state: &AppState, repo: &Path) -> Result<String> {
+    crate::knowledge::require_writable(state, repo)?;
     locked(state, repo, || take(&state.env(), repo))
 }
 
@@ -150,6 +151,7 @@ fn take(env: &Env, repo: &Path) -> Result<String> {
 /// What restoring the worktree to `to` changes, given `end`, the tree at the end of the turn.
 /// Takes a snapshot first, to undo with.
 pub fn plan(state: &AppState, repo: &Path, to: &str, end: &str) -> Result<Restore> {
+    crate::knowledge::require_writable(state, repo)?;
     locked(state, repo, || plan_unlocked(&state.env(), repo, to, end))
 }
 
@@ -201,6 +203,7 @@ fn plan_unlocked(env: &Env, repo: &Path, to: &str, end: &str) -> Result<Restore>
 /// Applies `r`, all but what it skips, and returns the worktree's tree after it; None, with nothing
 /// applied, when the worktree changed since `r` was planned.
 pub fn apply(state: &AppState, repo: &Path, r: &Restore) -> Result<Option<String>> {
+    crate::knowledge::require_writable(state, repo)?;
     locked(state, repo, || apply_unlocked(&state.env(), repo, r))
 }
 

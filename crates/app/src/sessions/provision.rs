@@ -206,6 +206,7 @@ fn form(
         .iter()
         .filter(|r| {
             r.worktree_of.is_none()
+                && !r.read_only
                 && chat_repo.as_ref().is_none_or(|p| *p == r.path)
                 && !set
                     .as_ref()

@@ -215,6 +215,7 @@ impl Settings {
         check!(skills::BLOCK, skills::Config);
         check!(crate::store::TRUST, BTreeMap<String, String>);
         check!(crate::plugins::BLOCK, crate::plugins::Block);
+        check!(crate::knowledge::BLOCK, crate::knowledge::Map);
         names
     }
 
@@ -393,6 +394,15 @@ impl AppState {
     pub(crate) fn repos_of(&self, w: &Workspace) -> Vec<RepoInfo> {
         let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
         worktree::add_linked(self, &mut repos, &w.excluded_repos);
+        let settings = self.get_settings();
+        for repo in &mut repos {
+            repo.read_only = crate::knowledge::is_read_only_in(
+                &settings,
+                &w.id,
+                Path::new(&repo.path),
+                repo.worktree_of.as_deref(),
+            );
+        }
         repos
     }
 
@@ -463,15 +473,33 @@ impl AppState {
     }
 
     pub fn remove_folder(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
-        self.in_workspace(&id, |w| w.folders.retain(|f| *f != path))
+        self.update(|s| {
+            let w = s
+                .workspaces
+                .iter_mut()
+                .find(|w| w.id == id)
+                .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
+            w.folders.retain(|f| *f != path);
+            crate::knowledge::prune_folder(s, &id, &path);
+            Ok(())
+        })?;
+        Ok(self.list_repos(&id))
     }
 
     pub fn exclude_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
-        self.in_workspace(&id, |w| {
+        self.update(|s| {
+            let w = s
+                .workspaces
+                .iter_mut()
+                .find(|w| w.id == id)
+                .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
             if !w.excluded_repos.contains(&path) {
-                w.excluded_repos.push(path);
+                w.excluded_repos.push(path.clone());
             }
-        })
+            crate::knowledge::prune_excluded(s, &id, &path);
+            Ok(())
+        })?;
+        Ok(self.list_repos(&id))
     }
 
     pub fn include_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
@@ -485,8 +513,11 @@ impl AppState {
 
     /// Drops workspace `id` from the settings; its folders and repos stay where they are.
     pub fn remove_workspace(&self, id: String) -> Result<()> {
-        self.update_field("workspaces", |s| s.workspaces.retain(|w| w.id != id))
-            .map(drop)
+        self.update_field("workspaces", |s| {
+            s.workspaces.retain(|w| w.id != id);
+            crate::knowledge::prune_workspace(s, &id);
+        })
+        .map(drop)
     }
 
     pub fn set_repo_account(&self, repo: String, account_id: Option<String>) -> Result<Settings> {

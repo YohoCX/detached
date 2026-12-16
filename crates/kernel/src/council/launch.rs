@@ -183,6 +183,12 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             .who
             .resolve_repo(&scope, Some(&defaults), act.repo.as_deref(), cx)
         {
+            Ok(r) if r.read_only => {
+                return Task::ready(Err(format!(
+                    "{} is a read-only knowledge base repository.",
+                    r.name
+                )));
+            }
             Ok(r) => r,
             Err(e) => return Task::ready(Err(e)),
         };

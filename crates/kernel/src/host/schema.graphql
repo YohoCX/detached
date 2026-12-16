@@ -23,13 +23,14 @@ type Workspace {
   repos: [Repo!]! # attached checkouts visible to this session
   current: Repo # this chat's repo when single-repo, null in multi-repo chats
   available: [WorkspaceRepo!] # main repositories available to attach in this workspace
+  knowledge: [WorkspaceRepo!]! # read-only knowledge base repositories of this workspace
   awaitingRepos: [AwaitingRepo!]! # checkouts with provisioning or availability issues
   nextStep: String
 }
 type WorkspaceRepo { name: String!  path: String! }
 type AwaitingRepo { repo: String!  path: String!  state: String!  error: String }
 type Repo {
-  path: String!  name: String!  branch: String  ahead: Int  behind: Int  status: Status
+  path: String!  name: String!  readOnly: Boolean!  branch: String  ahead: Int  behind: Int  status: Status
   mrs(state: MrState): [MergeRequest!]       # null: not loaded
   skills: [Skill!]                           # null: not loaded; the ones that load, by precedence
   docs(query: String!): [DocSection!]        # null when docs are unavailable

@@ -117,6 +117,7 @@ fn definition_file(def: &Definition) -> Result<store::Files> {
 
 /// Creates a definition only if its name is free in both repo scopes.
 pub fn create(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
+    crate::knowledge::require_writable(state, repo)?;
     let files = definition_file(def)?;
     let store = RepoStore::open(state, repo)?;
     let name = format!("{}{EXT}", def.name);
@@ -140,6 +141,7 @@ pub fn create(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
 
 /// Writes `def` over the one of its name, or as a new item where the repo's Sharing page puts them.
 pub fn save(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
+    crate::knowledge::require_writable(state, repo)?;
     let files = definition_file(def)?;
     let store = RepoStore::open(state, repo)?;
     match find(state, &store, &def.name)? {
@@ -161,6 +163,7 @@ pub fn save(state: &AppState, repo: &Path, def: &Definition) -> Result<()> {
 }
 
 pub fn remove(state: &AppState, repo: &Path, name: &str) -> Result<()> {
+    crate::knowledge::require_writable(state, repo)?;
     let store = RepoStore::open(state, repo)?;
     match find(state, &store, name)? {
         Some(item) => Ok(std::fs::remove_file(item.path)?),

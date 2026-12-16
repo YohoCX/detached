@@ -440,6 +440,16 @@ pub fn text_version(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
+pub fn save_text_in(
+    state: &AppState,
+    path: &Path,
+    text: &str,
+    base: Option<Option<[u8; 32]>>,
+) -> Result<TextWrite> {
+    crate::knowledge::require_writable(state, path)?;
+    save_text(path, text, base)
+}
+
 pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Result<TextWrite> {
     static SAVES: Mutex<()> = Mutex::new(());
     let _guard = SAVES.lock().unwrap_or_else(|e| e.into_inner());

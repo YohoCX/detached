@@ -33,7 +33,7 @@ pub fn assembly_repositories(core: &AppState, ws: &str) -> Result<Vec<RepoInfo>>
     Ok(core
         .repos_of(&require_workspace(core, ws)?)
         .into_iter()
-        .filter(|r| r.worktree_of.is_none())
+        .filter(|r| r.worktree_of.is_none() && !r.read_only)
         .collect())
 }
 
@@ -68,6 +68,7 @@ fn plan_assembly(
     let mut seen = HashSet::new();
     let mut worktrees = Vec::new();
     for row in &act.repos {
+        crate::knowledge::require_writable(core, Path::new(&row.repo))?;
         let repo = repos
             .iter()
             .find(|r| r.path == row.repo)
@@ -428,6 +429,7 @@ pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
 
 fn pending(core: &AppState, ws: &str, set: &Workset, request: &Request) -> Result<Member> {
     let repo = repository(core, ws, &request.repo)?;
+    crate::knowledge::require_writable(core, Path::new(&repo.path))?;
     if set
         .members
         .iter()
@@ -504,6 +506,7 @@ pub fn add_existing(core: &AppState, ws: &str, id: &str, worktree: &str) -> Resu
     if let Some(error) = row.refusal {
         return Err(Error::Other(error));
     }
+    crate::knowledge::require_writable(core, Path::new(&row.repo))?;
     if set.members.iter().any(|m| m.repo == row.repo) {
         return Err(Error::Other(
             "This repository is already in the session".into(),
@@ -565,6 +568,7 @@ fn provision_locked(
     let path = path(core, job.ws, job.id)?;
     let mut set = load(&path)?;
     let i = position(&set, job.repo)?;
+    crate::knowledge::require_writable(core, Path::new(&set.members[i].repo))?;
     if set.members[i].stage == Stage::Ready && override_branch.is_none() {
         let member = &mut set.members[i];
         repository(core, job.ws, &member.repo)?;

@@ -524,6 +524,12 @@ impl AgentChoice {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeRoot {
+    pub name: String,
+    pub path: String,
+}
+
 /// What a session wants, never how a protocol says it.
 #[derive(Clone)]
 pub struct Spec {
@@ -532,6 +538,7 @@ pub struct Spec {
     pub repo: String,
     pub session_chat: bool,
     pub extra_dirs: Vec<String>,
+    pub knowledge: Vec<KnowledgeRoot>,
     pub kind: Kind,
     /// Whether the repo's trust items are trusted; the kernel sets it at each open.
     pub trusted: bool,
@@ -564,6 +571,7 @@ impl Spec {
             repo: repo.into(),
             session_chat: false,
             extra_dirs: vec![],
+            knowledge: vec![],
             kind,
             trusted: false,
             mode: Mode::Ask.as_str().into(),
@@ -590,13 +598,20 @@ impl Spec {
     }
 
     pub fn instructions(&self) -> Option<String> {
-        let temp = "Use TMPDIR for temporary files created by your commands.";
-        match (self.session_chat, self.uses_agent_temp()) {
-            (true, true) => Some(format!("{SESSION_CHAT_INSTRUCTIONS}\n{temp}")),
-            (true, false) => Some(SESSION_CHAT_INSTRUCTIONS.into()),
-            (false, true) => Some(temp.into()),
-            (false, false) => None,
+        let mut parts = Vec::new();
+        if self.session_chat {
+            parts.push(SESSION_CHAT_INSTRUCTIONS.to_string());
         }
+        if self.uses_agent_temp() {
+            parts.push("Use TMPDIR for temporary files created by your commands.".to_string());
+        }
+        for k in &self.knowledge {
+            parts.push(format!(
+                "Knowledge base, read only: {} — {}",
+                k.name, k.path
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join("\n"))
     }
 
     /// Ordinary trusted local agents own their process scratch. Probes and sandboxed runs retain

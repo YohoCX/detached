@@ -578,6 +578,13 @@ fn host_tools(
                         check.repo.as_deref(),
                         cx,
                     ) {
+                        Ok(r) if r.read_only => {
+                            _ = said.send(Err(format!(
+                                "{} is a read-only knowledge base repository.",
+                                r.name
+                            )));
+                            return;
+                        }
                         Ok(r) => r.path,
                         Err(e) => {
                             _ = said.send(Err(e));
@@ -1457,6 +1464,8 @@ impl Session {
         let (tx, changed) = (g.tx.clone(), self.changed.clone());
         let accept = self.accept();
         let room = self.room();
+        let workspace = (self.workspace.is_local() && !self.workspace.workspace.is_empty())
+            .then(|| self.workspace.workspace.clone());
         blocking::run(cx, move || {
             let backend = backend_for(&core, spec.provider);
             let starting = me.clone();
@@ -1512,7 +1521,7 @@ impl Session {
                 past.as_deref(),
                 events,
                 accept,
-                room,
+                (room, workspace),
             );
             let started = started.map(|mut s| {
                 s.watch = s
@@ -3908,6 +3917,9 @@ fn access(
     {
         let repos = sessions::chat_repos(core, ws, id)?;
         for repo in &repos {
+            if detached_core::knowledge::is_read_only(core, Path::new(&repo.path)) {
+                continue;
+            }
             if let Ok(project) = trust::project(&env, Path::new(&repo.path)) {
                 let trusted = trust::trusted(&core.config_dir, &repo.path, &project);
                 if access.trusted && project.refuses(spec.provider.trust).is_none() && trusted {
@@ -3933,7 +3945,7 @@ fn start(
     past: Option<&str>,
     events: Events,
     accept: Option<String>,
-    room: Option<Room>,
+    (room, workspace): (Option<Room>, Option<String>),
 ) -> Result<Started> {
     if spec.session_chat {
         sessions::prepare_chat(core, &spec.repo)?;
@@ -3951,6 +3963,25 @@ fn start(
     }
     spec.trusted = access.trusted;
     spec.extra_dirs.clone_from(&access.dirs);
+    if spec.kind == backend::Kind::Chat {
+        detached_core::knowledge::require_writable(core, Path::new(&spec.repo))?;
+        let ws = room
+            .as_ref()
+            .map(|r| r.owner.0.clone())
+            .or_else(|| sessions::chat_owner(core, &spec.repo).map(|(ws, _)| ws.to_string()))
+            .or(workspace)
+            .or_else(|| detached_core::knowledge::workspace_of(core, Path::new(&spec.repo)));
+        if let Some(ws) = ws {
+            spec.knowledge = detached_core::knowledge::repos(core, &ws)
+                .into_iter()
+                .filter(|r| r.path != spec.repo)
+                .map(|r| backend::KnowledgeRoot {
+                    name: r.name,
+                    path: r.path,
+                })
+                .collect();
+        }
+    }
     let repo = (!spec.session_chat).then_some(spec.repo.as_str());
     spec.skills = Skills::load(core, repo).map_or_else(|_| vec![], |s| s.all);
     let session = match past {

@@ -193,6 +193,12 @@ pub(super) fn start(
         .who
         .resolve_repo(s.workspace(), Some(&s.repos(cx)), act.repo.as_deref(), cx)
     {
+        Ok(r) if r.read_only => {
+            return Task::ready(Err(format!(
+                "{} is a read-only knowledge base repository.",
+                r.name
+            )));
+        }
         Ok(r) => r.path,
         Err(e) => return Task::ready(Err(e)),
     };

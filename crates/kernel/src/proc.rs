@@ -718,6 +718,12 @@ pub(crate) fn act_in(
     act: &mut ProcAct,
 ) -> Task<Result<String>> {
     let repo = match who.resolve_repo(scope, defaults, act.repo.as_deref(), cx) {
+        Ok(r) if r.read_only => {
+            return Task::ready(Err(Error::Other(format!(
+                "{} is a read-only knowledge base repository.",
+                r.name
+            ))));
+        }
         Ok(r) => r,
         Err(e) => return Task::ready(Err(Error::Other(e))),
     };
@@ -771,6 +777,12 @@ pub(crate) fn define(
         (s.workspace().clone(), s.repos(cx), s.turn_at())
     };
     let resolved = match who.resolve_repo(&scope, Some(&defaults), act.repo.as_deref(), cx) {
+        Ok(r) if r.read_only => {
+            return Task::ready(Err(format!(
+                "{} is a read-only knowledge base repository.",
+                r.name
+            )));
+        }
         Ok(r) => r,
         Err(e) => return Task::ready(Err(e)),
     };

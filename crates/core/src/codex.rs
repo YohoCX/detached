@@ -275,6 +275,7 @@ fn start(
         params["developerInstructions"] = json!(instructions);
     }
     let mut dirs = spec.extra_dirs.clone();
+    dirs.retain(|d| !spec.knowledge.iter().any(|k| k.path == *d));
     dirs.extend(gradle);
     if spec.session_chat || !dirs.is_empty() {
         params["config"]["sandbox_workspace_write"] = json!({"writable_roots": dirs});

@@ -244,6 +244,12 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
     if let Err(e) = work::policy(cx) {
         return Task::ready(Err(e));
     }
+    if crate::workspace::Workspace::get(cx).is_read_only_in(s.workspace(), &plan.repo) {
+        return Task::ready(Err(format!(
+            "{} is a read-only knowledge base repository.",
+            plan.repo
+        )));
+    }
     let act = Act::Loop(plan.clone());
     let mission_revision = match super::mission::authorize(s, &act, cx) {
         Ok(revision) => revision,

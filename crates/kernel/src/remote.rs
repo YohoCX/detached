@@ -1574,6 +1574,7 @@ mod tests {
                     name: "repo".into(),
                     folder: "/host".into(),
                     worktree_of: None,
+                    read_only: false,
                 }],
                 aliases: HashMap::new(),
                 sessions: Vec::new(),

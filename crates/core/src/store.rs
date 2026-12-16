@@ -190,6 +190,7 @@ impl RepoStore {
     }
 
     pub fn set_default(&self, state: &AppState, kind: Kind, scope: Scope) -> Result<()> {
+        crate::knowledge::require_writable(state, &self.repo)?;
         writable(scope)?;
         let lock = state.locks.get(&self.local);
         let _guard = lock.lock().unwrap();
@@ -346,6 +347,7 @@ impl RepoStore {
         name: &str,
         files: &Files,
     ) -> Result<()> {
+        crate::knowledge::require_writable(state, &self.repo)?;
         let scope = self.defaults()?.get(&kind).copied().unwrap_or(Scope::Local);
         writable(scope)?;
         let path = self.path(state, kind, scope, name)?;
@@ -357,6 +359,7 @@ impl RepoStore {
     }
 
     pub fn move_item(&self, state: &AppState, item: &Item) -> Result<()> {
+        crate::knowledge::require_writable(state, &self.repo)?;
         let lock = state.locks.get(&self.local);
         let _guard = lock.lock().unwrap();
         let scope = match item.scope {

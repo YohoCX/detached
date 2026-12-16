@@ -595,13 +595,23 @@ impl Render for List {
                             .child("Council"),
                     )
                     .children(picker)
-                    .child(
-                        ui::titled(
-                            ui::icon_button("council.new", ui::Icon::Plus, cx),
-                            "New run",
-                        )
-                        .test_support()
-                        .on_hint_click(cx.listener(|v, _, window, cx| v.toggle_form(window, cx))),
+                    .when(
+                        !self
+                            .repo
+                            .as_deref()
+                            .is_some_and(|r| Workspace::get(cx).is_read_only(r)),
+                        |h| {
+                            h.child(
+                                ui::titled(
+                                    ui::icon_button("council.new", ui::Icon::Plus, cx),
+                                    "New run",
+                                )
+                                .test_support()
+                                .on_hint_click(
+                                    cx.listener(|v, _, window, cx| v.toggle_form(window, cx)),
+                                ),
+                            )
+                        },
                     )
                     .child(
                         ui::titled(

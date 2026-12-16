@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use super::branches::{self, Intent};
 use super::sync::{Kind, preview_batch, prune_in, sync_one_in};
-use super::{State, add_folders, say, workspace_then};
+use super::{State, add_folders, add_folders_with_mode, say, workspace_then};
 use crate::util::{folder_name, in_folder};
 use kernel::blocking;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
@@ -34,6 +34,7 @@ use ui::tree::{chevron, nest, slot};
 use ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
 
 const COLLAPSED: &str = "sidebar.collapsed";
+const KNOWLEDGE_GROUP: &str = "__knowledge__";
 
 /// Every row's height: the list lays them out as uniform.
 const ROW: Pixels = px(28.);
@@ -57,6 +58,10 @@ enum Row {
         path: String,
         name: String,
         depth: usize,
+    },
+    Knowledge {
+        workspace: String,
+        count: usize,
     },
     Repo(RepoRow),
 }
@@ -107,14 +112,17 @@ fn rows(
                 |r: &RepoInfo| r.worktree_of.as_deref().is_some_and(|m| listed.contains(m));
             let inside: Vec<_> = repos
                 .iter()
-                .filter(|r| in_folder(&r.path, folder) && !main_listed(r))
+                .filter(|r| !r.read_only && in_folder(&r.path, folder) && !main_listed(r))
                 .map(|r| (r.path[folder.len()..].get(1..).unwrap_or(""), r))
                 .filter(|(rel, _)| {
                     let shown = format!("{}/{rel}", folder_name(folder));
                     shown.to_lowercase().contains(&filter)
                 })
                 .collect();
-            if inside.is_empty() && !filter.is_empty() {
+            let has_knowledge = repos
+                .iter()
+                .any(|r| r.read_only && in_folder(&r.path, folder) && !main_listed(r));
+            if inside.is_empty() && (!filter.is_empty() || has_knowledge) {
                 continue;
             }
             let solo = matches!(inside[..], [(_, r)] if r.path == folder);
@@ -128,6 +136,45 @@ fn rows(
                 }
             }
             tree.level(folder, group(inside), 0, solo);
+        }
+        let main_listed =
+            |r: &RepoInfo| r.worktree_of.as_deref().is_some_and(|m| listed.contains(m));
+        let knowledge: Vec<_> = repos
+            .iter()
+            .filter(|r| r.read_only && !main_listed(r))
+            .filter(|r| {
+                if filter.is_empty() {
+                    return true;
+                }
+                let folder = r.folder.trim_end_matches(['/', '\\']);
+                let rel = r
+                    .path
+                    .get(folder.len()..)
+                    .and_then(|s| s.get(1..))
+                    .unwrap_or("");
+                let shown = format!("{}/{rel}", folder_name(folder));
+                shown.to_lowercase().contains(&filter) || r.name.to_lowercase().contains(&filter)
+            })
+            .collect();
+        if !knowledge.is_empty() {
+            out.push(Row::Knowledge {
+                workspace: w.id.clone(),
+                count: knowledge.len(),
+            });
+            if !collapsed.contains(KNOWLEDGE_GROUP) {
+                for repo in knowledge {
+                    let folder = repo.folder.trim_end_matches(['/', '\\']);
+                    out.push(Row::Repo(RepoRow {
+                        workspace: w.id.clone(),
+                        repo: repo.clone(),
+                        solo: repo.path == folder,
+                        worktree: false,
+                        worktrees: 0,
+                        depth: 0,
+                        nested: true,
+                    }));
+                }
+            }
         }
     }
     out
@@ -287,6 +334,7 @@ impl Sidebar {
             Row::Folder { folder, .. } => item.child(self.folder(ix, folder, cx)),
             // Folders only exist under a folder row.
             Row::Dir { path, name, depth } => item.child(self.dir(ix, path, name, depth + 1, cx)),
+            Row::Knowledge { count, .. } => item.child(self.knowledge_header(ix, *count, cx)),
             Row::Repo(r) => item.child(self.repo(ix, r, cx)),
         };
         let key = key(row);
@@ -312,15 +360,26 @@ impl Sidebar {
                 .item("Remove Folder", menu_remove.clone())
         };
         let t = theme(cx);
+        let inside: Vec<_> = Workspace::get(cx)
+            .repos()
+            .iter()
+            .filter(|r| in_folder(&r.path, folder))
+            .collect();
+        let read_only = !inside.is_empty() && inside.iter().all(|r| r.read_only);
         let chat = folder.to_string();
-        let actions = div().flex().gap(ui::space::XXS).children([
-            ui::hover_button("newChat", Icon::Chat.size(px(12.)), "New chat here", cx)
-                .test_support()
-                .on_hint_click(move |_, _, cx| crate::chat::new_chat(chat.clone(), cx)),
-            ui::hover_button("remove", Icon::Minus.size(px(12.)), "Remove folder", cx)
-                .test_support()
-                .on_hint_click(click(remove)),
-        ]);
+        let actions = div()
+            .flex()
+            .gap(ui::space::XXS)
+            .children((!read_only).then(|| {
+                ui::hover_button("newChat", Icon::Chat.size(px(12.)), "New chat here", cx)
+                    .test_support()
+                    .on_hint_click(move |_, _, cx| crate::chat::new_chat(chat.clone(), cx))
+            }))
+            .child(
+                ui::hover_button("remove", Icon::Minus.size(px(12.)), "Remove folder", cx)
+                    .test_support()
+                    .on_hint_click(click(remove)),
+            );
         line(ix, 0)
             .group(ui::HOVER)
             .hover(|s| s.bg(t.hover))
@@ -382,6 +441,50 @@ impl Sidebar {
             .child(name_of(name.to_string()))
             .children((changes > 0).then(|| changed(changes, &t)))
             .children(failed.map(|e| failure(e, &t)))
+    }
+
+    fn knowledge_header(
+        &self,
+        ix: usize,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = theme(cx);
+        let open = !self.collapsed.contains(KNOWLEDGE_GROUP);
+        line(ix, 0)
+            .hover(|s| s.bg(t.hover))
+            .focus_visible(|s| s.bg(t.hover).shadow(vec![ui::marker(cx)]))
+            .role(Role::Button)
+            .aria_expanded(open)
+            .aria_label("Knowledge base")
+            .on_hint_click(cx.listener(|this, _, _, cx| this.toggle(KNOWLEDGE_GROUP.into(), cx)))
+            .child(slot().text_color(t.muted).child(chevron(open)))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.muted)
+                    .child(Icon::Book.size(px(12.))),
+            )
+            .child(
+                div()
+                    .id("sidebar.knowledge")
+                    .test_support()
+                    .aria_label("Knowledge base")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::small())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.muted)
+                    .child("Knowledge base"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(count.to_string()),
+            )
     }
 
     fn repo(&self, ix: usize, r: &RepoRow, cx: &mut Context<Self>) -> impl IntoElement {
@@ -475,11 +578,12 @@ impl Sidebar {
                 sync_one_in(scope.clone(), kind, r.clone(), cx)
             }
         };
+        let pull_label = if r.repo.read_only { "Update" } else { "Pull" };
         let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("fetch", Icon::Fetch.size(px(12.)), "Fetch", cx)
                 .test_support()
                 .on_hint_click(one(Kind::Fetch)),
-            ui::hover_button("pull", Icon::Pull.size(px(12.)), "Pull", cx)
+            ui::hover_button("pull", Icon::Pull.size(px(12.)), pull_label, cx)
                 .test_support()
                 .on_hint_click(one(Kind::Pull)),
             ui::hover_button("remove", Icon::Close.size(px(12.)), "Remove from list", cx)
@@ -487,11 +591,16 @@ impl Sidebar {
                 .on_hint_click(click(remove_repo(scope.clone(), &r.repo.path, r.solo))),
         ]);
 
-        let (solo, select) = (r.solo, path.clone());
+        let (solo, read_only, select) = (r.solo, r.repo.read_only, path.clone());
         let name = match (selected, r.worktree) {
             (true, _) => name_of(name.clone()).font_weight(FontWeight::SEMIBOLD),
             (false, true) => name_of(name.clone()).text_color(t.muted),
             _ => name_of(name.clone()),
+        };
+        let lead = match (toggle, read_only) {
+            (Some(toggle), _) => slot().child(toggle),
+            (None, true) => slot().text_color(t.muted).child(Icon::Book.size(px(12.))),
+            (None, false) => slot(),
         };
         line(ix, r.depth + r.nested as usize)
             .group(ui::HOVER)
@@ -506,9 +615,10 @@ impl Sidebar {
             .aria_selected(selected)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(move |_, _, cx| select_repo(&select, cx))
-            .on_context_menu(move |_| repo_menu(scope.clone(), &path, solo))
-            .child(slot().children(toggle))
+            .on_context_menu(move |_| repo_menu(scope.clone(), &path, solo, read_only))
+            .child(lead)
             .child(name)
+            .children(read_only.then(|| ui::badge("Read only", t.muted, cx)))
             .children(
                 st.and_then(|s| s.in_progress.clone())
                     .map(|p| ui::badge(badge_text(p), t.warning, cx)),
@@ -556,6 +666,14 @@ impl Render for Sidebar {
                 ui::titled(ui::icon_button("sidebar.add", Icon::Plus, cx), "Add folder")
                     .test_support()
                     .on_hint_click(|_, window, cx| add_folders(window, cx)),
+            )
+            .child(
+                ui::titled(
+                    ui::icon_button("sidebar.addKnowledge", Icon::Book, cx),
+                    "Add knowledge base folder",
+                )
+                .test_support()
+                .on_hint_click(|_, window, cx| add_folders_with_mode(true, window, cx)),
             )
             .child(
                 ui::titled(
@@ -646,6 +764,7 @@ fn key(row: &Row) -> String {
     match row {
         Row::Folder { workspace, folder } => format!("{workspace}:{folder}"),
         Row::Dir { path, .. } => path.clone(),
+        Row::Knowledge { workspace, .. } => format!("{workspace}:{KNOWLEDGE_GROUP}"),
         Row::Repo(r) => format!("{}:{}", r.workspace, r.repo.path),
     }
 }
@@ -691,12 +810,13 @@ fn folder_menu(this: WeakEntity<Sidebar>, path: &str, open: bool, cx: &mut App) 
     let scope = Workspace::get(cx).scope().clone();
     let local = scope.id().is_local();
     let idle = !State::global(cx).read(cx).sync.contains_key(scope.id());
-    let repos: Vec<_> = Workspace::get(cx)
+    let inside: Vec<_> = Workspace::get(cx)
         .repos()
         .iter()
         .filter(|r| in_folder(&r.path, path))
-        .map(|r| r.path.clone())
         .collect();
+    let read_only = !inside.is_empty() && inside.iter().all(|r| r.read_only);
+    let repos: Vec<_> = inside.into_iter().map(|r| r.path.clone()).collect();
     let all = |kind| {
         let repos = repos.clone();
         let scope = scope.clone();
@@ -705,14 +825,42 @@ fn folder_menu(this: WeakEntity<Sidebar>, path: &str, open: bool, cx: &mut App) 
             preview_batch(scope.clone(), kind, repos.clone(), path.clone(), window, cx)
         }
     };
+    let toggle_ro = edit(
+        scope.clone(),
+        WorkspaceEdit::SetReadOnly {
+            path: path.to_string(),
+            read_only: !read_only,
+        },
+    );
     let (chat, key) = (path.to_string(), path.to_string());
-    Menu::default()
-        .item("New chat here", move |_, cx| {
-            crate::chat::new_chat(chat.clone(), cx)
-        })
+    let menu = if read_only {
+        Menu::default()
+    } else {
+        Menu::default()
+            .item("New chat here", move |_, cx| {
+                crate::chat::new_chat(chat.clone(), cx)
+            })
+            .separator()
+    };
+    menu.item_if(idle, "Fetch All in Folder", all(Kind::Fetch))
+        .item_if(
+            idle,
+            if read_only {
+                "Update All in Folder"
+            } else {
+                "Pull All in Folder"
+            },
+            all(Kind::Pull),
+        )
         .separator()
-        .item_if(idle, "Fetch All in Folder", all(Kind::Fetch))
-        .item_if(idle, "Pull All in Folder", all(Kind::Pull))
+        .item(
+            if read_only {
+                "Make writable"
+            } else {
+                "Use as knowledge base"
+            },
+            toggle_ro,
+        )
         .separator()
         .item(if open { "Collapse" } else { "Expand" }, move |_, cx| {
             this.update(cx, |this, cx| this.toggle(key.clone(), cx))
@@ -768,7 +916,7 @@ fn remove_repo(scope: Scope, repo: &str, solo: bool) -> impl Fn(&mut Window, &mu
     edit(scope, action)
 }
 
-fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
+fn repo_menu(scope: Scope, repo: &str, solo: bool, read_only: bool) -> Menu {
     let r = repo.to_string();
     let compare = move |window: &mut Window, cx: &mut App| {
         crate::files::open_compare_for(r.clone(), window, cx);
@@ -787,7 +935,32 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
             }
         }
     };
+    let toggle_ro = edit(
+        scope.clone(),
+        WorkspaceEdit::SetReadOnly {
+            path: repo.to_string(),
+            read_only: !read_only,
+        },
+    );
     let chat = repo.to_string();
+    if read_only {
+        return Menu::default()
+            .item("Fetch", one(Kind::Fetch))
+            .item("Update", one(Kind::Pull))
+            .separator()
+            .item("Compare with Base Branch", compare)
+            .separator()
+            .item("Make writable", toggle_ro)
+            .separator()
+            .item_if(
+                scope.id().is_local(),
+                format!("Open in {FILE_MANAGER}"),
+                open_folder(repo),
+            )
+            .item("Copy Path", copy_path(repo))
+            .separator()
+            .item("Remove from List", remove_repo(scope, repo, solo));
+    }
     Menu::default()
         .item("New chat here", move |_, cx| {
             crate::chat::new_chat(chat.clone(), cx)
@@ -811,6 +984,8 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
             }
         })
         .separator()
+        .item("Use as knowledge base", toggle_ro)
+        .separator()
         .item_if(
             scope.id().is_local(),
             format!("Open in {FILE_MANAGER}"),
@@ -832,6 +1007,7 @@ mod tests {
             name: folder_name(path).into(),
             folder: String::new(),
             worktree_of: worktree_of.map(Into::into),
+            read_only: false,
         }
     }
 
@@ -862,6 +1038,7 @@ mod tests {
             .map(|r| match r {
                 Row::Folder { folder, .. } => format!("dir:{folder}"),
                 Row::Dir { name, depth, .. } => format!("{}{name}/", pad(depth)),
+                Row::Knowledge { count, .. } => format!("kb:{count}"),
                 Row::Repo(r) => {
                     let mark = if r.solo {
                         "+"

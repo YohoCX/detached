@@ -50,6 +50,7 @@ pub enum Icon {
     Bell,
     Terminal,
     Chart,
+    Book,
 }
 
 macro_rules! svg16 {
@@ -128,6 +129,9 @@ impl Icon {
             ),
             Icon::Terminal => svg16!("M3 4.5 7 8 3 11.5M8.5 11.5h4.5"),
             Icon::Chart => svg16!("M3 13V8M8 13V3M13 13V6"),
+            Icon::Book => svg16!(
+                "M2.5 3.5h4a2 2 0 0 1 1.5 1 2 2 0 0 1 1.5-1h4v9h-4a2 2 0 0 0-1.5 1 2 2 0 0 0-1.5-1h-4zM8 4.5v9"
+            ),
         }
     }
 

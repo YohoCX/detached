@@ -26,7 +26,8 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 - `workset::assembly::start` (crate) — the `assemble` act; an empty repo list returns the workspace's repos.
 
 ## Flow
-1. `query` takes a `Snap` on the main thread, cut to `who`: repos, current repo (`workspace.current_in`
+1. `query` takes a `Snap` on the main thread, cut to `who`: repos (with `readOnly`), `knowledge`
+   (the workspace's read-only knowledge base repos), current repo (`workspace.current_in`
    for `owner`, the chat's sole repo for single-repo agent chats, `null` in multi-repo chats), statuses as
    loaded, sessions, inbox, group and Councils (with `repo` and `councils(repo)` filter); no MRs, skills, docs or processes yet.
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
@@ -87,6 +88,8 @@ mission playbooks ([playbooks](../../core/src/playbooks.md)).
   Automatic continuation requires a successful assembly whose approved paths account for the
   entire checkout and trust change.
 - Read scope binds the host tools only; provider file and shell access follow the chat's mode.
+  `detached_act` refuses write/execution actions (`proc`, `define`, `gate`, `council`, `assemble`,
+  `work`, `loop`, `mission`) targeting read-only knowledge base repositories.
   `ask_action` allows at once in Auto or Full mode
   ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).
   The [mission decision](../../../decisions/2026-12-09-conductor-scope.md) adds a separate

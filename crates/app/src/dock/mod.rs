@@ -1275,6 +1275,21 @@ pub(crate) fn with_active_repo(
     }
 }
 
+pub(crate) fn with_active_writable_repo(
+    title: &'static str,
+    f: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !repo_ambiguous(cx)
+        && let Some(repo) = active_repo(cx).filter(|r| !Workspace::get(cx).is_read_only(r))
+    {
+        f(repo, window, cx);
+    } else {
+        crate::search::choose_writable_checkout(title, f, window, cx);
+    }
+}
+
 pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx: &mut App) {
     crate::shell::enter_session(w, cx);
     panes::open_beside(

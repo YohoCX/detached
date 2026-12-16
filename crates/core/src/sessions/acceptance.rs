@@ -351,6 +351,7 @@ fn apply_row(
         .ok_or_else(|| Error::Other("This checkout is no longer in the open session.".into()))?;
     provision::repository(core, job.ws, &member.repo)?;
     let repo = Path::new(&member.repo);
+    crate::knowledge::require_writable(core, repo)?;
     let checkout = Path::new(&member.path);
     if repo == checkout {
         return Err(Error::Other("The session has no separate worktree.".into()));
@@ -415,6 +416,7 @@ fn accept(
 ) -> Result<Outcome> {
     let env = core.env();
     let repo = Path::new(&member.repo);
+    crate::knowledge::require_writable(core, repo)?;
     let checkout = Path::new(&member.path);
     let target = expected
         .target

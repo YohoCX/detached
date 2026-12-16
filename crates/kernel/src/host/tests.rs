@@ -1399,3 +1399,139 @@ fn detached_act_defaults_in_single_repo_accepts_other_and_rejects_ambiguous(
     drop(multi);
     cx.update(|_| {});
 }
+
+#[gpui::test]
+fn knowledge_repos_appear_in_graphql_block_acts_and_pass_read_only_to_chats(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::CLAUDE;
+    use detached_core::backend::Spec;
+
+    let sb = Sandbox::new();
+    let api_dir = sb.path("ws/api");
+    let kb_dir = sb.path("ws/docs");
+    for (dir, file, body) in [
+        (&api_dir, "main.rs", "fn main() {}\n"),
+        (&kb_dir, "spec.md", "architecture-token\n"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        sb.git(dir, &["init", "-q", "-b", "main"]);
+        sb.commit(dir, file, body, "init");
+    }
+    let folder = sb.path("ws").display().to_string();
+    let api = api_dir.display().to_string();
+    let kb = kb_dir.display().to_string();
+    let (ws, _) = detached_core::knowledge::add_folder(&sb.state, None, folder, false).unwrap();
+    detached_core::knowledge::set_read_only(&sb.state, &ws, kb.clone(), true).unwrap();
+    let fake = detached_core::testutil::claude::fake();
+    let cfg = detached_core::adapters::Config {
+        cli: [(CLAUDE.id.into(), fake.display().to_string())].into(),
+        ..Default::default()
+    };
+    sb.state
+        .set_block(detached_core::adapters::BLOCK, cfg)
+        .unwrap();
+
+    let Sandbox { dir: _dir, state } = sb;
+    let core = Arc::new(state);
+    cx.update(|cx| crate::init(core.clone(), cx));
+    wait_until(cx, |cx| {
+        let w = Workspace::get(cx);
+        w.repos().len() == 2 && !crate::invalidate::rescanning(cx)
+    });
+
+    // GraphQL lists knowledge repos, excludes them from available, flags Repo.readOnly, and searches them.
+    let q = format!(
+        r#"{{
+            workspace {{
+                knowledge {{ name path }}
+                available {{ name path }}
+                repos {{ name path readOnly }}
+            }}
+            availableSearch(path: "{kb}", pattern: "architecture-token", source: WORKTREE) {{ path text }}
+        }}"#
+    );
+    let task = cx.update(|cx| query(cx, &Identity::owner(), &q));
+    let out = cx.foreground_executor().block_test(task).unwrap();
+    assert!(out.get("errors").is_none(), "{out}");
+    assert_eq!(
+        out["data"]["workspace"]["knowledge"],
+        json!([{"name": "docs", "path": kb}])
+    );
+    assert_eq!(
+        out["data"]["workspace"]["available"],
+        json!([{"name": "api", "path": api}])
+    );
+    let repos = out["data"]["workspace"]["repos"].as_array().unwrap();
+    assert_eq!(
+        repos.iter().find(|r| r["path"] == kb).unwrap()["readOnly"],
+        true
+    );
+    assert_eq!(
+        repos.iter().find(|r| r["path"] == api).unwrap()["readOnly"],
+        false
+    );
+    let hits = out["data"]["availableSearch"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["path"], "spec.md");
+
+    // A chat on the writable repo gets the knowledge root read-only in Claude's args and prompt,
+    // and detached_act refuses write/execution actions on the knowledge repo.
+    let turn = |chat: &gpui::Entity<session::Session>, prompt: &str, cx: &mut TestAppContext| {
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+        wait_until(cx, |cx| {
+            let s = chat.read(cx);
+            s.state == State::Idle && s.items.len() > from + 1
+        });
+        chat.read_with(cx, |s, _| {
+            s.items[from..]
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+        })
+    };
+    let chat =
+        cx.update(|cx| session::Session::open(Spec::new(&CLAUDE, &api, Kind::Chat), None, cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let argv = turn(&chat, "argv", cx);
+    let args: Vec<String> = serde_json::from_str(&argv).expect("argv json");
+    assert!(
+        args.windows(2).any(|w| w[0] == "--add-dir" && w[1] == kb),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2).any(|w| {
+            w[0] == "--append-system-prompt"
+                && w[1].contains(&format!("Knowledge base, read only: docs — {kb}"))
+        }),
+        "{args:?}"
+    );
+    let disallowed = args
+        .iter()
+        .find(|a| a.starts_with("--disallowedTools="))
+        .expect("disallowedTools");
+    assert!(
+        disallowed.contains("Edit(") && disallowed.contains("Write("),
+        "{disallowed}"
+    );
+
+    for act in [
+        json!({"action": "proc", "args": {"op": "start", "repo": kb, "name": "dev"}}),
+        json!({"action": "define", "args": {"repo": kb, "name": "dev", "command": "echo hi"}}),
+        json!({"action": "gate", "args": {"repo": kb}}),
+        json!({"action": "council", "args": {"repo": kb, "mode": "review", "over": {"branch": {"branch": "main"}}}}),
+    ] {
+        let reply = turn(&chat, &format!("act {act}"), cx);
+        assert!(
+            reply.contains("read-only"),
+            "expected read-only refusal for {act}: {reply}"
+        );
+    }
+
+    drop(chat);
+    cx.update(|_| {});
+}

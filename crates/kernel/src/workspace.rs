@@ -529,6 +529,22 @@ impl Workspace {
             .map_or(repo, |r| &r.name)
     }
 
+    pub fn is_read_only(&self, repo: &str) -> bool {
+        self.is_read_only_in(self.scope().id(), repo)
+    }
+
+    pub fn is_read_only_in(&self, scope: &ScopeId, repo: &str) -> bool {
+        let Some(source) = self.sources.get(scope) else {
+            return false;
+        };
+        let key = source.path_key(repo);
+        source
+            .repos
+            .iter()
+            .chain(&source.session_repos)
+            .any(|r| r.read_only && source.path_key(&r.path) == key)
+    }
+
     pub fn current(&self) -> Option<&str> {
         self.source().current.as_deref()
     }
@@ -975,6 +991,7 @@ impl Source {
                         folder: main.folder.clone(),
                         path: m.path.clone(),
                         worktree_of: Some(m.repo.clone()),
+                        read_only: main.read_only,
                     })
                 })
                 .collect(),

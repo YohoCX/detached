@@ -105,7 +105,18 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
     let has_repo = |cx: &App| {
         dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty()
     };
+    let has_writable_repo = |cx: &App| {
+        let w = Workspace::get(cx);
+        dock::active_repo(cx).is_some_and(|r| !w.is_read_only(&r))
+            || w.session_repos().iter().any(|r| !r.read_only)
+    };
     let has_session_repos = |cx: &App| !Workspace::get(cx).session_repos().is_empty();
+    let has_writable_session_repos = |cx: &App| {
+        Workspace::get(cx)
+            .session_repos()
+            .iter()
+            .any(|r| !r.read_only)
+    };
     let targeted = |title: &'static str, f: fn(String, &mut App)| {
         move |w: &mut Window, cx: &mut App| {
             dock::with_active_repo(title, move |repo, _, cx| f(repo, cx), w, cx);
@@ -153,7 +164,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.checkout",
             "Checkout Branch…",
             Vcs,
-            has_repo,
+            has_writable_repo,
             |w, cx| {
                 if branches::is_open(w, cx) {
                     ui::overlay::close(w, cx);
@@ -172,7 +183,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.newBranch",
             "New Branch…",
             Vcs,
-            has_repo,
+            has_writable_repo,
             |w, cx| {
                 dock::with_active_repo(
                     "Choose checkout for new branch",
@@ -187,7 +198,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.deleteBranch",
             "Delete Branch…",
             Vcs,
-            has_repo,
+            has_writable_repo,
             |w, cx| {
                 dock::with_active_repo(
                     "Choose checkout to delete branch",
@@ -202,7 +213,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.prune",
             "Prune Remote Branches",
             Vcs,
-            has_repo,
+            has_writable_repo,
             targeted("Choose checkout to prune", sync::prune),
         ),
         actions::register_when(
@@ -210,7 +221,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.pruneAll",
             "Prune All Repositories",
             Vcs,
-            has_session_repos,
+            has_writable_session_repos,
             |_, cx| sync::prune_repos(cx),
         ),
         register(cx, "app.settings", "Settings…", View, |w, cx| {
@@ -235,9 +246,13 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
 }
 
 pub(crate) fn add_folders(window: &mut Window, cx: &mut App) {
+    add_folders_with_mode(false, window, cx);
+}
+
+pub(crate) fn add_folders_with_mode(read_only: bool, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     if !scope.id().is_local() {
-        return folders::open(scope, window, cx);
+        return folders::open_with_mode(scope, read_only, window, cx);
     }
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: false,
@@ -253,7 +268,12 @@ pub(crate) fn add_folders(window: &mut Window, cx: &mut App) {
             _ => return,
         };
         for path in paths {
-            let edit = WorkspaceEdit::AddFolder(path.to_string_lossy().into_owned());
+            let path = path.to_string_lossy().into_owned();
+            let edit = if read_only {
+                WorkspaceEdit::AddKnowledgeFolder(path)
+            } else {
+                WorkspaceEdit::AddFolder(path)
+            };
             let done = cx.update(|cx| scope.edit_workspace(cx, edit));
             match done.await {
                 Ok(Some(id)) => scope = Scope::local(id),
