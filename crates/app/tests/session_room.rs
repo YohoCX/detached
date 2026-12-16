@@ -1654,24 +1654,31 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
             chat::find(&paths[0], 0, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
         })
     });
+    let reveal_in_left = |cx: &mut VisualTestContext, id: ElementId| {
+        wait_until(cx, |cx| cx.find(id.clone()).is_some());
+        let bounds = cx.find(id.clone()).unwrap().bounds();
+        let body = cx.find("room.left").unwrap().bounds();
+        if !body.contains(&bounds.center()) {
+            let scroll = body.center().y - bounds.center().y;
+            cx.update(|w, cx| {
+                w.scroll(
+                    "room.left",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), scroll)),
+                    cx,
+                );
+            });
+        }
+        wait_until(cx, |cx| {
+            cx.find(id.clone())
+                .is_some_and(|e| e.visible() && body.contains(&e.bounds().center()))
+        });
+    };
+
     app.click("doc.session-overview");
-    wait_until(app, |cx| cx.find(("room.chat.turns", 0usize)).is_some());
-    app.update(|w, cx| {
-        w.scroll(
-            "room.left",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-300.))),
-            cx,
-        );
-    });
+    reveal_in_left(app, ("room.chat.turns", 0usize).into());
     app.click(("room.chat.turns", 0usize));
     wait_until(app, |cx| cx.find(("room.turn.snapshot", 0usize)).is_some());
-    app.update(|w, cx| {
-        w.scroll(
-            "room.left",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-300.))),
-            cx,
-        );
-    });
+    reveal_in_left(app, ("room.turn.restore", 0usize).into());
     let left_col = app.find("room.leftCol").unwrap().bounds();
     let turn_open = app.find(("room.turn.open", 0usize)).unwrap().bounds();
     let metrics = app.find(("room.turn.metrics", 0usize)).unwrap().bounds();
@@ -2776,7 +2783,11 @@ fn archived_session_council_findings_do_not_leak_into_live_session_or_right_rail
     wait_until(app, |cx| cx.find("room.chip.council").is_some());
     let live_path = live_wt.display().to_string();
     app.update(|_, cx| kernel::council::refresh(cx, &live_path));
-    settle(app);
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            kernel::council::loaded_rounds(cx, &live_path).is_some_and(|r| r.records.len() >= 2)
+        })
+    });
 
     assert_eq!(label(app, "room.chip.council").as_deref(), Some("Council"));
     app.press("secondary-5");
