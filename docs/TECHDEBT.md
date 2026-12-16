@@ -40,7 +40,7 @@ Windows was paused from 2026-11-30 to 2026-12-16 ([pause](decisions/2026-11-30-w
 
 | Issue | Where | Notes |
 | --- | --- | --- |
-| The Explorer's repo picker misses its items on Windows CI | `tests/files.rs` `explorer_ref_picker_inline_reset_and_clicks_keep_current_repo` (`#[cfg(unix)]`), `ui::repo_picker` | Two Check runs out of three: the opened picker never listed `web` within 90 s. Not reproduced. |
+| The Explorer's repo picker misses its items on Windows CI | `tests/files.rs` `explorer_ref_picker_inline_reset_and_clicks_keep_current_repo` (`#[cfg(unix)]`), `ui::repo_picker` | Failed in two Check runs out of three: the opened picker did not list `web`. Not reproduced. |
 | The session room's Changes lens does not follow worktree edits on Windows CI | `tests/session_room.rs` `changes_lens_follows_worktree_edits_without_a_fetch` (`#[cfg(unix)]`), `core::watch` | A file written into a session worktree never reached the Changes rows within 60 s on `windows-latest`; Refresh still shows it. Unchecked on a Windows desktop. |
 | Pipelines' Run form does not open in All projects on Windows CI | `tests/forge.rs` `pipelines_run_prefers_configured_repo_and_reports_unconfigured_switch` (`#[cfg(unix)]`) | After Run…, `run.project` never appeared on `windows-latest`. Not reproduced elsewhere. |
 | A forward to a closed port on a Windows host reports a timeout | `remote::forward`, `link::tests::tcp_forward_closed_port_returns_status_1_with_reason` (`#[cfg(unix)]`) | Windows retries a refused loopback connect for about 2 s, longer than the tunnel's header timeout, so the client sees "Port tunnel header timed out" instead of "refused". |
