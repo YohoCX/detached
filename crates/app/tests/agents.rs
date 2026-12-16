@@ -397,7 +397,12 @@ fn agent_host_tools_work_across_two_repos_without_moving_ui_current(cx: &mut Tes
     ))
     .unwrap();
     assert_eq!(default_gate["passed"], true);
-    assert!(default_gate["logQuery"].as_str().unwrap().contains(&api));
+    assert!(
+        default_gate["logQuery"]
+            .as_str()
+            .unwrap()
+            .contains(&json!(api).to_string())
+    );
 
     let web_gate: Value = serde_json::from_str(&turn(
         &chat,
@@ -406,7 +411,12 @@ fn agent_host_tools_work_across_two_repos_without_moving_ui_current(cx: &mut Tes
     ))
     .unwrap();
     assert_eq!(web_gate["passed"], true);
-    assert!(web_gate["logQuery"].as_str().unwrap().contains(&web));
+    assert!(
+        web_gate["logQuery"]
+            .as_str()
+            .unwrap()
+            .contains(&json!(web).to_string())
+    );
 
     // 4. Council started on `web` is returned by `councils(repo: web)` with its `repo` field.
     let council_act = json!({

@@ -308,7 +308,7 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     wait_until(app, |cx| prompts(cx).len() == 1);
     let first = &prompts(app)[0];
     assert!(
-        first.contains(&paths[0]) && first.contains(&paths[1]),
+        first.contains(&format!("{:?}", paths[0])) && first.contains(&format!("{:?}", paths[1])),
         "{first}"
     );
     assert!(

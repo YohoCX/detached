@@ -7494,10 +7494,11 @@ fn reveal_in_chat_covers_tool_rows_file_links_attachments_and_chord(cx: &mut Tes
             cx,
         );
     });
-    let take = |cx: &mut VisualTestContext| {
+    #[track_caller]
+    fn take(cx: &mut VisualTestContext, recorded: &Mutex<Vec<PathBuf>>) -> PathBuf {
         wait_until(cx, |_| !recorded.lock().unwrap().is_empty());
         recorded.lock().unwrap().remove(0)
-    };
+    }
     let solo = cx.sb.solo();
     let readme = solo.join("README.md");
     let outside = cx.sb.path("outside.txt");
@@ -7536,25 +7537,25 @@ fn reveal_in_chat_covers_tool_rows_file_links_attachments_and_chord(cx: &mut Tes
     // Tool row: right click.
     cx.update(|w, cx| w.right_click(("chat.item", tool_idx), cx));
     assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
-    assert_eq!(take(cx), readme);
+    assert_eq!(take(cx, &recorded), readme);
 
     // Tool row: focus via click, Shift+F10, and Mod+Shift+R.
     cx.click(("chat.item", tool_idx));
     cx.press("shift-f10");
     assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
-    assert_eq!(take(cx), readme);
+    assert_eq!(take(cx, &recorded), readme);
 
     cx.press("secondary-shift-r");
-    assert_eq!(take(cx), readme);
+    assert_eq!(take(cx, &recorded), readme);
 
     // File links in agent message: repo link and external link.
     right_click_agent_link(cx, "Open readme");
     assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
-    assert_eq!(take(cx), readme);
+    assert_eq!(take(cx, &recorded), readme);
 
     right_click_agent_link(cx, "Open outside");
     assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
-    assert_eq!(take(cx), outside.canonicalize().unwrap());
+    assert_eq!(take(cx, &recorded), outside.canonicalize().unwrap());
 
     // Attachment chip in the composer, then in the sent message.
     let dir = tempfile::tempdir().unwrap();
@@ -7568,7 +7569,7 @@ fn reveal_in_chat_covers_tool_rows_file_links_attachments_and_chord(cx: &mut Tes
     });
     cx.update(|w, cx| w.right_click("chat.attached.0", cx));
     assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
-    assert_eq!(take(cx), note);
+    assert_eq!(take(cx, &recorded), note);
 
     focus_composer_field(cx);
     say(cx, "parts");
@@ -7586,7 +7587,7 @@ fn reveal_in_chat_covers_tool_rows_file_links_attachments_and_chord(cx: &mut Tes
     });
     cx.update(|w, cx| w.right_click("chat.attachment.File 1 · notes.txt", cx));
     assert!(cx.update(|w, cx| menu::pick(detached_app::files::REVEAL_LABEL, w, cx)));
-    assert_eq!(take(cx), saved);
+    assert_eq!(take(cx, &recorded), saved);
 }
 
 #[gpui_kit::test]

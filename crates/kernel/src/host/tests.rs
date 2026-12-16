@@ -1235,7 +1235,12 @@ fn detached_act_defaults_in_single_repo_accepts_other_and_rejects_ambiguous(
     ))
     .unwrap();
     assert_eq!(default_gate["passed"], true);
-    assert!(default_gate["logQuery"].as_str().unwrap().contains(&api));
+    assert!(
+        default_gate["logQuery"]
+            .as_str()
+            .unwrap()
+            .contains(&json!(api).to_string())
+    );
 
     let web_gate: Value = serde_json::from_str(&turn(
         &single,
@@ -1244,7 +1249,12 @@ fn detached_act_defaults_in_single_repo_accepts_other_and_rejects_ambiguous(
     ))
     .unwrap();
     assert_eq!(web_gate["passed"], true);
-    assert!(web_gate["logQuery"].as_str().unwrap().contains(&web));
+    assert!(
+        web_gate["logQuery"]
+            .as_str()
+            .unwrap()
+            .contains(&json!(web).to_string())
+    );
 
     // Omitting `repo` on `proc` and `watch` defaults to `api` (fails on missing proc, not repo validation).
     let proc_out = turn(

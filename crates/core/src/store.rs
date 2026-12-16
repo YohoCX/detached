@@ -165,7 +165,7 @@ pub struct RepoStore {
 
 impl RepoStore {
     pub fn open(state: &AppState, repo: &Path) -> Result<Self> {
-        let repo = repo.canonicalize()?;
+        let repo = crate::os::canonical(repo)?;
         let common = out(
             &state.env(),
             &repo,
@@ -173,7 +173,7 @@ impl RepoStore {
             GitKind::Read,
         )?;
         Ok(Self {
-            local: Path::new(common.trim()).canonicalize()?.join("detached"),
+            local: crate::os::canonical(Path::new(common.trim()))?.join("detached"),
             shared: repo.join(".detached"),
             repo,
         })
@@ -474,9 +474,9 @@ fn component(path: &Path) -> Result<()> {
 
 pub(crate) fn real_root(path: &Path) -> Result<PathBuf> {
     if path.as_os_str().is_empty() {
-        return Ok(std::env::current_dir()?.canonicalize()?);
+        return Ok(crate::os::canonical(&std::env::current_dir()?)?);
     }
-    match path.canonicalize() {
+    match crate::os::canonical(path) {
         Ok(path) => Ok(path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let parent = path.parent().ok_or(e)?;

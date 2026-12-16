@@ -1552,9 +1552,7 @@ fn host_key(data: &std::path::Path) -> Result<SecretKey> {
     temp.as_file().sync_all()?;
     match temp.persist_noclobber(&path) {
         Ok(_) => {
-            // Windows opens no directory as a file.
-            #[cfg(unix)]
-            File::open(data)?.sync_all()?;
+            detached_core::os::sync_dir(data)?;
             Ok(key)
         }
         Err(error) if error.error.kind() == ErrorKind::AlreadyExists => read(File::open(path)?),

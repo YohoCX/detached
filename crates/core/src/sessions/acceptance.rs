@@ -520,8 +520,12 @@ fn accept(
         }
         Ok(Outcome::Merged)
     };
+    // Compared as the lock map keys them, or Windows' spellings of one repo lock it twice.
+    let real = |p: &Path| crate::os::canonical(p).unwrap_or_else(|_| p.into());
     match tree.as_deref() {
-        Some(path) if path != repo && path != checkout => git::locked(core, path, apply),
+        Some(path) if real(path) != real(repo) && real(path) != real(checkout) => {
+            git::locked(core, path, apply)
+        }
         _ => apply(),
     }
 }
@@ -1011,7 +1015,7 @@ mod tests {
         ));
         assert!(review(&sb.state, &set)[0].can_merge());
 
-        def.command = "echo error; exit 1".into();
+        def.command = "echo error && exit 1".into();
         processes::save(&sb.state, &tree, &def).unwrap();
         assert_eq!(review(&sb.state, &set)[0].gate, Ok(gate::Status::Needed));
         assert!(matches!(

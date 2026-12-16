@@ -122,6 +122,14 @@ pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
     Ok(p)
 }
 
+/// Makes a rename in `dir` durable; Windows opens no folder as a file and needs no such sync.
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    match cfg!(unix) {
+        true => std::fs::File::open(dir)?.sync_all(),
+        false => Ok(()),
+    }
+}
+
 /// Opens a file or folder with the system's default app (Finder, Explorer, the file manager).
 pub fn open_path(path: &Path) -> Result<()> {
     path.metadata()?;
