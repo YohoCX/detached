@@ -1002,7 +1002,6 @@ fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut
     assert_eq!(card_unloaded.size.height, card_loaded.size.height);
     wait_until(app, |app| app.find("review.diff").is_some());
 
-    let diff_top = app.find("review.diff").unwrap().bounds().origin.y;
     let actions_h = app.find("review.actions").unwrap().bounds().size.height;
 
     // Confirmation keeps stable height and buttons inside detail on one row.
@@ -1019,7 +1018,10 @@ fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut
     wait_until(app, |app| app.find("review.actions").is_some());
 
     // Refresh disables instead of unmounting and keeps diff position stable.
-    let (refresh_disabled, diff_top_reloading) = app.update(|w, cx| {
+    // Measured in one update: later loads may still move the diff before the refresh.
+    let (refresh_disabled, diff_top, diff_top_reloading) = app.update(|w, cx| {
+        w.render_frame(cx);
+        let diff_top = w.find("review.diff").bounds().origin.y;
         let ws = kernel::workspace::Workspace::get(cx);
         let (scope, set) = (ws.scope().clone(), ws.sessions()[0].clone());
         let preview = kernel::workset::acceptance::preview(cx, scope, &set);
@@ -1028,7 +1030,7 @@ fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut
         w.render_frame(cx);
         let refresh = w.try_find("review.refresh").and_then(|e| e.disabled());
         let diff_y = w.find("review.diff").bounds().origin.y;
-        (refresh, diff_y)
+        (refresh, diff_top, diff_y)
     });
     assert_eq!(refresh_disabled, Some(true));
     assert_eq!(diff_top_reloading, diff_top);
