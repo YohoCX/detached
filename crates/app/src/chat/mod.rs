@@ -638,7 +638,7 @@ pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Ch
     }
     if Workspace::get(cx).session_id() == MAIN {
         let repo = main_chat_folder(cx)?;
-        let n = fresh_for(&repo, true, cx);
+        let n = fresh_for(&repo, Some(true), cx);
         let chat = session(&repo, n, cx);
         chat.update(cx, |s, cx| {
             s.all_repos = true;
@@ -856,22 +856,22 @@ pub fn resume(cwd: String, p: &'static Provider, id: String, cx: &mut App) {
     if !can_open_here(&cwd, cx) || !provider_config(cx).shows(p) {
         return;
     }
-    let n = fresh(&cwd, cx);
+    let n = fresh_for(&cwd, None, cx);
     let chat = session(&cwd, n, cx);
     chat.update(cx, |s, cx| s.open_past(p, id, cx));
     reveal(&chat, cx);
 }
 
 fn fresh(repo: &str, cx: &mut App) -> u32 {
-    fresh_for(repo, false, cx)
+    fresh_for(repo, Some(false), cx)
 }
 
-fn fresh_for(repo: &str, all_repos: bool, cx: &mut App) -> u32 {
+fn fresh_for(repo: &str, all_repos: Option<bool>, cx: &mut App) -> u32 {
     let mine: Vec<_> = registered(cx).filter(|(r, ..)| *r == repo).collect();
     if let Some((_, n, _)) = mine.iter().find(|(.., chat)| {
         let s = chat.read(cx);
         owned_here(s, cx)
-            && s.all_repos == all_repos
+            && all_repos.is_none_or(|want| s.all_repos == want)
             && s.untouched(cx)
             && !session::has_draft(chat, cx)
     }) {
