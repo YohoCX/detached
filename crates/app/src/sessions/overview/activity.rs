@@ -451,6 +451,7 @@ impl MonitoredRepo {
         let Some(rounds) = r.value.as_ref().filter(|_| r.error.is_none()) else {
             return;
         };
+        let session = Workspace::get(cx).session_id();
         let branch = Repo::get(cx, &repo.path)
             .and_then(Repo::status)
             .and_then(|s| s.branch.as_deref());
@@ -463,11 +464,12 @@ impl MonitoredRepo {
                 continue;
             };
             let relevant = |round: &String| {
-                rounds
-                    .records
-                    .get(&(task.clone(), round.clone()))
-                    .and_then(|r| r.started.as_ref())
-                    .is_some_and(|s| on_subject(&s.subject, &repo.path, branch, mr))
+                rounds.belongs_to(task, round, &repo.path, Some(session), cx)
+                    && rounds
+                        .records
+                        .get(&(task.clone(), round.clone()))
+                        .and_then(|r| r.started.as_ref())
+                        .is_some_and(|s| on_subject(&s.subject, branch, mr))
             };
             if !relevant(round) {
                 continue;
@@ -535,15 +537,12 @@ fn running_turn(session: &Entity<Session>, cx: &App) -> bool {
     session.read(cx).is_working() && !Waiting::get(cx).has_ask(session.entity_id())
 }
 
-fn on_subject(s: &Subject, repo: &str, branch: Option<&str>, mr: Option<&MergeRequest>) -> bool {
-    s.repo == repo
-        && match &s.of {
-            Of::Branch => !s.remote && branch == Some(&s.branch),
-            Of::Mr { number, url, .. } => {
-                mr.is_some_and(|m| m.number == *number && m.web_url == *url)
-            }
-            _ => false,
-        }
+fn on_subject(s: &Subject, branch: Option<&str>, mr: Option<&MergeRequest>) -> bool {
+    match &s.of {
+        Of::Branch => !s.remote && branch == Some(&s.branch),
+        Of::Mr { number, url, .. } => mr.is_some_and(|m| m.number == *number && m.web_url == *url),
+        _ => false,
+    }
 }
 
 fn failed_pipelines<'a>(
@@ -706,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn council_subject_must_use_the_session_checkout_and_branch() {
+    fn council_subject_must_match_branch_and_not_be_remote() {
         let mut s = Subject {
             repo: "/worktrees/topic".into(),
             branch: "topic".into(),
@@ -716,10 +715,9 @@ mod tests {
             head_sha: "head".into(),
             of: Of::Branch,
         };
-        assert!(on_subject(&s, "/worktrees/topic", Some("topic"), None));
-        assert!(!on_subject(&s, "/main", Some("topic"), None));
-        assert!(!on_subject(&s, "/worktrees/topic", Some("elsewhere"), None));
+        assert!(on_subject(&s, Some("topic"), None));
+        assert!(!on_subject(&s, Some("elsewhere"), None));
         s.remote = true;
-        assert!(!on_subject(&s, "/worktrees/topic", Some("topic"), None));
+        assert!(!on_subject(&s, Some("topic"), None));
     }
 }

@@ -1085,6 +1085,7 @@ fn a_run_left_without_an_end_closes_as_interrupted_and_its_trees_go(cx: &mut Tes
         ask: None,
         depth: Default::default(),
         lenses: vec![],
+        session: None,
     };
     r.append(
         record::now(),
@@ -1173,6 +1174,7 @@ fn an_interrupted_agent_council_closes_and_notifies_on_startup(cx: &mut TestAppC
             ask: None,
             depth: Default::default(),
             lenses: vec![],
+            session: None,
         };
         // 1. Interrupted mid-run (RunStarted without RunEnded).
         let r1 = Record::create(&base_dir.join("run-boot")).unwrap();
@@ -1585,6 +1587,7 @@ fn the_next_round_keeps_the_owner_s_trust_choice_budget_and_codex() {
             ask: None,
             depth: Default::default(),
             lenses: vec![],
+            session: None,
         }));
         State::replay(&[(1, e)])
     };
@@ -1775,4 +1778,63 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
     wait_for(cx, LONG, |cx| {
         stopped(cx).is_some_and(|p| p.read(cx).state.ended == Some(End::Cancelled))
     });
+}
+
+#[gpui::test]
+fn starting_a_main_checkout_council_while_a_named_session_is_active_stamps_main(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx);
+    f.list(cx);
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(&f, "f1", &format!("fake: {}", done()));
+    let ws = cx.update(|cx| {
+        crate::workspace::Workspace::get(cx)
+            .id()
+            .unwrap()
+            .to_string()
+    });
+    let wt = f.dir.path().join("topic");
+    git(
+        &f,
+        &["worktree", "add", "-b", "topic", wt.to_str().unwrap()],
+    );
+    let set = detached_core::sessions::adopt(&f.core, &ws, "Topic", &[wt.to_str().unwrap().into()])
+        .unwrap();
+    let member = set.members[0].path.clone();
+    cx.update(|cx| {
+        crate::workspace::Workspace::global(cx)
+            .update(cx, |w, cx| w.session_saved(&ws, set.clone(), true, cx));
+    });
+    assert_eq!(
+        cx.read(|cx| crate::workspace::Workspace::get(cx).session_id().to_owned()),
+        set.id
+    );
+
+    let main_run = start(&f, "review", cx);
+    let main_state = ended(&main_run, cx);
+    assert_eq!(
+        main_state.started.as_ref().unwrap().session.as_deref(),
+        Some(detached_core::sessions::MAIN),
+        "main checkout council must be scoped to MAIN, not the active named session"
+    );
+
+    let member_run = cx.update(|cx| {
+        live::start(
+            Start {
+                repo: member.clone(),
+                branch: "topic".into(),
+                base: "main".into(),
+                mode: "review".into(),
+                ..Default::default()
+            },
+            cx,
+        )
+    });
+    let member_state = ended(&member_run, cx);
+    assert_eq!(
+        member_state.started.as_ref().unwrap().session.as_deref(),
+        Some(set.id.as_str())
+    );
 }

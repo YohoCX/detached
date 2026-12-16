@@ -9,7 +9,9 @@ mod screens;
 mod status;
 mod tasks;
 
-pub(super) use screens::{toggle_changes, toggle_checks, toggle_preview, toggle_processes};
+pub(super) use screens::{
+    toggle_changes, toggle_ci, toggle_council, toggle_preview, toggle_processes,
+};
 
 use std::collections::HashSet;
 
@@ -426,7 +428,7 @@ impl Overview {
         let selected = snap.resolve(&named.board, cx);
         let commits = room::session_commits(&repos, named.activity.monitors(), cx);
         let findings_count =
-            room::session_council_finding_count(&repos, named.activity.monitors(), cx);
+            room::session_council_finding_count(&repos, &session_id, named.activity.monitors(), cx);
 
         let mut changed_count = 0usize;
         let mut docs_count = 0usize;
@@ -475,30 +477,29 @@ impl Overview {
         } else {
             "Preview".into()
         };
-        let ci_badge = if ci_failed {
-            Some(("CI ✗", Signal::Fail))
-        } else if ci_running {
-            Some(("CI …", Signal::Pulse))
-        } else if ci_passed {
-            Some(("CI ✓", Signal::Ready))
-        } else {
-            None
-        };
-        let (checks_label, checks_signal) = match (findings_count, ci_badge) {
-            (n, Some((ci, sig))) if n > 0 => (
-                format!("{n} {} · {ci}", if n == 1 { "finding" } else { "findings" }),
-                Some(if sig == Signal::Ready {
-                    Signal::Wait
-                } else {
-                    sig
-                }),
-            ),
-            (n, None) if n > 0 => (
-                format!("{n} {}", if n == 1 { "finding" } else { "findings" }),
+        let (council_label, council_signal) = if findings_count > 0 {
+            (
+                format!(
+                    "{findings_count} {}",
+                    if findings_count == 1 {
+                        "finding"
+                    } else {
+                        "findings"
+                    }
+                ),
                 Some(Signal::Wait),
-            ),
-            (0, Some((ci, sig))) => (ci.into(), Some(sig)),
-            _ => ("Council & CI".into(), None),
+            )
+        } else {
+            ("Council".into(), None)
+        };
+        let (ci_label, ci_signal) = if ci_failed {
+            ("CI ✗".into(), Some(Signal::Fail))
+        } else if ci_running {
+            ("CI …".into(), Some(Signal::Pulse))
+        } else if ci_passed {
+            ("CI ✓".into(), Some(Signal::Ready))
+        } else {
+            ("CI".into(), None)
         };
         let procs_label = if running_procs > 0 {
             format!("{running_procs} running")
@@ -551,10 +552,17 @@ impl Overview {
                 cx,
             ))
             .child(screens::count_chip(
-                "room.chip.checks",
-                "room.checks",
-                checks_label,
-                checks_signal,
+                "room.chip.council",
+                "room.council",
+                council_label,
+                council_signal,
+                cx,
+            ))
+            .child(screens::count_chip(
+                "room.chip.ci",
+                "room.ci",
+                ci_label,
+                ci_signal,
                 cx,
             ))
             .child(screens::count_chip(

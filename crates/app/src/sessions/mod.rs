@@ -71,7 +71,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ("panel.sessions", "Show or Hide Sessions", toggle),
         ("panel.changes", "Changes", overview::toggle_changes),
         ("room.preview", "Preview", overview::toggle_preview),
-        ("room.checks", "Council & CI", overview::toggle_checks),
+        ("room.council", "Council Findings", overview::toggle_council),
+        ("room.ci", "CI", overview::toggle_ci),
         (
             "room.processes",
             "Processes & Files",

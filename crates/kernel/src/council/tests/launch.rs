@@ -418,6 +418,7 @@ fn reuse_checks_ask_subject_base_health_and_concurrent_calls_start_one_run(
         ask: s_deg.ask,
         depth: s_deg.depth,
         lenses: vec![],
+        session: None,
     };
     rec.append(1, &record::Event::RunStarted(Box::new(started_deg)))
         .unwrap();
@@ -671,6 +672,7 @@ fn summary_formats_brainstorm_dialectic_triage_pre_existing_and_truncation() {
             ask: None,
             depth: Default::default(),
             lenses: vec![],
+            session: None,
         }))
     };
 

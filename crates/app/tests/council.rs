@@ -1999,6 +1999,7 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
                 ask: None,
                 depth: Default::default(),
                 lenses: vec![],
+                session: None,
             })),
         )
         .unwrap();
@@ -2096,6 +2097,7 @@ fn dismiss_supports_cancel_escape_enter_and_findings_support_filter_and_jk(
                 ask: None,
                 depth: Default::default(),
                 lenses: vec![],
+                session: None,
             })),
         )
         .unwrap();
@@ -2286,6 +2288,7 @@ fn non_code_outcome_takes_full_height_without_empty_findings(cx: &mut TestAppCon
                 ask: None,
                 depth: Default::default(),
                 lenses: vec![],
+                session: None,
             })),
         )
         .unwrap();
@@ -2442,6 +2445,7 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
                 ask: None,
                 depth: Default::default(),
                 lenses: vec![],
+                session: None,
             })),
         )
         .unwrap();
@@ -2550,6 +2554,7 @@ fn council_header_findings_edits_and_task_loop_stay_stable_with_long_text(cx: &m
                     ask: None,
                     depth: Default::default(),
                     lenses: vec![],
+                    session: None,
                 })),
             )
             .unwrap();
@@ -2700,6 +2705,7 @@ fn council_live_participants_status_bar_and_stats_toggle_keep_stable_bounds(
                 ask: None,
                 depth: Default::default(),
                 lenses: vec![],
+                session: None,
             })),
         )
         .unwrap();

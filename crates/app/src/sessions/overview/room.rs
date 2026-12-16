@@ -5,7 +5,6 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use detached_core::council::track::Fate;
 use detached_core::git::snapshot::Skip;
 use detached_core::processes::{Agents, Entry as ProcEntry};
 use detached_core::types::{FileChange, RepoInfo, Side};
@@ -323,36 +322,15 @@ pub(super) fn session_commits(
 
 pub(super) fn session_council_finding_count(
     repos: &[RepoInfo],
+    session: &str,
     monitors: &HashMap<String, MonitoredRepo>,
     cx: &App,
 ) -> usize {
-    let mut count = 0;
-    for repo in repos {
-        let Some(rounds) = monitors.get(&repo.path).and_then(|m| m.rounds(cx)) else {
-            continue;
-        };
-        for entry in rounds.tasks.values() {
-            let Some(track) = entry.track.as_ref().filter(|t| !t.running) else {
-                continue;
-            };
-            for thread in track
-                .threads
-                .iter()
-                .filter(|t| matches!(t.fate, Fate::Open | Fate::FixReady))
-            {
-                let has_finding = track
-                    .rounds
-                    .iter()
-                    .zip(&thread.marks)
-                    .rev()
-                    .any(|(_, m)| m.as_ref().and_then(|m| m.finding()).is_some());
-                if has_finding {
-                    count += 1;
-                }
-            }
-        }
-    }
-    count
+    repos
+        .iter()
+        .filter_map(|repo| Some((repo, monitors.get(&repo.path)?.rounds(cx)?)))
+        .map(|(repo, rounds)| rounds.open_finding_count(&repo.path, Some(session), false, cx))
+        .sum()
 }
 
 pub(super) struct RoomProcess {

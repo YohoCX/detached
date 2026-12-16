@@ -50,6 +50,8 @@ pub struct Start {
     /// The roles that sit as finders, in place of the mode's roster.
     #[serde(default)]
     pub lenses: Vec<String>,
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// What an agent asks of a run; the caller's text, so the briefs hold it as data.
@@ -1221,6 +1223,7 @@ mod tests {
             ask: None,
             depth: Depth::Deep,
             lenses: vec![],
+            session: None,
         };
         r.append(1, &Event::RunStarted(Box::new(started))).unwrap();
         let add = |at: i64, id: &str, f: Finding, v: Judged| {

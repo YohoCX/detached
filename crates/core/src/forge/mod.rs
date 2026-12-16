@@ -401,6 +401,22 @@ pub(crate) fn push_source(
     Ok((src.name, name, track))
 }
 
+pub fn default_branch(state: &AppState, repo: &Path) -> Option<String> {
+    if let Ok((f, p)) = mr_forge(state, repo)
+        && let Ok(branch) = f.default_branch(&p)
+        && !branch.is_empty()
+    {
+        return Some(branch);
+    }
+    let raw = crate::git::diff::default_base(&state.env(), repo).ok()?;
+    let branch = if let Some(rest) = raw.strip_prefix("refs/remotes/") {
+        rest.split_once('/').map_or(rest, |(_, b)| b)
+    } else {
+        raw.strip_prefix("refs/heads/").unwrap_or(&raw)
+    };
+    (!branch.is_empty()).then(|| branch.to_owned())
+}
+
 /// The source project's pipelines of the current branch, or of every branch. Without an
 /// upstream, the MR project's pipelines of every branch.
 pub fn list_pipelines(state: &AppState, repo: &Path, all: bool) -> Result<Vec<Pipeline>> {

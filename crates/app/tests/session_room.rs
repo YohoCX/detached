@@ -641,9 +641,14 @@ fn room_screens_open_by_chords_leader_and_count_chips_and_switch_without_back(
             .is_some_and(|d| d.contains('4'))
     );
     assert!(
-        app.find("room.chip.checks")
+        app.find("room.chip.council")
             .and_then(|e| e.description().map(String::from))
             .is_some_and(|d| d.contains('5'))
+    );
+    assert!(
+        app.find("room.chip.ci")
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|d| d.contains('I'))
     );
     assert!(
         app.find("room.chip.processes")
@@ -655,7 +660,8 @@ fn room_screens_open_by_chords_leader_and_count_chips_and_switch_without_back(
     for (chip, screen_id) in [
         ("room.chip.changes", "room.changes"),
         ("room.chip.preview", "room.preview"),
-        ("room.chip.checks", "room.checks"),
+        ("room.chip.council", "room.council"),
+        ("room.chip.ci", "room.ci"),
         ("room.chip.processes", "room.processes"),
     ] {
         app.click(chip);
@@ -689,7 +695,7 @@ fn room_screens_open_by_chords_leader_and_count_chips_and_switch_without_back(
     let expected_tab = SharedString::from(format!("doc.diff.{second_file}"));
     wait_until(app, |cx| cx.find(expected_tab.clone()).is_some());
 
-    // Inside Changes, Mod+5 replaces with Council & CI with no Back.
+    // Inside Changes, Mod+5 replaces with Council and Mod+I replaces with CI, with no Back.
     app.click("doc.session-overview");
     app.press("secondary-3");
     wait_until(app, |cx| {
@@ -703,15 +709,20 @@ fn room_screens_open_by_chords_leader_and_count_chips_and_switch_without_back(
     });
     app.press("secondary-5");
     assert!(app.find("room.changes").is_none());
-    assert!(app.find("room.checks").is_some_and(|e| e.visible()));
+    assert!(app.find("room.council").is_some_and(|e| e.visible()));
     assert!(
         app.find("overlay.back").is_none(),
         "switching room siblings must not push Back history"
     );
 
+    app.press("secondary-i");
+    assert!(app.find("room.council").is_none());
+    assert!(app.find("room.ci").is_some_and(|e| e.visible()));
+    assert!(app.find("overlay.back").is_none());
+
     // Mod+4 switches to Preview with no Back; Shift+Enter opens the source file.
     app.press("secondary-4");
-    assert!(app.find("room.checks").is_none());
+    assert!(app.find("room.ci").is_none());
     assert!(app.find("overlay.back").is_none());
     wait_until(app, |cx| cx.find("room.preview.markdown").is_some());
     app.press("shift-enter");
@@ -758,12 +769,13 @@ fn room_screens_open_by_chords_leader_and_count_chips_and_switch_without_back(
     let proc_tab = SharedString::from(format!("doc.process.{api_path}"));
     wait_until(app, |cx| cx.find(proc_tab.clone()).is_some());
 
-    // Leader chords C, V, I, X open each room screen.
+    // Leader chords C, V, K, I, X open each room screen.
     app.click("doc.session-overview");
     for (letter, screen_id) in [
         ("c", "room.changes"),
         ("v", "room.preview"),
-        ("i", "room.checks"),
+        ("k", "room.council"),
+        ("i", "room.ci"),
         ("x", "room.processes"),
     ] {
         app.press("secondary-shift-space");
@@ -1611,7 +1623,8 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     for chip in [
         "room.chip.changes",
         "room.chip.preview",
-        "room.chip.checks",
+        "room.chip.council",
+        "room.chip.ci",
         "room.chip.processes",
     ] {
         let b = app.find(chip).unwrap().bounds();
@@ -1643,6 +1656,13 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     });
     app.click("doc.session-overview");
     wait_until(app, |cx| cx.find(("room.chat.turns", 0usize)).is_some());
+    app.update(|w, cx| {
+        w.scroll(
+            "room.left",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-300.))),
+            cx,
+        );
+    });
     app.click(("room.chat.turns", 0usize));
     wait_until(app, |cx| cx.find(("room.turn.snapshot", 0usize)).is_some());
     app.update(|w, cx| {
@@ -1880,44 +1900,35 @@ fn session_room_ci_uses_shared_repo_picker_and_does_not_steal_pipeline_run(
     });
     let app = &mut app;
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
-    wait_until(app, |cx| cx.find("room.chip.checks").is_some());
+    wait_until(app, |cx| {
+        cx.find("room.chip.council").is_some() && cx.find("room.chip.ci").is_some()
+    });
     let api = wts[0].clone();
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     settle(app);
 
-    app.press("secondary-5");
-    assert!(app.find("room.checks").is_some_and(|e| e.visible()));
-    assert_eq!(
-        label(app, ("room.checks.section", 0usize)).as_deref(),
-        Some("Council")
-    );
-    assert_eq!(
-        label(app, ("room.checks.section", 1usize)).as_deref(),
-        Some("CI")
-    );
-
-    // Tab switches to CI; both session repos' pipelines appear; Enter opens a job log.
-    app.press("tab");
+    // Mod+I opens CI; both session repos appear grouped with their pipelines; Enter opens a job log.
+    app.press("secondary-i");
+    assert!(app.find("room.ci").is_some_and(|e| e.visible()));
     wait_until(app, |cx| {
-        (0usize..4).any(|i| label(cx, ("room.checks.row", i)).is_some_and(|l| l.contains("#100")))
-            && (0usize..4)
-                .any(|i| label(cx, ("room.checks.row", i)).is_some_and(|l| l.contains("#200")))
+        (0usize..8).any(|i| label(cx, ("room.ci.row", i)).is_some_and(|l| l.contains("#100")))
+            && (0usize..8)
+                .any(|i| label(cx, ("room.ci.row", i)).is_some_and(|l| l.contains("#200")))
     });
     wait_until(app, |cx| {
-        cx.find(("room.checks.job", 101u64)).is_some()
-            || cx.find(("room.checks.job", 201u64)).is_some()
+        cx.find(("room.ci.job", 101u64)).is_some() || cx.find(("room.ci.job", 201u64)).is_some()
     });
     app.press("enter");
-    assert!(app.find("room.checks").is_none());
+    assert!(app.find("room.ci").is_none());
     wait_until(app, |cx| {
         cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Job { .. })))
     });
 
-    // r inside Council & CI opens Council even with zero open findings.
+    // Mod+5 opens Council; r opens Council tab even with zero open findings.
     app.press("secondary-5");
-    assert!(app.find("room.checks").is_some_and(|e| e.visible()));
+    assert!(app.find("room.council").is_some_and(|e| e.visible()));
     app.press("r");
-    assert!(app.find("room.checks").is_none());
+    assert!(app.find("room.council").is_none());
     wait_until(app, |cx| on_screen(cx, "tab.council"));
 
     // Dispatching `pipeline.run` opens the dock Pipelines tab with the run form.
@@ -2500,4 +2511,315 @@ fn conductor_board_multiple_conductors_chips_and_filtering(cx: &mut TestAppConte
         app.find("room.board.filter").is_none()
             && app.find("room.board.card.worker-alpha").is_some()
     });
+}
+
+#[gpui_kit::test]
+fn ci_screen_groups_by_repo_collapses_and_hides_non_main_refs_until_show_all(
+    cx: &mut TestAppContext,
+) {
+    use detached_forge_fake::{Job, Pipeline, Status};
+
+    let mut session_id = String::new();
+    let (mut app, _forge, _seed) = open_forge_setup(cx, |sb, _, seed| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let make_pipe = |id: u64, r#ref: &str, sha: &str| Pipeline {
+            id,
+            r#ref: r#ref.into(),
+            sha: sha.into(),
+            status: Status::Success,
+            jobs: vec![Job {
+                id: id * 10 + 1,
+                name: "build".into(),
+                stage: "build".into(),
+                status: Status::Success,
+                log: "ok\n".into(),
+            }],
+            source: None,
+        };
+        let gl_sha = seed.projects[0].pipelines[0].sha.clone();
+        seed.projects[0].pipelines = vec![
+            make_pipe(105, "other-branch", "deadbeef"),
+            make_pipe(104, "refs/merge-requests/99/head", "deadbeef"),
+            make_pipe(103, "refs/merge-requests/1/head", &gl_sha),
+            make_pipe(102, "dev", "cafebabe"),
+            make_pipe(101, "main", "11111111"),
+            make_pipe(100, "feature", &gl_sha),
+            make_pipe(91, "main", "00000000"),
+        ];
+        seed.projects[1].default_branch = "trunk".into();
+        seed.projects[1].pipelines = vec![
+            make_pipe(202, "random-topic", "deadbeef"),
+            make_pipe(201, "trunk", "22222222"),
+        ];
+
+        let mut wts = Vec::new();
+        for (dir, wt_name) in [("forge/gitlab", "api-wt"), ("forge/github", "web-wt")] {
+            let repo = sb.path(dir);
+            sb.git(&repo, &["switch", "-q", "--detach", "HEAD"]);
+            let wt = sb.path(wt_name);
+            sb.git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    &wt.display().to_string(),
+                    "feature",
+                ],
+            );
+            wts.push(
+                detached_core::os::canonical(&wt)
+                    .unwrap()
+                    .display()
+                    .to_string(),
+            );
+        }
+        session_id = sessions::adopt(&sb.state, &ws, "CI Filter", &wts)
+            .unwrap()
+            .id;
+    });
+    let app = &mut app;
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    wait_until(app, |cx| cx.find("room.chip.ci").is_some());
+
+    app.press("secondary-i");
+    assert!(app.find("room.ci").is_some_and(|e| e.visible()));
+
+    let row_labels = |cx: &mut VisualTestContext| -> Vec<String> {
+        (0usize..20)
+            .filter_map(|i| label(cx, ("room.ci.row", i)))
+            .collect()
+    };
+    wait_until(app, |cx| {
+        let labels = row_labels(cx);
+        labels.iter().any(|l| l.contains("#103"))
+            && labels.iter().any(|l| l.contains("#102"))
+            && labels.iter().any(|l| l.contains("#101"))
+            && labels.iter().any(|l| l.contains("#100"))
+            && labels.iter().any(|l| l.contains("#201"))
+    });
+    let filtered = row_labels(app);
+    assert!(filtered.iter().any(|l| l == "gitlab"), "{filtered:?}");
+    assert!(filtered.iter().any(|l| l == "github"), "{filtered:?}");
+    assert!(
+        !filtered.iter().any(|l| l.contains("#104")
+            || l.contains("#105")
+            || l.contains("#91")
+            || l.contains("#202")),
+        "unrelated MRs/branches and older main runs stay hidden: {filtered:?}"
+    );
+
+    // Clicking the gitlab header collapses its pipelines; clicking again expands them.
+    let gl_row = (0usize..20)
+        .find(|&i| label(app, ("room.ci.row", i)).as_deref() == Some("gitlab"))
+        .unwrap();
+    app.click(("room.ci.row", gl_row));
+    wait_until(app, |cx| !row_labels(cx).iter().any(|l| l.contains("#103")));
+    assert!(row_labels(app).iter().any(|l| l.contains("#201")));
+    app.click(("room.ci.row", gl_row));
+    wait_until(app, |cx| row_labels(cx).iter().any(|l| l.contains("#103")));
+
+    // Toggling Show all pipelines reveals hidden MRs, branches, and older runs.
+    app.click("room.ci.showAll");
+    wait_until(app, |cx| {
+        let labels = row_labels(cx);
+        labels.iter().any(|l| l.contains("#104"))
+            && labels.iter().any(|l| l.contains("#105"))
+            && labels.iter().any(|l| l.contains("#91"))
+            && labels.iter().any(|l| l.contains("#202"))
+    });
+    app.click("room.ci.showAll");
+    wait_until(app, |cx| !row_labels(cx).iter().any(|l| l.contains("#104")));
+}
+
+#[gpui_kit::test]
+fn archived_session_council_findings_do_not_leak_into_live_session_or_right_rail(
+    cx: &mut TestAppContext,
+) {
+    use std::collections::BTreeMap;
+
+    use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
+
+    let seed_finding = |sb: &Sandbox,
+                        repo: &std::path::Path,
+                        task: &str,
+                        round: &str,
+                        branch: &str,
+                        title: &str,
+                        session: Option<String>| {
+        let head = sb.git(repo, &["rev-parse", "HEAD"]);
+        let dir = run::dir(&sb.state, repo, task, round).unwrap();
+        let rec = Record::create(&dir).unwrap();
+        let now = detached_core::council::record::now();
+        rec.append(
+            now,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: repo.display().to_string(),
+                    branch: branch.into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: head.clone(),
+                    head_sha: head,
+                    of: Default::default(),
+                },
+                mode: "review".into(),
+                trusted: true,
+                seats: vec![],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+                session,
+            })),
+        )
+        .unwrap();
+        rec.append(
+            now + 1,
+            &Event::Finding {
+                participant: "bugs".into(),
+                id: "f1-1".into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: title.into(),
+                    body: "Details".into(),
+                    fix: None,
+                    file: "src/lib.rs".into(),
+                    line: 10,
+                    end_line: None,
+                    quote: "code()".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 2,
+            &Event::Verdict {
+                participant: "verify".into(),
+                model: "sonnet".into(),
+                verdict: Verdict {
+                    finding: "f1-1".into(),
+                    verdict: Judged::Confirmed,
+                    quote: "code()".into(),
+                    body: None,
+                    same_as: None,
+                },
+                earlier: vec![],
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 3,
+            &Event::RunEnded(End::Done {
+                gate: Some(Gate::Block),
+            }),
+        )
+        .unwrap();
+    };
+
+    let mut live_id = String::new();
+    let mut live_wt = PathBuf::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let old_wt = worktree(sb, "api", "archived-branch");
+        let main = sb.path("repos/api");
+        let cur_wt = sb.path("api-live-branch");
+        sb.git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "live-branch",
+                &cur_wt.display().to_string(),
+            ],
+        );
+        let cur_wt = detached_core::os::canonical(&cur_wt).unwrap();
+        let old = sessions::adopt(&sb.state, &ws, "Old", &[old_wt.display().to_string()]).unwrap();
+        let cur = sessions::adopt(&sb.state, &ws, "Live", &[cur_wt.display().to_string()]).unwrap();
+        seed_finding(
+            sb,
+            &old_wt,
+            "archived-task",
+            "01-review",
+            "archived-branch",
+            "Archived session leak",
+            Some(old.id.clone()),
+        );
+        seed_finding(
+            sb,
+            &old_wt,
+            "legacy-archived",
+            "01-review",
+            "archived-branch",
+            "Legacy archived leak",
+            None,
+        );
+        sessions::archive(&sb.state, &ws, &old.id).unwrap();
+        live_id = cur.id;
+        live_wt = cur_wt;
+    });
+
+    app.click(SharedString::from(format!("sessions.row.{live_id}")));
+    wait_until(app, |cx| cx.find("room.chip.council").is_some());
+    let live_path = live_wt.display().to_string();
+    app.update(|_, cx| kernel::council::refresh(cx, &live_path));
+    settle(app);
+
+    assert_eq!(label(app, "room.chip.council").as_deref(), Some("Council"));
+    app.press("secondary-5");
+    assert!(app.find("room.council").is_some_and(|e| e.visible()));
+    assert!(app.find(("room.council.row", 0usize)).is_none());
+    app.press("escape");
+
+    // Right rail also excludes the archived session's findings.
+    app.click("title.rightRail");
+    settle(app);
+    assert!(
+        !(0usize..12)
+            .any(|i| label(app, ("right.event", i)).is_some_and(|l| l.contains("Council finding"))),
+        "archived findings must not appear in right rail"
+    );
+
+    // Adding a finding to the live session appears in its Council screen, header count, and right rail.
+    seed_finding(
+        &app.sb,
+        &live_wt,
+        "live-task",
+        "01-review",
+        "live-branch",
+        "Live session finding",
+        Some(live_id.clone()),
+    );
+    app.update(|_, cx| kernel::council::refresh(cx, &live_path));
+    wait_until(app, |cx| {
+        label(cx, "room.chip.council").as_deref() == Some("1 finding")
+    });
+    app.press("secondary-5");
+    wait_until(app, |cx| {
+        label(cx, ("room.council.row", 0usize)).as_deref() == Some("Live session finding")
+    });
+    assert!(app.find(("room.council.row", 1usize)).is_none());
+    app.press("escape");
+    wait_until(app, |cx| {
+        (0usize..12)
+            .any(|i| label(cx, ("right.event", i)).is_some_and(|l| l.contains("Council finding")))
+    });
+    assert!(
+        !(0usize..12).any(|i| label(app, ("right.event", i))
+            .is_some_and(|l| l.contains("Archived") || l.contains("Legacy"))),
+        "only live session findings appear in right rail"
+    );
 }
