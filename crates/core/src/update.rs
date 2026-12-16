@@ -522,6 +522,7 @@ mod tests {
         }
         assert_eq!(release(json, "macos-x86_64", "0.2.9").unwrap(), None);
         assert_eq!(release(json, "linux-aarch64", "0.2.9").unwrap(), None);
+        assert_eq!(release(json, "windows-aarch64", "0.2.9").unwrap(), None);
         assert!(release(&json[..40], "linux-x86_64", "0.2.9").is_err());
     }
 
