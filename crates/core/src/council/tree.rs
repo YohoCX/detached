@@ -66,6 +66,7 @@ pub fn finder(
 }
 
 fn add(core: &AppState, repo: &Path, args: &[&str]) -> Result<()> {
+    crate::knowledge::require_writable(core, repo)?;
     let env = core.env();
     locked(core, repo, || worktree::hookless(&env, repo, args))
 }
@@ -76,6 +77,7 @@ fn s(p: &Path) -> String {
 
 /// Removes a worktree, changes and all.
 pub fn remove(core: &AppState, repo: &Path, path: &Path) -> Result<()> {
+    crate::knowledge::require_writable(core, repo)?;
     let env = core.env();
     let p = s(path);
     locked(core, repo, || {
@@ -141,6 +143,7 @@ pub(super) fn merge_at(
     branch: &str,
     head: Option<&str>,
 ) -> Result<()> {
+    crate::knowledge::require_writable(core, repo)?;
     locked(core, repo, || {
         let env = core.env();
         let to = out(
@@ -212,6 +215,7 @@ fn checkout_of(env: &Env, repo: &Path, branch: &str) -> Result<Option<PathBuf>> 
 
 /// Deletes a kept finder branch and its worktree, if it kept one.
 pub fn discard(core: &AppState, repo: &Path, branch: &str) -> Result<()> {
+    crate::knowledge::require_writable(core, repo)?;
     let env = core.env();
     if let Some(tree) = checkout_of(&env, repo, branch)? {
         remove(core, repo, &tree)?;

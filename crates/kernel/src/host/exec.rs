@@ -34,6 +34,7 @@ static SCHEMA: LazyLock<schema::Document<'static, &'static str>> =
 #[derive(Default)]
 pub struct Snap {
     pub repos: Vec<RepoSnap>,
+    pub knowledge: Vec<RepoInfo>,
     pub catalog: Option<String>,
     pub mission: Option<(String, String)>,
     pub awaiting_repos: Vec<detached_core::sessions::Member>,
@@ -258,7 +259,8 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let repo = c
             .available()?
             .and_then(|repos| repos.iter().find(|repo| repo.path == path))
-            .ok_or("Select a main repository from workspace.available.")?;
+            .or_else(|| c.snap.knowledge.iter().find(|repo| repo.path == path))
+            .ok_or("Select a main repository from workspace.available or workspace.knowledge.")?;
         c.search(std::path::Path::new(&repo.path), a)
     }),
     ("Query", "playbook", |c, _, a| {
@@ -466,6 +468,15 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
             )
         }))
     }),
+    ("Workspace", "knowledge", |c, _, _| {
+        Ok(Out::Rows(
+            c.snap
+                .knowledge
+                .iter()
+                .map(|r| json!({"name": r.name, "path": r.path}))
+                .collect(),
+        ))
+    }),
     ("Workspace", "awaitingRepos", |c, _, _| {
         Ok(Out::Rows(
             c.snap
@@ -507,6 +518,7 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("Repo", "path", |_, n, _| val(&n.repo().info.path)),
     ("Repo", "name", |_, n, _| val(&n.repo().info.name)),
+    ("Repo", "readOnly", |_, n, _| val(n.repo().info.read_only)),
     ("Repo", "branch", |c, n, _| val(&c.status(n.repo())?.branch)),
     ("Repo", "ahead", |c, n, _| val(c.status(n.repo())?.ahead)),
     ("Repo", "behind", |c, n, _| val(c.status(n.repo())?.behind)),
@@ -1326,6 +1338,7 @@ mod tests {
             name: "app".into(),
             folder: "/w".into(),
             worktree_of: None,
+            read_only: false,
         };
         Snap {
             repos: vec![RepoSnap {

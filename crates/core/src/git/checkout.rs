@@ -14,6 +14,7 @@ use crate::types::{CheckoutResult, CheckoutTarget};
 const OVERWRITTEN: &str = "your local changes to the following files would be overwritten";
 
 pub fn checkout(state: &AppState, repo: &Path, target: &CheckoutTarget) -> Result<CheckoutResult> {
+    crate::knowledge::require_writable(state, repo)?;
     locked(state, repo, || smart(state, repo, target))
 }
 

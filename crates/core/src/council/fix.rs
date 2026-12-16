@@ -78,6 +78,7 @@ pub fn make(
         return Err(Error::Cancelled);
     }
     let s = &pv.subject;
+    crate::knowledge::require_writable(core, Path::new(&s.repo))?;
     let now = run::preview(core, &run::again(s), cancel)?;
     if !now.trust.trusted {
         return Err(Error::Other(format!(
@@ -191,6 +192,7 @@ pub fn merge_reviewed(core: &AppState, s: &Subject, branch: &str, head: &str) ->
 }
 
 fn merge_at(core: &AppState, s: &Subject, branch: &str, head: Option<&str>) -> Result<()> {
+    crate::knowledge::require_writable(core, Path::new(&s.repo))?;
     if s.remote {
         return Err(Error::Other(format!(
             "{} is a remote branch: {branch} is kept for you to push",
@@ -207,6 +209,7 @@ pub fn discard(
     cancel: &Cancel,
     progress: Progress,
 ) -> Result<()> {
+    crate::knowledge::require_writable(core, repo)?;
     if tree.exists() {
         worktree::remove(core, repo, tree, true, None, cancel, progress)?;
     }

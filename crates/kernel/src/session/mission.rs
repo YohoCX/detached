@@ -24,7 +24,20 @@ pub(super) fn propose(
     let writing = blocking::run(cx, {
         let owner = owner.clone();
         let core = core.clone();
-        move || mission::propose(&core, &owner, proposal.brief)
+        move || {
+            for worker in &proposal.brief.workers {
+                if let Some(repo) = worker.repo.as_deref() {
+                    detached_core::knowledge::require_writable(&core, std::path::Path::new(repo))?;
+                }
+            }
+            for plan in &proposal.brief.loops {
+                detached_core::knowledge::require_writable(
+                    &core,
+                    std::path::Path::new(&plan.repo),
+                )?;
+            }
+            mission::propose(&core, &owner, proposal.brief)
+        }
     });
     cx.spawn(async move |cx| {
         let saved = writing.await.map_err(|error| error.to_string())?;

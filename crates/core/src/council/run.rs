@@ -463,6 +463,7 @@ fn pin(core: &AppState, s: &Subject, run: &str, cancel: &Cancel) -> Result<()> {
         return Ok(());
     };
     let (repo, to) = (Path::new(&s.repo), pin_ref(run));
+    crate::knowledge::require_writable(core, repo)?;
     let spec = format!("+{head_ref}:{to}");
     remotes::fetch_refs(core, repo, remote, &[&spec], cancel, &|_| {})?;
     let at = out(&core.env(), repo, &["rev-parse", &to], Kind::Read)?;
@@ -476,6 +477,9 @@ fn pin(core: &AppState, s: &Subject, run: &str, cancel: &Cancel) -> Result<()> {
 
 /// Removes the run's MR head, if it has one.
 pub fn unpin(core: &AppState, repo: &Path, run: &str) {
+    if crate::knowledge::is_read_only(core, repo) {
+        return;
+    }
     let args = ["update-ref", "-d", &pin_ref(run)];
     _ = git::locked(core, repo, || out(&core.env(), repo, &args, Kind::Write));
 }
@@ -633,6 +637,7 @@ pub fn prepare(
     let cancelled = &|| cancel.load(std::sync::atomic::Ordering::SeqCst);
     let env = core.env();
     let repo = Path::new(&s.repo);
+    crate::knowledge::require_writable(core, repo)?;
     let pv = preview(core, s, cancel)?;
     let subject = pv.subject;
     brief::sha(&subject.head_sha)?;

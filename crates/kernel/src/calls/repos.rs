@@ -13,9 +13,11 @@ use crate::workspace::Workspace;
 #[derive(Clone, Serialize, Deserialize)]
 pub enum WorkspaceEdit {
     AddFolder(String),
+    AddKnowledgeFolder(String),
     RemoveFolder(String),
     ExcludeRepo(String),
     IncludeRepo { workspace: String, path: String },
+    SetReadOnly { path: String, read_only: bool },
     Save { name: String, from: Option<String> },
     Remove(String),
     Refresh,
@@ -109,9 +111,18 @@ pub(super) fn edit_workspace(
                 let (id, repos) = api::add_folder_in(&core, existing, path)?;
                 return Ok((first.then_some(id), Some(RepoList::new(repos))));
             }
+            WorkspaceEdit::AddKnowledgeFolder(path) => {
+                let existing = (!id.is_empty()).then_some(id);
+                let first = existing.is_none();
+                let (id, repos) = api::add_folder_with_mode(&core, existing, path, true)?;
+                return Ok((first.then_some(id), Some(RepoList::new(repos))));
+            }
             WorkspaceEdit::RemoveFolder(path) => api::remove_folder(&core, id, path)?,
             WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(&core, id, path)?,
             WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(&core, id, path)?,
+            WorkspaceEdit::SetReadOnly { path, read_only } => {
+                api::set_repo_read_only(&core, id, path, read_only)?
+            }
             WorkspaceEdit::Save { name, from } => {
                 return api::save_workspace(&core, name, from).map(|id| (Some(id), None));
             }

@@ -1267,6 +1267,7 @@ type OpenCheckout = fn(String, &mut Window, &mut App);
 fn choose_for_pane(
     node: NodeId,
     title: &'static str,
+    writable: bool,
     open: OpenCheckout,
     w: &mut Window,
     cx: &mut App,
@@ -1284,7 +1285,11 @@ fn choose_for_pane(
             open(repo, w, cx);
         }
     };
-    crate::search::choose_checkout(title, run, w, cx);
+    if writable {
+        crate::search::choose_writable_checkout(title, run, w, cx);
+    } else {
+        crate::search::choose_checkout(title, run, w, cx);
+    }
 }
 
 pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
@@ -1305,6 +1310,7 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
                         choose_for_pane(
                             node,
                             "Choose checkout for terminal",
+                            false,
                             crate::terminal::open_tab,
                             w,
                             cx,
@@ -1354,7 +1360,8 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
     if repos.is_empty() && remote.is_none() {
         menu = menu.item("Terminal", |w, cx| super::open("terminal", w, cx));
     }
-    menu = menu.item_if(named || !repos.is_empty(), "New chat", move |w, cx| {
+    let has_writable = repos.iter().any(|r| !r.read_only);
+    menu = menu.item_if(named || has_writable, "New chat", move |w, cx| {
         click(node, w, cx);
         crate::chat::new_session_chat(cx);
     });
@@ -1362,8 +1369,14 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
         if label == "Terminal" && remote.is_some() {
             continue;
         }
-        menu = menu.item_if(!repos.is_empty(), label, move |w, cx| {
-            choose_for_pane(node, title, open, w, cx);
+        let writable = label.starts_with("New chat");
+        let enabled = if writable {
+            has_writable
+        } else {
+            !repos.is_empty()
+        };
+        menu = menu.item_if(enabled, label, move |w, cx| {
+            choose_for_pane(node, title, writable, open, w, cx);
         });
     }
     menu = menu

@@ -4434,12 +4434,14 @@ fn chat_checkouts_sync_when_session_scope_updates(cx: &mut TestAppContext) {
         name: "api".into(),
         folder: f.dir.path().display().to_string(),
         worktree_of: None,
+        read_only: false,
     };
     let web = RepoInfo {
         path: f.dir.path().join("web").display().to_string(),
         name: "web".into(),
         folder: f.dir.path().display().to_string(),
         worktree_of: None,
+        read_only: false,
     };
     let chat = cx.update(|cx| {
         crate::chat::local(
@@ -5120,4 +5122,66 @@ fn multi_folder_main_chat_covers_sibling_repos_and_explicit_repo_chat_stays_scop
         assert!(!text.contains("Session repositories"), "{text}");
         assert!(!text.contains(&api_str), "{text}");
     });
+}
+
+#[gpui::test]
+fn chat_uses_active_workspace_knowledge_and_refuses_read_only_repo(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let docs = f.dir.path().join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    let status = std::process::Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&docs)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let docs_str = docs.display().to_string();
+
+    // Workspace A has `f.repo` alone; Workspace B has `f.repo` + read-only `docs`.
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let ws_b = core.save_workspace("Second".into(), None).unwrap();
+    core.add_folder(Some(ws_b.clone()), f.repo.clone()).unwrap();
+    detached_core::knowledge::add_folder(&core, Some(ws_b.clone()), docs_str.clone(), true)
+        .unwrap();
+
+    // Switch active workspace to B and open a chat on `f.repo`: must receive B's knowledge root.
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(ws_b.clone(), cx)));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(ws_b.as_str()) && Workspace::get(cx).repos().len() == 2
+    });
+    let session = open_spec(f.spec(Kind::Chat), None, cx);
+    session.update(cx, |s, cx| s.prompt("argv".into(), cx));
+    wait_until(cx, |cx| {
+        session.read(cx).state == State::Idle
+            && session
+                .read(cx)
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Text(t) if t.contains("--add-dir")))
+    });
+    let argv: String = session.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect()
+    });
+    let args: Vec<String> = serde_json::from_str(&argv).unwrap();
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--add-dir" && w[1] == docs_str),
+        "{args:?}"
+    );
+    drop(session);
+
+    // Opening a chat directly on the read-only repo fails with a read-only error.
+    let ro = cx.update(|cx| Session::open(Spec::new(&CLAUDE, &docs_str, Kind::Chat), None, cx));
+    wait_until(cx, |cx| matches!(ro.read(cx).state, State::Ended(_)));
+    let State::Ended(End::Failed(why)) = state(&ro, cx) else {
+        panic!("expected read-only failure, got {:?}", state(&ro, cx));
+    };
+    assert!(why.contains("read-only"), "{why}");
 }

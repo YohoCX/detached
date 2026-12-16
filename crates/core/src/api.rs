@@ -44,6 +44,24 @@ pub fn add_folder_in(
     s.add_folder_in(workspace, path)
 }
 
+pub fn add_folder_with_mode(
+    s: &AppState,
+    workspace: Option<String>,
+    path: String,
+    read_only: bool,
+) -> Result<(String, Vec<RepoInfo>)> {
+    crate::knowledge::add_folder(s, workspace, path, read_only)
+}
+
+pub fn set_repo_read_only(
+    s: &AppState,
+    workspace: String,
+    path: String,
+    read_only: bool,
+) -> Result<Vec<RepoInfo>> {
+    crate::knowledge::set_read_only(s, &workspace, path, read_only)
+}
+
 pub fn remove_folder(s: &AppState, workspace: String, path: String) -> Result<Vec<RepoInfo>> {
     s.remove_folder(workspace, path)
 }
@@ -327,11 +345,6 @@ pub fn read_file(s: &AppState, repo: &str, rev: Option<&str>, path: &str) -> Res
 /// A file outside any repo, read as `read_file` reads a working-tree one.
 pub fn read_loose(file: &Path) -> Result<Content> {
     diff::loose(file)
-}
-
-/// Saves `text` to the file, keeping its line endings; returns what was written.
-pub fn write_text(file: &Path, text: &str) -> Result<String> {
-    diff::write_text(file, text)
 }
 
 /// The root of the git repo holding `file`, if any.

@@ -1012,3 +1012,76 @@ fn an_untrusted_participant_uses_its_own_login_home_and_never_switches_out_of_th
     let turn = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
     assert!(turn["params"].get("sandboxPolicy").is_none());
 }
+
+#[test]
+fn knowledge_roots_stay_out_of_writable_roots_and_keep_full_read_access() {
+    let (sb, home, mut spec) = setup();
+    let kb = sb.path("specs").display().to_string();
+    let api = sb.path("api").display().to_string();
+    spec.mode = Mode::Edits.as_str().into();
+    spec.extra_dirs = vec![api.clone(), kb.clone()];
+    spec.knowledge = vec![seam::KnowledgeRoot {
+        name: "specs".into(),
+        path: kb.clone(),
+    }];
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"say ok".into()).unwrap();
+    assert_eq!(turn(&rx).0, "ok");
+    close(session, &rx);
+
+    let frames = frames(&home);
+    let start = frames
+        .iter()
+        .find(|f| f["method"] == "thread/start")
+        .unwrap();
+    assert!(
+        start["params"]["developerInstructions"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Knowledge base, read only: specs — {kb}"))
+    );
+    assert_eq!(
+        start["params"]["config"]["sandbox_workspace_write"]["writable_roots"],
+        json!([api])
+    );
+    let turn = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
+    assert_eq!(
+        turn["params"]["sandboxPolicy"]["writableRoots"],
+        json!([api])
+    );
+    assert!(
+        turn["params"]["sandboxPolicy"]
+            .get("readOnlyAccess")
+            .is_none()
+    );
+}
+
+#[test]
+fn ask_mode_with_knowledge_roots_keeps_full_read_only_sandbox_access() {
+    let (sb, home, mut spec) = setup();
+    let kb = sb.path("specs").display().to_string();
+    spec.mode = Mode::Ask.as_str().into();
+    spec.knowledge = vec![seam::KnowledgeRoot {
+        name: "specs".into(),
+        path: kb.clone(),
+    }];
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"say ok".into()).unwrap();
+    assert_eq!(turn(&rx).0, "ok");
+    close(session, &rx);
+
+    let frames = frames(&home);
+    let start = frames
+        .iter()
+        .find(|f| f["method"] == "thread/start")
+        .unwrap();
+    assert!(
+        start["params"]["developerInstructions"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Knowledge base, read only: specs — {kb}"))
+    );
+    let turn = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
+    assert_eq!(turn["params"]["sandboxPolicy"]["type"], "readOnly");
+    assert!(turn["params"]["sandboxPolicy"].get("access").is_none());
+}

@@ -96,16 +96,22 @@ pub fn repo_picker(
         let branch = Repo::get(cx, &repo.path)
             .and_then(Repo::status)
             .and_then(|s| s.branch.clone());
+        let hint = match (branch, repo.read_only) {
+            (Some(b), true) => Some(format!("{b} · Read only")),
+            (None, true) => Some("Read only".into()),
+            (b, false) => b,
+        };
         menu = menu
             .item(repo.name.clone(), move |w, cx| {
                 pick(RepoScope::Pinned(path.clone()), w, cx)
             })
             .checked(checked);
-        if let Some(branch) = branch {
-            menu = menu.hint_text(branch);
+        if let Some(hint) = hint {
+            menu = menu.hint_text(hint);
         }
     }
 
+    let current_read_only = !all && current.as_deref().is_some_and(|p| w.is_read_only(p));
     let t = theme(cx);
     let tip = label.clone();
     let trigger = pressable_shrink(id)
@@ -124,10 +130,14 @@ pub fn repo_picker(
         .hover(|s| s.bg(t.hover))
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .child(
-            div()
-                .flex_none()
-                .text_color(t.muted)
-                .child(Icon::Repo.size(control::SMALL_ICON)),
+            div().flex_none().text_color(t.muted).child(
+                if current_read_only {
+                    Icon::Book
+                } else {
+                    Icon::Repo
+                }
+                .size(control::SMALL_ICON),
+            ),
         )
         .child(
             div()
@@ -135,6 +145,7 @@ pub fn repo_picker(
                 .truncate()
                 .child(label.clone().test_text(label)),
         )
+        .children(current_read_only.then(|| super::badge("Read only", t.muted, cx)))
         .child(
             div()
                 .flex_none()

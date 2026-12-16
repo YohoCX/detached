@@ -436,7 +436,10 @@ pub(crate) fn worktree_repo(path: &str, cx: &App) -> Option<String> {
     }) {
         return None;
     }
-    let target = w.session_repos().iter().find(|r| r.path == path)?;
+    let target = w
+        .session_repos()
+        .iter()
+        .find(|r| r.path == path && !r.read_only)?;
     let main = target.worktree_of.as_ref().unwrap_or(&target.path);
     w.repos()
         .iter()
@@ -696,12 +699,25 @@ fn session_chat_path(root: &Path) -> String {
         .into_owned()
 }
 
+fn read_only_target(path: &str, cx: &App) -> bool {
+    let w = Workspace::get(cx);
+    if w.is_read_only(path) {
+        return true;
+    }
+    let mut inside = w
+        .repos()
+        .iter()
+        .filter(|r| crate::util::in_folder(&r.path, path))
+        .peekable();
+    inside.peek().is_some() && inside.all(|r| r.read_only)
+}
+
 pub(crate) fn choose_repo_chat(window: &mut Window, cx: &mut App) {
     if Workspace::get(cx).session_repos().is_empty() {
         need_repo(cx);
         return;
     }
-    crate::search::choose_checkout(
+    crate::search::choose_writable_checkout(
         "Choose checkout for new chat",
         |repo, _, cx| new_chat(repo, cx),
         window,
@@ -711,6 +727,16 @@ pub(crate) fn choose_repo_chat(window: &mut Window, cx: &mut App) {
 
 /// Shows a new chat on `repo`, reusing an untouched blank tab when possible.
 pub fn new_chat(repo: String, cx: &mut App) {
+    if read_only_target(&repo, cx) {
+        Activity::global(cx).update(cx, |a, cx| {
+            a.say(
+                "Cannot start a chat in a read-only knowledge base repository",
+                false,
+                cx,
+            )
+        });
+        return;
+    }
     if open_in_host(Some(repo.clone()), None, cx) {
         return;
     }
@@ -738,6 +764,16 @@ fn reveal(chat: &Entity<Chat>, cx: &mut App) {
 
 /// Sends `prompt` in a chat on `repo` with nothing in it, and shows it.
 pub fn ask(repo: String, prompt: String, cx: &mut App) {
+    if read_only_target(&repo, cx) {
+        Activity::global(cx).update(cx, |a, cx| {
+            a.say(
+                "Cannot start a chat in a read-only knowledge base repository",
+                false,
+                cx,
+            )
+        });
+        return;
+    }
     if open_in_host(Some(repo.clone()), Some(prompt.clone()), cx) {
         return;
     }

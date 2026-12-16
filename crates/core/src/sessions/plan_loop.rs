@@ -211,6 +211,7 @@ impl Plan {
         core: &AppState,
         owner: &(String, String),
     ) -> Result<(RepoInfo, RepoStatus, String)> {
+        crate::knowledge::require_writable(core, Path::new(&self.repo))?;
         let info = worker_checkout(core, &owner.0, &owner.1, &self.repo)?;
         let status = status::status(&core.env(), Path::new(&self.repo))?;
         let head = status

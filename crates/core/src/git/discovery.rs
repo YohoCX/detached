@@ -41,6 +41,7 @@ fn walk(
             name,
             folder: folder.into(),
             worktree_of: worktree_of(dir, &dot_git),
+            read_only: false,
         });
         return;
     }

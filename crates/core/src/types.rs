@@ -22,6 +22,9 @@ pub struct RepoInfo {
     pub folder: String,
     /// For a linked worktree, the main repo's path.
     pub worktree_of: Option<String>,
+    /// Marked read-only as a knowledge base repo in its workspace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

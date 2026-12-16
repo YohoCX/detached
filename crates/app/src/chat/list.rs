@@ -186,7 +186,7 @@ fn folders(cx: &App) -> Vec<String> {
 /// Where a new chat can go: every repo in the session (current first), plus parent folders in MAIN.
 fn places(cx: &App) -> Vec<String> {
     let w = Workspace::get(cx);
-    let session = w.session_repos();
+    let session: Vec<_> = w.session_repos().iter().filter(|r| !r.read_only).collect();
     if session.is_empty() {
         return vec![];
     }
@@ -274,10 +274,10 @@ fn new_chat_menu(cx: &App) -> DrawnMenu {
     });
     if session
         .iter()
-        .any(|r| super::worktree_repo(&r.path, cx).is_some())
+        .any(|r| !r.read_only && super::worktree_repo(&r.path, cx).is_some())
     {
         menu.item("In a new worktree…", |w, cx| {
-            crate::search::choose_checkout(
+            crate::search::choose_writable_checkout(
                 "Choose repository for worktree chat",
                 super::new_worktree_chat,
                 w,

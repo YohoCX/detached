@@ -631,6 +631,24 @@ fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<V
         }
     }
     let mut denied: Vec<String> = DENIED.iter().map(|d| d.to_string()).collect();
+    if spec.kind == Kind::Chat {
+        for k in &spec.knowledge {
+            let dir = mounted(spec, Path::new(&k.path));
+            if k.path != spec.repo && !spec.extra_dirs.iter().any(|d| d == &k.path) {
+                a.extend(["--add-dir".into(), dir.clone()]);
+            }
+            let p = rule_path(Path::new(&k.path));
+            for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+                denied.extend([format!("{tool}({p})"), format!("{tool}({p}/**)")]);
+            }
+            for pat in [
+                "rm *", "mv *", "cp *", "mkdir *", "touch *", "chmod *", "chown *", "tee *",
+                "sed -i*", "git -C *", "*>", "*> *",
+            ] {
+                denied.push(format!("Bash({pat}{dir}*)"));
+            }
+        }
+    }
     let mut settings = serde_json::Map::new();
     if !off.is_empty() {
         let off: serde_json::Map<_, _> = off.into_iter().map(|n| (n, json!("off"))).collect();
@@ -651,6 +669,7 @@ fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<V
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
         let write: Vec<PathBuf> = std::iter::once(real(Path::new(&spec.repo)))
             .chain(sb.deny_write.iter().map(|p| real(p)))
+            .chain(spec.knowledge.iter().map(|k| real(Path::new(&k.path))))
             .collect();
         let mut s = json!({"enabled": true, "failIfUnavailable": true,
             "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false,

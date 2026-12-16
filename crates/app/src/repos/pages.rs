@@ -24,7 +24,7 @@ use ui::page::{
     Opt, Pick, Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path,
     primary, select, tag,
 };
-use ui::{self, radius, text, theme, theme::mono};
+use ui::{self, Icon, radius, text, theme, theme::mono};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -122,6 +122,7 @@ impl Render for Page {
                     page.child(
                         layout("settings.repository", &title, about, None, cx)
                             .aria_label(title)
+                            .child(m.knowledge_view(repo.as_deref(), cx))
                             .children(repo.map(|r| m.repo_view(&r, cx)))
                             .children(mrs.map(|r| m.mrs_view(&r, cx)))
                             .child(m.removed_view(cx)),
@@ -766,6 +767,109 @@ impl Model {
                 .or(self.data.accounts_error.as_ref())
                 .map(|e| error("accounts.error", e.clone(), cx)),
         )
+    }
+
+    fn knowledge_view(
+        &self,
+        repo: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = theme(cx);
+        let scope = &self.scope;
+        let mut rows = Vec::new();
+        if let Some(repo) = repo {
+            let w = Workspace::get(cx);
+            let name = w.name_of_in(scope.id(), repo).to_owned();
+            let read_only = w.is_read_only_in(scope.id(), repo);
+            let label = div()
+                .flex()
+                .items_center()
+                .gap(ui::space::SM)
+                .child(
+                    div()
+                        .text_color(t.muted)
+                        .child(Icon::Book.size(ui::theme::control::ICON)),
+                )
+                .child(name)
+                .children(read_only.then(|| ui::badge("Read only", t.muted, cx)));
+            let about = if read_only {
+                "Read-only knowledge base: agents can read it; Detached and agents never write to it."
+            } else {
+                "Writable repository: mark as knowledge base to keep it read-only for agents."
+            };
+            let p = repo.to_string();
+            let scope = scope.clone();
+            let btn = button(
+                "settings.repo.knowledge",
+                if read_only {
+                    "Make writable"
+                } else {
+                    "Use as knowledge base"
+                },
+                true,
+                cx,
+                move |_, _, cx| {
+                    let edit = WorkspaceEdit::SetReadOnly {
+                        path: p.clone(),
+                        read_only: !read_only,
+                    };
+                    workspace_then(&scope, edit, cx, |_, _| {}).detach();
+                },
+            );
+            rows.push(
+                item(label, Some(about.into()), cx)
+                    .id("settings.knowledge.current")
+                    .test_support()
+                    .child(btn)
+                    .into_any_element(),
+            );
+        }
+        let ws_id = scope.id().workspace.as_str();
+        let entries = Snapshot::in_scope(cx, scope.id())
+            .map(|s| detached_core::knowledge::paths(s, ws_id))
+            .unwrap_or_default();
+        for (i, entry) in entries.into_iter().enumerate() {
+            let p = entry.clone();
+            let scope = scope.clone();
+            rows.push(
+                item(path("path", entry.clone(), cx), None, cx)
+                    .id(("settings.knowledge.entry", i))
+                    .test_support()
+                    .aria_label(entry)
+                    .child(ui::badge("Read only", t.muted, cx))
+                    .child(button(
+                        "writable",
+                        "Make writable",
+                        true,
+                        cx,
+                        move |_, _, cx| {
+                            let edit = WorkspaceEdit::SetReadOnly {
+                                path: p.clone(),
+                                read_only: false,
+                            };
+                            workspace_then(&scope, edit, cx, |_, _| {}).detach();
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if rows.is_empty() {
+            rows.push(
+                item(
+                    muted(
+                        "No read-only knowledge base repositories in this workspace.",
+                        cx,
+                    ),
+                    None,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        let about = "Agents read knowledge base repositories for context; nothing writes to them.";
+        card(Some("Knowledge base"), Some(about.into()), rows, cx)
+            .id("settings.knowledge")
+            .test_support()
     }
 
     fn repo_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {

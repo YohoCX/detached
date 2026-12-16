@@ -12,6 +12,7 @@ mod forge;
 mod frame;
 mod history;
 mod keymap;
+mod knowledge;
 mod open_files;
 mod panels;
 mod plugins;

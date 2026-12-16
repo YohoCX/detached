@@ -153,6 +153,7 @@ mod tests {
             name: path.into(),
             folder: "/ws".into(),
             worktree_of: worktree_of.map(Into::into),
+            read_only: false,
         };
         let list = [
             info("/ws/a", None),

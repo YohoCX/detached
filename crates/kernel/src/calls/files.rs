@@ -235,13 +235,13 @@ pub(super) fn save(
                     if !files::working_file(root, &path) {
                         return Err(Error::Other("Invalid working-tree file path".into()));
                     }
-                    diff::save_text(&file, &text, base)
+                    diff::save_text_in(&core, &file, &text, base)
                 })?;
                 (file, Some(repo), result)
             }
             FileSource::Loose(path) => {
                 let file = absolute(Path::new(&path))?;
-                let result = diff::save_text(file, &text, base)?;
+                let result = diff::save_text_in(&core, file, &text, base)?;
                 let repo =
                     api::repo_root(&core, file).and_then(|p| p.into_os_string().into_string().ok());
                 (file.to_path_buf(), repo, result)

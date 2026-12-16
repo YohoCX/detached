@@ -137,6 +137,7 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
                             path,
                             folder: main.folder.clone(),
                             worktree_of: Some(main.path.clone()),
+                            read_only: false,
                         });
                     }
                 }
@@ -225,6 +226,8 @@ pub fn create(
     cancel: &Cancel,
     progress: Progress,
 ) -> Result<PathBuf> {
+    crate::knowledge::require_writable(state, repo)?;
+    crate::knowledge::require_writable(state, main)?;
     let (path, recipe) = prepare(state, repo, main, folder, branch)?;
     let steps = Steps {
         cancel,
@@ -665,6 +668,8 @@ pub(crate) fn remove_with_provider(
     cancel: &Cancel,
     progress: Progress,
 ) -> Result<()> {
+    crate::knowledge::require_writable(state, repo)?;
+    crate::knowledge::require_writable(state, path)?;
     cancelled(cancel)?;
     let env = state.env();
     let preview = cleanup_with_provider(state, repo, path, provider)?;

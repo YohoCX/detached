@@ -528,6 +528,12 @@ impl AgentChoice {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeRoot {
+    pub name: String,
+    pub path: String,
+}
+
 /// What a session wants, never how a protocol says it.
 #[derive(Clone)]
 pub struct Spec {
@@ -537,6 +543,7 @@ pub struct Spec {
     pub session_chat: bool,
     pub extra_dirs: Vec<String>,
     pub session_repos: Vec<(String, String)>,
+    pub knowledge: Vec<KnowledgeRoot>,
     pub kind: Kind,
     /// Whether the repo's trust items are trusted; the kernel sets it at each open.
     pub trusted: bool,
@@ -570,6 +577,7 @@ impl Spec {
             session_chat: false,
             extra_dirs: vec![],
             session_repos: vec![],
+            knowledge: vec![],
             kind,
             trusted: false,
             mode: Mode::Ask.as_str().into(),
@@ -611,6 +619,12 @@ impl Spec {
         }
         if self.uses_agent_temp() {
             parts.push("Use TMPDIR for temporary files created by your commands.".into());
+        }
+        for k in &self.knowledge {
+            parts.push(format!(
+                "Knowledge base, read only: {} — {}",
+                k.name, k.path
+            ));
         }
         (!parts.is_empty()).then(|| parts.join("\n"))
     }

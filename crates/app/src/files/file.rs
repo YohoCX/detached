@@ -50,6 +50,7 @@ pub(super) struct FileView {
     restored: Option<crate::dock::ViewPosition>,
     goto: Option<(Entity<GotoLine>, Subscription)>,
     _load: Option<(Interest<TabContent>, Subscription)>,
+    _workspace: Subscription,
     _actions: Vec<Registration>,
 }
 
@@ -111,6 +112,17 @@ impl FileView {
             ),
         ];
         let scope = Workspace::get(cx).scope().clone();
+        let _workspace = Workspace::observe(cx, |this: &mut FileView, cx| {
+            if matches!(this.body, Body::Text { .. }) {
+                let editable = this.editable(cx);
+                let file = editable.then(|| (this.scope.clone(), this.source()));
+                this.code.update(cx, |c, cx| {
+                    c.set_editable(editable, cx);
+                    c.set_file(file);
+                });
+            }
+            cx.notify();
+        });
         let mut view = FileView {
             viewer,
             read_only,
@@ -124,6 +136,7 @@ impl FileView {
             restored: None,
             goto: None,
             _load: None,
+            _workspace,
             _actions: actions,
         };
         view.load(window, cx);
@@ -148,8 +161,12 @@ impl FileView {
         );
     }
 
-    fn editable(&self) -> bool {
-        !self.read_only && self.loc.rev.is_none()
+    fn repo_read_only(&self, cx: &App) -> bool {
+        Workspace::get(cx).is_read_only_in(self.scope.id(), &self.loc.repo)
+    }
+
+    fn editable(&self, cx: &App) -> bool {
+        !self.read_only && !self.repo_read_only(cx) && self.loc.rev.is_none()
     }
 
     pub(super) fn unsaved(&self, cx: &App) -> bool {
@@ -157,7 +174,7 @@ impl FileView {
     }
 
     pub(super) fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
-        if !self.editable() {
+        if !self.editable(cx) {
             return None;
         }
         let draft = self.code.read(cx).draft(cx)?;
@@ -165,14 +182,14 @@ impl FileView {
     }
 
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        if !self.editable() {
+        if !self.editable(cx) {
             return Task::ready(());
         }
         self.code.update(cx, |c, cx| c.discard(cx))
     }
 
     pub(super) fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
-        if !self.editable() {
+        if !self.editable(cx) {
             return Task::ready(true);
         }
         let Some((load, _)) = &self._load else {
@@ -183,7 +200,7 @@ impl FileView {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
-        (self.editable() && self.preview.is_none() && matches!(self.body, Body::Text { .. }))
+        (self.editable(cx) && self.preview.is_none() && matches!(self.body, Body::Text { .. }))
             .then(|| self.code.read(cx).input_focus(cx))
     }
 
@@ -224,7 +241,8 @@ impl FileView {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let resource = content::tab(cx, self.scope.clone(), self.source(), self.editable());
+        let editable = self.editable(cx);
+        let resource = content::tab(cx, self.scope.clone(), self.source(), editable);
         let sub = cx.observe_in(&resource, window, |this, r, window, cx| {
             if let Some(value) = this
                 .code
@@ -243,7 +261,7 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let editable = self.editable();
+        let editable = self.editable(cx);
         let unsaved = self.code.read(cx).unsaved();
         self.load_error = content.as_ref().err().cloned();
         let (observed, conflicted) = match content {
@@ -396,13 +414,27 @@ impl Render for FileView {
                 .aria_label(msg.clone())
                 .into_any_element(),
         };
+        let read_only_note = self.repo_read_only(cx).then(|| {
+            ui::badge("Read only", ui::theme(cx).muted, cx)
+                .id("viewer.readOnly")
+                .test_support()
+                .aria_label("Read only")
+                .into_any_element()
+        });
+        let editable = self.editable(cx);
         div()
             .flex()
             .flex_col()
             .size_full()
             .child(
-                viewer::header(&l.path, repo, None, cx)
-                    .children(resource.and_then(|r| Code::save_button(&self.code, r, window, cx)))
+                viewer::header(&l.path, repo, read_only_note, cx)
+                    .children(
+                        editable
+                            .then(|| {
+                                resource.and_then(|r| Code::save_button(&self.code, r, window, cx))
+                            })
+                            .flatten(),
+                    )
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();
                         h.child(viewer::markdown_toggle(

@@ -792,6 +792,11 @@ impl Render for Page {
                 .children(self.marks(&p, &remotes, window, cx))
                 .children(global);
         };
+        let repo_read_only = self
+            .target
+            .1
+            .as_deref()
+            .is_some_and(|r| Workspace::get(cx).is_read_only_in(&self.target.0, r));
         let render_item = |entry: &Item, cx: &Context<Self>| {
             let id = format!(
                 "sharing.{}.{}.{:?}",
@@ -823,22 +828,23 @@ impl Render for Page {
             let mut line = item(name, Some(entry.kind.title().into()), cx)
                 .id(SharedString::from(id.clone()))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
-            let move_btn = matches!(entry.scope, Scope::Local | Scope::Shared).then(|| {
-                let it = entry.clone();
-                button(
-                    SharedString::from(format!("{id}.move")),
-                    if it.scope == Scope::Local {
-                        "Share"
-                    } else {
-                        "Make local"
-                    },
-                    !self.busy && it.trusted,
-                    cx,
-                    move |this, _, cx| {
-                        this.edit_repo("items", cx, RepoEdit::Move(it.clone()));
-                    },
-                )
-            });
+            let move_btn = (!repo_read_only && matches!(entry.scope, Scope::Local | Scope::Shared))
+                .then(|| {
+                    let it = entry.clone();
+                    button(
+                        SharedString::from(format!("{id}.move")),
+                        if it.scope == Scope::Local {
+                            "Share"
+                        } else {
+                            "Make local"
+                        },
+                        !self.busy && it.trusted,
+                        cx,
+                        move |this, _, cx| {
+                            this.edit_repo("items", cx, RepoEdit::Move(it.clone()));
+                        },
+                    )
+                });
             let row = if !entry.trusted {
                 let accept = entry.clone();
                 let hash = SharedString::from(format!("Its hash: {}", entry.hash));
@@ -907,15 +913,18 @@ impl Render for Page {
             cx,
         )
         .child(path("sharing.local", local, cx));
-        let about =
-            "Shared items appear in Changes; commit them when ready. Run records stay local.";
+        let about = if repo_read_only {
+            "Read only knowledge base repository — store moves and default changes are disabled."
+        } else {
+            "Shared items appear in Changes; commit them when ready. Run records stay local."
+        };
         page = page.child(card(Some("Store"), Some(about.into()), [store], cx));
         let defaults = Kind::ALL.map(|kind| {
             let shared = defaults.get(&kind) == Some(&Scope::Shared);
             let label = format!("Share new {}", kind.title().to_lowercase());
             let id = SharedString::from(format!("sharing.default.{}", kind.dir()));
             item(kind.title(), None, cx).child(toggle(id, shared, label, window, cx).when(
-                !self.busy,
+                !self.busy && !repo_read_only,
                 |t| {
                     t.on_hint_click(cx.listener(move |this, _, _, cx| {
                         let to = if shared { Scope::Local } else { Scope::Shared };

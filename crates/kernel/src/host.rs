@@ -438,8 +438,19 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
             .map(String::from)
             .or_else(|| (repos.len() == 1).then(|| repos[0].info.path.clone()))
     };
+    let knowledge: Vec<RepoInfo> = if who.subject.is_none() {
+        workspace
+            .repos_in(scope)
+            .iter()
+            .filter(|r| r.read_only && r.worktree_of.is_none())
+            .cloned()
+            .collect()
+    } else {
+        vec![]
+    };
     Snap {
         repos,
+        knowledge,
         catalog,
         mission: who.workset.clone().filter(|_| who.can.contains(&"mission")),
         awaiting_repos,

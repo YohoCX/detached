@@ -171,6 +171,16 @@ impl Render for Page {
                     .test_support(),
             );
         };
+        if Workspace::get(cx).is_read_only_in(scope, repo) {
+            return page.child(
+                muted(
+                    "Read only knowledge base repository — worktrees are disabled.",
+                    cx,
+                )
+                .id("worktrees.readOnly")
+                .test_support(),
+            );
+        }
         let recipe = self
             .recipe
             .as_ref()

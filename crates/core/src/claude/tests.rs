@@ -82,6 +82,50 @@ fn a_session_chat_passes_its_checkout_flags_at_open_and_resume() {
     assert!(!args.iter().any(|a| a == "--add-dir"));
 }
 
+#[test]
+fn knowledge_roots_pass_add_dir_deny_rules_and_prompt_context() {
+    let run = boot();
+    let kb = run.sb.path("kb-docs");
+    std::fs::create_dir_all(&kb).unwrap();
+    let kb_str = kb.display().to_string();
+    let mut spec = chat(&run);
+    spec.trusted = true;
+    spec.knowledge = vec![backend::KnowledgeRoot {
+        name: "kb-docs".into(),
+        path: kb_str.clone(),
+    }];
+    let s = open(&run, &spec).unwrap();
+    let (argv, _) = turn(&s, "argv");
+    drop(s);
+
+    let args: Vec<String> = serde_json::from_str(&argv).expect("argv json");
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--add-dir" && w[1] == kb_str),
+        "{args:?}"
+    );
+    let rule = rule_path(&kb);
+    let disallowed = args
+        .iter()
+        .find(|a| a.starts_with("--disallowedTools="))
+        .expect("disallowedTools");
+    for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+        assert!(
+            disallowed.contains(&format!("{tool}({rule}/**)")),
+            "{disallowed}"
+        );
+    }
+    assert!(
+        disallowed.contains(&format!("Bash(rm *{kb_str}*)")),
+        "{disallowed}"
+    );
+    let prompt = after(&args, "--append-system-prompt").expect("system prompt");
+    assert!(
+        prompt.contains(&format!("Knowledge base, read only: kb-docs — {kb_str}")),
+        "{prompt}"
+    );
+}
+
 /// Events until `end` holds for the text said so far and one event, which is kept.
 fn until(rx: &Receiver<Event>, end: impl Fn(&str, &Event) -> bool) -> (String, Vec<Event>) {
     let (mut said, mut all) = (String::new(), vec![]);

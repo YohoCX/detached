@@ -292,6 +292,7 @@ mod tests {
                         name: "repo".into(),
                         folder: "/".into(),
                         worktree_of: None,
+                        read_only: false,
                     }],
                     Default::default(),
                     vec![],

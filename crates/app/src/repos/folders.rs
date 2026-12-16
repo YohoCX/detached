@@ -1,4 +1,5 @@
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -8,10 +9,10 @@ use kernel::calls::{Folders, Scope, WorkspaceEdit};
 
 use crate::shell;
 use crate::util::folder_name;
-use ui::key_hints::HintClick;
+use ui::key_hints::{HintChange, HintClick};
 use ui::{self, Layer, overlay, space, theme};
 
-pub(super) fn open(scope: Scope, window: &mut Window, cx: &mut App) {
+pub(super) fn open_with_mode(scope: Scope, read_only: bool, window: &mut Window, cx: &mut App) {
     let picker = cx.new(|cx| {
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path"));
         let input = cx.subscribe(&path, |picker: &mut Picker, _, event, cx| match event {
@@ -22,6 +23,7 @@ pub(super) fn open(scope: Scope, window: &mut Window, cx: &mut App) {
         let mut picker = Picker {
             scope,
             path,
+            read_only,
             folders: None,
             browsed: String::new(),
             save_error: None,
@@ -49,6 +51,7 @@ pub(super) fn open(scope: Scope, window: &mut Window, cx: &mut App) {
 struct Picker {
     scope: Scope,
     path: Entity<InputState>,
+    read_only: bool,
     folders: Option<Folders>,
     browsed: String,
     save_error: Option<String>,
@@ -105,7 +108,12 @@ impl Picker {
             return;
         };
         let scope = self.scope.clone();
-        let task = scope.edit_workspace(cx, WorkspaceEdit::AddFolder(folder));
+        let edit = if self.read_only {
+            WorkspaceEdit::AddKnowledgeFolder(folder)
+        } else {
+            WorkspaceEdit::AddFolder(folder)
+        };
+        let task = scope.edit_workspace(cx, edit);
         let this = cx.weak_entity();
         self.save_error = None;
         self.saving = true;
@@ -224,8 +232,20 @@ impl Render for Picker {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .justify_end()
+                        .justify_between()
                         .gap(space::SM)
+                        .child(
+                            Checkbox::new("repos.addFolderReadOnly")
+                                .checked(self.read_only)
+                                .label("Use as knowledge base (read-only)")
+                                .on_hint_change(
+                                    !self.saving,
+                                    cx.listener(|this, checked: &bool, _, cx| {
+                                        this.read_only = *checked;
+                                        cx.notify();
+                                    }),
+                                ),
+                        )
                         .when(
                             !self.saving && self.path.read(cx).value().trim() != self.browsed,
                             |d| d.child("Browse the entered path before adding it."),

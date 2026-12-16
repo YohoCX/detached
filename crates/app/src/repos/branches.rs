@@ -55,6 +55,17 @@ pub fn toggle(window: &mut Window, cx: &mut App) {
 }
 
 pub fn open_for(intent: Intent, repo: Option<String>, window: &mut Window, cx: &mut App) {
+    let w = Workspace::get(cx);
+    let target = repo.as_deref().or_else(|| w.session_current());
+    if let Some(path) = target.filter(|p| w.is_read_only(p)) {
+        let name = w.name_of(path).to_owned();
+        say(
+            format!("{name} is a read-only knowledge base repository."),
+            true,
+            cx,
+        );
+        return;
+    }
     if is_open(window, cx) {
         overlay::close(window, cx);
     }
@@ -88,6 +99,7 @@ impl Render for Widget {
         let t = theme(cx);
         let w = Workspace::get(cx);
         let current = w.session_current();
+        let read_only = current.is_some_and(|p| w.is_read_only(p));
         let st = current
             .and_then(|p| Repo::get(cx, p))
             .and_then(Repo::status);
@@ -116,16 +128,19 @@ impl Render for Widget {
         };
         widget("branches", "Branches", aria, is_open(window, cx), cx)
             .max_w(theme::control::branch_max())
-            .map(|b| match current.is_some() {
-                false => b.opacity(0.5),
+            .map(|b| match current.is_some() && !read_only {
+                false => b.opacity(if read_only { 0.85 } else { 0.5 }),
                 true => b.on_hint_click(|_, window, cx| toggle(window, cx)),
             })
             .child(
                 div()
                     .flex()
                     .flex_none()
-                    .text_color(t.accent)
-                    .child(Icon::Branch.size(theme::control::ICON)),
+                    .text_color(if read_only { t.muted } else { t.accent })
+                    .child(
+                        if read_only { Icon::Book } else { Icon::Branch }
+                            .size(theme::control::ICON),
+                    ),
             )
             .when_some(repo_name, |b, name| {
                 b.child(
@@ -139,6 +154,7 @@ impl Render for Widget {
                 )
             })
             .child(div().min_w_0().truncate().child(label))
+            .children(read_only.then(|| ui::badge("Read only", t.muted, cx)))
             .children(counts.into_iter().map(|c| {
                 div()
                     .flex_none()
@@ -147,7 +163,7 @@ impl Render for Widget {
                     .text_color(t.muted)
                     .child(c)
             }))
-            .child(caret(cx))
+            .when(!read_only, |b| b.child(caret(cx)))
     }
 }
 

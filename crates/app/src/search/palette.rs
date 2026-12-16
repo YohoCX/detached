@@ -270,7 +270,7 @@ impl Palette {
             if self.mode.is_none()
                 || matches!(
                     mode,
-                    Some(Mode::Checkout(_) | Mode::Session | Mode::Tabs | Mode::Vcs)
+                    Some(Mode::Checkout(_, _) | Mode::Session | Mode::Tabs | Mode::Vcs)
                 )
             {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -346,7 +346,7 @@ impl Palette {
             (Some(Mode::Session), _) if history_session(cx).is_some() => "Search chats".into(),
             (Some(Mode::Session), _) => "Search sessions, chats, tabs, or !123".into(),
             (Some(Mode::Tabs), _) => "Switch to a tab in this pane".into(),
-            (Some(Mode::Checkout(_)), _) => "Search checkouts".into(),
+            (Some(Mode::Checkout(_, _)), _) => "Search checkouts".into(),
             _ => "Type to search".into(),
         };
         if *self.input.read(cx).presentation().placeholder() != placeholder {
@@ -688,10 +688,11 @@ impl Palette {
                     .collect();
                 hits(&items, &query)
             }
-            Some(Mode::Checkout(_)) => {
+            Some(Mode::Checkout(_, writable)) => {
                 let items: Vec<_> = Workspace::get(cx)
                     .session_repos()
                     .iter()
+                    .filter(|repo| !writable || !repo.read_only)
                     .map(|repo| Item::Checkout {
                         name: repo.name.clone(),
                         path: repo.path.clone(),
