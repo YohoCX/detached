@@ -754,34 +754,6 @@ fn event_popover_anchors_to_ci_failure_and_council_finding(cx: &mut TestAppConte
     app.click("rail.overview");
     app.click("title.rightRail");
 
-    // Stamp the fake pipeline as recent so it does not age-fold under All.
-    wait_until(&mut app, |cx| {
-        cx.update(|_, cx| {
-            kernel::forge::loaded_pipelines(cx, &gl_path).is_some_and(|r| {
-                r.read(cx)
-                    .value
-                    .as_ref()
-                    .is_some_and(|v| v.iter().any(|p| p.id == 4812))
-            })
-        })
-    });
-    let now = detached_core::council::record::now() / 1000;
-    app.update(|w, cx| {
-        if let Some(res) = kernel::forge::loaded_pipelines(cx, &gl_path) {
-            res.update(cx, |r, cx| {
-                if let Some(list) = &mut r.value {
-                    for p in list {
-                        p.created = now;
-                        p.started = Some(now);
-                        p.finished = Some(now);
-                    }
-                }
-                cx.notify();
-            });
-        }
-        w.refresh();
-    });
-
     wait_until(&mut app, |cx| {
         let labels: Vec<String> = (0..6usize)
             .filter_map(|i| label(cx, ("right.event", i)))

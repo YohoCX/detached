@@ -1346,6 +1346,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
     let dismissed = stored_ids(DISMISSED_EVENTS_KEY, cx);
     let read_ids = stored_ids(READ_EVENTS_KEY, cx);
     let mut seen_council: HashSet<(String, String, String)> = HashSet::new();
+    let mut attention = Vec::new();
     let mut recent = Vec::new();
     let mut older = Vec::new();
 
@@ -1354,10 +1355,12 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
             let r = res.read(cx);
             if r.error.is_none()
                 && let Some(list) = &r.value
-                && let Some(p) = list.iter().find(|p| p.status == PipelineStatus::Failed)
             {
-                let id = format!("ci:{repo}:{}", p.id);
-                if !dismissed.contains(&id) {
+                for (p, current) in branch_failures(list) {
+                    let id = format!("ci:{repo}:{}", p.id);
+                    if dismissed.contains(&id) {
+                        continue;
+                    }
                     let at = p.finished.or(p.started).unwrap_or(p.created);
                     let read = read_ids.contains(&id);
                     let event = RailEvent {
@@ -1377,7 +1380,9 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                             pipeline: p.clone(),
                         }),
                     };
-                    if at > 0 && now.saturating_sub(at) > RECENT_EVENT_MAX_AGE {
+                    if current {
+                        attention.push(event);
+                    } else if at > 0 && now.saturating_sub(at) > RECENT_EVENT_MAX_AGE {
                         older.push(event);
                     } else {
                         recent.push(event);
@@ -1497,11 +1502,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                             first_finding: finding_ids.first().map(|s| (*s).to_owned()),
                         }),
                     };
-                    if now.saturating_sub(at) > RECENT_EVENT_MAX_AGE {
-                        older.push(event);
-                    } else {
-                        recent.push(event);
-                    }
+                    attention.push(event);
                 }
             }
         }
@@ -1548,7 +1549,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
             read: !e.unread,
             kind: RailEventKind::Log(e.clone()),
         };
-        if now.saturating_sub(e.at) > RECENT_EVENT_MAX_AGE {
+        if e.at > 0 && now.saturating_sub(e.at) > RECENT_EVENT_MAX_AGE {
             older.push(event);
         } else {
             recent.push(event);
@@ -1560,11 +1561,38 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
         Signal::Wait => 1,
         _ => 2,
     };
+    attention.sort_by_key(|e| (std::cmp::Reverse(e.at), rank(e.signal)));
     recent.sort_by_key(|e| (std::cmp::Reverse(e.at), rank(e.signal)));
     older.sort_by_key(|e| (std::cmp::Reverse(e.at), rank(e.signal)));
-    recent.truncate(12);
+    attention.extend(recent);
+    attention.truncate(12);
     older.truncate(12);
-    RailEvents { recent, older }
+    RailEvents {
+        recent: attention,
+        older,
+    }
+}
+
+fn branch_failures(list: &[Pipeline]) -> Vec<(&Pipeline, bool)> {
+    let mut by_branch = BTreeMap::new();
+    for p in list {
+        let key = (p.project.path.as_str(), p.ref_.as_str(), p.workflow_id);
+        let entry: &mut (&Pipeline, Option<&Pipeline>) = by_branch.entry(key).or_insert((p, None));
+        if (p.created, p.id) > (entry.0.created, entry.0.id) {
+            entry.0 = p;
+        }
+        if p.status == PipelineStatus::Failed
+            && entry
+                .1
+                .is_none_or(|f| (p.created, p.id) > (f.created, f.id))
+        {
+            entry.1 = Some(p);
+        }
+    }
+    by_branch
+        .into_values()
+        .filter_map(|(latest, failed)| failed.map(|p| (p, latest.id == p.id)))
+        .collect()
 }
 
 /// Replaceable seam for M6's gate output compressor: pulls failing test/error lines out of a log.
@@ -1657,5 +1685,41 @@ mod tests {
             status(&b, Ok(clean), cx);
             row(cx, "2 repos", "clean");
         });
+    }
+
+    #[test]
+    fn branch_failures_marks_only_latest_per_branch_and_workflow_as_current() {
+        use detached_core::types::Project;
+
+        let make = |id, ref_: &str, wf, created, status| Pipeline {
+            id,
+            workflow_id: wf,
+            project: Project {
+                host: "gh".into(),
+                path: "org/app".into(),
+            },
+            status,
+            ref_: ref_.into(),
+            sha: "abc".into(),
+            source: "push".into(),
+            created,
+            started: Some(created),
+            finished: Some(created),
+            web_url: String::new(),
+            cancellable: false,
+            retryable: false,
+        };
+        let list = vec![
+            make(1, "feat", Some(10), 100, PipelineStatus::Failed),
+            make(2, "feat", Some(20), 200, PipelineStatus::Success),
+            make(3, "main", Some(10), 100, PipelineStatus::Failed),
+            make(4, "main", Some(10), 200, PipelineStatus::Success),
+            make(5, "green", None, 100, PipelineStatus::Success),
+        ];
+        let got: Vec<(u64, bool)> = branch_failures(&list)
+            .into_iter()
+            .map(|(p, cur)| (p.id, cur))
+            .collect();
+        assert_eq!(got, vec![(1, true), (3, false)]);
     }
 }

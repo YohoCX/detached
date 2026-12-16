@@ -702,26 +702,14 @@ fn right_rail_loads_ci_failure_for_non_current_repo_without_session_room(cx: &mu
     );
 
     // Stay in Overview (no Session Room mounted) with `github` still current.
-    let has_ci_failure = |cx: &mut VisualTestContext| {
+    app.click("title.rightRail");
+    wait_until(&mut app, |cx| {
         (0..8usize).any(|i| {
             cx.find(("right.event", i))
                 .and_then(|e| e.label().map(String::from))
                 .is_some_and(|l| l.contains("CI failed"))
         })
-    };
-    app.click("title.rightRail");
-    // The fake pipeline uses a fixed historical timestamp, so it folds under All once loaded.
-    wait_until(&mut app, |cx| {
-        has_ci_failure(cx)
-            || cx
-                .find("right.empty")
-                .and_then(|e| e.label().map(String::from))
-                .is_some_and(|l| l.contains("older under All"))
     });
-    if !has_ci_failure(&mut app) {
-        app.click("right.events.all");
-        wait_until(&mut app, has_ci_failure);
-    }
     assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),
         Some(github)

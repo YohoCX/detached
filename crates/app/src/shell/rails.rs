@@ -789,7 +789,7 @@ pub(super) fn right_rail(
     };
     let all_tip: SharedString = if has_older {
         if show_all_events {
-            "Hide events older than 3 days".into()
+            "Hide older resolved events".into()
         } else {
             format!("Show {} older event(s)", events_data.older.len()).into()
         }

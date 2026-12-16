@@ -313,7 +313,9 @@ fn resolved_council_event_goes_away_when_findings_are_dismissed(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn clear_removes_only_read_events_and_old_events_fold_under_all(cx: &mut TestAppContext) {
+fn clear_removes_only_read_events_and_old_logs_fold_while_open_findings_stay(
+    cx: &mut TestAppContext,
+) {
     let mut repo_path = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "api");
@@ -334,17 +336,31 @@ fn clear_removes_only_read_events_and_old_events_fold_under_all(cx: &mut TestApp
     app.click("rail.overview");
     app.click("title.rightRail");
 
-    // Old event (> 3 days) is folded under All; rail shows short empty state instead of noise.
+    // An old unresolved council finding stays visible without unfolding All.
+    wait_until(app, |cx| {
+        label(cx, ("right.event", 0usize))
+            .is_some_and(|l| l.contains("Council review of api (stale-branch): 1 finding"))
+    });
+    app.click(("right.event.dismiss", 0usize));
+    wait_until(app, |cx| cx.find(("right.event", 0usize)).is_none());
+
+    // An old log event (> 3 days) folds under All.
+    let five_days_ago = detached_core::council::record::now() / 1000 - (5 * 24 * 60 * 60);
+    app.activity(|a, cx| {
+        a.record(Level::Info, "Old background note", cx);
+        if let Some(entry) = a.log.last_mut() {
+            entry.at = five_days_ago;
+        }
+    });
     wait_until(app, |cx| {
         label(cx, "right.empty").is_some_and(|l| l.contains("1 older under All"))
     });
     assert!(app.find(("right.event", 0usize)).is_none());
 
-    // Clicking All unfolds the older event.
+    // Clicking All unfolds the older log event, and clicking again folds it back.
     app.click("right.events.all");
     wait_until(app, |cx| {
-        label(cx, ("right.event", 0usize))
-            .is_some_and(|l| l.contains("Council review of api (stale-branch): 1 finding"))
+        label(cx, ("right.event", 0usize)).as_deref() == Some("Old background note")
     });
     app.click("right.events.all");
     wait_until(app, |cx| cx.find(("right.event", 0usize)).is_none());
@@ -477,16 +493,18 @@ fn worktree_council_runs_do_not_duplicate_and_open_owning_checkout(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn old_ci_failure_folds_under_all(cx: &mut TestAppContext) {
+fn old_failing_latest_pipeline_stays_visible_while_superseded_or_green_folds(
+    cx: &mut TestAppContext,
+) {
     let (mut app, forge, mut seed) = open_forge(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
 
     let gl_repo = app.sb.forge_dir().join("gitlab");
     let head_sha = app.sb.git(&gl_repo, &["rev-parse", "origin/feature"]);
-    seed.projects[0].pipelines = vec![Pipeline {
+    let failed_5100 = Pipeline {
         id: 5100,
         r#ref: "feature".into(),
-        sha: head_sha,
+        sha: head_sha.clone(),
         status: Status::Failed,
         jobs: vec![Job {
             id: 5101,
@@ -496,8 +514,9 @@ fn old_ci_failure_folds_under_all(cx: &mut TestAppContext) {
             log: "FAILED old_test\n".into(),
         }],
         source: None,
-    }];
-    forge.reset(seed);
+    };
+    seed.projects[0].pipelines = vec![failed_5100.clone()];
+    forge.reset(seed.clone());
 
     let gl_path = app.workspace(|w, cx| {
         let path = w
@@ -544,6 +563,66 @@ fn old_ci_failure_folds_under_all(cx: &mut TestAppContext) {
         w.refresh();
     });
 
+    // Latest pipeline is failing: visible without unfolding even though it is 5 days old.
+    wait_until(&mut app, |cx| {
+        label(cx, ("right.event", 0usize)).is_some_and(|l| l.contains("CI failed · #5100"))
+    });
+    assert!(app.find("right.empty").is_none());
+
+    // A newer green pipeline supersedes #5100: the old failure now folds under All.
+    let green_5102 = Pipeline {
+        id: 5102,
+        r#ref: "feature".into(),
+        sha: head_sha.clone(),
+        status: Status::Success,
+        jobs: vec![Job {
+            id: 5103,
+            name: "test".into(),
+            stage: "test".into(),
+            status: Status::Success,
+            log: "ok\n".into(),
+        }],
+        source: None,
+    };
+    seed.projects[0].pipelines = vec![green_5102.clone(), failed_5100];
+    forge.reset(seed.clone());
+    app.update(|_, cx| {
+        if let Some(res) = kernel::forge::loaded_pipelines(cx, &gl_path) {
+            res.update(cx, |r, cx| r.refresh(cx));
+        }
+    });
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            kernel::forge::loaded_pipelines(cx, &gl_path).is_some_and(|r| {
+                r.read(cx)
+                    .value
+                    .as_ref()
+                    .is_some_and(|v| v.iter().any(|p| p.id == 5102))
+            })
+        })
+    });
+    let four_days_ago = five_days_ago + 24 * 60 * 60;
+    app.update(|w, cx| {
+        if let Some(res) = kernel::forge::loaded_pipelines(cx, &gl_path) {
+            res.update(cx, |r, cx| {
+                if let Some(list) = &mut r.value {
+                    for p in list {
+                        let ts = if p.id == 5102 {
+                            four_days_ago
+                        } else {
+                            five_days_ago
+                        };
+                        p.created = ts;
+                        p.started = Some(ts);
+                        p.finished = Some(ts);
+                    }
+                }
+                cx.notify();
+            });
+        }
+        w.refresh();
+    });
+
     wait_until(&mut app, |cx| {
         label(cx, "right.empty").is_some_and(|l| l.contains("1 older under All"))
     });
@@ -552,5 +631,18 @@ fn old_ci_failure_folds_under_all(cx: &mut TestAppContext) {
     app.click("right.events.all");
     wait_until(&mut app, |cx| {
         label(cx, ("right.event", 0usize)).is_some_and(|l| l.contains("CI failed · #5100"))
+    });
+
+    // A branch with only an old green pipeline shows no failing CI event.
+    seed.projects[0].pipelines = vec![green_5102];
+    forge.reset(seed);
+    app.update(|_, cx| {
+        if let Some(res) = kernel::forge::loaded_pipelines(cx, &gl_path) {
+            res.update(cx, |r, cx| r.refresh(cx));
+        }
+    });
+    wait_until(&mut app, |cx| {
+        cx.find(("right.event", 0usize)).is_none()
+            && label(cx, "right.empty").is_some_and(|l| !l.contains("older under All"))
     });
 }

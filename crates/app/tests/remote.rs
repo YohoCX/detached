@@ -132,22 +132,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     for app in [&mut home, &mut client] {
         app.click("rail.overview");
         app.click("title.rightRail");
-        // The fake pipeline uses a fixed historical timestamp, so it folds under All once loaded.
-        wait_until(app, |cx| {
-            event(cx, "CI failed").is_some()
-                || (cx.update(|_, cx| {
-                    kernel::forge::loaded_pipelines(cx, &repo).is_some_and(|r| {
-                        r.read(cx)
-                            .value
-                            .as_ref()
-                            .is_some_and(|v| v.iter().any(|p| p.id == 4812))
-                    })
-                }) && cx.find("right.events.all").is_some())
-        });
-        if event(app, "CI failed").is_none() {
-            app.click("right.events.all");
-            wait_until(app, |cx| event(cx, "CI failed").is_some());
-        }
+        wait_until(app, |cx| event(cx, "CI failed").is_some());
         let ci = event(app, "CI failed").unwrap();
         app.click(("right.event", ci));
         wait_until(app, |cx| {
