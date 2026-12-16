@@ -2802,7 +2802,7 @@ fn archived_session_council_findings_do_not_leak_into_live_session_or_right_rail
     settle(app);
     assert!(
         !(0usize..12)
-            .any(|i| label(app, ("right.event", i)).is_some_and(|l| l.contains("Council finding"))),
+            .any(|i| label(app, ("right.event", i)).is_some_and(|l| l.contains("Council review"))),
         "archived findings must not appear in right rail"
     );
 
@@ -2828,7 +2828,7 @@ fn archived_session_council_findings_do_not_leak_into_live_session_or_right_rail
     app.press("escape");
     wait_until(app, |cx| {
         (0usize..12)
-            .any(|i| label(cx, ("right.event", i)).is_some_and(|l| l.contains("Council finding")))
+            .any(|i| label(cx, ("right.event", i)).is_some_and(|l| l.contains("Council review")))
     });
     assert!(
         !(0usize..12).any(|i| label(app, ("right.event", i))

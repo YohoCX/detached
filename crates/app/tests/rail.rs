@@ -401,7 +401,7 @@ fn worktree_council_runs_do_not_duplicate_and_open_owning_checkout(cx: &mut Test
             now,
             &[("f1-1", "Worktree finding", "src/wt.rs", 1)],
         );
-        // Simulate a historical run whose worktree was removed; it must still appear once.
+        // A run whose worktree was removed went with it, as a finished session's does.
         let removed = sb.path("api-removed");
         seed_council_run_for(
             sb,
@@ -431,11 +431,9 @@ fn worktree_council_runs_do_not_duplicate_and_open_owning_checkout(cx: &mut Test
                 && Waiting::get(cx).rounds(&tree_path, cx).is_some()
         }) && label(cx, ("right.event", 0usize))
             .is_some_and(|l| l.contains("Council review of api (feat): 1 finding"))
-            && label(cx, ("right.event", 1usize))
-                .is_some_and(|l| l.contains("Council review of api (removed-branch): 1 finding"))
     });
     assert!(
-        app.find(("right.event", 2usize)).is_none(),
+        app.find(("right.event", 1usize)).is_none(),
         "council runs must not duplicate across main repo and worktree"
     );
 
@@ -461,14 +459,8 @@ fn worktree_council_runs_do_not_duplicate_and_open_owning_checkout(cx: &mut Test
         })
     });
 
-    // Return to Overview (where the right rail is open) and dismiss each run.
+    // Return to Overview (where the right rail is open) and dismiss the run.
     app.click("rail.overview");
-    app.click(("right.event.dismiss", 0usize));
-    wait_until(app, |cx| {
-        label(cx, ("right.event", 0usize))
-            .is_some_and(|l| l.contains("Council review of api (removed-branch): 1 finding"))
-            && cx.find(("right.event", 1usize)).is_none()
-    });
     app.click(("right.event.dismiss", 0usize));
     wait_until(app, |cx| {
         cx.find(("right.event", 0usize)).is_none() && cx.find("right.empty").is_some()

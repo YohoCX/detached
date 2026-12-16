@@ -1481,8 +1481,15 @@ fn main_checkouts_new_chat_opens_without_picker_and_context_lists_repos(cx: &mut
             })
             .collect();
         assert!(text.contains("--append-system-prompt"), "{text}");
-        assert!(text.contains(&api), "{text}");
-        assert!(text.contains(&web), "{text}");
+        // The fake echoes its argv as JSON, which doubles Windows' backslashes.
+        let quoted = |p: &str| {
+            serde_json::to_string(p)
+                .unwrap()
+                .trim_matches('"')
+                .to_owned()
+        };
+        assert!(text.contains(&quoted(&api)), "{text}");
+        assert!(text.contains(&quoted(&web)), "{text}");
     });
 
     // Explicit repo action still asks via the checkout picker and stays scoped to that checkout.
@@ -1613,7 +1620,8 @@ fn multi_folder_main_new_chat_scopes_sibling_repos_in_ui_and_prompt(cx: &mut Tes
             })
             .collect();
         assert!(text.contains("--add-dir"), "{text}");
-        assert!(text.contains(sibling), "{text}");
+        let quoted = serde_json::to_string(sibling).unwrap();
+        assert!(text.contains(quoted.trim_matches('"')), "{text}");
     });
 }
 

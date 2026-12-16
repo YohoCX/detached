@@ -561,13 +561,14 @@ mod tests {
     #[test]
     fn shortens_paths_and_counts_repos_separately_from_worktrees() {
         let home = Some(Path::new("/Users/me"));
+        let short = |p: &str, home| shorten_path(p, home).replace('\\', "/");
         assert_eq!(
-            shorten_path("/Users/me/dev/work/typescript/", home),
+            short("/Users/me/dev/work/typescript/", home),
             "~/dev/work/typescript"
         );
-        assert_eq!(shorten_path("/Users/me", home), "~");
-        assert_eq!(shorten_path("/Users/me2/dev", home), "/Users/me2/dev");
-        assert_eq!(shorten_path("/srv/app/", None), "/srv/app");
+        assert_eq!(short("/Users/me", home), "~");
+        assert_eq!(short("/Users/me2/dev", home), "/Users/me2/dev");
+        assert_eq!(short("/srv/app/", None), "/srv/app");
 
         let info = |path: &str, worktree_of: Option<&str>| RepoInfo {
             path: path.into(),
