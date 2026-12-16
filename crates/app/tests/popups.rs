@@ -11,6 +11,7 @@ use detached_forge_fake::{Job, Pipeline, Status};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::{Level, Notice, ToastAction, ToastSignal};
+use kernel::doc::Doc;
 use kernel::session::Answer;
 use kernel::waiting::{Kind, Waiting};
 
@@ -748,15 +749,45 @@ fn event_popover_anchors_to_ci_failure_and_council_finding(cx: &mut TestAppConte
         kernel::council::refresh(cx, &gl_path);
     });
     settle(&app);
+    app.activity(|a, cx| a.record(Level::Warn, "Disk cache rebuilt", cx));
     app.click("rail.overview");
     app.click("title.rightRail");
+
+    // Stamp the fake pipeline as recent so it does not age-fold under All.
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            kernel::forge::loaded_pipelines(cx, &gl_path).is_some_and(|r| {
+                r.read(cx)
+                    .value
+                    .as_ref()
+                    .is_some_and(|v| v.iter().any(|p| p.id == 4812))
+            })
+        })
+    });
+    let now = detached_core::council::record::now() / 1000;
+    app.update(|w, cx| {
+        if let Some(res) = kernel::forge::loaded_pipelines(cx, &gl_path) {
+            res.update(cx, |r, cx| {
+                if let Some(list) = &mut r.value {
+                    for p in list {
+                        p.created = now;
+                        p.started = Some(now);
+                        p.finished = Some(now);
+                    }
+                }
+                cx.notify();
+            });
+        }
+        w.refresh();
+    });
 
     wait_until(&mut app, |cx| {
         let labels: Vec<String> = (0..6usize)
             .filter_map(|i| label(cx, ("right.event", i)))
             .collect();
         labels.iter().any(|l| l.contains("CI failed"))
-            && labels.iter().any(|l| l.contains("Council finding"))
+            && labels.iter().any(|l| l.contains("Council review of"))
+            && labels.iter().any(|l| l.contains("Disk cache rebuilt"))
     });
 
     let find_event = |cx: &mut VisualTestContext, needle: &str| {
@@ -785,19 +816,20 @@ fn event_popover_anchors_to_ci_failure_and_council_finding(cx: &mut TestAppConte
             .is_some_and(|e| e.visible())
     );
 
-    // 2. Clicking another event replaces the popover cleanly (no Back stack): Fix + Defer.
-    let council_ix = find_event(&mut app, "Council finding");
-    app.click(("right.event", council_ix));
+    // 2. Clicking a log event replaces the popover cleanly (no Back stack) and offers Dismiss.
+    let log_ix = find_event(&mut app, "Disk cache rebuilt");
+    app.click(("right.event", log_ix));
     assert!(app.find("overlay.back").is_none());
-    assert!(app.find("event.popover.fix").is_some());
-    assert!(app.find("event.popover.defer").is_some());
-    app.click("event.popover.defer");
-    assert!(app.find("event.popover").is_none());
-    assert!(
-        app.read_from_clipboard()
-            .and_then(|c| c.text())
-            .is_some_and(|t| t.contains("Validate group id path"))
-    );
+    assert!(app.find("event.popover.copy").is_some());
+    assert!(app.find("event.popover.dismiss").is_some());
+
+    // 3. Clicking a council run event closes the popover and opens the council run directly.
+    let council_ix = find_event(&mut app, "Council review of");
+    app.click(("right.event", council_ix));
+    wait_until(&mut app, |cx| {
+        cx.find("event.popover").is_none()
+            && cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Council { .. })))
+    });
 }
 
 #[gpui_kit::test]
@@ -1257,35 +1289,32 @@ fn tab_reaches_buttons_and_f_labels_former_plain_click_targets(cx: &mut TestAppC
 fn event_popover_mission_peek_and_toasts_stay_reachable_at_720x480_with_large_text(
     cx: &mut TestAppContext,
 ) {
-    let mut tree_path = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
         let tree = worktree(sb, "api", "renewal");
         sb.commit(&tree, "work.txt", "done\n", "session work");
         sessions::adopt(&sb.state, &ws, "Renewal", &[tree.display().to_string()]).unwrap();
-        seed_council_finding(sb, &tree);
-        tree_path = tree.display().to_string();
     });
 
     compact_large_text(app);
-    let api_path = app.workspace(|w, _| w.repos().first().map(|r| r.path.clone()).unwrap());
-    app.update(|_, cx| {
-        kernel::council::refresh(cx, &api_path);
-        kernel::council::refresh(cx, &tree_path);
-    });
+    app.activity(|a, cx| a.record(Level::Warn, "Repository hook skipped", cx));
     app.click("rail.overview");
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.rightRail"));
     wait_until(app, |cx| {
-        (0..8usize)
-            .any(|i| label(cx, ("right.event", i)).is_some_and(|l| l.contains("Council finding")))
+        (0..8usize).any(|i| {
+            label(cx, ("right.event", i)).is_some_and(|l| l.contains("Repository hook skipped"))
+        })
     });
     let idx = (0..8usize)
-        .find(|&i| label(app, ("right.event", i)).is_some_and(|l| l.contains("Council finding")))
+        .find(|&i| {
+            label(app, ("right.event", i)).is_some_and(|l| l.contains("Repository hook skipped"))
+        })
         .unwrap();
     app.click(("right.event", idx));
-    wait_until(app, |app| app.find("event.popover.fix").is_some());
-    assert_reachable(app, "event.popover.fix");
-    assert_reachable(app, "event.popover.defer");
+    wait_until(app, |app| app.find("event.popover.openEvents").is_some());
+    assert_reachable(app, "event.popover.dismiss");
+    assert_reachable(app, "event.popover.copy");
+    assert_reachable(app, "event.popover.openEvents");
     app.press("escape");
     wait_until(app, |app| app.find("event.popover").is_none());
 

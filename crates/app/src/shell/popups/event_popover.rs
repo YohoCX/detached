@@ -1,8 +1,6 @@
 //! Event popover anchored to a right-rail event row (no scrim): compressed CI failures with
-//! Full log toggle, Council finding with Fix/Defer, or log details.
+//! Full log toggle, or log details, with Dismiss.
 
-use detached_core::council::record::Disposition;
-use detached_core::council::track;
 use detached_core::types::{Job, PipelineStatus};
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
@@ -10,14 +8,12 @@ use gpui_kit::{
     IntoElement, ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Task,
     Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
-use kernel::calls::{CouncilAction, CouncilRef};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use crate::shell::data::{self, CiFailureEvent, CouncilFindingEvent, RailEvent, RailEventKind};
+use crate::shell::data::{self, CiFailureEvent, RailEvent, RailEventKind};
 use crate::shell::rails::section_label;
-use crate::{chat, council, dock, util};
+use crate::{chat, dock, util};
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer};
 use ui::theme::{mono, popup, segment};
@@ -35,8 +31,14 @@ enum CiLogState {
     Error(String),
 }
 
+enum PopoverKind {
+    Ci(Box<CiFailureEvent>),
+    Log(kernel::activity::Logged),
+}
+
 pub(crate) struct EventPopover {
     event: RailEvent,
+    kind: PopoverKind,
     ci_log: Option<CiLogState>,
     show_full_log: bool,
     _load: Task<()>,
@@ -78,15 +80,16 @@ async fn ci_log(
 }
 
 impl EventPopover {
-    fn new(event: RailEvent, cx: &mut Context<Self>) -> Self {
+    fn new(event: RailEvent, kind: PopoverKind, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             event,
+            kind,
             ci_log: None,
             show_full_log: false,
             _load: Task::ready(()),
         };
-        if let RailEventKind::CiFailure(ci) = &this.event.kind {
-            this.load_ci_log(ci.clone(), cx);
+        if let PopoverKind::Ci(ci) = &this.kind {
+            this.load_ci_log((**ci).clone(), cx);
         }
         this
     }
@@ -118,16 +121,23 @@ impl EventPopover {
     }
 
     fn header_title(&self) -> String {
-        match &self.event.kind {
-            RailEventKind::CiFailure(ci) => format!("CI failed · #{}", ci.pipeline.id),
-            RailEventKind::CouncilFinding(c) => {
-                format!(
-                    "Council finding {} · {}:{}",
-                    c.finding.id, c.finding.file, c.finding.line
-                )
-            }
-            RailEventKind::Log(_) => "Event".into(),
+        match &self.kind {
+            PopoverKind::Ci(ci) => format!("CI failed · #{}", ci.pipeline.id),
+            PopoverKind::Log(_) => "Event".into(),
         }
+    }
+
+    fn dismiss_button(&self, cx: &App) -> AnyElement {
+        let event = self.event.clone();
+        ui::quiet_button("event.popover.dismiss", "Dismiss", cx)
+            .test_support()
+            .h(segment::height())
+            .on_hint_click(move |_, w, cx| {
+                data::dismiss_event(&event, cx);
+                crate::shell::close_overlay(w, cx);
+                w.refresh();
+            })
+            .into_any_element()
     }
 
     fn render_header(&self, cx: &App) -> AnyElement {
@@ -281,6 +291,7 @@ impl EventPopover {
             .items_center()
             .justify_end()
             .gap(space::SM)
+            .child(self.dismiss_button(cx))
             .child(
                 ui::quiet_button("event.popover.fullLog", toggle_label, cx)
                     .test_support()
@@ -340,129 +351,6 @@ impl EventPopover {
         (body, foot)
     }
 
-    fn render_council(&self, c: &CouncilFindingEvent, cx: &App) -> (AnyElement, AnyElement) {
-        let t = theme(cx);
-        let badge = if c.verified { " · verified" } else { "" };
-        let meta = format!(
-            "{} · {} · {} / {}{badge}",
-            c.session_label, c.repo_name, c.task, c.round
-        );
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .child(
-                div()
-                    .font_family(mono(cx))
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(meta),
-            )
-            .child(
-                ui::card(div(), cx)
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .p(space::LG)
-                    .child(
-                        div()
-                            .text_size(text::body())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child(c.finding.title.clone()),
-                    )
-                    .when(!c.finding.body.is_empty(), |card| {
-                        card.child(
-                            div()
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child(c.finding.body.clone()),
-                        )
-                    })
-                    .when(!c.finding.fix.is_empty(), |card| {
-                        card.child(
-                            ui::card_inset(div(), cx)
-                                .p(space::MD)
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.fg)
-                                .child(c.finding.fix.clone()),
-                        )
-                    }),
-            )
-            .into_any_element();
-
-        let run = CouncilRef {
-            repo: c.repo.clone(),
-            task: c.task.clone(),
-            run: c.round.clone(),
-        };
-        let finding = c.finding.clone();
-        let scope = c.scope.clone();
-        let fix_scope = scope.id().clone();
-        let (f_repo, f_task, f_round, f_id) = (
-            c.repo.clone(),
-            c.task.clone(),
-            c.round.clone(),
-            c.finding.id.clone(),
-        );
-        let foot = div()
-            .flex()
-            .flex_wrap()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .justify_end()
-            .gap(space::SM)
-            .child(
-                ui::quiet_button("event.popover.defer", "Defer", cx)
-                    .test_support()
-                    .h(segment::height())
-                    .on_hint_click(move |_, w, cx| {
-                        let row = track::techdebt(&finding, &run.run);
-                        cx.write_to_clipboard(ClipboardItem::new_string(row));
-                        let task = scope.council_action(
-                            cx,
-                            run.clone(),
-                            CouncilAction::Dispose {
-                                finding: finding.id.clone(),
-                                disposition: Disposition::Deferred,
-                                reason: None,
-                            },
-                        );
-                        cx.spawn(async move |cx| {
-                            let res = task.await;
-                            cx.update(|cx| match res {
-                                Ok(()) => Activity::global(cx).update(cx, |a, cx| {
-                                    a.say("Finding deferred; TECHDEBT row copied", false, cx)
-                                }),
-                                Err(e) => Activity::global(cx)
-                                    .update(cx, |a, cx| a.say(e.to_string(), true, cx)),
-                            });
-                        })
-                        .detach();
-                        crate::shell::close_overlay(w, cx);
-                    }),
-            )
-            .child(
-                ui::primary_button("event.popover.fix", "Fix", cx)
-                    .test_support()
-                    .h(segment::height())
-                    .px(space::LG)
-                    .on_hint_click(move |_, w, cx| {
-                        if Workspace::get(cx).scope().id() != &fix_scope {
-                            return;
-                        }
-                        crate::shell::close_overlay(w, cx);
-                        crate::shell::enter_session(w, cx);
-                        council::show_finding(&f_repo, &f_task, &f_round, Some(&f_id), cx);
-                    }),
-            )
-            .into_any_element();
-
-        (body, foot)
-    }
-
     fn render_log(&self, logged: &kernel::activity::Logged, cx: &App) -> (AnyElement, AnyElement) {
         let t = theme(cx);
         let age = util::age(util::now() - logged.at);
@@ -498,6 +386,7 @@ impl EventPopover {
             .items_center()
             .justify_end()
             .gap(space::SM)
+            .child(self.dismiss_button(cx))
             .child(
                 ui::quiet_button("event.popover.copy", "Copy", cx)
                     .test_support()
@@ -526,10 +415,9 @@ impl EventPopover {
 impl Render for EventPopover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let (body, foot) = match &self.event.kind {
-            RailEventKind::CiFailure(ci) => self.render_ci(ci, cx),
-            RailEventKind::CouncilFinding(c) => self.render_council(c, cx),
-            RailEventKind::Log(l) => self.render_log(l, cx),
+        let (body, foot) = match &self.kind {
+            PopoverKind::Ci(ci) => self.render_ci(ci, cx),
+            PopoverKind::Log(l) => self.render_log(l, cx),
         };
         div()
             .id("event.popover")
@@ -575,6 +463,11 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let kind = match &event.kind {
+        RailEventKind::CiFailure(ci) => PopoverKind::Ci(Box::new(ci.clone())),
+        RailEventKind::Log(log) => PopoverKind::Log(log.clone()),
+        RailEventKind::CouncilRun(_) => return,
+    };
     let same = crate::shell::overlay_active(window, cx).as_deref() == Some(ID)
         && crate::shell::anchored_event(window, cx).as_deref() == Some(event.id.as_str());
     if same {
@@ -584,7 +477,7 @@ pub(crate) fn open(
     let event_id = event.id.clone();
     let replacing = crate::shell::overlay_active(window, cx).as_deref() == Some(ID);
     crate::shell::set_anchored_event(Some(event_id.clone()), window, cx);
-    let view = cx.new(|cx| EventPopover::new(event, cx));
+    let view = cx.new(|cx| EventPopover::new(event, kind, cx));
     let header_view = view.clone();
     let body_view = view.clone();
     let layer = Layer::new(ID, "Event", Kind::popover(at), move |_, _| {

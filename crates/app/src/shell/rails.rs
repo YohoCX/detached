@@ -23,10 +23,12 @@ use kernel::repo::Repo;
 use kernel::waiting::Entry;
 use kernel::workspace::Workspace;
 
-use super::data::{self, LiveTurn, RailEvent};
+use super::data::{self, LiveTurn, RailEvent, RailEventKind, RailEvents};
 use super::overview::OverviewState;
 use super::{ShellView, Side};
-use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, util, waiting};
+use crate::{
+    actions, chat, council, dock, files, keymap, processes, sessions, settings, util, waiting,
+};
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
 use ui::theme::{control, mono, rail, segment};
@@ -685,13 +687,29 @@ pub(super) fn slim_left(
 
 pub(super) fn right_rail(
     turns: &[LiveTurn],
-    events_list: &[RailEvent],
+    events_data: &RailEvents,
+    show_all_events: bool,
     anchored_event: Option<&str>,
     rail_width: Pixels,
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
     let now = util::now();
+    let older_shown: &[RailEvent] = if show_all_events {
+        &events_data.older
+    } else {
+        &[]
+    };
+    let has_visible = !events_data.recent.is_empty() || !older_shown.is_empty();
+    let has_older = !events_data.older.is_empty();
+    let all_clear = turns.is_empty() && !has_visible;
+    let read_shown: Vec<RailEvent> = events_data
+        .recent
+        .iter()
+        .chain(older_shown.iter())
+        .filter(|e| e.read)
+        .cloned()
+        .collect();
 
     let working_head = div()
         .flex()
@@ -720,7 +738,7 @@ pub(super) fn right_rail(
         .flex_col()
         .gap(space::MD)
         .child(working_head)
-        .when(turns.is_empty(), |d| {
+        .when(turns.is_empty() && !all_clear, |d| {
             d.child(
                 div()
                     .text_size(text::small())
@@ -739,23 +757,80 @@ pub(super) fn right_rail(
             )
         });
 
+    let all_label = if has_older && show_all_events {
+        "Recent"
+    } else {
+        "All"
+    };
+    let all_tip: SharedString = if has_older {
+        if show_all_events {
+            "Hide events older than 3 days".into()
+        } else {
+            format!("Show {} older event(s)", events_data.older.len()).into()
+        }
+    } else {
+        "Open full event log".into()
+    };
+    let events_actions = div()
+        .flex()
+        .items_center()
+        .gap(space::XS)
+        .when(!read_shown.is_empty(), |h| {
+            let to_clear = read_shown.clone();
+            h.child(
+                ui::quiet_button("right.events.clear", "Clear", cx)
+                    .test_support()
+                    .h(segment::height())
+                    .tooltip(|w, cx| Tooltip::new("Dismiss all read events").build(w, cx))
+                    .on_hint_click(move |_, w, cx| {
+                        data::clear_read_events(&to_clear, cx);
+                        w.refresh();
+                    }),
+            )
+        })
+        .when(has_older || !events_data.recent.is_empty(), |h| {
+            h.child(
+                ui::quiet_button("right.events.all", all_label, cx)
+                    .test_support()
+                    .h(segment::height())
+                    .tooltip(move |w, cx| Tooltip::new(all_tip.clone()).build(w, cx))
+                    .on_hint_click(move |_, w, cx| {
+                        if has_older {
+                            super::toggle_all_events(w, cx);
+                        } else {
+                            super::enter_session(w, cx);
+                            dock::open("events", w, cx);
+                        }
+                    }),
+            )
+        });
+
     let events_head = div()
         .flex()
         .items_center()
         .justify_between()
         .child(section_label("Events", cx))
-        .when(!events_list.is_empty(), |h| {
-            h.child(
-                ui::quiet_button("right.events.all", "All", cx)
-                    .test_support()
-                    .h(segment::height())
-                    .on_hint_click(|_, w, cx| {
-                        super::enter_session(w, cx);
-                        dock::open("events", w, cx);
-                    }),
-            )
-        });
+        .child(events_actions);
 
+    let empty_msg = if all_clear {
+        if has_older {
+            format!(
+                "Nothing running and no unread events. {} older under All.",
+                events_data.older.len()
+            )
+        } else {
+            "Nothing running and no unread events.".into()
+        }
+    } else if has_older {
+        format!(
+            "No recent events. {} older under All.",
+            events_data.older.len()
+        )
+    } else {
+        "No unread events.".into()
+    };
+
+    let recent_len = events_data.recent.len();
     let events = div()
         .id("right.events")
         .test_support()
@@ -763,108 +838,46 @@ pub(super) fn right_rail(
         .flex_col()
         .gap(space::XS)
         .child(events_head)
-        .when(events_list.is_empty(), |d| {
+        .when(!has_visible, |d| {
             d.child(
                 div()
+                    .id("right.empty")
+                    .test_support()
+                    .aria_label(empty_msg.clone())
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child("No events yet."),
+                    .child(empty_msg),
             )
         })
-        .children(events_list.iter().enumerate().map(|(i, e)| {
-            let active = anchored_event == Some(e.id.as_str());
-            let event = e.clone();
-            let row_y = Rc::new(Cell::new(None));
-            let row_y_click = row_y.clone();
-            ui::pressable(("right.event", i))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(e.label.clone())
-                .aria_selected(active)
-                .items_start()
-                .gap(space::MD)
-                .px(space::MD)
-                .py(space::SM)
-                .rounded(radius::ITEM)
-                .bg(if active { t.active_bg } else { t.card })
-                .when(active, |r| r.shadow(vec![ui::marker(cx)]))
-                .on_prepaint(move |bounds, w, cx| {
-                    row_y.set(Some(bounds.origin.y));
-                    if !active {
-                        return;
-                    }
-                    let vp = w.viewport_size();
-                    let rail_strip = rail_width + space::MD * 2.;
-                    let at = point(
-                        (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD),
-                        (bounds.origin.y - space::MD).max(rail::titlebar() + space::MD),
-                    );
-                    if super::popover_anchor(super::popups::event_popover::ID, w, cx)
-                        .is_some_and(|cur| cur != (at, rail_strip))
-                    {
-                        w.defer(cx, move |w, cx| {
-                            super::reposition_overlay(
-                                super::popups::event_popover::ID,
-                                at,
-                                rail_strip,
-                                w,
-                                cx,
-                            );
-                        });
-                    }
-                })
-                .when(!active, |r| r.hover(|s| s.bg(t.card_hover)))
-                .on_hint_click(move |click: &ClickEvent, w, cx| {
-                    let vp = w.viewport_size();
-                    let rail_strip = rail_width + space::MD * 2.;
-                    let x = (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD);
-                    let top = row_y_click.get().unwrap_or(click.position().y);
-                    let y = (top - space::MD).max(rail::titlebar() + space::MD);
-                    super::popups::open_event_popover(
-                        event.clone(),
-                        point(x, y),
-                        rail_strip,
-                        w,
-                        cx,
-                    );
-                })
-                .child(
-                    div()
-                        .w(rail::time())
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_right()
-                        .font_family(mono(cx))
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(util::age(now - e.at)),
+        .children(events_data.recent.iter().enumerate().map(|(i, e)| {
+            event_row(
+                i,
+                e,
+                anchored_event == Some(e.id.as_str()),
+                rail_width,
+                now,
+                cx,
+            )
+        }))
+        .when(show_all_events && !older_shown.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("right.events.older")
+                    .test_support()
+                    .pt(space::SM)
+                    .child(section_label("Older", cx)),
+            )
+            .children(older_shown.iter().enumerate().map(|(j, e)| {
+                event_row(
+                    recent_len + j,
+                    e,
+                    anchored_event == Some(e.id.as_str()),
+                    rail_width,
+                    now,
+                    cx,
                 )
-                .child(div().pt(space::SM).child(ui::signal_dot(e.signal, cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XXS)
-                        .child(
-                            div()
-                                .text_size(text::small())
-                                .text_color(t.fg)
-                                .child(e.label.clone()),
-                        )
-                        .when(!e.detail.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .truncate()
-                                    .font_family(mono(cx))
-                                    .text_size(text::label())
-                                    .text_color(t.muted)
-                                    .child(e.detail.clone()),
-                            )
-                        }),
-                )
-        }));
+            }))
+        });
 
     let w = Workspace::get(cx);
     let mut procs = proc::all_in(cx, w.scope().id()).to_vec();
@@ -983,6 +996,168 @@ pub(super) fn right_rail(
         .child(working)
         .child(events)
         .child(procs_section)
+        .into_any_element()
+}
+
+fn event_row(
+    i: usize,
+    e: &RailEvent,
+    active: bool,
+    rail_width: Pixels,
+    now: i64,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
+    let event = e.clone();
+    let dismiss_event = e.clone();
+    let row_y = Rc::new(Cell::new(None));
+    let row_y_click = row_y.clone();
+    let signal_tip = e.signal_tip;
+    let action_tip = e.action_tip;
+
+    div()
+        .flex()
+        .items_start()
+        .gap(space::XXS)
+        .pr(space::XS)
+        .rounded(radius::ITEM)
+        .bg(if active { t.active_bg } else { t.card })
+        .when(active, |r| r.shadow(vec![ui::marker(cx)]))
+        .when(!active, |r| r.hover(|s| s.bg(t.card_hover)))
+        .when(e.read && !active, |r| r.opacity(0.72))
+        .child(
+            ui::pressable(("right.event", i))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(e.label.clone())
+                .aria_description(action_tip)
+                .aria_selected(active)
+                .flex_1()
+                .min_w_0()
+                .items_start()
+                .gap(space::MD)
+                .px(space::MD)
+                .py(space::SM)
+                .tooltip(move |w, cx| Tooltip::new(action_tip).build(w, cx))
+                .on_prepaint(move |bounds, w, cx| {
+                    row_y.set(Some(bounds.origin.y));
+                    if !active {
+                        return;
+                    }
+                    let vp = w.viewport_size();
+                    let rail_strip = rail_width + space::MD * 2.;
+                    let at = point(
+                        (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD),
+                        (bounds.origin.y - space::MD).max(rail::titlebar() + space::MD),
+                    );
+                    if super::popover_anchor(super::popups::event_popover::ID, w, cx)
+                        .is_some_and(|cur| cur != (at, rail_strip))
+                    {
+                        w.defer(cx, move |w, cx| {
+                            super::reposition_overlay(
+                                super::popups::event_popover::ID,
+                                at,
+                                rail_strip,
+                                w,
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .on_hint_click(move |click: &ClickEvent, w, cx| {
+                    data::mark_event_read(&event, cx);
+                    match &event.kind {
+                        RailEventKind::CouncilRun(c) => {
+                            super::close_overlay(w, cx);
+                            if Workspace::get(cx).scope().id() == c.scope.id() {
+                                super::enter_session(w, cx);
+                                kernel::ui_state::set("council.mode", 2usize, cx);
+                                council::show_finding(
+                                    &c.repo,
+                                    &c.task,
+                                    &c.round,
+                                    c.first_finding.as_deref(),
+                                    cx,
+                                );
+                            }
+                            w.refresh();
+                        }
+                        RailEventKind::CiFailure(_) | RailEventKind::Log(_) => {
+                            let vp = w.viewport_size();
+                            let rail_strip = rail_width + space::MD * 2.;
+                            let x =
+                                (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD);
+                            let top = row_y_click.get().unwrap_or(click.position().y);
+                            let y = (top - space::MD).max(rail::titlebar() + space::MD);
+                            super::popups::open_event_popover(
+                                event.clone(),
+                                point(x, y),
+                                rail_strip,
+                                w,
+                                cx,
+                            );
+                            w.refresh();
+                        }
+                    }
+                })
+                .child(
+                    div()
+                        .w(rail::time())
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_right()
+                        .font_family(mono(cx))
+                        .text_size(text::label())
+                        .text_color(t.muted)
+                        .child(util::age(now - e.at)),
+                )
+                .child(
+                    div()
+                        .id(("right.event.dot", i))
+                        .test_support()
+                        .aria_label(signal_tip)
+                        .pt(space::SM)
+                        .tooltip(move |w, cx| Tooltip::new(signal_tip).build(w, cx))
+                        .child(ui::signal_dot(e.signal, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XXS)
+                        .child(
+                            div()
+                                .text_size(text::small())
+                                .text_color(t.fg)
+                                .child(e.label.clone()),
+                        )
+                        .when(!e.detail.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .font_family(mono(cx))
+                                    .text_size(text::label())
+                                    .text_color(t.muted)
+                                    .child(e.detail.clone()),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            div().pt(space::XS).flex_none().child(
+                ui::icon_button(("right.event.dismiss", i), Icon::Close, cx)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Dismiss")
+                    .tooltip(|w, cx| Tooltip::new("Dismiss event").build(w, cx))
+                    .on_hint_click(move |_, w, cx| {
+                        data::dismiss_event(&dismiss_event, cx);
+                        w.refresh();
+                    }),
+            ),
+        )
         .into_any_element()
 }
 

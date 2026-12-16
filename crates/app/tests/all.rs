@@ -18,6 +18,7 @@ mod plugins;
 mod popups;
 mod ports;
 mod processes;
+mod rail;
 mod remote;
 mod remote_pair;
 mod remote_settings;

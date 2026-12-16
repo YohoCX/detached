@@ -1,16 +1,15 @@
 //! Read-only data feeds for the Stillness shell (left rail, right rail, Overview, title bar).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use detached_core::backend::{Question, Tool};
-use detached_core::council::Finding;
-use detached_core::council::record::{End, Gate};
+use detached_core::council::record::{End, Gate, Of, Started};
 use detached_core::council::track::Fate;
 use detached_core::run_record::Metrics;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
-use gpui_kit::{App, Entity, Window};
+use gpui_kit::{App, Entity, Global, Window};
 use kernel::activity::{Activity, Level, Logged};
 use kernel::calls::{FixAction, Scope, ScopeId};
 use kernel::council::{fixes, live};
@@ -19,6 +18,7 @@ use kernel::repo::Repo;
 use kernel::session::resources::Usage;
 use kernel::session::{self, Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
+use kernel::ui_state;
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
@@ -1124,6 +1124,11 @@ pub(crate) fn rework_mission(session_id: &str, window: &mut Window, cx: &mut App
     sessions::open_review(session_id, window, cx);
 }
 
+const RECENT_EVENT_MAX_AGE: i64 = 3 * 24 * 60 * 60;
+const DISMISSED_EVENTS_KEY: &str = "rail.events.dismissed";
+const READ_EVENTS_KEY: &str = "rail.events.read";
+const MAX_STORED_EVENT_IDS: usize = 200;
+
 #[derive(Clone)]
 pub struct CiFailureEvent {
     pub scope: kernel::calls::Scope,
@@ -1134,21 +1139,18 @@ pub struct CiFailureEvent {
 }
 
 #[derive(Clone)]
-pub struct CouncilFindingEvent {
+pub struct CouncilRunEvent {
     pub scope: kernel::calls::Scope,
     pub repo: String,
-    pub repo_name: String,
-    pub session_label: String,
     pub task: String,
     pub round: String,
-    pub finding: Finding,
-    pub verified: bool,
+    pub first_finding: Option<String>,
 }
 
 #[derive(Clone)]
 pub enum RailEventKind {
     CiFailure(CiFailureEvent),
-    CouncilFinding(CouncilFindingEvent),
+    CouncilRun(CouncilRunEvent),
     Log(Logged),
 }
 
@@ -1157,9 +1159,103 @@ pub struct RailEvent {
     pub id: String,
     pub at: i64,
     pub signal: Signal,
+    pub signal_tip: &'static str,
     pub label: String,
     pub detail: String,
+    pub action_tip: &'static str,
+    pub read: bool,
     pub kind: RailEventKind,
+}
+
+pub struct RailEvents {
+    pub recent: Vec<RailEvent>,
+    pub older: Vec<RailEvent>,
+}
+
+impl RailEvents {
+    pub fn contains_id(&self, id: &str, include_older: bool) -> bool {
+        self.recent.iter().any(|e| e.id == id)
+            || (include_older && self.older.iter().any(|e| e.id == id))
+    }
+}
+
+fn stored_ids(key: &str, cx: &App) -> HashSet<String> {
+    ui_state::get::<Vec<String>>(key, cx)
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+fn store_id(key: &str, id: &str, cx: &mut App) {
+    let mut ids = ui_state::get::<Vec<String>>(key, cx).unwrap_or_default();
+    if ids.iter().any(|existing| existing == id) {
+        return;
+    }
+    ids.push(id.to_owned());
+    if ids.len() > MAX_STORED_EVENT_IDS {
+        let drop = ids.len() - MAX_STORED_EVENT_IDS;
+        ids.drain(..drop);
+    }
+    ui_state::set(key, ids, cx);
+}
+
+#[derive(Default)]
+struct DismissedRailLogs(HashSet<u64>);
+
+impl Global for DismissedRailLogs {}
+
+fn mark_log_read(id: u64, cx: &mut App) {
+    Activity::global(cx).update(cx, |a, cx| {
+        if let Some(entry) = a.log.iter_mut().find(|e| e.id == id && e.unread) {
+            entry.unread = false;
+            a.unread = a.unread.saturating_sub(1);
+            cx.notify();
+        }
+    });
+}
+
+pub(crate) fn mark_event_read(event: &RailEvent, cx: &mut App) {
+    match &event.kind {
+        RailEventKind::Log(log) => mark_log_read(log.id, cx),
+        RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
+            store_id(READ_EVENTS_KEY, &event.id, cx);
+        }
+    }
+}
+
+pub(crate) fn dismiss_event(event: &RailEvent, cx: &mut App) {
+    match &event.kind {
+        RailEventKind::Log(log) => {
+            cx.default_global::<DismissedRailLogs>().0.insert(log.id);
+            mark_log_read(log.id, cx);
+        }
+        RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
+            store_id(DISMISSED_EVENTS_KEY, &event.id, cx);
+        }
+    }
+}
+
+pub(crate) fn clear_read_events(events: &[RailEvent], cx: &mut App) {
+    for event in events.iter().filter(|e| e.read) {
+        dismiss_event(event, cx);
+    }
+}
+
+fn council_subject(started: Option<&Started>, repo_name: &str, task: &str) -> String {
+    match started.map(|s| &s.subject) {
+        Some(sub) => match &sub.of {
+            Of::Mr { number, title, .. } if title.is_empty() => format!("MR #{number}"),
+            Of::Mr { number, title, .. } => format!("#{number} {}", util::clip(title, 36)),
+            Of::Issue { number, title, .. } if title.is_empty() => format!("issue #{number}"),
+            Of::Issue { number, title, .. } => format!("#{number} {}", util::clip(title, 36)),
+            Of::Document { path } => util::folder_name(path).to_owned(),
+            Of::Question { text } => util::clip(text, 36),
+            Of::Branch if sub.branch.is_empty() => repo_name.to_owned(),
+            Of::Branch => format!("{repo_name} ({})", sub.branch),
+        },
+        None if task.is_empty() => repo_name.to_owned(),
+        None => format!("{repo_name} ({task})"),
+    }
 }
 
 /// A checkout's latest Council gate, or its open findings.
@@ -1205,10 +1301,25 @@ fn rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a kernel::council::Rounds> {
     }
 }
 
-pub(crate) fn right_rail_events(cx: &App) -> Vec<RailEvent> {
+pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
     let repos = workspace_repos(cx);
+    let repo_paths: HashSet<&str> = repos.iter().map(|(r, _, _)| r.as_str()).collect();
+    let w = Workspace::get(cx);
+    let mut main_of: HashMap<&str, &str> = HashMap::new();
+    for set in w.sessions().iter().filter(|s| s.visible()) {
+        for m in set.members.iter().filter(|m| m.state.usable()) {
+            main_of.entry(m.path.as_str()).or_insert(m.repo.as_str());
+        }
+    }
+    for r in w.repos().iter().filter(|r| r.worktree_of.is_none()) {
+        main_of.entry(r.path.as_str()).or_insert(r.path.as_str());
+    }
     let now = util::now();
-    let mut structured = Vec::new();
+    let dismissed = stored_ids(DISMISSED_EVENTS_KEY, cx);
+    let read_ids = stored_ids(READ_EVENTS_KEY, cx);
+    let mut seen_council: HashSet<(String, String, String)> = HashSet::new();
+    let mut recent = Vec::new();
+    let mut older = Vec::new();
 
     for (repo, repo_name, session_label) in &repos {
         if let Some(res) = kernel::forge::loaded_pipelines(cx, repo) {
@@ -1217,30 +1328,43 @@ pub(crate) fn right_rail_events(cx: &App) -> Vec<RailEvent> {
                 && let Some(list) = &r.value
                 && let Some(p) = list.iter().find(|p| p.status == PipelineStatus::Failed)
             {
-                let at = p.finished.or(p.started).unwrap_or(p.created);
-                let label = format!("CI failed · #{} on {}", p.id, p.ref_);
-                structured.push(RailEvent {
-                    id: format!("ci:{repo}:{}", p.id),
-                    at,
-                    signal: Signal::Fail,
-                    label,
-                    detail: format!("{session_label} · {repo_name}"),
-                    kind: RailEventKind::CiFailure(CiFailureEvent {
-                        scope: Workspace::get(cx).scope().clone(),
-                        repo: repo.clone(),
-                        repo_name: repo_name.clone(),
-                        session_label: session_label.clone(),
-                        pipeline: p.clone(),
-                    }),
-                });
+                let id = format!("ci:{repo}:{}", p.id);
+                if !dismissed.contains(&id) {
+                    let at = p.finished.or(p.started).unwrap_or(p.created);
+                    let read = read_ids.contains(&id);
+                    let event = RailEvent {
+                        id,
+                        at,
+                        signal: Signal::Fail,
+                        signal_tip: "Needs attention — CI failure",
+                        label: format!("CI failed · #{} on {}", p.id, p.ref_),
+                        detail: format!("{repo_name} · Click to inspect failure log"),
+                        action_tip: "Click to inspect failure log",
+                        read,
+                        kind: RailEventKind::CiFailure(CiFailureEvent {
+                            scope: Workspace::get(cx).scope().clone(),
+                            repo: repo.clone(),
+                            repo_name: repo_name.clone(),
+                            session_label: session_label.clone(),
+                            pipeline: p.clone(),
+                        }),
+                    };
+                    if at > 0 && now.saturating_sub(at) > RECENT_EVENT_MAX_AGE {
+                        older.push(event);
+                    } else {
+                        recent.push(event);
+                    }
+                }
             }
         }
 
         if let Some(rd) = rounds(cx, repo) {
+            let main_repo = main_of.get(repo.as_str()).copied().unwrap_or(repo.as_str());
             for (task, entry) in &rd.tasks {
                 let Some(track) = entry.track.as_ref() else {
                     continue;
                 };
+                let mut by_round: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
                 for thread in track
                     .threads
                     .iter()
@@ -1255,79 +1379,145 @@ pub(crate) fn right_rail_events(cx: &App) -> Vec<RailEvent> {
                     else {
                         continue;
                     };
-                    let Some(run) = rd
-                        .runs
-                        .iter()
-                        .find(|r| r.task == *task && r.round == *round)
+                    if rd.runs.iter().any(|r| {
+                        r.task == *task
+                            && r.round == *round
+                            && r.findings.iter().any(|f| f.id == id)
+                    }) {
+                        by_round.entry(round.as_str()).or_default().push(id);
+                    }
+                }
+                for (round, finding_ids) in by_round {
+                    let started = rd
+                        .records
+                        .get(&(task.clone(), round.to_owned()))
+                        .and_then(|s| s.started.as_ref());
+                    let subject_repo = started
+                        .map(|s| s.subject.repo.as_str())
+                        .filter(|s| !s.is_empty());
+                    // Records live in the shared git common dir; emit once on the owning checkout.
+                    let owner = match subject_repo {
+                        Some(sub) if repo_paths.contains(sub) => {
+                            if sub != repo.as_str() {
+                                continue;
+                            }
+                            sub
+                        }
+                        other => {
+                            if main_repo != repo.as_str()
+                                && repo_paths.contains(main_repo)
+                                && rounds(cx, main_repo).is_some()
+                            {
+                                continue;
+                            }
+                            other.unwrap_or(main_repo)
+                        }
+                    };
+                    if !seen_council.insert((owner.to_owned(), task.clone(), round.to_owned())) {
+                        continue;
+                    }
+                    let id = format!("council:{owner}:{task}:{round}");
+                    if dismissed.contains(&id) {
+                        continue;
+                    }
+                    let Some(run) = rd.runs.iter().find(|r| r.task == *task && r.round == round)
                     else {
                         continue;
                     };
-                    let Some(finding) = run.findings.iter().find(|f| f.id == id) else {
-                        continue;
+                    let subject = council_subject(started, repo_name, task);
+                    let count = finding_ids.len();
+                    let noun = if count == 1 { "finding" } else { "findings" };
+                    let at = if run.started_at > 0 {
+                        run.started_at / 1000
+                    } else {
+                        now
                     };
-                    let verified = rd
-                        .records
-                        .get(&(task.clone(), round.clone()))
-                        .and_then(|s| s.found(id))
-                        .is_some_and(|f| f.verdict.is_some());
-                    let label = format!(
-                        "Council finding {} — {}:{}",
-                        finding.id, finding.file, finding.line
-                    );
-                    structured.push(RailEvent {
-                        id: format!("council:{repo}:{task}:{round}:{id}"),
-                        at: if run.started_at > 0 {
-                            run.started_at / 1000
-                        } else {
-                            now
-                        },
+                    let read = read_ids.contains(&id);
+                    let event = RailEvent {
+                        id,
+                        at,
                         signal: Signal::Wait,
-                        label,
-                        detail: util::clip(&finding.title, 72),
-                        kind: RailEventKind::CouncilFinding(CouncilFindingEvent {
+                        signal_tip: "Needs attention — open council findings",
+                        label: format!("Council review of {subject}: {count} {noun}"),
+                        detail: format!("{repo_name} · Open in Council to fix or dismiss"),
+                        action_tip: "Click to open findings in Council; resolves when all are fixed or dismissed",
+                        read,
+                        kind: RailEventKind::CouncilRun(CouncilRunEvent {
                             scope: Workspace::get(cx).scope().clone(),
                             repo: repo.clone(),
-                            repo_name: repo_name.clone(),
-                            session_label: session_label.clone(),
                             task: task.clone(),
-                            round: round.clone(),
-                            finding: finding.clone(),
-                            verified,
+                            round: round.to_owned(),
+                            first_finding: finding_ids.first().map(|s| (*s).to_owned()),
                         }),
-                    });
+                    };
+                    if now.saturating_sub(at) > RECENT_EVENT_MAX_AGE {
+                        older.push(event);
+                    } else {
+                        recent.push(event);
+                    }
                 }
             }
         }
     }
 
     let activity = Activity::global(cx).read(cx);
-    let logs: Vec<RailEvent> = activity
+    let dismissed_logs = cx.try_global::<DismissedRailLogs>().map(|g| &g.0);
+    for e in activity
         .log
         .iter()
         .rev()
-        .take(8)
-        .enumerate()
-        .map(|(idx, e)| {
-            let signal = match e.level {
-                Level::Error => Signal::Fail,
-                Level::Warn => Signal::Wait,
-                Level::Info => Signal::Neutral,
-            };
-            let line = util::clip(e.text.lines().next().unwrap_or_default().trim(), 96);
-            RailEvent {
-                id: format!("log:{}:{idx}", e.at),
-                at: e.at,
-                signal,
-                label: line,
-                detail: String::new(),
-                kind: RailEventKind::Log(e.clone()),
-            }
-        })
-        .collect();
+        .filter(|e| !dismissed_logs.is_some_and(|set| set.contains(&e.id)))
+        .take(12)
+    {
+        let (signal, signal_tip, detail, action_tip) = match e.level {
+            Level::Error => (
+                Signal::Fail,
+                "Needs attention — error",
+                "Error · Click for details",
+                "Click to inspect error details",
+            ),
+            Level::Warn => (
+                Signal::Wait,
+                "Needs attention — warning",
+                "Warning · Click for details",
+                "Click to inspect warning details",
+            ),
+            Level::Info => (
+                Signal::Neutral,
+                "Info — no action needed",
+                "Info · Click for details",
+                "Click to read full message",
+            ),
+        };
+        let line = util::clip(e.text.lines().next().unwrap_or_default().trim(), 96);
+        let event = RailEvent {
+            id: format!("log:{}", e.id),
+            at: e.at,
+            signal,
+            signal_tip,
+            label: line,
+            detail: detail.into(),
+            action_tip,
+            read: !e.unread,
+            kind: RailEventKind::Log(e.clone()),
+        };
+        if now.saturating_sub(e.at) > RECENT_EVENT_MAX_AGE {
+            older.push(event);
+        } else {
+            recent.push(event);
+        }
+    }
 
-    structured.extend(logs);
-    structured.truncate(12);
-    structured
+    let rank = |s: Signal| match s {
+        Signal::Fail => 0u8,
+        Signal::Wait => 1,
+        _ => 2,
+    };
+    recent.sort_by_key(|e| (std::cmp::Reverse(e.at), rank(e.signal)));
+    older.sort_by_key(|e| (std::cmp::Reverse(e.at), rank(e.signal)));
+    recent.truncate(12);
+    older.truncate(12);
+    RailEvents { recent, older }
 }
 
 /// Replaceable seam for M6's gate output compressor: pulls failing test/error lines out of a log.

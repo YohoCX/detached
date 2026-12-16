@@ -518,6 +518,16 @@ pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut A
     }
 }
 
+pub(crate) fn toggle_all_events(window: &Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        let state = shell.read(cx).overview_state.clone();
+        state.update(cx, |st, cx| {
+            st.show_all_events = !st.show_all_events;
+            cx.notify();
+        });
+    }
+}
+
 fn open_review(window: &mut Window, cx: &mut App) {
     let retained =
         shell(window, cx).is_some_and(|s| s.read(cx).review.read(cx).retained_selection(cx));
@@ -1710,14 +1720,19 @@ impl Render for Shell {
             let events = if right_col.is_some() {
                 data::right_rail_events(cx)
             } else {
-                vec![]
+                data::RailEvents {
+                    recent: vec![],
+                    older: vec![],
+                }
             };
-            let anchored = self.overview_state.read(cx).anchored_event.clone();
+            let overview = self.overview_state.read(cx);
+            let anchored = overview.anchored_event.clone();
+            let show_all_events = overview.show_all_events;
             if event_popover_open
                 && (right_col.is_none()
                     || anchored
                         .as_deref()
-                        .is_some_and(|id| !events.iter().any(|e| e.id == id)))
+                        .is_some_and(|id| !events.contains_id(id, show_all_events)))
             {
                 window.defer(cx, close_overlay);
             }
@@ -1727,6 +1742,7 @@ impl Render for Shell {
                     pane.ml(space::MD).child(rails::right_rail(
                         &turns,
                         &events,
+                        show_all_events,
                         anchored.as_deref(),
                         w,
                         cx,
