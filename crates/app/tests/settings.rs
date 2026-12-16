@@ -617,7 +617,11 @@ fn settings_pages_hold_layout_at_130_percent_for_git_accounts_env_and_appearance
     cx.simulate_resize(size(px(900.), px(768.)));
 
     cx.update(|_, cx| settings::open(cx, "git"));
-    wait_until(cx, |cx| cx.find("settings.gitPath").is_some());
+    // The page's load sets the field and would replace typed text.
+    wait_until(cx, |cx| {
+        cx.find("settings.autoFetchSeconds")
+            .is_some_and(|e| e.value() == Some("300"))
+    });
     let git_page = cx.find("settings.git").unwrap().bounds();
     let git_input_b = cx.find("settings.gitPath").unwrap().bounds();
     let git_apply_b = cx.find("settings.apply").unwrap().bounds();

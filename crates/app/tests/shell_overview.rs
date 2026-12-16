@@ -1105,11 +1105,17 @@ fn docs_and_archive_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestA
         .to_owned();
     app.press("enter");
     assert!(app.find("archive.screen").is_none());
+    // Resuming selects the session when its job ends, which replaces the center.
     wait_until(app, |cx| {
-        cx.workspace(|w, _| {
+        let id = cx.workspace(|w, _| {
             w.sessions()
                 .iter()
-                .any(|s| s.name == resumed && s.archived.is_none())
+                .find(|s| s.name == resumed && s.archived.is_none())
+                .map(|s| s.id.clone())
+        });
+        id.is_some_and(|id| {
+            cx.find(SharedString::from(format!("sessions.row.{id}")))
+                .is_some_and(|row| row.selected() == Some(true))
         })
     });
 
