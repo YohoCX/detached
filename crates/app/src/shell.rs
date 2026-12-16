@@ -1409,15 +1409,20 @@ fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
         } else {
             let set = w.sessions().iter().find(|s| s.id == w.session_id());
             let n = w.session_repos().len();
-            let mut d = format!("{n} {}", if n == 1 { "repo" } else { "repos" });
-            let bases: HashSet<&str> = set
-                .iter()
-                .flat_map(|s| &s.members)
-                .map(|m| m.base_sha.as_str())
-                .collect();
-            if let [base] = bases.into_iter().collect::<Vec<_>>()[..] {
-                d += &format!(" · base {}", &base[..base.len().min(7)]);
-            }
+            let d = if n == 0 && set.is_some_and(detached_core::sessions::Workset::worktrees_gone) {
+                "Worktree removed".into()
+            } else {
+                let mut d = format!("{n} {}", if n == 1 { "repo" } else { "repos" });
+                let bases: HashSet<&str> = set
+                    .iter()
+                    .flat_map(|s| &s.members)
+                    .map(|m| m.base_sha.as_str())
+                    .collect();
+                if let [base] = bases.into_iter().collect::<Vec<_>>()[..] {
+                    d += &format!(" · base {}", &base[..base.len().min(7)]);
+                }
+                d
+            };
             let mut name = w.session_name().to_owned();
             if let Some(tab) = tab {
                 name += &format!(" / {tab}");

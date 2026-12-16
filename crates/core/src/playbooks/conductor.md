@@ -101,4 +101,6 @@ again what was answered in this mission.
 End a turn only when the work is done, you wait for a report or a watch (Detached wakes you), or
 you are blocked. Never end with an offer to continue. When blocked, say what is needed, from whom
 and what you tried, and keep doing what does not depend on it. When the acceptance is met, report
-what was done, how it was checked, what remains and what you decided, then propose `finish`.
+what was done, how it was checked, what remains and what you decided, then propose `finish`. When
+the owner asks to clean up worktrees and finish the session, call `finish_session` rather than
+removing managed worktrees by hand.

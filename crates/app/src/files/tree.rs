@@ -232,6 +232,33 @@ impl TreeRow {
         }
         .map(|name| (name.to_owned(), Workspace::get(cx).scope().clone()));
         let mut menu = ui::Menu::default();
+        if matches!(
+            &self.kind,
+            TreeRowKind::Root {
+                available: false,
+                ..
+            }
+        ) {
+            let w = Workspace::get(cx);
+            if let Some(set) = w.sessions().iter().find(|s| s.id == w.session_id())
+                && let Some(member) = set.members.iter().find(|m| m.path == self.repo)
+            {
+                let (drop_id, drop_repo, archive_id) =
+                    (set.id.clone(), member.repo.clone(), set.id.clone());
+                menu = menu
+                    .item("Drop from session", move |_, cx| {
+                        crate::sessions::provision::drop_members_now(
+                            drop_id.clone(),
+                            vec![drop_repo.clone()],
+                            cx,
+                        );
+                    })
+                    .item("Archive session", move |_, cx| {
+                        crate::sessions::provision::archive_now(archive_id.clone(), cx);
+                    })
+                    .separator();
+            }
+        }
         if file {
             let (repo, rel) = (repo.clone(), rel.clone());
             menu = menu
@@ -522,7 +549,12 @@ impl Tree {
                         } else {
                             w.name_of(&m.repo)
                         };
-                        (m.path.clone(), name.into(), false, m.state.label().into())
+                        let state = if m.state.is_gone() {
+                            "Worktree removed"
+                        } else {
+                            m.state.label()
+                        };
+                        (m.path.clone(), name.into(), false, state.into())
                     }),
             );
         }
@@ -1457,7 +1489,84 @@ impl Render for Tree {
                 .child(list)
                 .into_any_element()
         };
-        panel.child(body)
+        let session_notice = {
+            let w = Workspace::get(cx);
+            w.sessions()
+                .iter()
+                .find(|s| s.id == w.session_id() && s.archived.is_none())
+                .and_then(|set| {
+                    let problem_repos: Vec<_> = set
+                        .members
+                        .iter()
+                        .filter(|m| m.state != MemberState::Ready)
+                        .map(|m| m.repo.clone())
+                        .collect();
+                    if problem_repos.is_empty() {
+                        return None;
+                    }
+                    let gone = set.worktrees_gone();
+                    let label = if gone {
+                        "Worktree removed"
+                    } else {
+                        "Checkout problem"
+                    };
+                    let (archive_id, drop_id) = (set.id.clone(), set.id.clone());
+                    let t = theme(cx);
+                    Some(
+                        ui::card(div(), cx)
+                            .id("tree.session.state")
+                            .test_support()
+                            .aria_label(label)
+                            .mx(space::SM)
+                            .mt(space::SM)
+                            .p(space::MD)
+                            .flex()
+                            .flex_col()
+                            .gap(space::SM)
+                            .child(
+                                div()
+                                    .text_size(text::small())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if gone { t.fg } else { t.wait })
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(space::XS)
+                                    .child(
+                                        ui::quiet_button(
+                                            "tree.session.archive",
+                                            "Archive session",
+                                            cx,
+                                        )
+                                        .test_support()
+                                        .on_hint_click(
+                                            move |_, _, cx| {
+                                                crate::sessions::provision::archive_now(
+                                                    archive_id.clone(),
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        ui::button("tree.session.drop", "Drop from session", cx)
+                                            .test_support()
+                                            .on_hint_click(move |_, _, cx| {
+                                                crate::sessions::provision::drop_members_now(
+                                                    drop_id.clone(),
+                                                    problem_repos.clone(),
+                                                    cx,
+                                                );
+                                            }),
+                                    ),
+                            ),
+                    )
+                })
+        };
+        panel.child(body).children(session_notice)
     }
 }
 

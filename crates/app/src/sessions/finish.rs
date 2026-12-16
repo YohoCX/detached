@@ -196,9 +196,15 @@ fn preview(scope: &Scope, workspace_name: &str, target: &Target, cx: &App) -> Pr
         sessions.insert(set.id.clone());
         for member in &set.members {
             repos.insert(member.path.clone());
+            let state = if member.state.is_gone() {
+                "Worktree removed"
+            } else {
+                member.state.label()
+            };
             checkouts.push((
                 member.path.clone(),
-                format!("{} · {} · {}", set.name, member.path, member.state.label()),
+                format!("{} · {} · {state}", set.name, member.path),
+                member.state.usable(),
             ));
         }
     }
@@ -206,13 +212,16 @@ fn preview(scope: &Scope, workspace_name: &str, target: &Target, cx: &App) -> Pr
         sessions.insert(MAIN.into());
         for repo in workspace.repos_in(scope.id()) {
             if repos.insert(repo.path.clone()) {
-                checkouts.push((repo.path.clone(), repo.path.clone()));
+                checkouts.push((repo.path.clone(), repo.path.clone(), true));
             }
         }
     }
     let checkouts = checkouts
         .into_iter()
-        .map(|(path, detail)| {
+        .map(|(path, detail, usable)| {
+            if !usable {
+                return detail;
+            }
             let status = kernel::repo::Repo::get_in(cx, scope.id(), &path).and_then(|r| r.status());
             match status {
                 Some(status) => format!("{detail} · {} changed file(s)", status.changes.len()),

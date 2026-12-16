@@ -51,6 +51,7 @@ pub enum Act {
     Title(TitleAct),
     Mission(crate::sessions::mission::Proposal),
     Finish(FinishAct),
+    FinishSession(FinishSessionAct),
 }
 
 impl Act {
@@ -81,6 +82,7 @@ impl Act {
             Act::Title(_) => "title",
             Act::Mission(_) => "mission",
             Act::Finish(_) => "finish",
+            Act::FinishSession(_) => "finish_session",
         }
     }
 }
@@ -310,6 +312,12 @@ pub struct FinishAct {
     pub result: String,
     pub checks: String,
     pub remaining: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FinishSessionAct {
+    pub force: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -684,7 +692,7 @@ fn tools(role: Role) -> Value {
          and 256 KB of result.",
     );
     if role != Role::Chat {
-        actions.extend(["work", "loop", "resume_loop", "stop_loop"]);
+        actions.extend(["work", "loop", "resume_loop", "stop_loop", "finish_session"]);
         let agent = object(
             json!({"provider": one_of(&crate::adapters::PROVIDERS.map(|p| p.id)),
                 "model": s("A model id of that provider"),
@@ -722,6 +730,11 @@ fn tools(role: Role) -> Value {
                 &["plan"],
             ),
             object(json!({"plan": s("The loop id")}), &["plan"]),
+            object(
+                json!({"force": {"type": "boolean",
+                    "description": "Discard uncommitted, untracked or ignored files when removing worktrees; defaults to false"}}),
+                &[],
+            ),
         ]);
         act_description.push_str(
             " `work` launches a worker in a trusted worktree of this session under the Council \
@@ -733,9 +746,13 @@ fn tools(role: Role) -> Value {
              `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
              progress and any pause arrive as inbox reports. Use `resume_loop` to retry a paused \
              step with the same worker conversation, or with `commit` to accept a step that is \
-             already done. `stop_loop` stops a plan of this session and frees its checkout. The \
-             user confirms `work`, `loop`, `resume_loop` and `stop_loop` unless this chat is in \
-             Auto or Full mode; resuming after a trust checkpoint always waits for the user.",
+             already done. `stop_loop` stops a plan of this session and frees its checkout. \
+             `finish_session` removes this session's managed worktrees through Detached and \
+             archives the session; never remove managed worktrees with git or shell commands. It \
+             refuses if any worktree has uncommitted, untracked or ignored files unless `force: true` \
+             is passed. The user confirms `work`, `loop`, `resume_loop`, `stop_loop` and clean \
+             `finish_session` unless this chat is in Auto or Full mode; `finish_session` with \
+             `force: true` and resuming after a trust checkpoint always wait for the user.",
         );
     }
     if role == Role::Mission {
@@ -1241,5 +1258,44 @@ mod tests {
             why: "\n".into(),
         };
         assert!(s.check().is_err());
+    }
+
+    #[test]
+    fn finish_session_is_advertised_to_session_and_mission_chats_alone() {
+        for (role, expected) in [
+            (Role::Chat, false),
+            (Role::Session, true),
+            (Role::Mission, true),
+            (Role::Step, false),
+        ] {
+            let listed =
+                server_as(role, |_| Ok(Value::Null))(json!({"id": 1, "method": "tools/list"}));
+            let tools = listed["result"]["tools"].as_array().unwrap();
+            let act_tool = tools.iter().find(|t| t["name"] == ACT).unwrap();
+            let actions = act_tool["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap();
+            assert_eq!(actions.contains(&json!("finish_session")), expected);
+        }
+        let tools = server_as(Role::Session, |call| match call {
+            Call::Act(Act::FinishSession(a)) => Ok(json!({"force": a.force})),
+            _ => Err("Expected finish_session".into()),
+        });
+        let clean = call(&tools, ACT, json!({"action": "finish_session", "args": {}}));
+        assert_eq!(clean["isError"], false);
+        assert_eq!(clean["content"][0]["text"], r#"{"force":false}"#);
+        let forced = call(
+            &tools,
+            ACT,
+            json!({"action": "finish_session", "args": {"force": true}}),
+        );
+        assert_eq!(forced["isError"], false);
+        assert_eq!(forced["content"][0]["text"], r#"{"force":true}"#);
+        let bad = call(
+            &tools,
+            ACT,
+            json!({"action": "finish_session", "args": {"deleteBranch": true}}),
+        );
+        assert_eq!(bad["isError"], true);
     }
 }

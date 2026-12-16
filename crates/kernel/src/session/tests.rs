@@ -4634,3 +4634,208 @@ fn a_mirrored_turn_carries_its_start_time(cx: &mut TestAppContext) {
             .is_some_and(|s| s.read(cx).turn_began_ms().is_none())
     });
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn turn_snapshot_skips_a_checkout_removed_during_the_turn_without_error(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    chat.update(cx, |s, cx| s.prompt("wait removed; say done".into(), cx));
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Running && s.turn.is_some()
+    });
+    std::fs::remove_dir_all(&checkout).unwrap();
+    std::fs::write(f.dir.path().join("claude-config/removed"), "").unwrap();
+    wait_until(cx, |cx| {
+        matches!(chat.read(cx).state, State::Idle | State::Ended(_))
+    });
+    assert!(!Path::new(&checkout).exists());
+    let errors: Vec<_> = chat.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Error(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    assert!(errors.is_empty(), "unexpected snapshot errors: {errors:?}");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn finish_session_action_refuses_dirty_and_removes_clean_worktree_and_archives(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let (ws, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    chat.update(cx, |s, cx| {
+        s.set(Setting::Mode(Mode::Auto.as_str().into())).unwrap();
+        cx.notify();
+    });
+
+    std::fs::write(Path::new(&checkout).join("wip.txt"), "uncommitted").unwrap();
+    let act = json!({"action": "finish_session", "args": {}});
+    let refused = turn(&chat, &act_prompt(&act), cx);
+    assert!(refused.contains("uncommitted"), "{refused}");
+    assert!(Path::new(&checkout).exists());
+    assert!(sessions::get(&f.core, &ws, &id).unwrap().archived.is_none());
+
+    std::fs::remove_file(Path::new(&checkout).join("wip.txt")).unwrap();
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
+    wait_until(cx, |cx| matches!(chat.read(cx).state, State::Ended(_)));
+    assert!(!Path::new(&checkout).exists());
+    assert!(sessions::get(&f.core, &ws, &id).unwrap().archived.is_some());
+    chat.read_with(cx, |s, _| {
+        assert!(
+            !s.items.iter().any(|i| matches!(i, Item::Error(_))),
+            "unexpected error: {:?}",
+            s.items
+        );
+        assert!(
+            !s.items
+                .iter()
+                .any(|i| matches!(i, Item::Note(t) if t.contains("checkouts or agent settings"))),
+            "unexpected trust note: {:?}",
+            s.items
+        );
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn finish_session_force_asks_user_before_discarding_uncommitted_work(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let (ws, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    chat.update(cx, |s, cx| {
+        s.set(Setting::Mode(Mode::Full.as_str().into())).unwrap();
+        cx.notify();
+    });
+    std::fs::write(Path::new(&checkout).join("wip.txt"), "discard me").unwrap();
+    let forced = json!({"action": "finish_session", "args": {"force": true}});
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&forced), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    assert!(Path::new(&checkout).exists());
+    chat.update(cx, |s, cx| {
+        let ask = s.replies.keys().next().unwrap().clone();
+        s.answer(&ask, Answer::Once, cx).unwrap();
+    });
+    wait_until(cx, |cx| matches!(chat.read(cx).state, State::Ended(_)));
+    assert!(!Path::new(&checkout).exists());
+    assert!(sessions::get(&f.core, &ws, &id).unwrap().archived.is_some());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn finishing_suppresses_trust_recheck_until_cleared(cx: &mut TestAppContext) {
+    let f = boot(cx, &[]);
+    let s = open(&f, Kind::Chat, cx);
+    s.update(cx, |s, cx| s.prompt("stall".into(), cx));
+    wait_until(cx, |cx| s.read(cx).state == State::Running);
+    s.update(cx, |s, cx| {
+        s.set_finishing(true);
+        let mut found = s.access.clone();
+        found.trees.clear();
+        s.recheck(Some(found), cx);
+    });
+    assert_eq!(state(&s, cx), State::Running);
+    s.read_with(cx, |s, _| {
+        assert!(s.ending.is_none());
+        assert!(!s.items.iter().any(|i| matches!(i, Item::Note(_))));
+    });
+    s.update(cx, |s, cx| {
+        s.set_finishing(false);
+        let mut found = s.access.clone();
+        found.trees.clear();
+        s.recheck(Some(found), cx);
+    });
+    wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
+    assert_eq!(state(&s, cx), State::Ended(End::Trust));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let (ws, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    chat.update(cx, |s, cx| {
+        s.set(Setting::Mode(Mode::Auto.as_str().into())).unwrap();
+        s.tasks.push(backend::Task {
+            id: "bg-1".into(),
+            description: "cargo test".into(),
+        });
+        cx.notify();
+    });
+    let act = json!({"action": "finish_session", "args": {}});
+    let refused = turn(&chat, &act_prompt(&act), cx);
+    assert!(refused.contains("background task"), "{refused}");
+    assert!(Path::new(&checkout).exists());
+
+    // A session in a workspace not loaded in Workspace still checks blockers via plan.set.
+    let other = detached_core::api::save_workspace(&f.core, "Other".into(), None).unwrap();
+    f.core
+        .add_folder(Some(other.clone()), f.repo.clone())
+        .unwrap();
+    let other_wt = f.dir.path().join("other-tree");
+    detached_core::git::runner::out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "other-tree",
+            other_wt.to_str().unwrap(),
+        ],
+        detached_core::git::runner::Kind::Write,
+    )
+    .unwrap();
+    let other_set = sessions::adopt(
+        &f.core,
+        &other,
+        "Other session",
+        &[other_wt.display().to_string()],
+    )
+    .unwrap();
+    assert!(cx.read(|cx| {
+        Workspace::get(cx)
+            .sessions_in(&crate::calls::ScopeId::local(other.clone()))
+            .is_empty()
+    }));
+    let root = sessions::chat_root(&f.core, &other, &other_set.id)
+        .unwrap()
+        .join("chat");
+    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    let other_chat = cx.update(|cx| {
+        Session::open_in_workset(
+            spec,
+            None,
+            vec![],
+            (other.clone(), other_set.id.clone()),
+            cx,
+        )
+    });
+    wait_until(cx, |cx| other_chat.read(cx).state == State::Idle);
+    other_chat.update(cx, |s, cx| {
+        s.set(Setting::Mode(Mode::Auto.as_str().into())).unwrap();
+        s.tasks.push(backend::Task {
+            id: "bg-2".into(),
+            description: "sleep".into(),
+        });
+        cx.notify();
+    });
+    let refused = turn(&other_chat, &act_prompt(&act), cx);
+    assert!(refused.contains("background task"), "{refused}");
+    assert!(other_wt.exists());
+    assert!(
+        sessions::get(&f.core, &other, &other_set.id)
+            .unwrap()
+            .archived
+            .is_none()
+    );
+    assert!(sessions::get(&f.core, &ws, &id).unwrap().archived.is_none());
+}

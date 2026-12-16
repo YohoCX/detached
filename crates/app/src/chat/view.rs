@@ -2851,6 +2851,7 @@ impl ChatView {
         let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
         let plan = tool.kind.as_deref() == Some(kernel::session::plan_loop::KIND);
         let define = tool.kind.as_deref() == Some(kernel::proc::DEFINE);
+        let finish_session = tool.kind.as_deref() == Some(kernel::finish::KIND);
         let resume_plan = plan
             && tool
                 .input
@@ -2877,6 +2878,7 @@ impl ChatView {
             (_, true, _) => format!("{name} asks to assemble this session"),
             _ if work => format!("{name} asks to start a worker"),
             _ if define => format!("{name} asks to define a process"),
+            _ if finish_session => format!("{name} asks to finish this session"),
             _ if resume_plan => format!("{name} asks to continue the plan loop"),
             _ if plan => format!("{name} asks to start a plan loop"),
             _ if brief.is_some() => format!("{name} asks to approve the mission scope"),
@@ -4562,6 +4564,12 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     }
     if tool.kind.as_deref() == Some(kernel::workset::assembly::KIND) {
         return Some((assembly_lines(tool).join("\n"), true));
+    }
+    if tool.kind.as_deref() == Some(kernel::finish::KIND)
+        && let Some(lines) = input.get("actions").and_then(Value::as_array)
+    {
+        let text: Vec<_> = lines.iter().filter_map(Value::as_str).collect();
+        return (!text.is_empty()).then(|| (text.join("\n"), true));
     }
     if work && input.get("scope").is_some() {
         let mut lines = estimate_lines(input);

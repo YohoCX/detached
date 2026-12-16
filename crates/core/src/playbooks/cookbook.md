@@ -246,6 +246,16 @@ A plan loop adds its steps with `by: "loop:<plan id>"` and ticks each as it pass
 ```
 Once the goal is agreed; refused after the owner named the session.
 
+### Clean up worktrees and finish the session
+```json
+{"action": "finish_session", "args": {}}
+```
+Removes this session's managed worktrees through Detached and archives the session. Never remove
+managed worktrees with `git worktree remove` or `rm`: call `finish_session` instead. Refuses if a
+worktree has uncommitted, untracked or ignored files; pass `"force": true` to discard them (always
+asks the owner first). Clean `finish_session` runs at once in Auto or Full mode; otherwise the owner
+confirms.
+
 ### Finish the session (mission conductor)
 ```json
 {"action": "finish", "args": {"goal": "Faster repo search", "result": "Index built on open; search 4x faster", "checks": "make check passes", "remaining": "Windows is untested"}}
@@ -266,7 +276,7 @@ answers with an error: report your summary and leave finishing to the owner. Do 
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
 - Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`; a named
-  session's chat adds `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`; a mission conductor adds
+  session's chat adds `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`, `finish_session`; a mission conductor adds
   `track`, `name`, `mission` and `finish`; a worker has no `define` or `council`; a plan step has `proc` and `report_step`
   alone, and no reads.
 - No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the

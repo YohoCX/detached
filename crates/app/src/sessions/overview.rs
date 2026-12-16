@@ -864,26 +864,43 @@ impl Overview {
 
 fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
     let workspace = Workspace::get(cx);
+    let gone = set.worktrees_gone();
+    let mut problem_repos = Vec::new();
     let labels = set
         .members
         .iter()
         .filter(|m| m.state != MemberState::Ready)
         .map(|m| {
+            problem_repos.push(m.repo.clone());
             let name = workspace.name_of(&m.repo);
             let name = if name == m.repo {
                 util::folder_name(name)
             } else {
                 name
             };
-            format!("{} · {}", name, m.state.label())
+            let state = if m.state.is_gone() {
+                "Worktree removed"
+            } else {
+                m.state.label()
+            };
+            format!("{name} · {state}")
         })
         .collect::<Vec<_>>();
     if labels.is_empty() {
         return None;
     }
+    let archive_id = set.id.clone();
+    let drop_id = set.id.clone();
     let set = set.clone();
     Some(
         ui::card(div(), cx)
+            .id("overview.worktreeState")
+            .test_support()
+            .aria_label(if gone {
+                "Worktree removed"
+            } else {
+                "Checkout problem"
+            })
             .flex()
             .flex_wrap()
             .items_center()
@@ -894,14 +911,54 @@ fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
                     .flex_1()
                     .min_w_0()
                     .text_size(text::small())
-                    .text_color(theme(cx).wait)
+                    .text_color(if gone {
+                        theme(cx).muted
+                    } else {
+                        theme(cx).wait
+                    })
+                    .when(gone, |d| {
+                        d.child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme(cx).fg)
+                                .child("Worktree removed"),
+                        )
+                    })
                     .children(labels.into_iter().map(|label| div().child(label))),
             )
             .child(
-                ui::button("overview.provision", "Worktree details…", cx)
-                    .test_support()
-                    .h(segment::height())
-                    .on_hint_click(move |_, w, cx| super::provision::recover(set.clone(), w, cx)),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(space::XS)
+                    .child(
+                        ui::quiet_button("overview.archiveSession", "Archive session", cx)
+                            .test_support()
+                            .h(segment::height())
+                            .on_hint_click(move |_, _, cx| {
+                                super::provision::archive_now(archive_id.clone(), cx);
+                            }),
+                    )
+                    .child(
+                        ui::button("overview.dropMember", "Drop from session", cx)
+                            .test_support()
+                            .h(segment::height())
+                            .on_hint_click(move |_, _, cx| {
+                                super::provision::drop_members_now(
+                                    drop_id.clone(),
+                                    problem_repos.clone(),
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        ui::button("overview.provision", "Worktree details…", cx)
+                            .test_support()
+                            .h(segment::height())
+                            .on_hint_click(move |_, w, cx| {
+                                super::provision::recover(set.clone(), w, cx)
+                            }),
+                    ),
             )
             .into_any_element(),
     )

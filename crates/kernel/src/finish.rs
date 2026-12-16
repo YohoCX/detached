@@ -2,12 +2,23 @@
 //! that has its workspace open. Showing the form on a remote client through a host is not done: a
 //! host without a window answers the agent at once.
 
-use detached_core::host::FinishAct;
-use detached_core::sessions::finish::Summary;
+use detached_core::backend::{Answer as ReplyAnswer, Reply, Tool};
+use detached_core::host::{FinishAct, FinishSessionAct};
+use detached_core::sessions::{self, finish::Summary};
 use futures::channel::oneshot;
-use gpui::{App, BorrowAppContext, Global, Subscription, WeakEntity};
+use gpui::{App, BorrowAppContext, Entity, Global, Subscription, Task, WeakEntity};
+use serde_json::{Value, json};
 
+use crate::activity::Activity;
+use crate::blocking;
+use crate::calls::ScopeId;
+use crate::chat;
 use crate::session::{Session, State};
+use crate::workset;
+use crate::workspace::Workspace;
+
+pub const KIND: &str = "finish_session";
+const CANCELLED: &str = "The turn ended or was stopped before the session finished.";
 
 /// `Ok` once the owner starts Finish; an unsent drop means the owner declined or cancelled.
 pub type Answer = Result<(), String>;
@@ -95,4 +106,160 @@ fn alive(p: &Proposal, cx: &App) -> bool {
 pub fn observe(cx: &mut App, mut changed: impl FnMut(&mut App) + 'static) -> Subscription {
     cx.set_global(Watched);
     cx.observe_global::<Queue>(move |cx| changed(cx))
+}
+
+pub(crate) fn finish_session(
+    cx: &mut App,
+    me: Entity<Session>,
+    ws: String,
+    id: String,
+    act: FinishSessionAct,
+) -> Task<Result<Value, String>> {
+    let Some(at) = me.read(cx).turn_at() else {
+        return Task::ready(Err(CANCELLED.into()));
+    };
+    let scope = ScopeId::local(ws.clone());
+    let me_id = me.entity_id();
+    let check_scope = scope.clone();
+    let check_id = id.clone();
+    let check = move |cx: &App,
+                      me: &Entity<Session>,
+                      fallback: Option<&sessions::Workset>|
+          -> Result<String, String> {
+        if !me.read(cx).same_turn(Some(at)) {
+            return Err(CANCELLED.into());
+        }
+        let set = Workspace::get(cx)
+            .sessions_in(&check_scope)
+            .iter()
+            .find(|s| s.id == check_id)
+            .or(fallback);
+        if let Some(set) = set {
+            if set.archived.is_some() {
+                return Err("This session is already archived.".into());
+            }
+            if let Some(reason) = workset::blocker_except(&check_scope, set, None, Some(me_id), cx)
+            {
+                return Err(format!("Refused: {reason}"));
+            }
+            return Ok(set
+                .members
+                .first()
+                .map_or_else(String::new, |m| m.repo.clone()));
+        }
+        Ok(String::new())
+    };
+    if let Err(e) = check(cx, &me, None) {
+        return Task::ready(Err(e));
+    }
+    let core = crate::core(cx).clone();
+    let (ws_pre, id_pre) = (ws.clone(), id.clone());
+    let preview = blocking::run(cx, move || {
+        sessions::finish_preview(&core, &ws_pre, &id_pre, act.force)
+    });
+    cx.spawn(async move |cx| {
+        let plan = preview.await.map_err(|e| e.to_string())?;
+        let (said, answer) = oneshot::channel();
+        cx.update(|cx| {
+            check(cx, &me, Some(&plan.set))?;
+            let tool = card(&plan, act.force);
+            let reply = Reply::new(move |a| _ = said.send(a));
+            me.update(cx, |s, cx| {
+                if act.force {
+                    s.ask_user(tool, None, reply, cx);
+                } else {
+                    s.ask_action(tool, None, reply, cx);
+                }
+            });
+            Ok::<_, String>(())
+        })?;
+        match answer.await {
+            Ok(ReplyAnswer::Allow) => {}
+            Ok(ReplyAnswer::Reject) => return Err("Declined by the user.".into()),
+            _ => return Err(CANCELLED.into()),
+        }
+        let op_task = cx.update(|cx| {
+            let repo = check(cx, &me, Some(&plan.set))?;
+            me.update(cx, |s, _| s.set_finishing(true));
+            let (ws, id, scope) = (ws.clone(), id.clone(), scope.clone());
+            Ok::<_, String>(Activity::global(cx).update(cx, |a, cx| {
+                a.run_op_in(
+                    scope,
+                    &repo,
+                    &format!("Finish session {}", plan.set.name),
+                    move |core, op, progress| {
+                        core.op(op, |cancel| {
+                            sessions::finish_session(core, &ws, &id, act.force, cancel, progress)
+                        })
+                    },
+                    cx,
+                )
+            }))
+        })?;
+        let outcome = match op_task.await {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                cx.update(|cx| {
+                    me.update(cx, |s, _| s.set_finishing(false));
+                    crate::invalidate::rescan(cx);
+                });
+                return Err(e.to_string());
+            }
+        };
+        cx.update(|cx| {
+            me.update(cx, |s, cx| s.end_after_turn(cx));
+            workset::publish(&scope, Some(&outcome.set), cx);
+            let ended = matches!(me.read(cx).state, State::Ended(_));
+            let chats: Vec<_> = chat::all(&scope, cx)
+                .filter(|c| c.read(cx).owned_by(&ws, &id))
+                .cloned()
+                .collect();
+            for c in chats {
+                if !ended && c.read(cx).sessions.iter().any(|s| s.entity_id() == me_id) {
+                    let weak = c.downgrade();
+                    cx.observe(&me, move |s, cx| {
+                        if matches!(s.read(cx).state, State::Ended(_))
+                            && let Some(c) = weak.upgrade()
+                        {
+                            chat::close(&c, cx);
+                            crate::session::history_changed(cx);
+                        }
+                    })
+                    .detach();
+                } else {
+                    chat::close(&c, cx);
+                }
+            }
+            crate::session::history_changed(cx);
+        });
+        Ok(json!({
+            "session": outcome.set.id,
+            "archived": true,
+            "removed": outcome.removed,
+            "alreadyGone": outcome.already_gone,
+        }))
+    })
+}
+
+fn card(plan: &sessions::FinishPreview, force: bool) -> Tool {
+    let mut lines = Vec::new();
+    for (path, clean) in &plan.worktrees {
+        let note = if *clean {
+            "clean"
+        } else {
+            "uncommitted or ignored files will be discarded"
+        };
+        lines.push(format!("Remove {path} ({note})"));
+    }
+    for path in &plan.already_gone {
+        lines.push(format!("Already removed {path}"));
+    }
+    lines.push(format!("Archive session {}", plan.set.name));
+    Tool {
+        id: KIND.into(),
+        kind: Some(KIND.into()),
+        title: Some(plan.set.name.clone()),
+        input: Some(json!({"actions": lines, "force": force})),
+        ..Default::default()
+    }
 }

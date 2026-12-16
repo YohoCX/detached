@@ -709,6 +709,12 @@ impl Sheet {
                                             ))
                                         },
                                     ),
+                                Err(_) if last.is_some_and(|m| m.state.is_gone()) => d.child(
+                                    detail("Worktree removed", cx)
+                                        .id(("sessions.cleanup.gone", i))
+                                        .test_support()
+                                        .aria_label("Worktree removed"),
+                                ),
                                 Err(e) => d.child(warning(
                                     ("sessions.cleanup.error", i),
                                     e.to_string(),
@@ -739,11 +745,21 @@ impl Sheet {
                     && m.set.archived.is_none()
                     && self.loading.is_none()
                 {
+                    let gone = m
+                        .set
+                        .members
+                        .iter()
+                        .any(|member| &member.repo == repo && member.state.is_gone());
+                    let label = if gone {
+                        "Drop from session"
+                    } else {
+                        "Keep the worktree, drop it from the session"
+                    };
                     let (scope, set, repo) = (m.scope.clone(), m.set.clone(), repo.clone());
                     let handle = cx.weak_entity();
                     d = d.child(button(
                         "sessions.drop",
-                        "Keep the worktree, drop it from the session",
+                        label,
                         Kind::Quiet,
                         !self.busy,
                         move |window, cx| {
@@ -840,7 +856,7 @@ impl Sheet {
                 let enabled = !self.busy && *open && count > 0;
                 let (id, scope) = (set.id.clone(), scope.clone());
                 let title = format!("Open {}", set.name);
-                button_capped(
+                let open_btn = button_capped(
                     "sessions.openCreated",
                     title,
                     Kind::Primary,
@@ -859,7 +875,30 @@ impl Sheet {
                         }
                     },
                     cx,
-                )
+                );
+                if set.archived.is_none() && set.members.iter().any(|m| !m.state.usable()) {
+                    let archive_id = set.id.clone();
+                    let handle = cx.weak_entity();
+                    let archive_btn = button(
+                        "sessions.result.archive",
+                        "Archive session",
+                        Kind::Quiet,
+                        !self.busy,
+                        move |_, cx| {
+                            _ = handle.update(cx, |s, cx| s.close(cx));
+                            archive_now(archive_id.clone(), cx);
+                        },
+                        cx,
+                    );
+                    div()
+                        .flex()
+                        .gap(GAP)
+                        .child(archive_btn)
+                        .child(open_btn)
+                        .into_any_element()
+                } else {
+                    open_btn
+                }
             }
         };
         Some(self.footer(primary, cx))
@@ -916,7 +955,14 @@ impl Sheet {
                                 Tooltip::new(tooltip.clone()).build(window, cx)
                             }),
                     )
-                    .child(detail(m.state.label(), cx))
+                    .child(detail(
+                        if m.state.is_gone() {
+                            "Worktree removed"
+                        } else {
+                            m.state.label()
+                        },
+                        cx,
+                    ))
                     .children(m.steps.iter().map(|step| {
                         detail(step.clone(), cx).when(step.starts_with("Fetch failed"), |d| {
                             d.text_color(theme(cx).warning)
@@ -976,31 +1022,57 @@ impl Sheet {
                                     cx,
                                 ))
                             })
-                            .child(button(
-                                ("sessions.retry", i),
-                                label,
-                                Kind::Quiet,
-                                true,
-                                move |window, cx| {
-                                    _ = handle.update(cx, |s, cx| {
-                                        s.stop = false;
-                                        let branch = input
-                                            .as_ref()
-                                            .map(|input| input.read(cx).value().to_string());
-                                        s.run(
-                                            ws.clone(),
-                                            RunWorkset::Change {
-                                                id: set.id.clone(),
-                                                repos: vec![repo.clone()],
-                                                action: Change::Provision(branch),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(GAP / 2.)
+                                    .child(button(
+                                        ("sessions.retry", i),
+                                        label,
+                                        Kind::Quiet,
+                                        true,
+                                        move |window, cx| {
+                                            _ = handle.update(cx, |s, cx| {
+                                                s.stop = false;
+                                                let branch = input.as_ref().map(|input| {
+                                                    input.read(cx).value().to_string()
+                                                });
+                                                s.run(
+                                                    ws.clone(),
+                                                    RunWorkset::Change {
+                                                        id: set.id.clone(),
+                                                        repos: vec![repo.clone()],
+                                                        action: Change::Provision(branch),
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                        cx,
+                                    ))
+                                    .when(workset.archived.is_none() && !m.state.usable(), |d| {
+                                        let set_id = workset.id.clone();
+                                        let drop_repo = m.repo.clone();
+                                        let handle = cx.weak_entity();
+                                        d.child(button(
+                                            ("sessions.result.drop", i),
+                                            "Drop from session",
+                                            Kind::Quiet,
+                                            true,
+                                            move |_, cx| {
+                                                _ = handle.update(cx, |s, cx| s.close(cx));
+                                                drop_members_now(
+                                                    set_id.clone(),
+                                                    vec![drop_repo.clone()],
+                                                    cx,
+                                                );
                                             },
-                                            window,
                                             cx,
-                                        );
-                                    });
-                                },
-                                cx,
-                            ))
+                                        ))
+                                    }),
+                            )
                         },
                     )
                     .when(

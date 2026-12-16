@@ -1074,6 +1074,7 @@ impl Council {
             | Act::Council(_)
             | Act::Mission(_)
             | Act::Finish(_)
+            | Act::FinishSession(_)
             | Act::Assemble(_)
             | Act::Work(_)
             | Act::Loop(_)

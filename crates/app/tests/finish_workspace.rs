@@ -589,3 +589,197 @@ fn finish_sheet_scrolls_long_history_and_pins_actions_in_short_viewport(cx: &mut
         "history body scrolls within panel: sheet={sheet:?} panel={panel:?}"
     );
 }
+
+#[gpui_kit::test]
+fn session_with_deleted_worktree_shows_plain_state_and_archive_session_archives_it(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = None;
+    let mut app = open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let main = repo(sb, "api");
+        let wt = sb.path("api-review");
+        let checkout = wt.display().to_string();
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "review/mr-169", &checkout],
+        );
+        let set = sessions::adopt(&sb.state, &ws, "Review MR 169", &[checkout]).unwrap();
+        let wt2 = sb.path("api-finish");
+        let checkout2 = wt2.display().to_string();
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "review/mr-170", &checkout2],
+        );
+        let set2 = sessions::adopt(&sb.state, &ws, "Review MR 170", &[checkout2]).unwrap();
+        fixture = Some((ws, set, wt, set2, wt2));
+    });
+    app.simulate_resize(size(px(1440.), px(900.)));
+    let (ws, set, wt, set2, wt2) = fixture.unwrap();
+
+    app.click(gpui_kit::SharedString::from(format!(
+        "sessions.row.{}",
+        set.id
+    )));
+    std::fs::remove_dir_all(&wt).unwrap();
+    app.update(|_, cx| kernel::invalidate::rescan(cx));
+    wait_until(&mut app, |app| {
+        label(app, "tree.session.state").as_deref() == Some("Worktree removed")
+    });
+    assert_eq!(
+        label(&mut app, "title.session").as_deref(),
+        Some("Review MR 169 Worktree removed")
+    );
+    assert!(app.find("tree.session.archive").is_some());
+    assert!(app.find("tree.session.drop").is_some());
+    assert_eq!(
+        label(&mut app, "overview.worktreeState").as_deref(),
+        Some("Worktree removed")
+    );
+    assert!(app.find("overview.archiveSession").is_some());
+    assert!(app.find("overview.dropMember").is_some());
+
+    app.update(|w, cx| {
+        w.right_click(
+            gpui_kit::SharedString::from(format!("sessions.row.{}", set.id)),
+            cx,
+        );
+        assert!(ui::menu::pick("Remove worktrees…", w, cx));
+    });
+    wait_until(&mut app, |app| {
+        app.find(("sessions.cleanup.gone", 0usize)).is_some()
+    });
+    assert_eq!(
+        label(&mut app, ("sessions.cleanup.gone", 0usize)).as_deref(),
+        Some("Worktree removed")
+    );
+    assert!(app.find(("sessions.cleanup.error", 0usize)).is_none());
+    app.click("sessions.provision.cancel");
+    wait_until(&mut app, |app| app.find("sessions.provision").is_none());
+
+    app.click("tree.session.archive");
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| {
+            kernel::workspace::Workspace::get(cx)
+                .sessions()
+                .iter()
+                .any(|s| s.id == set.id && s.archived.is_some())
+        })
+    });
+    assert!(
+        sessions::get(&app.sb.state, &ws, &set.id)
+            .unwrap()
+            .archived
+            .is_some()
+    );
+    assert_eq!(
+        app.workspace(|w, _| w.session_id().to_owned()),
+        sessions::MAIN
+    );
+
+    app.click(gpui_kit::SharedString::from(format!(
+        "sessions.row.{}",
+        set2.id
+    )));
+    std::fs::remove_dir_all(&wt2).unwrap();
+    app.update(|_, cx| kernel::invalidate::rescan(cx));
+    wait_until(&mut app, |app| {
+        label(app, "tree.session.state").as_deref() == Some("Worktree removed")
+    });
+    app.click("session.more");
+    let finish_row = (0usize..)
+        .map_while(|i| app.find(("menu.item", i)))
+        .position(|item| item.label() == Some("Finish Review MR 170…"))
+        .expect("finish menu item");
+    app.click(("menu.item", finish_row));
+    wait_until(&mut app, |app| app.find("work.finish.start").is_some());
+    app.click("work.finish.start");
+    wait_until(&mut app, |app| {
+        assert_eq!(label(app, "work.finish.error"), None);
+        app.update(|_, cx| {
+            kernel::workspace::Workspace::get(cx)
+                .sessions()
+                .iter()
+                .any(|s| s.id == set2.id && s.archived.is_some())
+        })
+    });
+    assert!(
+        sessions::get(&app.sb.state, &ws, &set2.id)
+            .unwrap()
+            .archived
+            .is_some()
+    );
+}
+
+#[gpui_kit::test]
+fn agent_finish_session_action_removes_worktree_and_archives(cx: &mut TestAppContext) {
+    let mut fixture = None;
+    let mut app = open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let main = repo(sb, "api");
+        let wt = sb.path("api-finish-act");
+        let checkout = wt.display().to_string();
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "review/mr-171", &checkout],
+        );
+        let set = sessions::adopt(&sb.state, &ws, "Review MR 171", &[checkout]).unwrap();
+        claude(sb, &detached_core::testutil::claude::fake());
+        fixture = Some((ws, set, wt));
+    });
+    app.simulate_resize(size(px(1440.), px(900.)));
+    let (ws, set, wt) = fixture.unwrap();
+    app.click(gpui_kit::SharedString::from(format!(
+        "sessions.row.{}",
+        set.id
+    )));
+
+    let scratch = sessions::chat_root(&app.sb.state, &ws, &set.id)
+        .unwrap()
+        .join("conductor");
+    let finish = json!({"action": "finish_session", "args": {}});
+    let conductor = app.update(|_, cx| {
+        let chat = kernel::chat::local(
+            ws.clone(),
+            set.id.clone(),
+            scratch.to_str().unwrap().into(),
+            0,
+            vec![],
+            cx,
+        );
+        chat.update(cx, |chat, cx| {
+            chat.set_provider(&CLAUDE, cx);
+            chat.set(Setting::Mode(Mode::Auto.as_str().into()), cx)
+                .unwrap();
+            assert!(chat.send(format!("act {finish}"), cx));
+            chat.current().cloned().unwrap()
+        })
+    });
+    wait_until(&mut app, |app| {
+        !wt.exists()
+            && app.update(|_, cx| {
+                matches!(conductor.read(cx).state, State::Ended(_))
+                    && kernel::workspace::Workspace::get(cx)
+                        .sessions()
+                        .iter()
+                        .any(|s| s.id == set.id && s.archived.is_some())
+            })
+    });
+    assert!(
+        sessions::get(&app.sb.state, &ws, &set.id)
+            .unwrap()
+            .archived
+            .is_some()
+    );
+    assert_eq!(
+        app.workspace(|w, _| w.session_id().to_owned()),
+        sessions::MAIN
+    );
+    assert!(app.update(|_, cx| {
+        !conductor
+            .read(cx)
+            .items
+            .iter()
+            .any(|item| matches!(item, kernel::session::Item::Error(_)))
+    }));
+}
