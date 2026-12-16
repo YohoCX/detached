@@ -2546,8 +2546,12 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
                     return std::future::ready(Err(Error::Other("offline".into())));
                 }
                 let (client, host) = Pipe::pair();
-                tx.unbounded_send((host, subscribe.replace(false))).unwrap();
-                std::future::ready(Ok(client))
+                // A reconnect can land after the host's server task is gone at teardown.
+                std::future::ready(
+                    tx.unbounded_send((host, subscribe.replace(false)))
+                        .map(|_| client)
+                        .map_err(|_| Error::Other("host gone".into())),
+                )
             },
             cx,
         )
