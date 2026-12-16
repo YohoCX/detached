@@ -160,6 +160,7 @@ impl Render for PlacePill {
                 )
             })
             .child(caret(cx))
+            .child(ui::anchor("workspaces"))
     }
 }
 

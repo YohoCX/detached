@@ -289,6 +289,7 @@ impl Render for StatusBar {
             .children(extra_ops)
             .children(update)
             .children(events)
+            .child(ui::anchor("status.bar"))
             .into_any_element()
     }
 }

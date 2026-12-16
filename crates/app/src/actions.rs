@@ -143,6 +143,8 @@ pub const ACTIONS: &[Action] = &[
     a("app.quit", "Quit", Group::View),
     a("agent.chatInRepo", "New chat in a repo…", Group::View),
     a("room.ci", "CI", Group::View),
+    a("tour.welcome", "Show welcome tour", Group::View),
+    a("tour.whatsNew", "What's new", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

@@ -211,6 +211,7 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         "Env profiles",
         "Files",
         "Plugins",
+        "Help",
         "Modules",
         "Stub",
         "Repository",

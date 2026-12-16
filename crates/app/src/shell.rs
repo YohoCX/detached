@@ -1320,7 +1320,8 @@ impl Shell {
             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"))
             .when(!new_chord.is_empty(), |b| {
                 b.child(kbd_primary(new_chord, cx))
-            });
+            })
+            .child(ui::anchor("title.newMission"));
 
         // TitleBar's inner wrapper lacks min_w_0; inset_0 keeps the row from expanding the bar.
         TitleBar::new()

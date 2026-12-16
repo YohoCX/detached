@@ -37,5 +37,6 @@ mod skills;
 mod terminal;
 mod terminal_broker;
 mod theme;
+mod tour;
 mod update;
 mod worktrees;

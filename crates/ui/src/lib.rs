@@ -2,6 +2,7 @@
 //! the window.
 
 mod agent_resources;
+pub mod anchors;
 mod chat_title;
 pub mod chip;
 pub mod disabled;
@@ -38,6 +39,7 @@ use gpui_kit::{
 };
 
 pub use agent_resources::agent_resources_slot;
+pub use anchors::anchor;
 pub use chat_title::chat_title;
 pub use chip::chip;
 pub use disabled::disabled;

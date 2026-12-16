@@ -96,6 +96,40 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     shell::top_bar(cx, TopBar::Branch, 0, branches);
     shell::top_bar(cx, TopBar::Right, 1, |_, cx| sync_buttons(cx));
     pages::register(cx);
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "repos",
+            since: "0.9.0",
+            welcome: true,
+            order: 10,
+            title: "Repositories",
+            steps: vec![crate::tour::Step {
+                target: "rail.repos",
+                title: "Repositories",
+                body: "See every repository in your workspace, its branch, and its git status at a glance.",
+                chord: None,
+                prepare: Some(crate::tour::prepare_overview),
+            }],
+        },
+    );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "places",
+            since: "0.9.0",
+            welcome: true,
+            order: 100,
+            title: "Places",
+            steps: vec![crate::tour::Step {
+                target: "workspaces",
+                title: "Places",
+                body: "Switch between this machine, paired remote hosts, workspaces, and their sessions.",
+                chord: Some(crate::tour::Chord::Action("workspace.switch")),
+                prepare: Some(crate::tour::prepare_overview),
+            }],
+        },
+    );
     vec![]
 }
 
