@@ -1616,3 +1616,56 @@ fn multi_folder_main_new_chat_scopes_sibling_repos_in_ui_and_prompt(cx: &mut Tes
         assert!(text.contains(sibling), "{text}");
     });
 }
+
+#[gpui_kit::test]
+fn resuming_a_past_repo_chat_reuses_a_blank_main_chat_and_clears_all_repos(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::CLAUDE;
+
+    let app = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        claude(sb, &detached_core::testutil::claude::fake());
+        let cwd = std::fs::canonicalize(sb.solo())
+            .unwrap()
+            .display()
+            .to_string();
+        let dir_name: String = cwd
+            .trim_start_matches(r"\\?\")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = sb.path("claude/projects").join(dir_name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            json!({"type": "user", "uuid": "old1-1", "parentUuid": null, "sessionId": "old1",
+                "message": {"role": "user", "content": "fix it"}}),
+            json!({"type": "assistant", "uuid": "old1-2", "parentUuid": "old1-1", "sessionId": "old1",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "fixed"}]}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(dir.join("old1.jsonl"), text).unwrap();
+    });
+    let solo = app.sb.solo().display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(solo.clone()), cx));
+    app.update(|w, cx| actions::dispatch(w, cx, "agent.chat"));
+    settle(app);
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: solo.clone(),
+            n: 0,
+        })
+    );
+    assert!(app.update(|_, cx| chat::find(&solo, 0, cx).unwrap().read(cx).all_repos));
+
+    app.update(|_, cx| chat::resume(solo.clone(), &CLAUDE, "old1".into(), cx));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| chat::find(&solo, 0, cx).is_some_and(|c| c.read(cx).shows("old1", cx)))
+    });
+    app.update(|_, cx| {
+        let c = chat::find(&solo, 0, cx).unwrap();
+        assert!(!c.read(cx).all_repos);
+        assert!(chat::find(&solo, 1, cx).is_none());
+    });
+}

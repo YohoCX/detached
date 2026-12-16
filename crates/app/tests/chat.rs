@@ -387,11 +387,15 @@ fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
 }
 
 fn new_chat(cx: &mut VisualTestContext) {
-    let name = cx.workspace(|w, _| w.name_of(w.session_current().unwrap()).to_string());
-    pick(cx, "pane.new", "New chat");
-    if cx.find("palette").is_some() {
-        cx.input(&name);
-        cx.press("enter");
+    if cx.workspace(|w, _| w.session_id() == detached_core::sessions::MAIN) {
+        let name = cx.workspace(|w, _| w.name_of(w.session_current().unwrap()).to_string());
+        pick(cx, "pane.new", "New chat in a repo…");
+        if cx.find("palette").is_some() {
+            cx.input(&name);
+            cx.press("enter");
+        }
+    } else {
+        pick(cx, "pane.new", "New chat");
     }
 }
 
@@ -1335,9 +1339,8 @@ fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &m
     let first = id(cx, 0);
     cx.update(|w, cx| w.hover("sessions.row.main", cx));
     cx.click("sessions.newChat.main");
-    cx.input("solo");
-    cx.press("enter");
     settle(cx);
+    assert!(cx.find("palette").is_none());
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
     assert!(cx.find("doc.chat.1").is_some() && cx.find("doc.chat").is_some());
     assert_eq!(
@@ -1887,7 +1890,7 @@ fn new_chat_entries_use_the_preset_without_copying_the_current_chat(cx: &mut Tes
         wait_for_item(cx, "opus · High · Done in ");
         idle(cx);
     };
-    new(cx);
+    new_chat(cx);
     assert!(cx.find("doc.chat").is_some());
     assert!(cx.find("doc.chat.1").is_none());
     say(cx, "model; effort");

@@ -986,11 +986,9 @@ impl Chat {
         self.end(cx);
         self.apply(p, Choices::default());
         let saved = index(cx).and_then(|all| all.get(&id)?.home.clone());
-        if let Some(h) = saved {
-            self.all_repos = h.all_repos;
-            if h.provider.as_deref() == Some(p.id) {
-                (self.mode, self.model, self.effort) = (h.mode, h.model, h.effort);
-            }
+        self.all_repos = saved.as_ref().is_some_and(|h| h.all_repos);
+        if let Some(h) = saved.filter(|h| h.provider.as_deref() == Some(p.id)) {
+            (self.mode, self.model, self.effort) = (h.mode, h.model, h.effort);
         }
         self.resumed = true;
         let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
