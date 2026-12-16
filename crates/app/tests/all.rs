@@ -11,6 +11,7 @@ mod finish_workspace;
 mod forge;
 mod frame;
 mod history;
+mod jira;
 mod keymap;
 mod open_files;
 mod panels;

@@ -1399,3 +1399,84 @@ fn detached_act_defaults_in_single_repo_accepts_other_and_rejects_ambiguous(
     drop(multi);
     cx.update(|_| {});
 }
+
+#[gpui::test]
+fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) {
+    use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+
+    let (_dir, forge, a, _) = boot(cx);
+    let forge_dc = detached_forge_fake::Forge::start().unwrap();
+    let mut cloud_seed = detached_forge_fake::JiraSeed::sample();
+    cloud_seed.projects.retain(|p| p.key == "DET");
+    cloud_seed.issues.retain(|i| i.project == "DET");
+    forge.seed_jira(cloud_seed);
+    let mut dc_seed = detached_forge_fake::JiraSeed::sample();
+    dc_seed.projects.retain(|p| p.key == "OPS");
+    dc_seed.issues.retain(|i| i.project == "OPS");
+    forge_dc.seed_jira(dc_seed);
+    cx.read(|cx| {
+        jira::save_account(
+            crate::core(cx),
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: forge.jira_cloud(),
+                email: "dev@example.com".into(),
+                label: "Work".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+        jira::save_account(
+            crate::core(cx),
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::DataCenter,
+                base_url: forge_dc.jira_dc(),
+                email: String::new(),
+                label: "Ops DC".into(),
+                token: Some("jira-dc-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let who = Identity::of(Kind::Chat, &a);
+    let one = ask(
+        cx,
+        &who,
+        r#"{ jiraIssue(key: "DET-101") { key summary status statusCategory issueType priority assignee project description url comments { author body } } }"#,
+    );
+    assert!(one.get("errors").is_none(), "{one}");
+    assert_eq!(one["data"]["jiraIssue"]["key"], "DET-101");
+    assert_eq!(one["data"]["jiraIssue"]["statusCategory"], "inProgress");
+    assert!(
+        one["data"]["jiraIssue"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("## Problem")
+    );
+    assert_eq!(one["data"]["jiraIssue"]["comments"][0]["author"], "Alex PM");
+
+    let ops = ask(
+        cx,
+        &who,
+        r#"{ jiraIssue(key: "OPS-7") { key summary status } }"#,
+    );
+    assert!(ops.get("errors").is_none(), "{ops}");
+    assert_eq!(ops["data"]["jiraIssue"]["key"], "OPS-7");
+    assert_eq!(ops["data"]["jiraIssue"]["status"], "Done");
+
+    let list = ask(
+        cx,
+        &who,
+        r#"{ jiraSearch(jql: "project = DET") { key summary } }"#,
+    );
+    assert!(list.get("errors").is_none(), "{list}");
+    let keys: Vec<&str> = list["data"]["jiraSearch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["DET-101", "DET-102"]);
+}

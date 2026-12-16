@@ -8,6 +8,7 @@ pub mod events;
 pub mod files;
 pub mod forge;
 pub mod history;
+pub mod jira;
 pub mod keymap;
 pub mod nav;
 pub mod notices;
@@ -43,6 +44,7 @@ pub fn register(cx: &mut App) {
         files::register(cx),
         history::register(cx),
         forge::register(cx),
+        jira::register(cx),
         search::register(cx),
         terminal::register(cx),
         events::register(cx),

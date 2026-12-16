@@ -233,10 +233,12 @@ pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     for entry in interests(cx).filter(|entry| &entry.scope == scope) {
         if let Some(feed) = &entry.feed {
             for input in &inputs {
-                if matches!(input, On::Refs(_) | On::Tasks | On::Mission)
-                    || input
-                        .watch()
-                        .is_some_and(|path| entry.paths.contains(&path))
+                if matches!(
+                    input,
+                    On::Refs(_) | On::Tasks | On::Mission | On::Jira | On::JiraIssue(_)
+                ) || input
+                    .watch()
+                    .is_some_and(|path| entry.paths.contains(&path))
                 {
                     (feed.emit)(input.clone());
                 }

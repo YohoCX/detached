@@ -310,6 +310,69 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
                 .collect(),
         ))
     }),
+    ("Query", "jiraIssue", |c, _, a| {
+        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+        let key = text(a, "key").unwrap_or_default();
+        let issue = detached_core::jira::get_issue(core, None, key).map_err(|e| e.to_string())?;
+        Ok(Out::Row(jira_issue_row(&issue)))
+    }),
+    ("Query", "jiraSearch", |c, _, a| {
+        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+        let jql = text(a, "jql").unwrap_or_default();
+        let limit = int(a, "limit").map_or(20, |l| l.clamp(1, 50) as u32);
+        let page = detached_core::jira::search(core, None, jql, 0, limit, None)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Rows(page.issues.iter().map(jira_issue_row).collect()))
+    }),
+    ("JiraIssue", "key", |_, n, _| {
+        Ok(Out::Value(n.row()["key"].clone()))
+    }),
+    ("JiraIssue", "summary", |_, n, _| {
+        Ok(Out::Value(n.row()["summary"].clone()))
+    }),
+    ("JiraIssue", "status", |_, n, _| {
+        Ok(Out::Value(n.row()["status"].clone()))
+    }),
+    ("JiraIssue", "statusCategory", |_, n, _| {
+        Ok(Out::Value(n.row()["statusCategory"].clone()))
+    }),
+    ("JiraIssue", "issueType", |_, n, _| {
+        Ok(Out::Value(n.row()["issueType"].clone()))
+    }),
+    ("JiraIssue", "priority", |_, n, _| {
+        Ok(Out::Value(n.row()["priority"].clone()))
+    }),
+    ("JiraIssue", "assignee", |_, n, _| {
+        Ok(Out::Value(n.row()["assignee"].clone()))
+    }),
+    ("JiraIssue", "reporter", |_, n, _| {
+        Ok(Out::Value(n.row()["reporter"].clone()))
+    }),
+    ("JiraIssue", "project", |_, n, _| {
+        Ok(Out::Value(n.row()["project"].clone()))
+    }),
+    ("JiraIssue", "description", |_, n, _| {
+        Ok(Out::Value(n.row()["description"].clone()))
+    }),
+    ("JiraIssue", "url", |_, n, _| {
+        Ok(Out::Value(n.row()["url"].clone()))
+    }),
+    ("JiraIssue", "comments", |_, n, _| {
+        let rows = n.row()["comments"].as_array().cloned().unwrap_or_default();
+        Ok(Out::Rows(rows))
+    }),
+    ("JiraComment", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("JiraComment", "author", |_, n, _| {
+        Ok(Out::Value(n.row()["author"].clone()))
+    }),
+    ("JiraComment", "body", |_, n, _| {
+        Ok(Out::Value(n.row()["body"].clone()))
+    }),
+    ("JiraComment", "created", |_, n, _| {
+        Ok(Out::Value(n.row()["created"].clone()))
+    }),
     ("Message", "id", |_, n, _| val(&n.message().id)),
     ("Message", "from", |_, n, _| val(&n.message().from)),
     ("Message", "replyTo", |_, n, _| val(&n.message().reply_to)),
@@ -654,6 +717,41 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
 
 fn val<'a>(v: impl Serialize) -> Result<Out<'a>, String> {
     Ok(Out::Value(json!(v)))
+}
+
+fn jira_issue_row(issue: &detached_core::jira::JiraIssue) -> Value {
+    let category = match issue.status_category {
+        detached_core::jira::StatusCategory::Todo => "todo",
+        detached_core::jira::StatusCategory::InProgress => "inProgress",
+        detached_core::jira::StatusCategory::Done => "done",
+        detached_core::jira::StatusCategory::Unknown => "unknown",
+    };
+    let comments: Vec<Value> = issue
+        .comments
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "author": c.author,
+                "body": c.body,
+                "created": c.created.to_string(),
+            })
+        })
+        .collect();
+    json!({
+        "key": issue.key,
+        "summary": issue.summary,
+        "status": issue.status,
+        "statusCategory": category,
+        "issueType": issue.issue_type,
+        "priority": issue.priority,
+        "assignee": issue.assignee,
+        "reporter": issue.reporter,
+        "project": issue.project,
+        "description": issue.description,
+        "url": issue.web_url,
+        "comments": comments,
+    })
 }
 
 impl<'a> Node<'a> {

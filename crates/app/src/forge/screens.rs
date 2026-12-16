@@ -12,6 +12,7 @@ use kernel::doc::{DocRef, Location};
 use kernel::forge::{self, Listed};
 use kernel::nav;
 use kernel::resource::Interest;
+use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use ui::screen::{self, Row, Screen};
 use ui::{self, Signal, space, text, theme, theme::mono};
@@ -45,17 +46,26 @@ struct MrScreenState {
     scope: ScopeId,
     repos: Vec<String>,
     mrs: HashMap<(String, usize), Interest<Listed>>,
+    jira: crate::jira::JiraKeyCache,
     _workspace: Subscription,
+    _settings: Subscription,
 }
 
 impl MrScreenState {
     fn new(cx: &mut Context<Self>) -> Self {
         let _workspace = Workspace::observe(cx, |this: &mut Self, cx| this.sync(cx));
+        let _settings = cx.observe(&Settings::global(cx), |this: &mut Self, _, cx| {
+            let scope = Workspace::get(cx).scope().clone();
+            this.jira.sync(&scope, cx);
+            cx.notify();
+        });
         let mut this = Self {
             scope: Workspace::get(cx).scope().id().clone(),
             repos: Vec::new(),
             mrs: HashMap::new(),
+            jira: crate::jira::JiraKeyCache::default(),
             _workspace,
+            _settings,
         };
         this.sync(cx);
         this
@@ -79,6 +89,7 @@ impl MrScreenState {
             }
         }
         self.repos = repos;
+        self.jira.sync(&scope, cx);
         cx.notify();
     }
 
@@ -125,11 +136,13 @@ impl MrScreenState {
             .map(|mr| (repo.to_owned(), mr))
     }
 
-    fn rows(&self, section: usize, cx: &App) -> Vec<Row> {
+    fn rows(state: Entity<Self>, section: usize, cx: &App) -> Vec<Row> {
+        let s = state.read(cx);
         let w = Workspace::get(cx);
-        let multi = self.repos.len() > 1;
+        let scope = w.scope().clone();
+        let multi = s.repos.len() > 1;
         let now = now();
-        self.items(section, cx)
+        s.items(section, cx)
             .into_iter()
             .map(|(repo, mr)| {
                 let num = number(&mr);
@@ -157,6 +170,35 @@ impl MrScreenState {
                         nav::visit(cx, &loc);
                         dock::open_companion(loc.into(), true, window, cx);
                     });
+                if let Some(key) = s
+                    .jira
+                    .detect_key([mr.source_branch.as_str(), mr.title.as_str()], cx)
+                {
+                    let st = state.clone();
+                    let scope = scope.clone();
+                    row = row.badge(move |ix, window, cx| {
+                        if !st.read(cx).jira.has_key(&key) {
+                            let st = st.clone();
+                            let scope = scope.clone();
+                            let key = key.clone();
+                            window.defer(cx, move |_, cx| {
+                                st.update(cx, |s, cx| {
+                                    let _ = s.jira.ensure_key(&scope, &key, cx);
+                                });
+                            });
+                        }
+                        let chip = st.read(cx).jira.state(&key, cx);
+                        crate::jira::issue_chip(
+                            ("mrs.screen.jira", ix),
+                            &key,
+                            &chip,
+                            scope.clone(),
+                            window,
+                            cx,
+                        )
+                        .into_any_element()
+                    });
+                }
                 if mr.pipeline.is_some() {
                     row = row.signal(pipeline_signal(mr.pipeline.as_ref()));
                 }
@@ -166,9 +208,36 @@ impl MrScreenState {
     }
 }
 
-fn mr_detail(repo: &str, mr: &MergeRequest, cx: &App) -> AnyElement {
+fn mr_detail(
+    state: &Entity<MrScreenState>,
+    repo: &str,
+    mr: &MergeRequest,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let t = theme(cx);
-    let w = Workspace::get(cx);
+    let (repo_name, scope) = {
+        let w = Workspace::get(cx);
+        (w.name_of(repo).to_string(), w.scope().clone())
+    };
+    let jira_chip = state
+        .read(cx)
+        .jira
+        .detect_key([mr.source_branch.as_str(), mr.title.as_str()], cx)
+        .map(|key| {
+            if !state.read(cx).jira.has_key(&key) {
+                let st = state.clone();
+                let scope = scope.clone();
+                let key = key.clone();
+                window.defer(cx, move |_, cx| {
+                    st.update(cx, |s, cx| {
+                        let _ = s.jira.ensure_key(&scope, &key, cx);
+                    });
+                });
+            }
+            let chip = state.read(cx).jira.state(&key, cx);
+            crate::jira::issue_chip("mrs.detail.jira", &key, &chip, scope, window, cx)
+        });
     let state_text = match mr.state {
         MrState::Open if mr.draft => "Draft",
         MrState::Open => "Open",
@@ -194,7 +263,7 @@ fn mr_detail(repo: &str, mr: &MergeRequest, cx: &App) -> AnyElement {
                 .gap(space::SM)
                 .text_size(text::small())
                 .text_color(t.muted)
-                .child(w.name_of(repo).to_string())
+                .child(repo_name)
                 .child("·")
                 .child(state_text)
                 .child("·")
@@ -204,10 +273,18 @@ fn mr_detail(repo: &str, mr: &MergeRequest, cx: &App) -> AnyElement {
         )
         .child(
             div()
-                .font_family(mono(cx))
-                .text_size(text::small())
-                .text_color(t.fg)
-                .child(format!("{} → {}", mr.source_branch, mr.target_branch)),
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .font_family(mono(cx))
+                        .text_size(text::small())
+                        .text_color(t.fg)
+                        .child(format!("{} → {}", mr.source_branch, mr.target_branch)),
+                )
+                .children(jira_chip),
         )
         .when(!mr.approved_by.is_empty(), |d| {
             d.child(
@@ -242,12 +319,12 @@ pub(super) fn toggle_mrs(window: &mut Window, cx: &mut App) {
                 .open_label("Open MR");
             for (idx, (_, title)) in MR_SECTIONS.iter().enumerate() {
                 let st = state.clone();
-                screen = screen.section(*title, move |cx| st.read(cx).rows(idx, cx));
+                screen = screen.section(*title, move |cx| MrScreenState::rows(st.clone(), idx, cx));
             }
             screen
-                .detail(move |row, _, cx| {
+                .detail(move |row, window, cx| {
                     if let Some((repo, mr)) = detail_state.read(cx).find(&row.id, cx) {
-                        mr_detail(&repo, &mr, cx)
+                        mr_detail(&detail_state, &repo, &mr, window, cx)
                     } else {
                         ui::placeholder("Select a merge request.", cx).into_any_element()
                     }

@@ -173,6 +173,7 @@ pub struct Log {
     details: Option<(Vec<String>, CommitComparison, Entity<CommitDetails>)>,
     branch: Option<NewBranch>,
     name: Entity<InputState>,
+    jira: crate::jira::JiraKeyCache,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -265,6 +266,7 @@ impl Log {
             details: None,
             branch: None,
             name,
+            jira: crate::jira::JiraKeyCache::default(),
             _subscriptions: subscriptions,
         };
         log.sync(window, cx);
@@ -802,10 +804,10 @@ impl Log {
     }
 
     fn rows(
-        &self,
+        &mut self,
         range: Range<usize>,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Vec<impl IntoElement + use<>> {
         let t = theme(cx);
         let focused = self.focus.is_focused(window);
@@ -813,6 +815,15 @@ impl Log {
         let graph = self.graph;
         let author = self.width - if graph { width } else { px(0.) } > px(520.);
         let now = now();
+        let scope = self.scope.clone();
+        self.jira.sync(&scope, cx);
+        let jira_hits: Vec<_> = self.rows[range.clone()]
+            .iter()
+            .map(|r| r.subject.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|subject| self.jira.key_for(&scope, [subject.as_str()], cx))
+            .collect();
         let pill = |id: SharedString, label: SharedString, tip: SharedString, color: Hsla| {
             div()
                 .id(id)
@@ -837,7 +848,11 @@ impl Log {
         self.rows[range]
             .iter()
             .zip(start..)
-            .map(|(r, i)| {
+            .zip(jira_hits)
+            .map(|((r, i), jira_hit)| {
+                let jira_chip = jira_hit.map(|(key, chip)| {
+                    crate::jira::issue_chip(("log.jira", i), &key, &chip, scope.clone(), window, cx)
+                });
                 let chips = r.refs.iter().take(2).enumerate().map(|(j, full)| {
                     let (kind, label) = chip(full);
                     let color = match kind {
@@ -911,6 +926,7 @@ impl Log {
                                         .children(more),
                                 )
                             })
+                            .children(jira_chip)
                             .child(
                                 div()
                                     .id("subject")

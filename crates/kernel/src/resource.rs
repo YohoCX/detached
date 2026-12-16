@@ -52,6 +52,8 @@ pub enum On {
     Tasks,
     /// A session's mission brief or approval changed.
     Mission,
+    Jira,
+    JiraIssue(String),
 }
 
 impl On {
@@ -73,7 +75,9 @@ impl On {
             | Self::Skills
             | Self::Limits
             | Self::Tasks
-            | Self::Mission => None,
+            | Self::Mission
+            | Self::Jira
+            | Self::JiraIssue(_) => None,
         }
     }
 }

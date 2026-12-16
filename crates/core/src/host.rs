@@ -675,8 +675,9 @@ fn tools(role: Role) -> Value {
          `title` titles this chat in Detached's lists; retitle it when its work changes.",
     );
     let mut read_description = String::from(
-        "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
-         processes with their logs, the agent sessions, and this session's `inbox` and `group`. \
+        "Reads Detached's data: its repos, their status, merge requests, Jira issues (`jiraIssue`, \
+         `jiraSearch`), skills, docs and defined processes with their logs, the agent sessions, \
+         and this session's `inbox` and `group`. \
          Use `inboxPage` for large queues and reports. \
          A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
          by text. `{ schema }` returns the schema. Recipes: `{ playbook(name: \"cookbook\") }`. \

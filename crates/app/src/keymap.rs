@@ -157,6 +157,7 @@ const LEADER_DEFAULTS: &[(&str, &str)] = &[
     ("action.find", "Space"),
     ("pane.maximize", "Z"),
     ("keymap.sheet", "?"),
+    ("panel.jira", "K"),
 ];
 
 /// Hidden aliases kept for one release; not shown in the palette, tooltips or KEYMAP rows.

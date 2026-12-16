@@ -1,6 +1,6 @@
 mod github;
 mod gitlab;
-mod http;
+pub(crate) mod http;
 mod project;
 #[cfg(test)]
 mod tests;
@@ -492,7 +492,7 @@ fn unsupported(what: &str) -> Error {
 }
 
 /// Percent-encodes everything but unreserved characters.
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -504,7 +504,7 @@ fn enc(s: &str) -> String {
 }
 
 /// Unix seconds of an ISO 8601 time such as `2024-01-15T10:20:30.123Z` or `…+05:00`.
-fn opt_time(v: &Value) -> Option<i64> {
+pub(crate) fn opt_time(v: &Value) -> Option<i64> {
     let t = v.as_str()?;
     let n = |a: usize, b: usize| t.get(a..b)?.parse::<i64>().ok();
     let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);

@@ -114,6 +114,11 @@ pub fn new(window: &mut Window, cx: &mut App) {
     new_named("", window, cx);
 }
 
+pub(crate) fn new_for_issue(name: &str, branch: &str, window: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(window, cx);
+    form(None, name, Some(branch), None, window, cx);
+}
+
 pub(crate) fn new_named(name: &str, window: &mut Window, cx: &mut App) {
     crate::shell::enter_session(window, cx);
     if let Some(sheet) = sheet(cx)
@@ -129,7 +134,7 @@ pub(crate) fn new_named(name: &str, window: &mut Window, cx: &mut App) {
         }
         return;
     }
-    form(None, name, None, window, cx);
+    form(None, name, None, None, window, cx);
 }
 
 pub(crate) fn dismiss_new(cx: &mut App) -> bool {
@@ -172,7 +177,7 @@ pub(crate) fn recipe_accepted(scope: &ScopeId, repo: &str, cx: &mut App) {
 
 pub fn add(window: &mut Window, cx: &mut App) {
     if let Some(set) = selected(cx) {
-        form(Some(set), "", None, window, cx);
+        form(Some(set), "", None, None, window, cx);
     }
 }
 
@@ -186,12 +191,13 @@ fn selected(cx: &App) -> Option<Workset> {
 
 pub(crate) fn new_chat(repo: String, window: &mut Window, cx: &mut App) {
     crate::shell::enter_session(window, cx);
-    form(None, "", Some(repo), window, cx);
+    form(None, "", None, Some(repo), window, cx);
 }
 
 fn form(
     set: Option<Workset>,
     name: &str,
+    branch_override: Option<&str>,
     chat_repo: Option<String>,
     window: &mut Window,
     cx: &mut App,
@@ -221,7 +227,9 @@ fn form(
             s.dialog = None;
             s.candidates = None;
             s.chat_repo = chat_repo.clone();
-            let branch = set.as_ref().and_then(Workset::default_branch).unwrap_or("");
+            let branch = branch_override
+                .or_else(|| set.as_ref().and_then(Workset::default_branch))
+                .unwrap_or("");
             s.branch
                 .update(cx, |input, cx| input.set_value(branch, window, cx));
             s.name.update(cx, |input, cx| {
@@ -266,13 +274,15 @@ fn form(
                 scope: scope.clone(),
                 set,
                 rows,
-                generated: String::new(),
-                edit_branch: false,
+                generated: branch_override.unwrap_or("").to_string(),
+                edit_branch: branch_override.is_some(),
                 shared_preview: None,
                 existing: vec![],
                 failures: HashMap::new(),
             }));
-            if !name.is_empty() {
+            if branch_override.is_some() {
+                s.preview(cx);
+            } else if !name.is_empty() {
                 s.name_changed(window, cx);
             }
             if let Some(id) = adding {
