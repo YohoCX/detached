@@ -53,11 +53,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
             source: None,
         }];
     });
-    let repo = home
-        .sb
-        .forge_dir()
-        .join("gitlab")
-        .canonicalize()
+    let repo = detached_core::os::canonical(&home.sb.forge_dir().join("gitlab"))
         .unwrap()
         .display()
         .to_string();

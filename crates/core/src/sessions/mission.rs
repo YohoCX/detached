@@ -59,7 +59,7 @@ pub struct LaunchReceipt {
     lock: File,
     path: PathBuf,
     fingerprint: String,
-    action: Act,
+    action: Box<Act>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,7 +75,7 @@ impl LaunchReceipt {
         let receipt = SavedLaunch {
             fingerprint: self.fingerprint.clone(),
             result,
-            action: Some(self.action.clone()),
+            action: Some((*self.action).clone()),
         };
         crate::store::atomic(&self.path, &serde_json::to_vec(&receipt)?)
     }
@@ -146,7 +146,7 @@ pub fn reserve_launch(
         lock,
         path,
         fingerprint,
-        action: action.clone(),
+        action: Box::new(action.clone()),
     };
     match fs::read(&receipt.path) {
         Ok(bytes) => {

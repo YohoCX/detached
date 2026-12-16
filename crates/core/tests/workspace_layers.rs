@@ -59,7 +59,7 @@ fn workspace_dependencies_follow_the_crate_layers() {
                         || (target == "detached-forge-fake"
                             && matches!(
                                 package.name.as_str(),
-                                "detached-app" | "detached-kernel"
+                                "detached-app" | "detached-kernel" | "detached-core"
                             )));
                 assert!(
                     fixture,

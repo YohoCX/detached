@@ -1324,12 +1324,19 @@ fn rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a kernel::council::Rounds> {
 
 pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
     let repos = workspace_repos(cx);
-    let repo_paths: HashSet<&str> = repos.iter().map(|(r, _, _, _)| r.as_str()).collect();
     let w = Workspace::get(cx);
+    let repo_keys: HashSet<&str> = repos.iter().map(|(r, _, _, _)| w.path_key(r)).collect();
+    let mut archived_keys: HashSet<&str> = HashSet::new();
     let mut main_of: HashMap<&str, &str> = HashMap::new();
-    for set in w.sessions().iter().filter(|s| s.visible()) {
-        for m in set.members.iter().filter(|m| m.state.usable()) {
-            main_of.entry(m.path.as_str()).or_insert(m.repo.as_str());
+    for set in w.sessions() {
+        if set.visible() {
+            for m in set.members.iter().filter(|m| m.state.usable()) {
+                main_of.entry(m.path.as_str()).or_insert(m.repo.as_str());
+            }
+        } else {
+            for m in &set.members {
+                archived_keys.insert(w.path_key(&m.path));
+            }
         }
     }
     for r in w.repos().iter().filter(|r| r.worktree_of.is_none()) {
@@ -1381,6 +1388,8 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
 
         if let Some(rd) = rounds(cx, repo) {
             let main_repo = main_of.get(repo.as_str()).copied().unwrap_or(repo.as_str());
+            let repo_key = w.path_key(repo);
+            let main_key = w.path_key(main_repo);
             for (task, entry) in &rd.tasks {
                 let Some(track) = entry.track.as_ref() else {
                     continue;
@@ -1400,9 +1409,6 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                     else {
                         continue;
                     };
-                    if !rd.belongs_to(task, round, repo, Some(session_id), cx) {
-                        continue;
-                    }
                     if rd.runs.iter().any(|r| {
                         r.task == *task
                             && r.round == *round
@@ -1412,24 +1418,37 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                     }
                 }
                 for (round, finding_ids) in by_round {
-                    let started = rd
+                    let Some(started) = rd
                         .records
                         .get(&(task.clone(), round.to_owned()))
-                        .and_then(|s| s.started.as_ref());
-                    let subject_repo = started
-                        .map(|s| s.subject.repo.as_str())
-                        .filter(|s| !s.is_empty());
+                        .and_then(|s| s.started.as_ref())
+                    else {
+                        continue;
+                    };
+                    if let Some(rec) = started.session.as_deref()
+                        && rec != session_id.as_str()
+                    {
+                        continue;
+                    }
+                    let subject_repo =
+                        (!started.subject.repo.is_empty()).then_some(started.subject.repo.as_str());
+                    let subject_key = subject_repo.map(|s| w.path_key(s));
+                    if subject_key
+                        .is_some_and(|k| !repo_keys.contains(k) && archived_keys.contains(k))
+                    {
+                        continue;
+                    }
                     // Records live in the shared git common dir; emit once on the owning checkout.
-                    let owner = match subject_repo {
-                        Some(sub) if repo_paths.contains(sub) => {
-                            if sub != repo.as_str() {
+                    let owner = match (subject_repo, subject_key) {
+                        (Some(sub), Some(sub_key)) if repo_keys.contains(sub_key) => {
+                            if sub_key != repo_key {
                                 continue;
                             }
                             sub
                         }
-                        other => {
-                            if main_repo != repo.as_str()
-                                && repo_paths.contains(main_repo)
+                        (other, _) => {
+                            if main_key != repo_key
+                                && repo_keys.contains(main_key)
                                 && rounds(cx, main_repo).is_some()
                             {
                                 continue;
@@ -1437,7 +1456,11 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                             other.unwrap_or(main_repo)
                         }
                     };
-                    if !seen_council.insert((owner.to_owned(), task.clone(), round.to_owned())) {
+                    if !seen_council.insert((
+                        w.path_key(owner).to_owned(),
+                        task.clone(),
+                        round.to_owned(),
+                    )) {
                         continue;
                     }
                     let id = format!("council:{owner}:{task}:{round}");
@@ -1448,7 +1471,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                     else {
                         continue;
                     };
-                    let subject = council_subject(started, repo_name, task);
+                    let subject = council_subject(Some(started), repo_name, task);
                     let count = finding_ids.len();
                     let noun = if count == 1 { "finding" } else { "findings" };
                     let at = if run.started_at > 0 {

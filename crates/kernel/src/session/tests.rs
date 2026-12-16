@@ -4916,9 +4916,17 @@ fn main_folder_chat_lists_repos_snapshots_touched_repos_and_skips_non_repo_folde
                 _ => None,
             })
             .collect();
-        assert!(text.contains("--append-system-prompt"), "{text}");
-        assert!(text.contains(&api_str), "{text}");
-        assert!(text.contains(&web_str), "{text}");
+        let args: Vec<String> = serde_json::Deserializer::from_str(&text)
+            .into_iter::<Vec<String>>()
+            .next()
+            .expect("argv json")
+            .expect("valid argv json");
+        assert!(
+            args.iter().any(|a| a == "--append-system-prompt"),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|a| a.contains(&api_str)), "{args:?}");
+        assert!(args.iter().any(|a| a.contains(&web_str)), "{args:?}");
         let changes: Vec<_> = s
             .items
             .iter()
@@ -5055,9 +5063,18 @@ fn multi_folder_main_chat_covers_sibling_repos_and_explicit_repo_chat_stays_scop
                 _ => None,
             })
             .collect();
-        assert!(text.contains("--add-dir"), "{text}");
-        assert!(text.contains(&api_str), "{text}");
-        assert!(text.contains(&web_str), "{text}");
+        let args: Vec<String> = serde_json::Deserializer::from_str(&text)
+            .into_iter::<Vec<String>>()
+            .next()
+            .expect("argv json")
+            .expect("valid argv json");
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--add-dir" && w[1] == web_str),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|a| a.contains(&api_str)), "{args:?}");
+        assert!(args.iter().any(|a| a.contains(&web_str)), "{args:?}");
         let changes: Vec<_> = s
             .items
             .iter()
@@ -5120,8 +5137,16 @@ fn multi_folder_main_chat_covers_sibling_repos_and_explicit_repo_chat_stays_scop
                 _ => None,
             })
             .collect();
-        assert!(!text.contains("Session repositories"), "{text}");
-        assert!(!text.contains(&api_str), "{text}");
+        let args: Vec<String> = serde_json::Deserializer::from_str(&text)
+            .into_iter::<Vec<String>>()
+            .next()
+            .expect("argv json")
+            .expect("valid argv json");
+        assert!(
+            !args.iter().any(|a| a.contains("Session repositories")),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|a| a.contains(&api_str)), "{args:?}");
     });
 }
 

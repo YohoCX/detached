@@ -385,6 +385,7 @@ fn worktree_council_runs_do_not_duplicate_and_open_owning_checkout(cx: &mut Test
             &main,
             &["worktree", "add", "-b", "feat", &tree.display().to_string()],
         );
+        let tree = detached_core::os::canonical(&tree).unwrap();
         write(&tree, [("src/wt.rs", "fn wt() {}\n")]);
         sb.git(&tree, &["add", "."]);
         sb.git(&tree, &["commit", "-qm", "worktree file"]);

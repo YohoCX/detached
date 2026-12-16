@@ -30,17 +30,8 @@ pub fn in_folder(path: &str, folder: &str) -> bool {
 
 /// Normalizes trailing separators and replaces a matching `home` prefix with `~`.
 pub(crate) fn shorten_path(path: &str, home: Option<&Path>) -> String {
-    let norm: PathBuf = Path::new(path).components().collect();
-    if let Some(home) = home
-        && let Ok(rel) = norm.strip_prefix(home)
-    {
-        return if rel.as_os_str().is_empty() {
-            "~".into()
-        } else {
-            Path::new("~").join(rel).to_string_lossy().into_owned()
-        };
-    }
-    norm.to_string_lossy().into_owned()
+    let home = home.map(|p| p.to_string_lossy());
+    short_path_with_home(path, None, home.as_deref())
 }
 
 pub fn shorten_home(path: &str) -> String {

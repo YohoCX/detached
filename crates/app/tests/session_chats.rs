@@ -1480,9 +1480,13 @@ fn main_checkouts_new_chat_opens_without_picker_and_context_lists_repos(cx: &mut
                 _ => None,
             })
             .collect();
-        assert!(text.contains("--append-system-prompt"), "{text}");
-        assert!(text.contains(&api), "{text}");
-        assert!(text.contains(&web), "{text}");
+        let args: Vec<String> = serde_json::from_str(&text).expect("argv json");
+        assert!(
+            args.iter().any(|a| a == "--append-system-prompt"),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|a| a.contains(&api)), "{args:?}");
+        assert!(args.iter().any(|a| a.contains(&web)), "{args:?}");
     });
 
     // Explicit repo action still asks via the checkout picker and stays scoped to that checkout.
@@ -1612,8 +1616,12 @@ fn multi_folder_main_new_chat_scopes_sibling_repos_in_ui_and_prompt(cx: &mut Tes
                 _ => None,
             })
             .collect();
-        assert!(text.contains("--add-dir"), "{text}");
-        assert!(text.contains(sibling), "{text}");
+        let args: Vec<String> = serde_json::from_str(&text).expect("argv json");
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--add-dir" && w[1] == *sibling),
+            "{args:?}"
+        );
     });
 }
 

@@ -1452,6 +1452,7 @@ fn knowledge_repos_appear_in_graphql_block_acts_and_pass_read_only_to_chats(
     });
 
     // GraphQL lists knowledge repos, excludes them from available, flags Repo.readOnly, and searches them.
+    let kb_lit = serde_json::to_string(&kb).unwrap();
     let q = format!(
         r#"{{
             workspace {{
@@ -1459,7 +1460,7 @@ fn knowledge_repos_appear_in_graphql_block_acts_and_pass_read_only_to_chats(
                 available {{ name path }}
                 repos {{ name path readOnly }}
             }}
-            availableSearch(path: "{kb}", pattern: "architecture-token", source: WORKTREE) {{ path text }}
+            availableSearch(path: {kb_lit}, pattern: "architecture-token", source: WORKTREE) {{ path text }}
         }}"#
     );
     let task = cx.update(|cx| query(cx, &Identity::owner(), &q));
