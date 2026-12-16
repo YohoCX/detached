@@ -96,6 +96,7 @@ pub fn tool_label(kind: &str) -> &str {
         "search" | "Grep" | "Glob" | "WebSearch" => "Search",
         "fetch" | "WebFetch" => "Fetch",
         "think" => "Think",
+        "plan" => "Plan",
         "other" => "Tool",
         other => other,
     }
@@ -131,6 +132,9 @@ pub fn probe_dir() -> Result<tempfile::TempDir> {
 pub trait Backend: Send + Sync {
     fn caps(&self) -> Caps {
         Caps::default()
+    }
+    fn caps_for(&self, _provider: &Provider) -> Caps {
+        self.caps()
     }
     /// Opens a new session; its events go to `events`, `Opened` first.
     fn open(&self, core: &AppState, spec: &Spec, events: Events) -> Result<Box<dyn Session>>;
@@ -974,6 +978,22 @@ pub fn transient(status: Option<u64>, kind: Option<&str>, text: &str) -> bool {
     }
 }
 
+/// Whether an API failure text reports a rate or quota limit.
+pub fn quota_limited(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    [
+        "rate limit",
+        "rate_limit",
+        "usage limit",
+        "resource_exhausted",
+        "quota exceeded",
+        "quota_exceeded",
+        "429",
+    ]
+    .iter()
+    .any(|part| t.contains(part))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Exit {
     pub code: Option<i32>,
@@ -983,7 +1003,7 @@ pub struct Exit {
 
 #[cfg(test)]
 mod tests {
-    use super::transient;
+    use super::{quota_limited, transient};
 
     #[test]
     fn a_status_or_type_decides_before_the_text() {
@@ -1009,6 +1029,10 @@ mod tests {
         assert!(transient(None, None, "API Error: Connection error."));
         assert!(!transient(None, None, "Prompt is too long"));
         assert!(!transient(None, None, "Invalid API key"));
+        assert!(quota_limited("RESOURCE_EXHAUSTED: try later"));
+        assert!(quota_limited("error: quota_exceeded"));
+        assert!(quota_limited("HTTP 429 Too Many Requests"));
+        assert!(!quota_limited("Invalid API key"));
     }
 
     #[test]

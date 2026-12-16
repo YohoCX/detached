@@ -129,7 +129,13 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
                 .gap(space::XS)
                 .text_size(text::small())
                 .whitespace_nowrap()
-                .child(limit.name.clone())
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(quota::inline_name_max())
+                        .truncate()
+                        .child(limit.name.clone()),
+                )
                 .child(
                     super::metric(format!("{left:.0}% left"), quota::inline_metric(), cx)
                         .text_color(if stale.is_some() {

@@ -133,10 +133,12 @@ pub fn start(cx: &mut App) {
 type Scan = Vec<(Installed, Option<CliInfo>)>;
 
 /// What is installed and which CLI each listed provider has.
-fn scan(core: &AppState) -> Scan {
-    let config: Config = core.get_settings().block(BLOCK).unwrap_or_default();
+fn scan(core: &AppState) -> (Scan, bool) {
+    let settings = core.get_settings();
+    let config: Config = settings.block(BLOCK).unwrap_or_default();
     let env = core.env();
-    PROVIDERS
+    let mut limits_updated = false;
+    let rows = PROVIDERS
         .iter()
         .map(|p| {
             let setting = config.cli.get(p.id).map(String::as_str);
@@ -146,7 +148,16 @@ fn scan(core: &AppState) -> Scan {
             let cli = cli.flatten().map(|path| {
                 let version = adapters::cli_version(p, &path, &env).ok();
                 let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
-                    adapters::login_status(p, &path, &env)
+                    let (status, limits) = adapters::login_probe(p, &path, &env);
+                    if !limits.is_empty() {
+                        let preset = detached_core::chat_settings::Preset::read(&settings);
+                        let account = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
+                        let _ = detached_core::limits::select(core, p.id, account);
+                        if detached_core::limits::record(core, p.id, account, &limits).is_ok() {
+                            limits_updated = true;
+                        }
+                    }
+                    status
                 });
                 CliInfo {
                     path,
@@ -159,7 +170,8 @@ fn scan(core: &AppState) -> Scan {
             });
             (installed, cli)
         })
-        .collect()
+        .collect();
+    (rows, limits_updated)
 }
 
 impl Agents {
@@ -211,15 +223,19 @@ impl Agents {
         let core = crate::core(cx).clone();
         let done = blocking::run(cx, move || {
             let stored = adapters::stored(&core.data_dir);
-            (scan(&core), stored)
+            let (rows, limits_updated) = scan(&core);
+            (rows, limits_updated, stored)
         });
         cx.spawn(async move |this, cx| {
-            let (scan, stored) = done.await;
+            let (scan, limits_updated, stored) = done.await;
             this.update(cx, |a, cx| {
                 a.loading = false;
                 a.apply(scan);
                 if a.catalog.is_none() {
                     a.catalog = stored;
+                }
+                if limits_updated {
+                    crate::invalidate::limits_changed(cx);
                 }
                 cx.notify();
             })
@@ -384,11 +400,14 @@ impl Agents {
             Ok(scan(&core))
         });
         cx.spawn(async move |this, cx| {
-            let done: Result<Scan> = done.await;
+            let done: Result<(Scan, bool)> = done.await;
             this.update(cx, |a, cx| {
                 let result = match done {
-                    Ok(scan) => {
+                    Ok((scan, limits_updated)) => {
                         a.apply(scan);
+                        if limits_updated {
+                            crate::invalidate::limits_changed(cx);
+                        }
                         Ok(Reply::Written)
                     }
                     Err(e) => {

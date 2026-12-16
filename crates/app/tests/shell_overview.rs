@@ -68,6 +68,51 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
     app.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
 }
 
+#[gpui_kit::test]
+fn the_rail_shows_antigravity_limits_after_agents_scan(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+    let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+    let app = &mut open_app_with(cx, |sb| {
+        let home = sb.path("agy-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = sb.state.env.write().unwrap();
+        env.vars.retain(|(k, _)| k != "HOME" && k != "USERPROFILE");
+        env.vars.push(("HOME".into(), home.display().to_string()));
+        env.vars
+            .push(("USERPROFILE".into(), home.display().to_string()));
+        drop(env);
+        let config = Config {
+            cli: [(ANTIGRAVITY.id.into(), fake.display().to_string())].into(),
+            claude: false,
+            codex: true,
+            codex_acp: true,
+            antigravity: true,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.update(|_, cx| detached_app::settings::open(cx, "agents"));
+    wait_until(app, |app| {
+        label(app, "rail.limit.antigravity.5h").is_some()
+            && label(app, "rail.limit.antigravity.Week").is_some()
+            && label(app, "rail.limit.antigravity.Claude and GPT models").is_some()
+    });
+    assert_eq!(
+        label(app, "rail.limit.antigravity.5h").as_deref(),
+        Some("Antigravity · 5-hour 69% left")
+    );
+    assert_eq!(
+        label(app, "rail.limit.antigravity.Week").as_deref(),
+        Some("Antigravity · Week 53% left")
+    );
+    assert_eq!(
+        label(app, "rail.limit.antigravity.Claude and GPT models").as_deref(),
+        Some("Antigravity · Claude and GPT models 75% left")
+    );
+    assert!(app.find("rail.limit.codex.Week").is_none());
+}
+
 fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
     let main = repo(sb, name);
     sb.git(&main, &["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);

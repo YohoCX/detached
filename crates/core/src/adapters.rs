@@ -780,7 +780,7 @@ pub fn find_cli(provider: &Provider, setting: Option<&str>, env: &Env) -> Option
 
 pub fn resume_arg(provider: &Provider) -> Option<&'static str> {
     match provider.id {
-        "claude" => Some("--resume"),
+        "claude" | "antigravity" => Some("--resume"),
         "codex" => Some("resume"),
         _ => None,
     }
@@ -853,19 +853,240 @@ pub enum LoginStatus {
 }
 
 pub fn login_status(provider: &Provider, cli: &Path, env: &Env) -> LoginStatus {
+    login_probe(provider, cli, env).0
+}
+
+pub fn login_probe(
+    provider: &Provider,
+    cli: &Path,
+    env: &Env,
+) -> (LoginStatus, Vec<backend::Limit>) {
     let args: &[&str] = match provider.id {
         "claude" => &["auth", "status", "--json"],
         "codex" => &["login", "status"],
         "antigravity" => &["usage", "--json"],
-        _ => return LoginStatus::Unknown,
+        _ => return (LoginStatus::Unknown, vec![]),
     };
     match cli_probe(
         &mut cli_command(provider, cli, env, args),
         Duration::from_secs(5),
     ) {
-        Ok(out) => parse_login_status(provider, out.status.code(), &out.stdout, &out.stderr),
-        Err(_) => LoginStatus::Unknown,
+        Ok(out) => {
+            let status = parse_login_status(provider, out.status.code(), &out.stdout, &out.stderr);
+            let limits = if provider.id == ANTIGRAVITY.id && out.status.success() {
+                parse_antigravity_limits(&out.stdout, crate::os::now_ms()).unwrap_or_default()
+            } else {
+                vec![]
+            };
+            (status, limits)
+        }
+        Err(_) => (LoginStatus::Unknown, vec![]),
     }
+}
+
+pub fn antigravity_usage(
+    cli: &Path,
+    vars: &[(String, std::ffi::OsString)],
+    wait: Duration,
+) -> Result<Vec<backend::Limit>> {
+    let mut cmd = Command::new(cli);
+    crate::os::group(&mut cmd)
+        .args(["usage", "--json"])
+        .env_clear()
+        .envs(vars.iter().map(|(k, v)| (k.as_str(), v.as_os_str())))
+        .stdin(Stdio::null());
+    let out = cli_probe(&mut cmd, wait)?;
+    if !out.status.success() {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        let msg = msg.trim();
+        return Err(Error::Other(if msg.is_empty() {
+            "Antigravity usage exited with an error.".into()
+        } else {
+            msg.into()
+        }));
+    }
+    parse_antigravity_limits(&out.stdout, crate::os::now_ms())
+        .ok_or_else(|| Error::Other("Antigravity usage returned unreadable JSON.".into()))
+}
+
+pub fn parse_antigravity_limits(bytes: &[u8], read_at: u64) -> Option<Vec<backend::Limit>> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if v["status"]
+        .as_str()
+        .is_some_and(|s| !s.eq_ignore_ascii_case("SUCCESS"))
+    {
+        return None;
+    }
+    let root = v
+        .get("command")
+        .and_then(|c| c.get("data"))
+        .or_else(|| v.get("data"))
+        .unwrap_or(&v);
+    let mut out: Vec<backend::Limit> = vec![];
+    let push =
+        |out: &mut Vec<backend::Limit>, name: String, used: f64, source: &serde_json::Value| {
+            let name = name.trim();
+            if !name.is_empty() && !out.iter().any(|l| l.name == name) {
+                out.push(backend::Limit {
+                    name: name.into(),
+                    used,
+                    resets: agy_reset(source, read_at),
+                    read_at,
+                });
+            }
+        };
+    if let Some(groups) = root["groups"].as_array() {
+        let mut used_primary = false;
+        for group in groups {
+            let Some(buckets) = group["buckets"].as_array() else {
+                continue;
+            };
+            let group_name =
+                agy_str(group, &["displayName", "name", "label", "id"]).unwrap_or_default();
+            let primary = !used_primary
+                && (groups.len() == 1
+                    || group_name.eq_ignore_ascii_case("gemini")
+                    || group_name.eq_ignore_ascii_case("gemini models"));
+            let before = out.len();
+            for bucket in buckets {
+                let Some(used) = agy_used(bucket) else {
+                    continue;
+                };
+                let cadence = agy_cadence(bucket);
+                let bucket_label = agy_str(bucket, &["displayName", "label", "bucketId", "id"]);
+                let mut name = if primary && matches!(cadence.as_deref(), Some("5h" | "Week")) {
+                    cadence.unwrap_or_default()
+                } else if !group_name.is_empty() {
+                    match cadence.as_deref() {
+                        None | Some("Week") => group_name.clone(),
+                        Some(w) => format!("{group_name} {w}"),
+                    }
+                } else {
+                    cadence
+                        .or_else(|| bucket_label.clone())
+                        .unwrap_or_else(|| "Limit".into())
+                };
+                if out.iter().any(|l| l.name == name)
+                    && let Some(suffix) = bucket_label.as_deref()
+                    && !suffix.eq_ignore_ascii_case(&name)
+                {
+                    name = format!("{name} {suffix}");
+                }
+                push(&mut out, name, used, bucket);
+            }
+            if primary && out.len() > before {
+                used_primary = true;
+            }
+        }
+    }
+    if out.is_empty()
+        && let Some(buckets) = root["buckets"].as_array()
+    {
+        for bucket in buckets {
+            let Some(used) = agy_used(bucket) else {
+                continue;
+            };
+            let id = agy_str(bucket, &["bucketId", "id"]).unwrap_or_default();
+            let cadence = agy_cadence(bucket);
+            let label = agy_str(bucket, &["displayName", "label"]);
+            let name = if id.is_empty() || id.to_ascii_lowercase().starts_with("gemini") {
+                cadence.or(label).unwrap_or(id)
+            } else {
+                label.or(cadence).unwrap_or(id)
+            };
+            push(&mut out, name, used, bucket);
+        }
+    }
+    if out.is_empty() {
+        let models = root["models"]
+            .as_array()
+            .or_else(|| root["clientModelConfigs"].as_array())
+            .or_else(|| root["cascadeModelConfigData"]["clientModelConfigs"].as_array());
+        for model in models.into_iter().flatten() {
+            let quota = model
+                .get("quotaInfo")
+                .or_else(|| model.get("quota_info"))
+                .unwrap_or(model);
+            let Some(used) = agy_used(quota) else {
+                continue;
+            };
+            let name = agy_str(model, &["displayName", "label", "name", "modelId", "id"])
+                .or_else(|| agy_str(&model["modelOrAlias"], &["model"]))
+                .unwrap_or_default();
+            push(&mut out, name, used, quota);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn agy_str(v: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|k| v.get(*k)?.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn agy_f64(v: &serde_json::Value, keys: &[&str]) -> Option<f64> {
+    keys.iter().find_map(|k| v.get(*k)?.as_f64())
+}
+
+fn agy_used(v: &serde_json::Value) -> Option<f64> {
+    if let Some(f) = agy_f64(v, &["remainingFraction", "remaining_fraction"]) {
+        return Some((1.0 - f.clamp(0.0, 1.0)) * 100.0);
+    }
+    if let Some(p) = agy_f64(v, &["remainingPercentage", "remaining_percentage"]) {
+        return Some(100.0 - p.clamp(0.0, 100.0));
+    }
+    if let Some(f) = agy_f64(v, &["usedFraction", "used_fraction"]) {
+        return Some(f.clamp(0.0, 1.0) * 100.0);
+    }
+    agy_f64(v, &["usedPercentage", "used_percentage", "utilization"]).map(|p| p.clamp(0.0, 100.0))
+}
+
+fn agy_cadence(v: &serde_json::Value) -> Option<String> {
+    for k in ["window", "bucketId", "id", "displayName", "label"] {
+        let Some(raw) = v.get(k).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let lower = raw.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "5h" | "five_hour" | "5-hour")
+            || lower.ends_with("-5h")
+            || lower.ends_with("_5h")
+        {
+            return Some("5h".into());
+        }
+        if matches!(lower.as_str(), "weekly" | "week" | "7d" | "seven_day")
+            || lower.ends_with("-weekly")
+            || lower.ends_with("_weekly")
+        {
+            return Some("Week".into());
+        }
+    }
+    agy_str(v, &["window"])
+}
+
+fn agy_reset(v: &serde_json::Value, read_at: u64) -> Option<u64> {
+    for k in ["resetTime", "reset_time", "resetsAt", "resets_at"] {
+        if let Some(s) = v.get(k).and_then(serde_json::Value::as_str)
+            && let Ok(dt) = s.parse::<DateTime<chrono::Utc>>()
+        {
+            let ms = dt.timestamp_millis();
+            return (ms > 0).then_some(ms as u64);
+        }
+        if let Some(n) = v.get(k).and_then(serde_json::Value::as_u64)
+            && n > 0
+        {
+            return Some(if n > 10_000_000_000 {
+                n
+            } else {
+                n.saturating_mul(1000)
+            });
+        }
+    }
+    agy_f64(v, &["resetsInSeconds", "resets_in_seconds"])
+        .filter(|&s| s.is_finite() && s > 0.0)
+        .map(|s| read_at.saturating_add((s * 1000.0) as u64))
 }
 
 fn parse_login_status(
@@ -1364,20 +1585,143 @@ mod tests {
         let sb = crate::git::testutil::Sandbox::new();
         let cli = std::env::current_exe().unwrap();
         let config = Config {
-            cli: [&CLAUDE, &CODEX]
+            cli: [&CLAUDE, &CODEX, &ANTIGRAVITY]
                 .map(|p| (p.id.into(), cli.display().to_string()))
                 .into(),
             ..Config::default()
         };
         sb.state.set_block(BLOCK, config).unwrap();
-        for (provider, arg) in [(&CLAUDE, "--resume"), (&CODEX, "resume")] {
+        for (provider, arg) in [
+            (&CLAUDE, "--resume"),
+            (&CODEX, "resume"),
+            (&ANTIGRAVITY, "--resume"),
+        ] {
             let command = resume_command(&sb.state, provider, "session-42").unwrap();
             let args = command.get_argv();
             assert_eq!(Path::new(&args[0]), cli.as_path());
             assert_eq!(args[1..], [arg, "session-42"]);
         }
         assert!(resume_command(&sb.state, &CLAUDE, "--help").is_err());
-        assert!(resume_command(&sb.state, &ANTIGRAVITY, "session-42").is_err());
+        assert!(resume_command(&sb.state, &ANTIGRAVITY, "--help").is_err());
+    }
+
+    #[test]
+    fn antigravity_usage_parser_handles_groups_buckets_and_model_quotas() {
+        let now = 1_700_000_000_000u64;
+        let grouped = br#"{
+            "status": "SUCCESS",
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.69, "resetTime": "2026-12-16T15:00:00Z"},
+                        {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.53, "resetTime": "2026-12-21T08:00:00Z"}
+                    ]
+                },
+                {
+                    "displayName": "Claude and GPT models",
+                    "buckets": [
+                        {"bucketId": "3p-5h", "window": "5h", "remainingFraction": 1.0, "resetTime": "1970-01-01T00:00:00Z"},
+                        {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.75, "resetsInSeconds": 3600}
+                    ]
+                }
+            ]
+        }"#;
+        let limits = parse_antigravity_limits(grouped, now).unwrap();
+        assert_eq!(limits.len(), 4);
+        assert_eq!(limits[0].name, "5h");
+        assert!((limits[0].used - 31.0).abs() < 1e-6);
+        assert!(limits[0].resets.is_some());
+        assert_eq!(limits[1].name, "Week");
+        assert!((limits[1].used - 47.0).abs() < 1e-6);
+        assert_eq!(limits[2].name, "Claude and GPT models 5h");
+        assert_eq!(limits[2].resets, None);
+        assert_eq!(limits[3].name, "Claude and GPT models");
+        assert!((limits[3].used - 25.0).abs() < 1e-6);
+        assert_eq!(limits[3].resets, Some(now + 3_600_000));
+
+        let wrapped = br#"{
+            "command": {
+                "data": {
+                    "groups": [{
+                        "name": "Gemini",
+                        "buckets": [
+                            {"id": "gemini-weekly", "remaining_fraction": 0.8, "reset_time": "2026-12-21T08:00:00Z"}
+                        ]
+                    }]
+                }
+            }
+        }"#;
+        let limits = parse_antigravity_limits(wrapped, now).unwrap();
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].name, "Week");
+        assert!((limits[0].used - 20.0).abs() < 1e-6);
+
+        let models = br#"{
+            "status": "SUCCESS",
+            "clientModelConfigs": [
+                {"label": "Gemini 4 Neon", "quotaInfo": {"remainingFraction": 0.4, "resetTime": "2026-12-16T15:00:00Z"}},
+                {"label": "Gemini 4 Hydrogen", "quotaInfo": {"remainingFraction": 0.9}}
+            ]
+        }"#;
+        let limits = parse_antigravity_limits(models, now).unwrap();
+        assert_eq!(limits.len(), 2);
+        assert_eq!(limits[0].name, "Gemini 4 Neon");
+        assert!((limits[0].used - 60.0).abs() < 1e-6);
+        assert_eq!(limits[1].name, "Gemini 4 Hydrogen");
+        assert!((limits[1].used - 10.0).abs() < 1e-6);
+
+        assert_eq!(
+            parse_antigravity_limits(br#"{"status":"ERROR"}"#, now),
+            None
+        );
+        assert_eq!(parse_antigravity_limits(br#"{}"#, now), None);
+        assert_eq!(
+            parse_antigravity_limits(br#"{"status":"SUCCESS","groups":[]}"#, now),
+            None
+        );
+        assert_eq!(parse_antigravity_limits(b"not json", now), None);
+
+        // Non-primary group with colliding weekly + unlabelled buckets and duplicate bucket names.
+        let dup_groups = br#"{
+            "status": "SUCCESS",
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.5}]
+                },
+                {
+                    "displayName": "Claude and GPT models",
+                    "buckets": [
+                        {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.75},
+                        {"bucketId": "3p-extra", "remainingFraction": 0.6},
+                        {"remainingFraction": 0.4}
+                    ]
+                }
+            ]
+        }"#;
+        let limits = parse_antigravity_limits(dup_groups, now).unwrap();
+        let names: Vec<_> = limits.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "5h",
+                "Claude and GPT models",
+                "Claude and GPT models 3p-extra"
+            ]
+        );
+
+        let dup_buckets = br#"{
+            "buckets": [
+                {"bucketId": "gemini-5h", "remainingFraction": 0.8},
+                {"bucketId": "gemini-5h", "remainingFraction": 0.2},
+                {"displayName": "Flash", "remainingFraction": 0.9},
+                {"displayName": "Flash", "remainingFraction": 0.1}
+            ]
+        }"#;
+        let limits = parse_antigravity_limits(dup_buckets, now).unwrap();
+        let names: Vec<_> = limits.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["5h", "Flash"]);
     }
 
     #[test]

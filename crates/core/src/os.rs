@@ -52,7 +52,8 @@ pub fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-pub(crate) fn now_ms() -> u64 {
+/// Unix milliseconds.
+pub fn now_ms() -> u64 {
     std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |d| d.as_millis() as u64)
