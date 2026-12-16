@@ -200,12 +200,15 @@ fn plan_status(state: &StepState, now: i64) -> String {
 
 pub(crate) fn plan_row(scope: &ScopeId, plan: &StepView, cx: &App) -> AnyElement {
     let id = scope.ui_key("room.plan", &[&plan.step.plan]);
+    let item = util::short_text_paths(&plan.step.item, Some(&plan.repo), Some(64));
+    let status = util::short_text_paths(
+        &plan_status(&plan.state, util::now()),
+        Some(&plan.repo),
+        Some(64),
+    );
     let label = format!(
-        "Step {} of {} · {} · {}",
-        plan.step.index,
-        plan.total,
-        plan.step.item,
-        plan_status(&plan.state, util::now())
+        "Step {} of {} · {item} · {status}",
+        plan.step.index, plan.total
     );
     let conductor = kernel::chat::all(scope, cx).find(|c| {
         let c = c.read(cx);

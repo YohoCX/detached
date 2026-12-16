@@ -155,6 +155,7 @@ pub(crate) fn detail(entry: &Entry, cx: &App) -> String {
     if title.is_empty() {
         checkout
     } else {
+        let title = crate::util::short_text_paths(title, Some(&entry.repo), Some(64));
         format!("{checkout} · {title}")
     }
 }

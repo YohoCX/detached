@@ -1222,29 +1222,31 @@ impl Render for Transcript {
             Some(Ok(messages)) => {
                 page.children(messages.iter().enumerate().filter_map(|(i, item)| {
                     let (label, body) = match item {
-                        Item::User(text) => ("You", text.clone()),
-                        Item::Text(text) => ("Assistant", text.clone()),
+                        Item::User(text) => ("You".to_owned(), text.clone()),
+                        Item::Text(text) => ("Assistant".to_owned(), text.clone()),
                         Item::Attached(chips) => {
                             let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
-                            ("Attached", names.join(", "))
+                            ("Attached".to_owned(), names.join(", "))
                         }
-                        Item::Tool(tool) => (
-                            tool.title
-                                .as_deref()
-                                .or(tool.kind.as_deref())
-                                .unwrap_or("Tool"),
-                            [
-                                tool.input.as_ref().map(|v| {
-                                    v.as_str().map_or_else(|| v.to_string(), String::from)
-                                }),
-                                Some(tool.output_text()),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                        ),
+                        Item::Tool(tool) => {
+                            let label = crate::chat::tool_title_in(tool, Some(&self.repo), None)
+                                .or_else(|| tool.kind.clone())
+                                .unwrap_or_else(|| "Tool".into());
+                            (
+                                label,
+                                [
+                                    tool.input.as_ref().map(|v| {
+                                        v.as_str().map_or_else(|| v.to_string(), String::from)
+                                    }),
+                                    Some(tool.output_text()),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                            )
+                        }
                         _ => return None,
                     };
                     Some(
@@ -1252,7 +1254,7 @@ impl Render for Transcript {
                             .id(("archive.message", i))
                             .test_support()
                             .aria_label(if body.is_empty() {
-                                label.into()
+                                label.clone()
                             } else {
                                 body.clone()
                             })
@@ -1270,7 +1272,7 @@ impl Render for Transcript {
                                 div()
                                     .text_size(ui::text::label())
                                     .text_color(t.muted)
-                                    .child(label.to_string()),
+                                    .child(label),
                             )
                             .when(!body.is_empty(), |d| d.child(body)),
                     )

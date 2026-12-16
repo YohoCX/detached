@@ -566,12 +566,14 @@ fn last_turn_markdown(session: &Session) -> Option<String> {
                     .find(|q| !q.is_empty())
                 {
                     parts.push(format!("**Waiting:** {q}"));
-                } else if let Some(title) = tool.title.as_deref().filter(|t| !t.is_empty()) {
+                } else if let Some(title) =
+                    chat::tool_title_in(tool, Some(&session.spec.repo), None)
+                {
                     parts.push(format!("**Waiting:** {title}"));
                 }
             }
             Item::Tool(tool) => {
-                if let Some(title) = tool.title.as_deref().filter(|t| !t.is_empty()) {
+                if let Some(title) = chat::tool_title_in(tool, Some(&session.spec.repo), None) {
                     parts.push(format!("- {title}"));
                 }
             }
@@ -1118,7 +1120,8 @@ fn conductor_state(chat: &chat::SessionChat, now: i64, cx: &App) -> (String, Sig
                 .as_ref()
                 .and_then(|c| c.read(cx).current())
                 .and_then(|s| {
-                    s.read(cx).items.iter().rev().find_map(|item| match item {
+                    let s = s.read(cx);
+                    s.items.iter().rev().find_map(|item| match item {
                         Item::Ask {
                             tool,
                             questions,
@@ -1128,13 +1131,8 @@ fn conductor_state(chat: &chat::SessionChat, now: i64, cx: &App) -> (String, Sig
                             .iter()
                             .map(|q| q.question.trim())
                             .find(|q| !q.is_empty())
-                            .or_else(|| {
-                                tool.title
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|t| !t.is_empty())
-                            })
-                            .map(str::to_owned),
+                            .map(str::to_owned)
+                            .or_else(|| chat::tool_title_in(tool, Some(&s.spec.repo), Some(48))),
                         _ => None,
                     })
                 });
@@ -1431,7 +1429,7 @@ fn render_card(
         CardKind::Planned(AssignmentKind::Loop { steps }) => Some(format!("Loop · {steps} steps")),
         _ => None,
     };
-    let detail = match card.lane {
+    let detail_full = match card.lane {
         Lane::NeedsYou => card
             .ask
             .as_deref()
@@ -1448,6 +1446,10 @@ fn render_card(
             None => card.status.clone(),
         },
     };
+    let detail = card
+        .detail_shown
+        .clone()
+        .unwrap_or_else(|| detail_full.clone());
     let mut meta_parts = Vec::new();
     if let Some(repo) = &card.repo {
         meta_parts.push(repo.clone());
@@ -1490,7 +1492,7 @@ fn render_card(
         });
 
     let title_tip = card.title.clone();
-    let status_tip = detail.clone();
+    let status_tip = detail_full;
     let click_key = key.clone();
     let click_chat = card.conversation.clone();
     let click_kind = card.kind.clone();
