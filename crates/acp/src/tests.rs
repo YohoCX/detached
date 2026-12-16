@@ -1409,6 +1409,7 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
         .collect();
     assert_eq!(tools.len(), 3);
     assert_eq!(tools[0].title.as_deref(), Some("read_file"));
+    assert_eq!(tools[0].kind.as_deref(), Some("read"));
     assert_eq!(tools[0].output_text(), "fn main() {}");
     assert!(tools[1].output.is_none());
     assert_eq!(tools[2].output_text(), "check failed");
@@ -1629,4 +1630,204 @@ fn a_turn_failed_by_the_provider_s_overload_is_transient_and_a_bad_key_is_not() 
         Some(backend::Cause::Transient)
     );
     assert_eq!(cause("fail Invalid API key"), None);
+}
+
+#[test]
+fn antigravity_reports_limits_on_open_and_after_turn_and_enriches_quota_failure() {
+    let (acp, sb) = (Acp::default(), antigravity());
+    let home = sb.path("agy-home");
+    let repo = sb.dir.path().display().to_string();
+    let mut spec = Spec::new(&ANTIGRAVITY, &repo, Kind::Chat);
+    (spec.trusted, spec.mode) = (true, Mode::Auto.as_str().into());
+    let (tx, rx) = mpsc::channel();
+    let open = acp
+        .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
+        .unwrap();
+    let (windows, before_turn) = until(&rx, |e| match e {
+        backend::Event::Update(Update::Limits {
+            windows,
+            before_turn,
+        }) => Some((windows, before_turn)),
+        _ => None,
+    });
+    assert!(before_turn);
+    let names: Vec<_> = windows.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["5h", "Week", "Claude and GPT models"]);
+    assert!((windows[0].used - 31.0).abs() < 1e-6);
+
+    let reset_ms = 4_070_908_800_000u64; // 2099-01-01T00:00:00Z
+    std::fs::write(
+        home.join("fake-usage.json"),
+        json!({
+            "status": "SUCCESS",
+            "groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [{
+                    "bucketId": "gemini-5h",
+                    "window": "5h",
+                    "remainingFraction": 0.0,
+                    "resetTime": "2099-01-01T00:00:00Z"
+                }]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    open.prompt(&"fail RESOURCE_EXHAUSTED: quota exceeded".into())
+        .unwrap();
+    let mut saw_after = false;
+    let cause = until(&rx, |e| match e {
+        backend::Event::Update(Update::Limits {
+            windows,
+            before_turn: false,
+        }) => {
+            saw_after = windows.len() == 1 && windows[0].used == 100.0;
+            None
+        }
+        backend::Event::Ended(Err(f), _) => Some(f.cause),
+        _ => None,
+    });
+    assert!(saw_after);
+    assert_eq!(cause, Some(Cause::RateLimited { resets: reset_ms }));
+
+    // A transient post-turn error must not disable subsequent turns' usage fetches.
+    std::fs::write(home.join("fake-no-limits"), "").unwrap();
+    open.prompt(&"say transient".into()).unwrap();
+    let mut saw_lacks = false;
+    until(&rx, |e| match e {
+        backend::Event::Update(Update::Lacks(Piece::Limits)) => {
+            saw_lacks = true;
+            None
+        }
+        backend::Event::Ended(Ok(_), _) => Some(()),
+        _ => None,
+    });
+    assert!(!saw_lacks);
+    std::fs::remove_file(home.join("fake-no-limits")).unwrap();
+    open.prompt(&"say recovered".into()).unwrap();
+    let mut recovered = false;
+    until(&rx, |e| match e {
+        backend::Event::Update(Update::Limits {
+            before_turn: false, ..
+        }) => {
+            recovered = true;
+            None
+        }
+        backend::Event::Ended(Ok(_), _) => Some(()),
+        _ => None,
+    });
+    assert!(recovered);
+
+    // Cancelling a turn skips the post-turn usage fetch.
+    open.prompt(&"stall".into()).unwrap();
+    until(&rx, |e| {
+        matches!(e, backend::Event::Update(Update::Tool(ref t)) if t.id == "t-stall").then_some(())
+    });
+    open.cancel();
+    let mut fetched_on_cancel = false;
+    let stop = until(&rx, |e| match e {
+        backend::Event::Update(Update::Limits {
+            before_turn: false, ..
+        }) => {
+            fetched_on_cancel = true;
+            None
+        }
+        backend::Event::Ended(Ok(turn), _) => Some(turn.stop),
+        _ => None,
+    });
+    assert_eq!(stop, StopReason::Cancelled);
+    assert!(!fetched_on_cancel);
+
+    // An initial-open failure marks the shared adapter as lacking limits; a second session on it
+    // gets `Lacks` immediately without re-spawning `agy usage --json`.
+    std::fs::write(home.join("fake-no-limits"), "").unwrap();
+    let (tx2, rx2) = mpsc::channel();
+    let mut spec2 = Spec::new(&ANTIGRAVITY, &repo, Kind::Verifier);
+    (spec2.trusted, spec2.mode) = (true, Mode::Full.as_str().into());
+    let open2 = acp
+        .start(&sb.state, &spec2, None, Box::new(move |e| _ = tx2.send(e)))
+        .unwrap();
+    until(&rx2, |e| {
+        matches!(e, backend::Event::Update(Update::Lacks(Piece::Limits))).then_some(())
+    });
+    std::fs::remove_file(home.join("fake-no-limits")).unwrap();
+    let (tx3, rx3) = mpsc::channel();
+    let open3 = acp
+        .start(&sb.state, &spec2, None, Box::new(move |e| _ = tx3.send(e)))
+        .unwrap();
+    assert!(Arc::ptr_eq(&open2.live, &open3.live));
+    until(&rx3, |e| {
+        matches!(e, backend::Event::Update(Update::Lacks(Piece::Limits))).then_some(())
+    });
+}
+
+#[test]
+fn turn_done_for_closed_session_does_not_leak_into_early() {
+    let mut demux = Demux::new(&ANTIGRAVITY);
+    demux.got(Event::TurnDone {
+        id: "gone".into(),
+        limits: Some(vec![Limit {
+            name: "5h".into(),
+            used: 20.0,
+            resets: None,
+            read_at: 1,
+        }]),
+        turn: Ok(Turn {
+            stop: StopReason::EndTurn,
+            tokens: None,
+        }),
+        config: TurnConfig::default(),
+    });
+    assert!(demux.early.is_empty());
+}
+
+#[test]
+fn acp_plan_update_scopes_plan_id_per_turn() {
+    let (acp, sb) = (Acp::default(), antigravity());
+    let (tx, rx) = mpsc::channel();
+    let mut spec = Spec::new(
+        &ANTIGRAVITY,
+        &sb.dir.path().display().to_string(),
+        Kind::Chat,
+    );
+    (spec.trusted, spec.mode) = (true, Mode::Auto.as_str().into());
+    let open = acp
+        .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
+        .unwrap();
+
+    open.prompt(&"plan; plan done".into()).unwrap();
+    let mut turn1 = vec![];
+    until(&rx, |e| match e {
+        backend::Event::Update(Update::Tool(t)) if t.kind.as_deref() == Some("plan") => {
+            turn1.push(*t);
+            None
+        }
+        backend::Event::Ended(Ok(_), _) => Some(()),
+        _ => None,
+    });
+    assert_eq!(turn1.len(), 2);
+    assert_eq!(turn1[0].id, "acp-plan-1");
+    assert_eq!(turn1[0].title.as_deref(), Some("1/2 completed"));
+    assert_eq!(turn1[0].status.as_deref(), Some("in_progress"));
+    assert_eq!(turn1[0].output_text(), "[x] Inspect code\n[~] Write tests");
+    assert_eq!(turn1[1].id, "acp-plan-1");
+    assert_eq!(turn1[1].title.as_deref(), Some("2/2 completed"));
+    assert_eq!(turn1[1].status.as_deref(), Some("completed"));
+
+    open.prompt(&"plan Next step; plan done".into()).unwrap();
+    let mut turn2 = vec![];
+    until(&rx, |e| match e {
+        backend::Event::Update(Update::Tool(t)) if t.kind.as_deref() == Some("plan") => {
+            turn2.push(*t);
+            None
+        }
+        backend::Event::Ended(Ok(_), _) => Some(()),
+        _ => None,
+    });
+    assert_eq!(turn2.len(), 2);
+    assert_eq!(turn2[0].id, "acp-plan-2");
+    assert_eq!(turn2[0].title.as_deref(), Some("0/1 completed"));
+    assert_eq!(turn2[0].output_text(), "[~] Next step");
+    assert_eq!(turn2[1].id, "acp-plan-2");
+    assert_eq!(turn2[1].title.as_deref(), Some("2/2 completed"));
 }

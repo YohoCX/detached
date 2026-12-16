@@ -32,16 +32,15 @@ pub fn supported(provider: &Provider, scope: &ScopeId, cx: &App) -> bool {
     let config: adapters::Config = Settings::in_scope(cx, scope)
         .and_then(|settings| settings.block(adapters::BLOCK))
         .unwrap_or_default();
-    config.shows(provider) && super::backend(config.backend(provider)).caps().limits
+    config.shows(provider)
+        && super::backend(config.backend(provider))
+            .caps_for(provider)
+            .limits
 }
 
 /// Whether a turn failed on a rate or usage limit.
 pub(crate) fn limited(failure: &Failure) -> bool {
-    let text = failure.text.to_ascii_lowercase();
-    failure.cause.is_some()
-        || ["rate limit", "rate_limit", "usage limit", "429"]
-            .iter()
-            .any(|part| text.contains(part))
+    failure.cause.is_some() || detached_core::backend::quota_limited(&failure.text)
 }
 
 /// When the limit that failed a turn resets: the one reported, else from the saved windows.
@@ -128,5 +127,46 @@ mod tests {
         });
         wait_until(cx, |cx| read(&remote_quota, cx) == Some(45.));
         cx.read(|cx| assert_eq!(read(&local, cx), Some(10.)));
+    }
+
+    #[gpui::test]
+    fn antigravity_supports_limits_while_codex_acp_stays_unsupported(cx: &mut TestAppContext) {
+        use detached_core::adapters::{ANTIGRAVITY, BLOCK, CODEX, Config};
+        let _boot = boot(cx);
+        let scope = ScopeId::local(String::new());
+        let task = cx.update(|cx| {
+            let core = crate::core(cx).clone();
+            crate::blocking::run(cx, move || {
+                core.set_block(
+                    BLOCK,
+                    Config {
+                        codex: true,
+                        codex_acp: true,
+                        antigravity: true,
+                        ..Config::default()
+                    },
+                )
+                .unwrap();
+            })
+        });
+        cx.executor().allow_parking();
+        cx.foreground_executor().block_test(task);
+        wait_until(cx, |cx| supported(&ANTIGRAVITY, &scope, cx));
+        cx.read(|cx| {
+            assert!(supported(&ANTIGRAVITY, &scope, cx));
+            assert!(!supported(&CODEX, &scope, cx));
+            assert!(limited(&Failure {
+                text: "RESOURCE_EXHAUSTED: try later".into(),
+                cause: None,
+            }));
+            assert!(limited(&Failure {
+                text: "Quota exceeded for model".into(),
+                cause: None,
+            }));
+            assert!(limited(&Failure {
+                text: "error: quota_exceeded".into(),
+                cause: None,
+            }));
+        });
     }
 }

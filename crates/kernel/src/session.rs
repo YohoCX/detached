@@ -1492,7 +1492,7 @@ impl Session {
             let state = core.clone();
             let events = Box::new(move |mut event| {
                 let saved = match &event {
-                    Event::Opened(opened) if backend.caps().limits => {
+                    Event::Opened(opened) if backend.caps_for(spec.provider).limits => {
                         account.clone_from(&opened.account);
                         Some(quota::select(&state, provider, account.as_ref()))
                     }
@@ -1684,7 +1684,7 @@ impl Session {
         if self.is_mirror() {
             self.mirrored_limits_support
         } else {
-            self.backend.caps().limits
+            self.backend.caps_for(self.spec.provider).limits
         }
     }
 

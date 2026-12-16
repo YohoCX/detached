@@ -20,9 +20,9 @@ use detached_core::adapters::{
 };
 use detached_core::backend::codex_isolation::{codex_home, isolate};
 use detached_core::backend::{
-    self, Account, Answer, Ask, Backend, Cause, Chip, ChipKind, Config, Events, Exit, Failure,
-    Kind, Mode, Model, Opened, Part, Past, Prompt, Reply, Setting, SlashCommand, Spec, StopReason,
-    Tool, Turn, TurnConfig, Update,
+    self, Account, Answer, Ask, Backend, Caps, Cause, Chip, ChipKind, Config, Events, Exit,
+    Failure, Kind, Limit, Mode, Model, Opened, Part, Past, Piece, Prompt, Reply, Setting,
+    SlashCommand, Spec, StopReason, Tool, Turn, TurnConfig, Update,
 };
 use detached_core::chat_index;
 use detached_core::error::{Error, Result};
@@ -52,6 +52,8 @@ type Key = (PathBuf, Vec<OsString>, Vec<(String, OsString)>);
 /// setting or Stop may take once it runs; a prompt is not bounded.
 const START: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_secs(30);
+const LIMITS_WAIT: Duration = Duration::from_secs(2);
+const ACP_PLAN_ID: &str = "acp-plan";
 
 #[derive(Default)]
 struct Acp {
@@ -65,6 +67,13 @@ struct Acp {
 type Adapters = Mutex<HashMap<Key, Arc<Mutex<Weak<Live>>>>>;
 
 impl Backend for Acp {
+    fn caps_for(&self, provider: &Provider) -> Caps {
+        Caps {
+            limits: provider.id == ANTIGRAVITY.id,
+            ..Caps::default()
+        }
+    }
+
     fn past(&self, core: &AppState, spec: &Spec) -> Result<Vec<Past>> {
         if spec.provider.id == CODEX.id {
             return backend::codex().past(core, spec);
@@ -217,6 +226,23 @@ impl Acp {
             .unwrap()
             .open(opened, host, full_by_flag, events);
         _ = ends.set((Arc::downgrade(&live), id.clone()));
+        if spec.open_deadline.is_none()
+            && !id.is_empty()
+            && let Some(usage) = live.adapter.usage.clone()
+        {
+            if usage.lacks.load(Ordering::Relaxed) {
+                live.deliver(&id, Event::Update(id.clone(), Update::Lacks(Piece::Limits)));
+            } else {
+                let weak = Arc::downgrade(&live);
+                let sid = id.clone();
+                thread::spawn(move || {
+                    let event = usage.open(&sid, LIMITS_WAIT);
+                    if let Some(live) = weak.upgrade() {
+                        live.deliver(&sid, event);
+                    }
+                });
+            }
+        }
         if route.as_ref().is_some_and(|r| r.breached()) {
             live.end(&id, SECOND);
         }
@@ -463,6 +489,13 @@ impl Live {
         })
     }
 
+    fn deliver(&self, id: &str, event: Event) {
+        let mut demux = self.demux.lock().unwrap();
+        if demux.sinks.contains_key(id) {
+            demux.got(event);
+        }
+    }
+
     /// Ends the session `id`, telling its sink why.
     fn end(&self, id: &str, text: &str) {
         let mut demux = self.demux.lock().unwrap();
@@ -668,7 +701,11 @@ impl Demux {
                 self.names.entry(id).or_default().insert(call, name);
                 return;
             }
-            Event::Update(id, Update::Tool(t)) => {
+            Event::Update(id, Update::Tool(mut t)) => {
+                if t.id == ACP_PLAN_ID {
+                    let turn = self.configs.get(&id).map_or(0, |s| s.turns);
+                    t.id = format!("{ACP_PLAN_ID}-{turn}");
+                }
                 let calls = self.calls.entry(id.clone()).or_default();
                 let call = calls.entry(t.id.clone()).or_default();
                 call.title = t.title.clone().or(call.title.take());
@@ -741,6 +778,27 @@ impl Demux {
                 }
                 (ask.key, ask.always) = always_rule(&ask.tool);
                 (id, backend::Event::Ask(ask, reply))
+            }
+            Event::TurnDone {
+                id,
+                limits,
+                turn,
+                config,
+            } => {
+                if !self.sinks.contains_key(&id) {
+                    return;
+                }
+                if let Some(windows) = limits {
+                    self.got(Event::Update(
+                        id.clone(),
+                        Update::Limits {
+                            windows,
+                            before_turn: false,
+                        },
+                    ));
+                }
+                self.got(Event::Ended(id, turn, config));
+                return;
             }
             Event::Ended(id, r, config) => {
                 if let Some(state) = self.configs.get_mut(&id) {
@@ -1069,6 +1127,13 @@ enum Event {
     /// A piece of a command's output, by its call's id.
     Output(String, String, String),
     Ask(String, Box<Ask>, Option<String>, Reply),
+    /// A prompt's answer with optional post-turn limits, delivered only if the session is open.
+    TurnDone {
+        id: String,
+        limits: Option<Vec<Limit>>,
+        turn: std::result::Result<Turn, Failure>,
+        config: TurnConfig,
+    },
     /// A prompt's answer: the turn ended.
     Ended(String, std::result::Result<Turn, Failure>, TurnConfig),
     /// The session's close was answered: nothing more comes for it.
@@ -1076,6 +1141,42 @@ enum Event {
     /// The adapter exited, every session on it with it; `true` when the host closed it, so its code
     /// means nothing.
     Exited(Exit, bool),
+}
+
+struct UsageProbe {
+    cli: PathBuf,
+    env: Vec<(String, OsString)>,
+    lacks: AtomicBool,
+}
+
+impl UsageProbe {
+    fn open(&self, id: &str, wait: Duration) -> Event {
+        if self.lacks.load(Ordering::Relaxed) {
+            return Event::Update(id.into(), Update::Lacks(Piece::Limits));
+        }
+        match adapters::antigravity_usage(&self.cli, &self.env, wait) {
+            Ok(windows) => Event::Update(
+                id.into(),
+                Update::Limits {
+                    windows,
+                    before_turn: true,
+                },
+            ),
+            Err(err) => {
+                if !err.to_string().to_ascii_lowercase().contains("timed out") {
+                    self.lacks.store(true, Ordering::Relaxed);
+                }
+                Event::Update(id.into(), Update::Lacks(Piece::Limits))
+            }
+        }
+    }
+
+    fn after_turn(&self, wait: Duration) -> Option<Vec<Limit>> {
+        if self.lacks.load(Ordering::Relaxed) {
+            return None;
+        }
+        adapters::antigravity_usage(&self.cli, &self.env, wait).ok()
+    }
 }
 
 /// One adapter process and its connection. Dropping it closes stdin; the process then gets
@@ -1088,6 +1189,7 @@ struct Adapter {
     prompts: PromptCapabilities,
     system_prompt: bool,
     antigravity_system_prompt: bool,
+    usage: Option<Arc<UsageProbe>>,
     #[cfg(test)]
     pid: u32,
     tree: Option<detached_core::os::ProcessTree>,
@@ -1228,6 +1330,13 @@ impl Adapter {
         let cx = connected
             .recv_timeout(left())
             .map_err(|e| fail(e.to_string()))?;
+        let usage = (provider.id == ANTIGRAVITY.id).then(|| {
+            Arc::new(UsageProbe {
+                cli: spec.program.clone(),
+                env: spec.env.clone(),
+                lacks: AtomicBool::new(false),
+            })
+        });
         let mut adapter = Adapter {
             cx,
             provider,
@@ -1235,6 +1344,7 @@ impl Adapter {
             prompts: PromptCapabilities::default(),
             system_prompt: false,
             antigravity_system_prompt: false,
+            usage,
             #[cfg(test)]
             pid,
             tree,
@@ -1475,6 +1585,7 @@ impl Adapter {
         let id = session.to_string();
         let blocks = self.blocks(prompt)?;
         let ended = self.on_event.clone();
+        let usage = self.usage.clone();
         self.cx
             .send_request(PromptRequest::new(session.to_string(), blocks))
             .on_receiving_result(async move |r| {
@@ -1484,10 +1595,47 @@ impl Adapter {
                 });
                 let turn = turn.map_err(|e| {
                     let text = e.to_string();
-                    let cause = backend::transient(None, None, &text).then_some(Cause::Transient);
+                    let cause = if backend::quota_limited(&text) {
+                        Some(Cause::UsageLimitExceeded)
+                    } else if backend::transient(None, None, &text) {
+                        Some(Cause::Transient)
+                    } else {
+                        None
+                    };
                     Failure { text, cause }
                 });
-                ended(Event::Ended(id, turn, config));
+                let cancelled = matches!(
+                    turn,
+                    Ok(Turn {
+                        stop: StopReason::Cancelled,
+                        ..
+                    })
+                );
+                if let Some(usage) = usage
+                    && !cancelled
+                    && !usage.lacks.load(Ordering::Relaxed)
+                {
+                    thread::spawn(move || {
+                        let mut turn = turn;
+                        let limits = usage.after_turn(LIMITS_WAIT);
+                        if let Some(windows) = &limits
+                            && let Err(ref mut f) = turn
+                            && f.cause == Some(Cause::UsageLimitExceeded)
+                            && let Some(resets) =
+                                detached_core::limits::reset(windows, detached_core::os::now_ms())
+                        {
+                            f.cause = Some(Cause::RateLimited { resets });
+                        }
+                        ended(Event::TurnDone {
+                            id,
+                            limits,
+                            turn,
+                            config,
+                        });
+                    });
+                } else {
+                    ended(Event::Ended(id, turn, config));
+                }
                 Ok(())
             })
             .map_err(|e| Error::Other(e.to_string()))
@@ -1753,6 +1901,42 @@ fn update(provider: &Provider, u: SessionUpdate) -> Option<Update> {
                 return None;
             }
             Update::Tool(Box::new(t))
+        }
+        SessionUpdate::Plan(p) => {
+            if p.entries.is_empty() {
+                return None;
+            }
+            let done = p
+                .entries
+                .iter()
+                .filter(|e| e.status == PlanEntryStatus::Completed)
+                .count();
+            let total = p.entries.len();
+            let status = if done == total {
+                "completed"
+            } else {
+                "in_progress"
+            };
+            let lines: Vec<String> = p
+                .entries
+                .into_iter()
+                .map(|e| {
+                    let mark = match e.status {
+                        PlanEntryStatus::Completed => "[x]",
+                        PlanEntryStatus::InProgress => "[~]",
+                        _ => "[ ]",
+                    };
+                    format!("{mark} {}", e.content)
+                })
+                .collect();
+            Update::Tool(Box::new(Tool {
+                id: ACP_PLAN_ID.into(),
+                title: Some(format!("{done}/{total} completed")),
+                kind: Some("plan".into()),
+                status: Some(status.into()),
+                output: Some(Value::String(lines.join("\n"))),
+                ..Tool::default()
+            }))
         }
         SessionUpdate::AvailableCommandsUpdate(c) => {
             let command = |c: AvailableCommand| SlashCommand {

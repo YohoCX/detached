@@ -1156,6 +1156,15 @@ impl ChatView {
             });
         let has_week = limits.iter().any(|l| l.name == "Week");
         let has_5h = limits.iter().any(|l| l.name == "5h");
+        let fallback_limit = (!has_week && !has_5h)
+            .then(|| {
+                limits
+                    .iter()
+                    .find(|l| l.name.eq_ignore_ascii_case(&model))
+                    .or_else(|| limits.first())
+                    .map(|l| l.name.as_str())
+            })
+            .flatten();
         let end_extra = size::end_item()
             * (usize::from(chat.can_stop(cx) && online)
                 + usize::from(online && chat.can_restart(cx))
@@ -1186,6 +1195,10 @@ impl ChatView {
         let show_5h = take(
             show_inline && has_5h && (!has_week || show_week) && w >= size::five_hour(),
             size::limit_5h(),
+        );
+        let show_fallback = take(
+            show_inline && fallback_limit.is_some() && w >= size::week(),
+            size::limit_model(),
         );
         if !show_ctx {
             show_ctx = take(
@@ -1311,6 +1324,7 @@ impl ChatView {
         let in_bar = |l: &&detached_core::backend::Limit| match l.name.as_str() {
             "Week" => show_week,
             "5h" => show_5h,
+            name if show_fallback && fallback_limit == Some(name) => true,
             _ => false,
         };
         let windows = limits
@@ -2710,10 +2724,16 @@ impl ChatView {
         }
         let (raw, allow_relative) = match tool.input.as_ref() {
             Some(v) => {
-                if let Some(p) = v["file_path"]
-                    .as_str()
-                    .or_else(|| v["notebook_path"].as_str())
-                    .filter(|s| !s.is_empty())
+                if let Some(p) = [
+                    "file_path",
+                    "notebook_path",
+                    "Path",
+                    "path",
+                    "TargetFile",
+                    "AbsolutePath",
+                ]
+                .into_iter()
+                .find_map(|k| v[k].as_str().filter(|s| !s.is_empty()))
                 {
                     (p, true)
                 } else if let Some(changes) = v.as_array().or_else(|| v["changes"].as_array()) {

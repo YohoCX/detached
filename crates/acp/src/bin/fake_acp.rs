@@ -18,6 +18,7 @@
 //! - `parts` says the kinds of the prompt's blocks: `text`, `image:<mime>`, `resource:<uri>` and
 //!   `link:<uri>`, comma separated;
 //! - `write <path> <text>` writes a file under the cwd;
+//! - `plan` sends a `plan` update; `read <path>` sends a `read` tool call;
 //! - `hold-close` answers the session's close only once the next prompt, of any session, comes;
 //! - `run <text>` runs a command whose output, `<text>` and a newline twice, comes in pieces beside
 //!   the call's updates, as Codex sends it;
@@ -91,6 +92,47 @@ fn main() {
             return;
         }
         Some("login") if args.next().as_deref() == Some("status") => return,
+        Some("usage") => {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from);
+            if let Some(h) = &home {
+                if h.join("fake-logged-out").exists() {
+                    eprintln!("Error: Please sign in to view account usage.");
+                    std::process::exit(1);
+                }
+                if h.join("fake-no-limits").exists() {
+                    eprintln!("Error: Usage unavailable for API key.");
+                    std::process::exit(1);
+                }
+                if let Ok(body) = fs::read_to_string(h.join("fake-usage.json")) {
+                    print!("{body}");
+                    return;
+                }
+            }
+            println!(
+                "{}",
+                json!({
+                    "status": "SUCCESS",
+                    "groups": [
+                        {
+                            "displayName": "Gemini Models",
+                            "buckets": [
+                                {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.69, "resetTime": "2099-01-01T00:00:00Z"},
+                                {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.53, "resetTime": "2099-01-03T00:00:00Z"}
+                            ]
+                        },
+                        {
+                            "displayName": "Claude and GPT models",
+                            "buckets": [
+                                {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.75, "resetTime": "2099-01-03T00:00:00Z"}
+                            ]
+                        }
+                    ]
+                })
+            );
+            return;
+        }
         Some("acp") => {
             antigravity = true;
             skip_permissions = args.any(|a| a == "--dangerously-skip-permissions");
@@ -780,6 +822,37 @@ impl Turn<'_> {
             }
             "skip-perms" => self.say(&self.session(|s| s.skip_permissions.to_string())),
             "pid" => self.say(&std::process::id().to_string()),
+            "read" => {
+                self.update(json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "t-read",
+                    "title": format!("Read {rest}"),
+                    "kind": "read",
+                    "status": "completed",
+                    "rawInput": {"Path": rest}
+                }));
+            }
+            "plan" => {
+                let entries = if rest == "done" {
+                    json!([
+                        {"content": "Inspect code", "priority": "high", "status": "completed"},
+                        {"content": "Write tests", "priority": "medium", "status": "completed"}
+                    ])
+                } else if !rest.is_empty() {
+                    json!([
+                        {"content": rest, "priority": "high", "status": "in_progress"}
+                    ])
+                } else {
+                    json!([
+                        {"content": "Inspect code", "priority": "high", "status": "completed"},
+                        {"content": "Write tests", "priority": "medium", "status": "in_progress"}
+                    ])
+                };
+                self.update(json!({
+                    "sessionUpdate": "plan",
+                    "entries": entries
+                }));
+            }
             "diff" => {
                 self.update(json!({
                     "sessionUpdate": "tool_call",

@@ -11,3 +11,14 @@ Features after milestone 1, newest first.
 | Vault: workspace and repo documents outside git, synced, published to Drive for NotebookLM podcasts | [Plan](plans/VAULT.md), [decision](decisions/2026-12-02-vault.md). |
 | Keys for Cmd+4 through Cmd+8 | Candidates: Review, Overview, Chats, Terminal/Processes. Waits for the owner. [Decision](decisions/2026-12-01-text-size-keys.md) |
 | Dotfiles shared between the desktop and a host | Open with the owner. Helps a new host feel like the Mac; hurts across OSes (paths, macOS-only commands), risks secrets, conflicts on two sides and writes outside repos. Recommendation: not in Detached; chezmoi or a dotfiles repo on both machines. |
+
+## Antigravity
+
+| Item | Notes |
+| --- | --- |
+| Mid-turn steering and background task stop | `agy acp` lacks mid-turn steering (`Caps.steer`) and background task listing/termination (`Caps.stop_task`); prompts queue until the turn ends. |
+| Structured user questions (`AskUserQuestion`) and finer Always rules | ACP `session/request_permission` carries tool approval options only (`Ask.questions` stays empty) and `Always` matches the exact call input rather than command prefixes. |
+| Per-model effort lists and context breakdown | ACP `configOptions` reports one session-level `thought_level` rather than per-model effort options, and `UsageUpdate` carries no category breakdown (`parts`). |
+| External CLI history, model metadata and remote delete | `crates/acp/src/history.rs` lists only Detached-owned chats (no `agy conversations list`), leaves `Past.model` empty, and `agy acp` has no `session/delete` (`DeletePolicy::KeepExternal`). |
+| Detached skills store forwarding | Pass Local/Shared store skills (`spec.skills`) to Antigravity sessions, matching the gap shared with Codex. |
+| Untrusted Council isolation and default verifier/Fixes | Isolate untrusted Antigravity Council participants (separate home/`--settings` sandbox) and allow Antigravity as an automatic cross-provider verifier and Fixer. |

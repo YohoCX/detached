@@ -4383,6 +4383,172 @@ fn antigravity_chat_uses_unified_access_labels_and_thought_level(cx: &mut TestAp
     wait_for_item(cx, "Gemini 4 Neon · Extra · Done in ");
 }
 
+#[gpui_kit::test]
+fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+    let cx = &mut open_seeded(cx, |sb| {
+        let home = sb.path("agy-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = sb.state.env.write().unwrap();
+        env.vars.retain(|(k, _)| k != "HOME" && k != "USERPROFILE");
+        env.vars.push(("HOME".into(), home.display().to_string()));
+        env.vars
+            .push(("USERPROFILE".into(), home.display().to_string()));
+        drop(env);
+        let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+        let cli = detached_core::testutil::claude::fake()
+            .display()
+            .to_string();
+        let config = Config {
+            cli: [
+                (CLAUDE.id.into(), cli),
+                (ANTIGRAVITY.id.into(), fake.display().to_string()),
+            ]
+            .into(),
+            antigravity: true,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+        sb.state
+            .set_block(chat_settings::BLOCK, json!({"provider": "antigravity"}))
+            .unwrap();
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, "plan; read README.md; say ok");
+    wait_for_item(cx, "ok");
+    idle(cx);
+    wait_until(cx, |cx| {
+        label(cx, "chat.limit.Week").as_deref() == Some("Week 53% left")
+            && label(cx, "chat.limit.5h").as_deref() == Some("5h 69% left")
+    });
+    wait_until(cx, |cx| {
+        label(cx, "rail.limit.antigravity.5h").as_deref() == Some("Antigravity · 5-hour 69% left")
+            && label(cx, "rail.limit.antigravity.Week").as_deref()
+                == Some("Antigravity · Week 53% left")
+    });
+    assert_eq!(
+        label(cx, ("chat.group", 1usize)).as_deref(),
+        Some("2 actions · Plan, Read")
+    );
+    cx.click(("chat.group", 1usize));
+    wait_for_item(cx, "Plan 1/2 completed");
+    let read_idx = index_of(cx, "Read Read README.md");
+    assert!(cx.find(("chat.tool.open", read_idx)).is_some());
+    cx.click("chat.more");
+    assert!(menu_item(cx, "Continue in terminal").is_some());
+    assert!(description(cx, "chat.more.limit.Week").is_some_and(|tip| tip.contains("Resets in")));
+    assert_eq!(
+        label(cx, "chat.limit.Claude and GPT models").as_deref(),
+        Some("Claude and GPT models 75% left")
+    );
+    cx.press("escape");
+
+    // A second turn with its own plan leaves Turn 1's plan row intact.
+    cx.click("chat.composer");
+    say(cx, "plan Second turn; say second");
+    wait_for_item(cx, "second");
+    idle(cx);
+    wait_for_item(cx, "Plan 1/2 completed");
+    wait_for_item(cx, "Plan 0/1 completed");
+}
+
+#[gpui_kit::test]
+fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+    let mut home = PathBuf::new();
+    let cx = &mut open_seeded(cx, |sb| {
+        home = sb.path("agy-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("fake-usage.json"),
+            json!({
+                "status": "SUCCESS",
+                "clientModelConfigs": [
+                    {"label": "Gemini 4 Hydrogen", "quotaInfo": {"remainingFraction": 0.9}},
+                    {"label": "Gemini 4 Neon", "quotaInfo": {"remainingFraction": 0.4}}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut env = sb.state.env.write().unwrap();
+        env.vars.retain(|(k, _)| k != "HOME" && k != "USERPROFILE");
+        env.vars.push(("HOME".into(), home.display().to_string()));
+        env.vars
+            .push(("USERPROFILE".into(), home.display().to_string()));
+        drop(env);
+        let fake = detached_core::testutil::bin("detached-acp", "fake_acp");
+        let cli = detached_core::testutil::claude::fake()
+            .display()
+            .to_string();
+        let config = Config {
+            cli: [
+                (CLAUDE.id.into(), cli),
+                (ANTIGRAVITY.id.into(), fake.display().to_string()),
+            ]
+            .into(),
+            antigravity: true,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+        sb.state
+            .set_block(chat_settings::BLOCK, json!({"provider": "antigravity"}))
+            .unwrap();
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, "say hi");
+    wait_for_item(cx, "hi");
+    idle(cx);
+    wait_until(cx, |cx| {
+        label(cx, "chat.limit.Gemini 4 Neon").as_deref() == Some("Gemini 4 Neon 40% left")
+    });
+    assert!(cx.find("chat.limit.Gemini 4 Hydrogen").is_none());
+
+    // When no quota matches the active model, fall back to the first model quota.
+    let _ = std::fs::remove_file(cx.sb.state.data_dir.join("limits.json"));
+    std::fs::write(
+        home.join("fake-usage.json"),
+        json!({
+            "status": "SUCCESS",
+            "clientModelConfigs": [
+                {"label": "Gemini 3.1 Pro (High)", "quotaInfo": {"remainingFraction": 0.6}},
+                {"label": "Gemini 3.1 Flash", "quotaInfo": {"remainingFraction": 0.85}}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    say(cx, "say next");
+    wait_for_item(cx, "next");
+    idle(cx);
+    wait_until(cx, |cx| {
+        label(cx, "chat.limit.Gemini 3.1 Pro (High)").as_deref()
+            == Some("Gemini 3.1 Pro (High) 60% left")
+    });
+    assert!(cx.find("chat.limit.Gemini 3.1 Flash").is_none());
+    assert!(
+        cx.find("chat.limit.Gemini 3.1 Pro (High)")
+            .unwrap()
+            .bounds()
+            .size
+            .width
+            <= ui::theme::chat::limit_model()
+    );
+
+    // Narrower than `bar_base + effort_min + limit_model`: hides inline while Model stays, moving to More.
+    cx.simulate_resize(size(px(900.), px(900.)));
+    wait_until(cx, |cx| {
+        cx.find("chat.limit.Gemini 3.1 Pro (High)").is_none()
+    });
+    assert!(cx.find("chat.model").is_some());
+    cx.click("chat.more");
+    assert_eq!(
+        label(cx, "chat.limit.Gemini 3.1 Pro (High)").as_deref(),
+        Some("Gemini 3.1 Pro (High) 60% left")
+    );
+    cx.press("escape");
+}
+
 fn back_to_chat(cx: &mut TestApp) {
     cx.click("doc.chat");
 }

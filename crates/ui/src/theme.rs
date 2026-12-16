@@ -231,6 +231,10 @@ pub mod quota {
     pub fn inline_metric() -> Pixels {
         super::scale(px(72.))
     }
+
+    pub fn inline_name_max() -> Pixels {
+        super::scale(px(120.))
+    }
 }
 
 pub mod rail {
@@ -683,6 +687,10 @@ pub mod chat {
 
     pub fn limit_5h() -> Pixels {
         super::scale(px(94.))
+    }
+
+    pub fn limit_model() -> Pixels {
+        super::scale(px(200.))
     }
 
     pub fn latest_min() -> Pixels {

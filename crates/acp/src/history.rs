@@ -66,6 +66,21 @@ fn antigravity_log(home: &Path, id: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+fn tool_kind(name: &str) -> &str {
+    match name {
+        "read_file" | "view_file" | "view_file_outline" | "view_code_item" => "read",
+        "edit_file"
+        | "write_file"
+        | "write_to_file"
+        | "replace_file_content"
+        | "multi_replace_file_content" => "edit",
+        "run_command" => "execute",
+        "grep_search" | "find_by_name" | "list_dir" | "search_web" => "search",
+        "read_url_content" => "fetch",
+        other => other,
+    }
+}
+
 fn strip_user_request(text: &str) -> &str {
     let trimmed = text.trim();
     if let Some(rest) = trimmed.strip_prefix("<USER_REQUEST>")
@@ -186,7 +201,7 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
                         out.push(Update::Tool(Box::new(Tool {
                             id: format!("step-{seq}"),
                             title: Some(name.into()),
-                            kind: Some(name.into()),
+                            kind: Some(tool_kind(name).into()),
                             status: Some("completed".into()),
                             input: call.get("args").cloned(),
                             ..Tool::default()
