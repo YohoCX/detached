@@ -255,7 +255,14 @@ impl Page {
             .min_h(px(52.))
             .px(ui::space::LG)
             .py(ui::space::MD)
-            .child(labeled(el("name"), p.name).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                labeled(el("name"), p.name)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .relative()
+                    .when(id == "antigravity", |d| {
+                        d.child(ui::anchor("agents.antigravity.name"))
+                    }),
+            )
             .children(version.map(|v| {
                 div()
                     .font_family(theme::mono(cx))

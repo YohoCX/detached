@@ -47,6 +47,52 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     shell::top_bar(cx, TopBar::Branch, 1, |w, cx| {
         cx.new(|cx| chip::BranchJiraChip::new(w, cx)).into()
     });
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "jira",
+            since: "0.9.3",
+            welcome: false,
+            order: 10,
+            title: "Jira",
+            steps: vec![
+                crate::tour::Step {
+                    target: "jira.accounts.add",
+                    title: "Add a Jira account",
+                    body: "Add a Jira Cloud (email and API token) or Data Center (personal access token) account in Settings › Accounts.",
+                    chord: None,
+                    prepare: Some(|w, cx| crate::tour::prepare_settings("accounts", w, cx)),
+                },
+                crate::tour::Step {
+                    target: "jira.jql",
+                    title: "My issues and JQL",
+                    body: "Open Jira with leader L to see your unresolved issues. Edit the JQL bar and press Enter to run any query.",
+                    chord: Some(crate::tour::Chord::Action("panel.jira")),
+                    prepare: Some(|w, cx| {
+                        crate::tour::prepare_screen(SCREEN_ID, "panel.jira", w, cx)
+                    }),
+                },
+                crate::tour::Step {
+                    target: "jira.openTab",
+                    title: "Transitions and issue briefs",
+                    body: "Open an issue to change its status with Transition, create a branch, or start a session, chat, or mission prefilled with the issue brief. Open as tab docks Jira beside your work.",
+                    chord: None,
+                    prepare: Some(|w, cx| {
+                        crate::tour::prepare_screen(SCREEN_ID, "panel.jira", w, cx)
+                    }),
+                },
+                crate::tour::Step {
+                    target: "mrs.screen",
+                    title: "Issue keys on branches and MRs",
+                    body: "Issue keys on branches, merge requests, and commits appear as status chips. Click a chip to open the issue or change its status.",
+                    chord: Some(crate::tour::Chord::Action("panel.mergeRequests")),
+                    prepare: Some(|w, cx| {
+                        crate::tour::prepare_screen("mrs.screen", "panel.mergeRequests", w, cx)
+                    }),
+                },
+            ],
+        },
+    );
     vec![actions::register(
         cx,
         "panel.jira",

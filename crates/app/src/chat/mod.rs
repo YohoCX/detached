@@ -173,6 +173,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     dock::register_app(cx, chats);
     dock::register_doc(cx, "chat", ChatDocs);
+    let prepare_chat = |window: &mut Window, cx: &mut App| {
+        crate::tour::prepare_session(window, cx);
+        if let Some((repo, n, _)) = ensure_session_chat(cx) {
+            dock::open_doc(Doc::Chat { repo, n }, false, window, cx);
+        }
+    };
     crate::tour::register_guide(
         cx,
         crate::tour::Guide {
@@ -186,13 +192,34 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 title: "Chat composer & controls",
                 body: "Write prompts here. Use the controls below the prompt to switch model, reasoning effort, and permissions.",
                 chord: Some(crate::tour::Chord::Action("agent.chat")),
-                prepare: Some(|window, cx| {
-                    crate::tour::prepare_session(window, cx);
-                    if let Some((repo, n, _)) = ensure_session_chat(cx) {
-                        dock::open_doc(Doc::Chat { repo, n }, false, window, cx);
-                    }
-                }),
+                prepare: Some(prepare_chat),
             }],
+        },
+    );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "main-chat",
+            since: "0.9.3",
+            welcome: false,
+            order: 40,
+            title: "Main session chat",
+            steps: vec![
+                crate::tour::Step {
+                    target: "sessions.row.main",
+                    title: "Chat without picking a repo",
+                    body: "In Main checkouts, New chat starts right away at your workspace root—no repo picker first. The agent reads your workspace and picks repos itself.",
+                    chord: Some(crate::tour::Chord::Action("agent.chat")),
+                    prepare: Some(crate::tour::prepare_overview),
+                },
+                crate::tour::Step {
+                    target: "chat.composer",
+                    title: "New chat in a repo…",
+                    body: "When you want a chat tied to one checkout, right-click Main checkouts or run \"New chat in a repo…\" from Find Action.",
+                    chord: Some(crate::tour::Chord::Action("action.find")),
+                    prepare: Some(prepare_chat),
+                },
+            ],
         },
     );
     // A chat that ended closes its tab, but in an archived session, whose tabs reopen on Resume.

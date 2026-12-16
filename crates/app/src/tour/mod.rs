@@ -125,6 +125,23 @@ pub fn prepare_session(window: &mut Window, cx: &mut App) {
     shell::enter_session(window, cx);
 }
 
+pub(crate) fn prepare_screen(
+    id: &'static str,
+    action: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    settings::close(cx);
+    if shell::overlay_active(window, cx).as_deref() != Some(id) {
+        actions::dispatch(window, cx, action);
+    }
+}
+
+pub(crate) fn prepare_settings(page: &'static str, window: &mut Window, cx: &mut App) {
+    shell::close_overlay(window, cx);
+    settings::open(cx, page);
+}
+
 pub(crate) fn parse_version(s: &str) -> (u32, u32, u32) {
     let core = s.split(['-', '+']).next().unwrap_or("");
     let mut parts = core.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
@@ -181,7 +198,7 @@ fn welcome_steps(cx: &App) -> (Vec<&'static str>, Vec<Step>) {
     (ids, steps)
 }
 
-pub(crate) fn whats_new_guides(cx: &App, newer_than: Option<&str>) -> Vec<Guide> {
+pub fn whats_new_guides(cx: &App, newer_than: Option<&str>) -> Vec<Guide> {
     let mut list: Vec<_> = guides(cx)
         .into_iter()
         .filter(|g| !g.welcome && !g.steps.is_empty())
@@ -202,12 +219,16 @@ fn target_version(guides: &[Guide]) -> String {
         .to_owned()
 }
 
+pub fn latest_version(cx: &App) -> String {
+    target_version(&guides(cx))
+}
+
 pub fn start_welcome(window: &mut Window, cx: &mut App) {
     let (ids, steps) = welcome_steps(cx);
     if steps.is_empty() {
         return;
     }
-    start_steps(ids, steps, Some(CURRENT_VERSION.into()), window, cx);
+    start_steps(ids, steps, Some(latest_version(cx)), window, cx);
 }
 
 pub fn start_whats_new(window: &mut Window, cx: &mut App) {

@@ -1153,7 +1153,12 @@ impl Model {
                                 "Cloud (email + API token) or Data Center (personal access token).",
                             )),
                     )
-                    .child(add),
+                    .child(
+                        div()
+                            .relative()
+                            .child(add)
+                            .child(ui::anchor("jira.accounts.add")),
+                    ),
             )
             .when(!rows.is_empty(), |d| d.child(card(None, None, rows, cx)))
             .when(accounts.is_empty() && !editing, |d| {
@@ -1278,6 +1283,8 @@ impl Model {
         card(Some("Knowledge base"), Some(about.into()), rows, cx)
             .id("settings.knowledge")
             .test_support()
+            .relative()
+            .child(ui::anchor("settings.knowledge"))
     }
 
     fn repo_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {

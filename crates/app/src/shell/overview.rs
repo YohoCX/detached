@@ -105,11 +105,15 @@ pub(super) fn render(
                     row.child(
                         ui::quiet_button("overview.finish", "Finish work…", cx)
                             .test_support()
+                            .relative()
+                            .child(ui::anchor("overview.finish"))
                             .on_hint_click(|_, w, cx| sessions::finish::open(None, w, cx)),
                     )
                     .child(
                         ui::quiet_button("overview.history", "Work history", cx)
                             .test_support()
+                            .relative()
+                            .child(ui::anchor("overview.history"))
                             .on_hint_click(|_, w, cx| sessions::finish::history(w, cx)),
                     )
                 })

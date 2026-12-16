@@ -77,6 +77,74 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             }],
         },
     );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "council-ci",
+            since: "0.9.3",
+            welcome: false,
+            order: 20,
+            title: "Council and CI screens",
+            steps: vec![
+                crate::tour::Step {
+                    target: "room.council",
+                    title: "Council Findings screen",
+                    body: "Council Findings now has its own screen, scoped to your live session. Inspect findings here or press R to run Council.",
+                    chord: Some(crate::tour::Chord::Action("room.council")),
+                    prepare: Some(|w, cx| {
+                        crate::tour::prepare_screen("room.council", "room.council", w, cx)
+                    }),
+                },
+                crate::tour::Step {
+                    target: "room.ci",
+                    title: "CI grouped by repo",
+                    body: "CI has its own screen, grouped by repository. By default you see main branches and your current branch or MR only.",
+                    chord: Some(crate::tour::Chord::Action("room.ci")),
+                    prepare: Some(|w, cx| crate::tour::prepare_screen("room.ci", "room.ci", w, cx)),
+                },
+                crate::tour::Step {
+                    target: "room.ci.showAll",
+                    title: "Show all pipelines",
+                    body: "Use Show all pipelines (or press A) when you want runs for every branch instead of only main and your current branch or MR.",
+                    chord: None,
+                    prepare: Some(|w, cx| crate::tour::prepare_screen("room.ci", "room.ci", w, cx)),
+                },
+            ],
+        },
+    );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "finish-session",
+            since: "0.9.3",
+            welcome: false,
+            order: 70,
+            title: "Finish session",
+            steps: vec![
+                crate::tour::Step {
+                    target: "overview.finish",
+                    title: "Finish a session",
+                    body: "Finish a session from its menu, from Finish work here, or by asking your agent to finish it—the finish_session act asks for your approval first.",
+                    chord: None,
+                    prepare: Some(crate::tour::prepare_overview),
+                },
+                crate::tour::Step {
+                    target: "sessions.archive",
+                    title: "What Finish cleans up",
+                    body: "Finishing removes the session's managed worktrees (flagging any uncommitted files), closes its chats, and archives the session here in Archive.",
+                    chord: Some(crate::tour::Chord::Action("session.archive")),
+                    prepare: Some(crate::tour::prepare_overview),
+                },
+                crate::tour::Step {
+                    target: "overview.history",
+                    title: "Work history",
+                    body: "Review saved finish summaries—goal, result, checks, and remaining work—anytime from Work history.",
+                    chord: None,
+                    prepare: Some(crate::tour::prepare_overview),
+                },
+            ],
+        },
+    );
     let has_session = |cx: &App| {
         let workspace = Workspace::get(cx);
         workspace

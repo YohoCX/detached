@@ -153,6 +153,7 @@ impl TourOverlay {
             active.pending = 3;
             active.steps.get(index).and_then(|s| s.prepare)
         };
+        shell::clear_side_previews(window, cx);
         if let Some(prepare) = prepare {
             prepare(window, cx);
         }
@@ -212,7 +213,9 @@ impl TourOverlay {
             return;
         };
         record_finished(&active.guide_ids, active.store_version.as_deref(), cx);
+        settings::close(cx);
         shell::close_overlay(window, cx);
+        shell::clear_side_previews(window, cx);
         if let Some(focus) = self.return_focus.take() {
             window.focus(&focus, cx);
         }

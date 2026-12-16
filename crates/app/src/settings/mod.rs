@@ -195,6 +195,39 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             }],
         },
     );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "antigravity-usage",
+            since: "0.9.3",
+            welcome: false,
+            order: 60,
+            title: "Antigravity (Gemini) usage",
+            steps: vec![
+                crate::tour::Step {
+                    target: "rail.quota",
+                    title: "Antigravity (Gemini) usage",
+                    body: "When Antigravity is enabled and signed in, your Gemini 5-hour, weekly, or per-model quota meters appear here in the sidebar alongside Claude.",
+                    chord: None,
+                    prepare: Some(|w, cx| {
+                        crate::tour::prepare_overview(w, cx);
+                        shell::preview_side(shell::Side::Sessions, true, w, cx);
+                    }),
+                },
+                crate::tour::Step {
+                    target: "agents.antigravity.name",
+                    title: "Enable Antigravity",
+                    body: "Turn on Antigravity and sign in to agy here so Detached reads your Gemini usage limits in the sidebar and chat bar.",
+                    chord: None,
+                    prepare: Some(|w, cx| {
+                        shell::close_overlay(w, cx);
+                        let scope = Workspace::get(cx).scope().clone();
+                        open_agent(scope, "antigravity", w, cx);
+                    }),
+                },
+            ],
+        },
+    );
     crate::appearance::register(cx)
 }
 
