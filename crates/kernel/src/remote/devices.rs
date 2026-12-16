@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::fs::{self, File};
+use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -155,13 +155,12 @@ impl Stored {
             .parent()
             .ok_or_else(|| Error::Other("Missing device directory".into()))?;
         fs::create_dir_all(parent)?;
-        let dir = File::open(parent)?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer(&mut tmp, self)?;
         tmp.as_file().sync_all()?;
         tmp.persist(path).map_err(|error| error.error)?;
         // A failed directory sync cannot undo the rename.
-        Ok(dir.sync_all())
+        Ok(detached_core::os::sync_dir(parent))
     }
 }
 

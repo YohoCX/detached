@@ -87,7 +87,11 @@ pub fn find_git(path: &str) -> Option<PathBuf> {
 }
 
 pub fn which(bin: &str, path: &str) -> Option<PathBuf> {
-    let bin = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let bin = match bin.ends_with(suffix) {
+        true => bin.to_string(),
+        false => format!("{bin}{suffix}"),
+    };
     // A relative entry would find a binary in whatever folder the app runs from.
     std::env::split_paths(path)
         .filter(|d| d.is_absolute())

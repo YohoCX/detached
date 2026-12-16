@@ -5964,22 +5964,28 @@ mod tests {
     fn resolve_file_matches_longest_session_repo_and_relative_paths() {
         use super::resolve_file;
 
-        let repos = vec!["/ws".into(), "/ws/api".into(), "/ws/api-v2".into()];
-        let loc = resolve_file(&repos, "/ws/api", "/ws/api-v2/src/main.rs", false).unwrap();
-        assert_eq!(loc.repo, "/ws/api-v2");
+        let at = |p: &str| match cfg!(windows) {
+            true => format!("C:{}", p.replace('/', "\\")),
+            false => p.to_string(),
+        };
+        let repos = vec![at("/ws"), at("/ws/api"), at("/ws/api-v2")];
+        let loc =
+            resolve_file(&repos, &at("/ws/api"), &at("/ws/api-v2/src/main.rs"), false).unwrap();
+        assert_eq!(loc.repo, at("/ws/api-v2"));
         assert_eq!(loc.path, "src/main.rs");
 
-        let rel = resolve_file(&repos, "/ws", "api/README.md", true).unwrap();
-        assert_eq!(rel.repo, "/ws/api");
+        let rel = resolve_file(&repos, &at("/ws"), "api/README.md", true).unwrap();
+        assert_eq!(rel.repo, at("/ws/api"));
         assert_eq!(rel.path, "README.md");
 
-        let local = resolve_file(&repos, "/ws/api", "lib.rs", true).unwrap();
-        assert_eq!(local.repo, "/ws/api");
+        let local = resolve_file(&repos, &at("/ws/api"), "lib.rs", true).unwrap();
+        assert_eq!(local.repo, at("/ws/api"));
         assert_eq!(local.path, "lib.rs");
 
-        assert!(resolve_file(&repos, "/ws/api", "a.rs, b.rs", false).is_none());
-        assert!(resolve_file(&repos, "/ws/api", "Edit notes.txt", false).is_none());
-        assert!(resolve_file(&repos, "/ws/api", "/etc/hosts", true).is_none());
-        assert!(resolve_file(&repos, "/ws/api", "../api-v2/src/main.rs", true).is_none());
+        let api = at("/ws/api");
+        assert!(resolve_file(&repos, &api, "a.rs, b.rs", false).is_none());
+        assert!(resolve_file(&repos, &api, "Edit notes.txt", false).is_none());
+        assert!(resolve_file(&repos, &api, &at("/etc/hosts"), true).is_none());
+        assert!(resolve_file(&repos, &api, "../api-v2/src/main.rs", true).is_none());
     }
 }

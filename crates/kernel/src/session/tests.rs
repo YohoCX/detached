@@ -3910,6 +3910,7 @@ fn switching_antigravity_to_full_mid_session_is_refused_with_a_note(cx: &mut Tes
     });
 }
 
+#[cfg(unix)]
 fn auto_card(s: &Session, kind: &str) -> bool {
     s.items.iter().any(|i| {
         matches!(i, Item::Ask { tool, answer: Answer::Auto, .. } if tool.kind.as_deref() == Some(kind))

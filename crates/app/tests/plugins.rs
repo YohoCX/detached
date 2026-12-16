@@ -265,7 +265,7 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
     let ready = |cx: &mut gpui_kit::VisualTestContext| {
         cx.workspace(|w, _| {
             w.session_name() == "Database checkout"
-                && matches!(w.shown(), Some(Doc::Chat { repo, .. }) if repo.ends_with("/feature/database-checkout"))
+                && matches!(w.shown(), Some(Doc::Chat { repo, .. }) if std::path::Path::new(repo).ends_with("feature/database-checkout"))
         })
     };
     wait_until(app, ready);

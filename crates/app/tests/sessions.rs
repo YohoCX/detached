@@ -727,7 +727,9 @@ fn rollout(sb: &Sandbox, n: u64, path: &std::path::Path, title: &str) -> String 
     let meta = json!({"type": "session_meta", "payload": {"cwd": path}});
     let turn = json!({"type": "event_msg", "payload": {"type": "user_message", "message": title}});
     write(&dir, [(file.clone(), format!("{meta}\n{turn}\n"))]);
-    std::fs::File::open(dir.join(file))
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join(file))
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(n))
         .unwrap();

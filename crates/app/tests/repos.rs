@@ -939,7 +939,7 @@ fn current_branch(cx: &mut VisualTestContext) -> Option<String> {
 fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut TestAppContext) {
     let host = cx.new_app();
     let sandbox = Sandbox::new();
-    let host_repo = sandbox.root().join("home/project");
+    let host_repo = sandbox.root().join("home").join("project");
     std::fs::create_dir(&host_repo).unwrap();
     sandbox.git(&host_repo, &["init", "-q"]);
     sandbox.commit(&host_repo, "README.md", "host\n", "initial");

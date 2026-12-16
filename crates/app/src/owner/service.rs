@@ -1,9 +1,11 @@
+#[cfg(unix)]
 use detached_core::accounts::store::KeyringStatus;
 use detached_core::error::{Error, Result};
 
 pub const OWNER_IN_USE: i32 = 73;
 
 const UNIT: &str = "detached.service";
+#[cfg(unix)]
 const READY: &str = "READY=1\nSTATUS=Running (checking Secret Service)";
 
 #[cfg(target_os = "linux")]
@@ -109,6 +111,7 @@ pub fn start(cx: &mut gpui_kit::App) {
     .detach();
 }
 
+#[cfg(unix)]
 fn status_text(status: KeyringStatus) -> &'static str {
     match status {
         KeyringStatus::Available => "Running with Secret Service available",

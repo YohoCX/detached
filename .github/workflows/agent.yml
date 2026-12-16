@@ -8,7 +8,7 @@ name: Agent
 on:
   push:
     # Branches alone, so a tag push does not run it.
-    branches: ['**']
+    branches: ['**', '!win/**']
     paths:
       - crates/acp/**
       - crates/core/src/adapters.rs

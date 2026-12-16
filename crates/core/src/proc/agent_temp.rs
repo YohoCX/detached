@@ -10,6 +10,8 @@ pub struct AgentTemp {
     _dir: tempfile::TempDir,
     path: PathBuf,
     pub(crate) gradle_home: Option<PathBuf>,
+    // Held for its lock; only the Unix leash reads it.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(super) lease: File,
 }
 

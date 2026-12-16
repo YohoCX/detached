@@ -68,8 +68,12 @@ pub fn restart_service() -> Result<()> {
 }
 
 pub fn run_as_admin() -> Result<()> {
+    #[cfg(unix)]
     // SAFETY: geteuid has no inputs or side effects.
-    if unsafe { libc::geteuid() } != 0 {
+    let root = unsafe { libc::geteuid() } == 0;
+    #[cfg(not(unix))]
+    let root = false;
+    if !root {
         return Err(Error::Other(
             "The Debian updater requires admin access".into(),
         ));

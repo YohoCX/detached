@@ -2028,9 +2028,11 @@ fn explorer_roots_leave_the_common_branch_in_the_session_header(cx: &mut TestApp
     });
     let explorer = app.find("session.explorer").unwrap().bounds();
     for (i, leaf) in ["api", "web"].into_iter().enumerate() {
-        let name = Path::new("health-application").join(leaf);
         let row = app.find(("tree.root", i)).unwrap();
-        assert_eq!(row.label(), name.to_str());
+        assert_eq!(
+            row.label(),
+            Some(format!("health-application/{leaf}").as_str())
+        );
         assert!(row.bounds().left() >= explorer.left() && row.bounds().right() <= explorer.right());
         assert!(app.find(("tree.root.detail", i)).is_none());
     }
@@ -3087,8 +3089,8 @@ fn explorer_ref_picker_inline_reset_and_clicks_keep_current_repo(cx: &mut TestAp
         sb.git(&web, &["checkout", "-q", "-b", "web-feat"]);
         sb.commit(&web, "extra.txt", "extra\n", "extra");
     });
-    let api = cx.sb.path("repos/api").display().to_string();
-    let web = cx.sb.path("repos/web").display().to_string();
+    let api = cx.sb.path("repos").join("api").display().to_string();
+    let web = cx.sb.path("repos").join("web").display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     if cx.find("tree.files").is_none() {
         cx.click("sessions.row.main");

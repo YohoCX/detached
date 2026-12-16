@@ -136,7 +136,8 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
     let mut stopped = false;
     let mut write_stop = None;
     let mut write_wait_reported = false;
-    let mut write_children = vec![];
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut write_children: Vec<ProcessTree> = Vec::new();
     let start = Instant::now();
     let mut heard = start;
     let silence = opts.silence.unwrap_or(SILENCE);
@@ -154,7 +155,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
             }
             write_wait_reported = true;
         }
-        let draining = exit.is_some() && !write_children.iter().any(|p: &ProcessTree| p.alive());
+        let draining = exit.is_some() && !write_children.iter().any(|p| p.alive());
         match rx.recv_timeout(TICK) {
             Ok(Chunk::Out(b)) => {
                 stdout.extend(b);

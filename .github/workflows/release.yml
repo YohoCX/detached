@@ -31,6 +31,7 @@ jobs:
           [ -n "$run_id" ] || { echo "::error::No green Check run for $GITHUB_SHA: run gh workflow run check.yml --ref main and retry."; exit 1; }
           gh run download "$run_id" -n desktop-macOS -D out
           gh run download "$run_id" -n desktop-Linux -D out
+          gh run download "$run_id" -n desktop-Windows -D out
           gh run download "$run_id" -n relay -D relay
 
       # The updater reads latest.json and the desktop signatures in out.
