@@ -26,6 +26,7 @@ pub(super) struct OverviewState {
     needs_focus: Option<FocusHandle>,
     pub focused_card: Option<String>,
     pub anchored_event: Option<String>,
+    pub show_all_events: bool,
 }
 
 pub(super) fn render(

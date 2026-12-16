@@ -228,6 +228,27 @@ impl RunView {
             .is_some_and(|s| super::fix::fixable(&self.scope, ids, s, task, cx))
     }
 
+    fn open_finding_file(&self, f: &Finding, window: &mut Window, cx: &mut App) {
+        if f.file.is_empty() {
+            return;
+        }
+        let doc = Doc::File(kernel::doc::Location {
+            repo: self.repo.clone(),
+            rev: self
+                .read_only
+                .then(|| self.range.as_ref().map(|(_, head)| head.clone()))
+                .flatten(),
+            path: f.file.clone(),
+            line: (f.line > 0).then_some(f.line),
+            doc: None,
+        });
+        if self.read_only {
+            crate::dock::open_archived(doc, window, cx);
+        } else if Workspace::get(cx).scope().id() == self.scope.id() {
+            Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+        }
+    }
+
     fn open_fix(&mut self, from_row: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.selected.as_deref()
             && self.can_fix(id, cx)
@@ -574,6 +595,17 @@ impl RunView {
                 .fixes
                 .get(&f.id)
                 .map(|(card, _)| &card.read(cx).row_trigger);
+            if !f.file.is_empty() {
+                let finding = f.clone();
+                let id = SharedString::from(format!("council.row.open.{}", f.id));
+                actions = actions.child(small(ui::button(id, "Open", cx)).on_hint_click(
+                    cx.listener(move |v, _, window, cx| {
+                        cx.stop_propagation();
+                        v.select(&finding, cx);
+                        v.open_finding_file(&finding, window, cx);
+                    }),
+                ));
+            }
             if self.can_fix(&f.id, cx) {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.fix.{}", f.id));
@@ -823,18 +855,32 @@ impl RunView {
                                 .flex_none()
                                 .child(format!("{} · {verdict} ·", f.severity)),
                         )
-                        .child(
+                        .child({
+                            let open_finding = f.clone();
+                            let tip: SharedString = if f.file.is_empty() {
+                                where_tip
+                            } else {
+                                format!("Open {where_tip}").into()
+                            };
                             div()
                                 .id("council.detail.location")
                                 .test_support()
                                 .min_w_0()
                                 .truncate()
                                 .font_family(theme::mono(cx))
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(where_tip.clone()).build(window, cx)
+                                .when(!f.file.is_empty(), |d| {
+                                    d.cursor_pointer()
+                                        .text_color(t.accent)
+                                        .hover(|s| s.underline())
+                                        .on_hint_click(cx.listener(move |v, _, window, cx| {
+                                            v.open_finding_file(&open_finding, window, cx);
+                                        }))
                                 })
-                                .child(where_text),
-                        )
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                })
+                                .child(where_text)
+                        })
                         .when(!f.sources.is_empty(), |d| {
                             let from = SharedString::from(format!("· {}", f.sources.join(", ")));
                             let tip = from.clone();
@@ -920,6 +966,12 @@ impl RunView {
                     "k" | "up" => {
                         v.step_finding(-1, cx);
                         cx.stop_propagation();
+                    }
+                    "enter" if v.findings_focus.is_focused(window) => {
+                        if let Some(f) = v.selected_data.clone() {
+                            v.open_finding_file(&f, window, cx);
+                            cx.stop_propagation();
+                        }
                     }
                     _ => {}
                 }
