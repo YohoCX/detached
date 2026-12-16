@@ -675,13 +675,15 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
 
     for set in w.sessions().iter().filter(|s| s.visible()) {
         let work = session_work(&set.id, cx);
+        let gone = set.worktrees_gone();
         let usable = set.members.iter().filter(|m| m.state.usable()).count();
-        let problems = set.members.iter().any(|m| {
-            m.state != MemberState::Ready
-                || Repo::get(cx, &m.path)
-                    .and_then(Repo::status)
-                    .is_some_and(|s| s.in_progress.is_some())
-        });
+        let problems = !gone
+            && set.members.iter().any(|m| {
+                m.state != MemberState::Ready
+                    || Repo::get(cx, &m.path)
+                        .and_then(Repo::status)
+                        .is_some_and(|s| s.in_progress.is_some())
+            });
         let (changed, ahead) = set
             .members
             .iter()
@@ -694,7 +696,9 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
             n => format!("{n} repos"),
         };
         let branch = sessions::shared_branch(set).unwrap_or(&set.name);
-        let status_part = if problems {
+        let status_part = if gone {
+            "worktree removed".into()
+        } else if problems {
             "needs attention".into()
         } else if changed > 0 {
             format!("{changed} changed")
@@ -718,9 +722,11 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
         let foot_right = run_summary(cx, &set.id).unwrap_or_default();
         let merge_summary = acceptance::loaded_preview(cx, set).map(readiness::summary);
 
-        if work.is_some() || problems || changed > 0 || !review_ahead {
+        if work.is_some() || gone || problems || changed > 0 || !review_ahead {
             let (signal, pill_signal, pill_label) = if let Some((signal, label)) = work {
                 (signal, signal, label)
+            } else if gone {
+                (Signal::Wait, Signal::Wait, "Worktree removed".into())
             } else if problems {
                 (Signal::Fail, Signal::Fail, "Needs attention".into())
             } else if changed > 0 {
@@ -805,6 +811,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         1 => "1 repo".into(),
         n => format!("{n} repos"),
     };
+    let gone = set.is_some_and(Workset::worktrees_gone);
     let mut sub_left = if let Some(branch) =
         set.and_then(|s| sessions::shared_branch(s).filter(|b| *b != s.name))
     {
@@ -812,7 +819,9 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     } else {
         repo_label
     };
-    let work = if problems {
+    let work = if gone {
+        Some((Signal::Wait, "Worktree removed".into()))
+    } else if problems {
         Some((Signal::Fail, "problem".into()))
     } else {
         work
@@ -846,7 +855,9 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     } else {
         ("clean".into(), None)
     };
-    let repository_detail = if problems {
+    let repository_detail = if gone {
+        format!("{location} · Worktree removed")
+    } else if problems {
         format!("{location} · Checkout problem")
     } else if sub_right.is_empty() {
         sub_left.clone()

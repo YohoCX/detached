@@ -143,6 +143,10 @@ pub fn snapshot(s: &AppState, repo: &str) -> Result<String> {
     snapshot::snapshot(s, Path::new(repo))
 }
 
+pub fn snapshot_if_present(s: &AppState, repo: &str) -> Result<Option<String>> {
+    snapshot::snapshot_if_present(s, Path::new(repo))
+}
+
 /// What going back to `to` changes, `end` being the tree at the end of that turn.
 pub fn plan_restore(s: &AppState, repo: &str, to: &str, end: &str) -> Result<Restore> {
     snapshot::plan(s, Path::new(repo), to, end)

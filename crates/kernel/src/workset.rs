@@ -291,6 +291,16 @@ pub fn blocker(
     repos: Option<&[String]>,
     cx: &App,
 ) -> Option<String> {
+    blocker_except(scope, set, repos, None, cx)
+}
+
+pub(crate) fn blocker_except(
+    scope: &ScopeId,
+    set: &Workset,
+    repos: Option<&[String]>,
+    except: Option<gpui::EntityId>,
+    cx: &App,
+) -> Option<String> {
     let paths: Vec<_> = set
         .members
         .iter()
@@ -298,6 +308,7 @@ pub fn blocker(
         .map(|m| m.path.as_str())
         .collect();
     for chat in crate::session::all(cx) {
+        let exempt = except == Some(chat.entity_id());
         let chat = chat.read(cx);
         let owns = repos.is_none()
             && chat
@@ -305,7 +316,7 @@ pub fn blocker(
                 .workset
                 .as_ref()
                 .is_some_and(|(ws, id)| ws == &scope.workspace && id == &set.id);
-        let doing = if chat.busy() {
+        let doing = if !exempt && chat.busy() {
             "is working"
         } else if !chat.tasks.is_empty() {
             "has a background task running"

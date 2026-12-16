@@ -1585,6 +1585,22 @@ fn session_row(
                             .iter()
                             .any(|m| !m.state.usable() || m.stage != Stage::Ready)
                         {
+                            let missing: Vec<_> = set
+                                .members
+                                .iter()
+                                .filter(|m| !m.state.usable())
+                                .map(|m| m.repo.clone())
+                                .collect();
+                            if !missing.is_empty() {
+                                let drop_id = set.id.clone();
+                                menu = menu.item("Drop from session", move |_, cx| {
+                                    sessions::provision::drop_members_now(
+                                        drop_id.clone(),
+                                        missing.clone(),
+                                        cx,
+                                    );
+                                });
+                            }
                             menu = menu.item("Provisioning details…", move |window, cx| {
                                 sessions::provision::recover(set.clone(), window, cx)
                             });
@@ -1727,6 +1743,7 @@ fn member_row(
     let changed = status.map_or(0, |s| s.changes.len());
     let detail = match state {
         MemberState::Ready => status.and_then(|s| s.in_progress.as_ref()).map(operation),
+        state if state.is_gone() => Some("Worktree removed"),
         state => Some(state.label()),
     };
     div()
@@ -1737,10 +1754,25 @@ fn member_row(
                 .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
                 .on_context_menu(move |_| {
                     let (session, repo) = (session.clone(), repo.clone());
-                    ui::Menu::default().item("Remove from session…", move |window, cx| {
-                        sessions::select(&session, window, cx);
-                        sessions::provision::remove_member(repo.clone(), window, cx);
-                    })
+                    if state.usable() {
+                        ui::Menu::default().item("Remove from session…", move |window, cx| {
+                            sessions::select(&session, window, cx);
+                            sessions::provision::remove_member(repo.clone(), window, cx);
+                        })
+                    } else {
+                        let archive_id = session.clone();
+                        ui::Menu::default()
+                            .item("Drop from session", move |_, cx| {
+                                sessions::provision::drop_members_now(
+                                    session.clone(),
+                                    vec![repo.clone()],
+                                    cx,
+                                );
+                            })
+                            .item("Archive session", move |_, cx| {
+                                sessions::provision::archive_now(archive_id.clone(), cx);
+                            })
+                    }
                 })
         })
         .test_support()

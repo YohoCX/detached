@@ -1502,3 +1502,52 @@ fn bulk_cleanup_picks_sessions_archived_at_least_n_days_ago() {
     set.archived = None;
     assert!(older_than(&[set], 0, now).is_empty());
 }
+
+#[test]
+fn finish_session_removes_clean_worktree_refuses_dirty_until_forced_and_archives() {
+    let (sb, ws, _, path) = setup();
+    let set = adopt(&sb.state, &ws, "Review", std::slice::from_ref(&path)).unwrap();
+    let cancel = crate::state::Cancel::default();
+
+    fs::write(Path::new(&path).join("dirty.txt"), "wip").unwrap();
+    let err = finish_session(&sb.state, &ws, &set.id, false, &cancel, &|_| {}).unwrap_err();
+    assert!(matches!(err, Error::DirtyWorktree(_)), "{err}");
+    assert!(Path::new(&path).exists());
+    assert!(get(&sb.state, &ws, &set.id).unwrap().archived.is_none());
+
+    let forced = finish_session(&sb.state, &ws, &set.id, true, &cancel, &|_| {}).unwrap();
+    assert_eq!(forced.removed, vec![path.clone()]);
+    assert!(!Path::new(&path).exists());
+    assert!(forced.set.archived.is_some());
+    assert_eq!(forced.set.members[0].stage, Stage::Removed);
+
+    let clean_path = sb.path("clean-wt").display().to_string();
+    let repo = Path::new(&set.members[0].repo);
+    sb.git(repo, &["worktree", "add", "-qb", "clean", &clean_path]);
+    let clean = adopt(&sb.state, &ws, "Clean", std::slice::from_ref(&clean_path)).unwrap();
+    let preview = finish_preview(&sb.state, &ws, &clean.id, false).unwrap();
+    assert_eq!(preview.set.id, clean.id);
+    assert_eq!(preview.set.members.len(), 1);
+    assert_eq!(preview.worktrees, vec![(clean_path.clone(), true)]);
+    let outcome = finish_session(&sb.state, &ws, &clean.id, false, &cancel, &|_| {}).unwrap();
+    assert_eq!(outcome.removed, vec![clean_path.clone()]);
+    assert!(!Path::new(&clean_path).exists());
+    assert!(outcome.set.archived.is_some());
+}
+
+#[test]
+fn archiving_a_session_whose_worktree_is_already_gone_releases_the_claim() {
+    let (sb, ws, _, path) = setup();
+    let set = adopt(&sb.state, &ws, "Gone", std::slice::from_ref(&path)).unwrap();
+    fs::remove_dir_all(&path).unwrap();
+
+    let listed = list(&sb.state, &ws).unwrap().sets;
+    assert_eq!(listed[0].members[0].state, MemberState::Missing);
+    assert!(listed[0].worktrees_gone());
+
+    let archived = archive(&sb.state, &ws, &set.id).unwrap();
+    assert!(archived.archived.is_some());
+    assert_eq!(archived.members[0].stage, Stage::Removed);
+    assert_eq!(archived.members[0].state, MemberState::Removed);
+    delete_record(&sb.state, &ws, &set.id).unwrap();
+}

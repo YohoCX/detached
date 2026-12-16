@@ -775,11 +775,142 @@ pub fn archive(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
         if let Some((tree, registration)) = checkout(core, member) {
             member.branch = tree.branch;
             member.bind(registration)?;
+        } else if !present(Path::new(&member.path)) {
+            member.stage = Stage::Removed;
+            member.state = MemberState::Removed;
+            member.error = None;
         }
     }
     set.archived = Some(crate::os::now());
     save(&path, &set)?;
     Ok(set)
+}
+
+#[derive(Clone, Debug)]
+pub struct FinishPreview {
+    pub set: Workset,
+    pub worktrees: Vec<(String, bool)>,
+    pub already_gone: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FinishOutcome {
+    pub set: Workset,
+    pub removed: Vec<String>,
+    pub already_gone: Vec<String>,
+}
+
+struct FinishPlan {
+    remove: Vec<(Member, bool)>,
+    already_gone: Vec<String>,
+}
+
+fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result<FinishPlan> {
+    active(set)?;
+    let mut remove = vec![];
+    let mut already_gone = vec![];
+    for m in &set.members {
+        if !holds_claim(core, m) {
+            continue;
+        }
+        if checkout(core, m).is_none() {
+            if present(Path::new(&m.path)) {
+                return Err(Error::Other(format!(
+                    "{} has a different worktree registration",
+                    m.path
+                )));
+            }
+            already_gone.push(m.path.clone());
+            continue;
+        }
+        repository(core, ws, &m.repo)?;
+        if let Some(owner) = other_owner(core, &set.id, &m.path)? {
+            return Err(Error::Other(format!("Worktree path reserved by {owner}")));
+        }
+        let (_, _, preview) = cleanup_member(core, m)?;
+        if preview.locked {
+            return Err(Error::Other(format!(
+                "{} is locked; git worktree unlock frees it.",
+                m.path
+            )));
+        }
+        if preview.detached {
+            return Err(Error::Other(format!(
+                "{} has a detached HEAD. Check out a branch before finishing.",
+                m.path
+            )));
+        }
+        let clean = preview.clean();
+        if !force && !clean {
+            let reason = if preview.changes > 0 || preview.untracked > 0 || preview.submodules {
+                "has uncommitted or untracked changes".into()
+            } else {
+                format!("has ignored files: {}", preview.ignored.join(", "))
+            };
+            return Err(Error::DirtyWorktree(format!(
+                "{} {reason}. Commit or stash them, or call finish_session with force: true to discard them.",
+                m.path
+            )));
+        }
+        remove.push((m.clone(), clean));
+    }
+    Ok(FinishPlan {
+        remove,
+        already_gone,
+    })
+}
+
+pub fn finish_preview(core: &AppState, ws: &str, id: &str, force: bool) -> Result<FinishPreview> {
+    let set = load(&path(core, ws, id)?)?;
+    let plan = check_finish(core, ws, &set, force)?;
+    Ok(FinishPreview {
+        set,
+        worktrees: plan
+            .remove
+            .into_iter()
+            .map(|(m, clean)| (m.path, clean))
+            .collect(),
+        already_gone: plan.already_gone,
+    })
+}
+
+pub fn finish_session(
+    core: &AppState,
+    ws: &str,
+    id: &str,
+    force: bool,
+    cancel: &Cancel,
+    progress: &(dyn Fn(&str) + Sync),
+) -> Result<FinishOutcome> {
+    let set = load(&path(core, ws, id)?)?;
+    let plan = check_finish(core, ws, &set, force)?;
+    let mut removed = vec![];
+    for (member, _) in plan.remove {
+        worktree::cancelled(cancel)?;
+        let job = Job {
+            ws,
+            id,
+            repo: &member.repo,
+            cancel,
+            progress,
+        };
+        let after = remove_checked(core, job, force, false, Some(&member))?;
+        if let Some(err) = after
+            .members
+            .iter()
+            .find(|m| m.repo == member.repo)
+            .and_then(|m| m.error.clone())
+        {
+            return Err(Error::Other(err));
+        }
+        removed.push(member.path);
+    }
+    let set = archive(core, ws, id)?;
+    Ok(FinishOutcome {
+        set,
+        removed,
+        already_gone: plan.already_gone,
+    })
 }
 
 pub fn cleanup_preview(

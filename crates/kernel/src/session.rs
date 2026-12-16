@@ -361,6 +361,8 @@ pub struct Session {
     last_run: Option<Arc<TurnRecord>>,
     /// Set while a running turn is cancelled to end the session.
     ending: Option<End>,
+    /// True while `finish_session` is removing this session's worktrees.
+    finishing: bool,
     /// The running turn was cancelled; a cancel asked before its prompt went out follows it.
     cancelled: bool,
     /// Items before this are whole: the last `Break` came after them.
@@ -745,6 +747,21 @@ fn host_tools(
                         });
                     })
                     .detach();
+                })
+            }
+            Call::Act(Act::FinishSession(act)) => {
+                who.may(&Act::FinishSession(act.clone()))?;
+                let (ws, id) = who
+                    .workset
+                    .clone()
+                    .ok_or("Only a named session's chat can finish the session.")?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = crate::finish::finish_session(cx, me, ws, id, act);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
             Call::Act(act @ (Act::Track(_) | Act::Name(_))) => {
@@ -1264,6 +1281,7 @@ impl Session {
                         "name",
                         "mission",
                         "finish",
+                        "finish_session",
                         "title",
                     ],
                     false => &[
@@ -1278,6 +1296,7 @@ impl Session {
                         "loop",
                         "resume_loop",
                         "stop_loop",
+                        "finish_session",
                         "title",
                     ],
                 };
@@ -1411,6 +1430,7 @@ impl Session {
             turn: None,
             last_run: None,
             ending: None,
+            finishing: false,
             cancelled: false,
             whole: 0,
             tools: HashMap::new(),
@@ -2259,9 +2279,13 @@ impl Session {
             let repos = was
                 .repos
                 .map_or(repos, |repos| repos.into_iter().map(|r| r.path).collect());
-            let snap = |r: String| (api::snapshot(&core, &r), r);
+            let snap = |r: String| match api::snapshot_if_present(&core, &r) {
+                Ok(Some(t)) => Some((Ok(t), r)),
+                Ok(None) => None,
+                Err(e) => Some((Err(e), r)),
+            };
             (!moved).then(|| {
-                let trees = repos.into_iter().map(snap).collect();
+                let trees = repos.into_iter().filter_map(snap).collect();
                 let limits = if reports_limits {
                     quota::Snapshot::load(&core).map_or_else(
                         |_| Vec::new(),
@@ -2840,6 +2864,22 @@ impl Session {
         self.wind_up(End::Closed, cx);
     }
 
+    pub(crate) fn set_finishing(&mut self, finishing: bool) {
+        self.finishing = finishing;
+        if !finishing {
+            let _ = self.changed.unbounded_send(());
+        }
+    }
+
+    pub(crate) fn end_after_turn(&mut self, cx: &mut Context<Self>) {
+        self.finishing = false;
+        if self.state == State::Running {
+            self.ending = Some(End::Closed);
+        } else {
+            self.close(End::Closed, cx);
+        }
+    }
+
     fn wind_up(&mut self, end: End, cx: &mut Context<Self>) {
         if self.state == State::Running {
             self.ending = Some(end);
@@ -2922,6 +2962,7 @@ impl Session {
         self.interrupt_run(cx);
         self._watch.clear();
         self.ending = None;
+        self.finishing = false;
         self.tasks.clear();
         self.hibernation = None;
         self.state = State::Ended(end);
@@ -2942,6 +2983,9 @@ impl Session {
     /// unless the backend blocks every path that moved; then the turn goes on and its end re-hash
     /// ends it.
     fn recheck(&mut self, found: Option<Access>, cx: &mut Context<Self>) {
+        if self.finishing {
+            return;
+        }
         if matches!(self.worker, Some(Worker::Step(_))) {
             if self.state != State::Starting && self.ending.is_none() {
                 match found {
@@ -3274,7 +3318,9 @@ impl Session {
         let (accept, room) = (self.accept(), self.room());
         let found = blocking::run(cx, move || {
             let changes = |repo: &str, start: String| {
-                let end = api::snapshot(&core, repo)?;
+                let Some(end) = api::snapshot_if_present(&core, repo)? else {
+                    return Ok(None);
+                };
                 let (from, to) = (
                     Side::Rev { rev: start.clone() },
                     Side::Rev { rev: end.clone() },
@@ -3289,7 +3335,7 @@ impl Session {
                     })
                     .collect();
                 let needs = Docs::read(Path::new(repo)).may_need(&paths);
-                Ok::<_, Error>((start, end, files, needs))
+                Ok::<_, Error>(Some((start, end, files, needs)))
             };
             let all: Vec<_> = (starts.into_iter())
                 .map(|(r, start)| (changes(&r, start), r))
@@ -3304,13 +3350,21 @@ impl Session {
                 None => None,
             };
             this.update(cx, |s, cx| {
+                let mut vanished = false;
                 for (changes, repo) in all {
+                    if matches!(changes, Ok(None)) {
+                        vanished = true;
+                        continue;
+                    }
                     crate::invalidate::status_in(cx, &s.workspace, &repo).detach();
                     if s.who.can.contains(&"report_step") && repo == s.spec.repo {
-                        s.step_tree = changes.as_ref().ok().map(|(_, end, _, _)| end.clone());
+                        s.step_tree = changes
+                            .as_ref()
+                            .ok()
+                            .and_then(|c| c.as_ref().map(|(_, end, _, _)| end.clone()));
                     }
                     match changes {
-                        Ok((start, end, files, needs)) if !files.is_empty() => {
+                        Ok(Some((start, end, files, needs))) if !files.is_empty() => {
                             let at = s.items.iter().rposition(|i| matches!(i, Item::End { .. }));
                             let at = at.unwrap_or(s.items.len());
                             prompt_rows::splice(
@@ -3342,6 +3396,9 @@ impl Session {
                         _ => {}
                     }
                 }
+                if vanished {
+                    crate::invalidate::rescan(cx);
+                }
                 let trust_moved = match &found {
                     Ok(found) => !was.settled(found),
                     Err(_) => named,
@@ -3350,6 +3407,7 @@ impl Session {
                     s.settle(found.clone());
                 }
                 if s.ending.is_none()
+                    && !s.finishing
                     && !s.refused
                     && trust_moved
                     && let (Some(assembly), Ok(found)) = (s.assembly.as_ref(), found)
@@ -3374,7 +3432,7 @@ impl Session {
                 }
                 match s.ending.take() {
                     Some(end) => s.close(end, cx),
-                    None if trust_moved => s.close(End::Trust, cx),
+                    None if trust_moved && !s.finishing => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
                         s.state = State::Idle;
                         let id = s.id.clone();

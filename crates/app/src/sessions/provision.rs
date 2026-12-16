@@ -335,6 +335,44 @@ pub fn archive(window: &mut Window, cx: &mut App) {
     }
 }
 
+pub(crate) fn archive_now(id: String, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    let task = scope.edit_session(cx, EditSession::Archive(id));
+    cx.spawn(async move |cx| {
+        if let Err(e) = task.await {
+            cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx)));
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn drop_members_now(id: String, repos: Vec<String>, cx: &mut App) {
+    if repos.is_empty() {
+        return;
+    }
+    let scope = Workspace::get(cx).scope().clone();
+    cx.spawn(async move |cx| {
+        for repo in repos {
+            let task = cx.update(|cx| {
+                scope.edit_session(
+                    cx,
+                    EditSession::Drop {
+                        id: id.clone(),
+                        repo,
+                    },
+                )
+            });
+            if let Err(e) = task.await {
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
+                });
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 pub fn cleanup(set: Workset, window: &mut Window, cx: &mut App) {
     manage(
         Workspace::get(cx).scope().clone(),

@@ -168,6 +168,10 @@ impl Workset {
         self.awaiting_repos
     }
 
+    pub fn worktrees_gone(&self) -> bool {
+        !self.members.is_empty() && self.members.iter().all(|m| m.state.is_gone())
+    }
+
     fn add_member(&mut self, member: Member) {
         self.members.push(member);
         self.awaiting_repos = false;
@@ -196,6 +200,10 @@ pub enum MemberState {
 impl MemberState {
     pub fn usable(self) -> bool {
         matches!(self, Self::Ready | Self::CopyFailed | Self::InstallFailed)
+    }
+
+    pub fn is_gone(self) -> bool {
+        matches!(self, Self::Missing | Self::Removed)
     }
 
     pub fn label(self) -> &'static str {
