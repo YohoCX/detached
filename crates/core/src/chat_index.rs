@@ -52,6 +52,8 @@ pub struct Home {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_repos: bool,
     /// Milliseconds since the epoch.
     #[serde(default)]
     pub at: u64,
@@ -260,11 +262,22 @@ mod tests {
         };
         super::place(&sb.state, "a", "/repo", main(Some(0))).unwrap();
         super::place(&sb.state, "b", "/repo", main(Some(0))).unwrap();
-        super::place(&sb.state, "c", "/other", main(Some(0))).unwrap();
+        super::place(
+            &sb.state,
+            "c",
+            "/other",
+            Home {
+                all_repos: true,
+                ..main(Some(0))
+            },
+        )
+        .unwrap();
         let all = super::index(&sb.state);
         let tab = |id: &str| all[id].home.as_ref().unwrap().tab;
         assert_eq!((tab("a"), tab("b"), tab("c")), (None, Some(0), Some(0)));
         assert_eq!(all["b"].cwd.as_deref(), Some("/repo"));
+        assert!(!all["b"].home.as_ref().unwrap().all_repos);
+        assert!(all["c"].home.as_ref().unwrap().all_repos);
     }
 
     #[test]

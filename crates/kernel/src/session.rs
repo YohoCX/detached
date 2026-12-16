@@ -1578,6 +1578,7 @@ impl Session {
         self.blocks = s.backend.caps().blocks;
         self.open = Some(s.session);
         self.spec.trusted = s.access.trusted;
+        self.spec.extra_dirs.clone_from(&s.access.dirs);
         if let Some(repos) = &s.access.repos {
             self.scope(repos.clone(), cx);
         }
@@ -1932,7 +1933,7 @@ impl Session {
     /// The repos the session snapshots: its own, or each one of its workspace in its folder.
     pub fn repos(&self, cx: &App) -> Vec<String> {
         let all = self.who.repos_in(&self.workspace, cx);
-        if self.spec.session_chat {
+        if self.spec.session_chat || !self.spec.session_repos.is_empty() {
             return all.iter().map(|r| r.path.clone()).collect();
         }
         if all.iter().any(|r| r.path == self.spec.repo) {
@@ -2285,7 +2286,11 @@ impl Session {
                 Err(e) => Some((Err(e), r)),
             };
             (!moved).then(|| {
-                let trees = repos.into_iter().filter_map(snap).collect();
+                let trees = repos
+                    .into_iter()
+                    .filter(|r| Path::new(r).join(".git").exists())
+                    .filter_map(snap)
+                    .collect();
                 let limits = if reports_limits {
                     quota::Snapshot::load(&core).map_or_else(
                         |_| Vec::new(),
@@ -3712,6 +3717,8 @@ pub(crate) struct Snapshot {
     repo: String,
     kind: backend::Kind,
     session_chat: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    session_repos: Vec<(String, String)>,
     mode: String,
     model: Option<String>,
     effort: Option<String>,
@@ -3761,6 +3768,7 @@ impl Snapshot {
             repo: s.spec.repo.clone(),
             kind: s.spec.kind,
             session_chat: s.spec.session_chat,
+            session_repos: s.spec.session_repos.clone(),
             mode: s.spec.mode.clone(),
             model: s.spec.model.clone(),
             effort: s.spec.effort.clone(),
@@ -3833,6 +3841,7 @@ impl Snapshot {
         s.spec.repo = self.repo;
         s.spec.kind = self.kind;
         s.spec.session_chat = self.session_chat;
+        s.spec.session_repos = self.session_repos;
         s.spec.mode = self.mode;
         s.spec.model = self.model;
         s.spec.effort = self.effort;
@@ -3959,6 +3968,20 @@ fn access(
             trusted: access.trusted,
         });
     }
+    let add_extra = |path: &str, access: &mut Access| {
+        if let Ok(project) = trust::project(&env, Path::new(path)) {
+            let trusted = trust::trusted(&core.config_dir, path, &project);
+            if access.trusted && project.refuses(spec.provider.trust).is_none() && trusted {
+                access.dirs.push(path.to_owned());
+            }
+            access.trees.push(Tree {
+                path: path.to_owned(),
+                fingerprint: project.fingerprint,
+                key: project.key,
+                trusted,
+            });
+        }
+    };
     if let Some(Room {
         owner: (ws, id),
         worker: None,
@@ -3966,20 +3989,16 @@ fn access(
     {
         let repos = sessions::chat_repos(core, ws, id)?;
         for repo in &repos {
-            if let Ok(project) = trust::project(&env, Path::new(&repo.path)) {
-                let trusted = trust::trusted(&core.config_dir, &repo.path, &project);
-                if access.trusted && project.refuses(spec.provider.trust).is_none() && trusted {
-                    access.dirs.push(repo.path.clone());
-                }
-                access.trees.push(Tree {
-                    path: repo.path.clone(),
-                    fingerprint: project.fingerprint,
-                    key: project.key,
-                    trusted,
-                });
-            }
+            add_extra(&repo.path, &mut access);
         }
         access.repos = Some(repos);
+    } else if room.is_none() && !spec.session_repos.is_empty() {
+        let base = Path::new(&spec.repo);
+        for (_, path) in &spec.session_repos {
+            if !Path::new(path).starts_with(base) {
+                add_extra(path, &mut access);
+            }
+        }
     }
     Ok(access)
 }
@@ -4009,7 +4028,8 @@ fn start(
     }
     spec.trusted = access.trusted;
     spec.extra_dirs.clone_from(&access.dirs);
-    let repo = (!spec.session_chat).then_some(spec.repo.as_str());
+    let repo = (!spec.session_chat && Path::new(&spec.repo).join(".git").exists())
+        .then_some(spec.repo.as_str());
     spec.skills = Skills::load(core, repo).map_or_else(|_| vec![], |s| s.all);
     let session = match past {
         Some(id) => backend.resume(core, &spec, id, events)?,

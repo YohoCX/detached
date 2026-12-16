@@ -85,7 +85,7 @@ fn pick_menu_item(cx: &mut VisualTestContext, label: &str) {
 
 fn open_chat_picker(cx: &mut VisualTestContext) {
     cx.click("pane.new");
-    pick_menu_item(cx, "New chat");
+    pick_menu_item(cx, "New chat in a repo…");
     assert_eq!(
         cx.find("palette").unwrap().label(),
         Some("Choose checkout for new chat")
@@ -152,6 +152,7 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
         labels,
         [
             "New chat",
+            "New chat in a repo…",
             "Terminal",
             "Log",
             "Processes",
@@ -167,9 +168,40 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
             "Create merge request…",
         ]
     );
+    let assert_in_bottom = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let area = dock::current_area(cx).unwrap();
+            let area = area.read(cx);
+            let shown = Workspace::get(cx).shown().unwrap();
+            let (id, _) = dock::docs(area)
+                .into_iter()
+                .find(|(_, tab)| &tab.read(cx).doc == shown)
+                .unwrap();
+            let node = area
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .find_panel_node(id)
+                .unwrap();
+            assert_eq!(node.as_u64() as usize, bottom);
+        });
+    };
     cx.press("escape");
+    // Plain "New chat" opens a session-level chat on the workspace root without the picker.
+    cx.click("doc.session-overview");
+    open_menu(cx);
+    pick_menu_item(cx, "New chat");
+    assert!(cx.find("palette").is_none());
+    let root = cx.sb.path("repos");
+    assert_eq!(
+        cx.update(|_, cx| Workspace::get(cx).shown().cloned()),
+        Some(Doc::Chat {
+            repo: root.display().to_string(),
+            n: 0,
+        })
+    );
+    assert_in_bottom(cx);
     for (label, title) in [
-        ("New chat", "Choose checkout for new chat"),
+        ("New chat in a repo…", "Choose checkout for new chat"),
         ("Terminal", "Choose checkout for terminal"),
         ("Log", "Choose checkout for log"),
         ("Processes", "Choose checkout for processes"),
@@ -186,28 +218,14 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
         cx.press("enter");
         let doc = cx.update(|_, cx| Workspace::get(cx).shown().cloned().unwrap());
         let path = match (label, doc) {
-            ("New chat", Doc::Chat { repo, .. })
+            ("New chat in a repo…", Doc::Chat { repo, .. })
             | ("Terminal", Doc::Terminal { cwd: repo, .. })
             | ("Log", Doc::Log { repo })
             | ("Processes", Doc::Process { repo }) => repo,
             (_, doc) => panic!("{label} opened {doc:?}"),
         };
         assert_eq!(Path::new(&path), checkout);
-        cx.update(|_, cx| {
-            let area = dock::current_area(cx).unwrap();
-            let area = area.read(cx);
-            let shown = Workspace::get(cx).shown().unwrap();
-            let (id, _) = dock::docs(area)
-                .into_iter()
-                .find(|(_, tab)| &tab.read(cx).doc == shown)
-                .unwrap();
-            let node = area
-                .layout(DockPlacement::Center)
-                .unwrap()
-                .find_panel_node(id)
-                .unwrap();
-            assert_eq!(node.as_u64() as usize, bottom);
-        });
+        assert_in_bottom(cx);
     }
 }
 

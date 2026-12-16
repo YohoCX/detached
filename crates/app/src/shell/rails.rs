@@ -1366,13 +1366,24 @@ fn session_row(
     let id = id.to_string();
     let history_id = id.clone();
     let new_id = id.clone();
+    let repo_id = id.clone();
+    let has_repos = set.map_or_else(
+        || w.repos().iter().any(|r| r.worktree_of.is_none()),
+        |s| s.members.iter().any(|m| m.state.usable()),
+    );
     let new_chat = move |window: &mut Window, cx: &mut App| {
         sessions::select(&new_id, window, cx);
         if Workspace::get(cx).session_id() == new_id {
-            chat::choose_chat(window, cx);
+            chat::new_session_chat(cx);
         }
     };
     let menu_chat = new_chat.clone();
+    let menu_repo_chat = move |window: &mut Window, cx: &mut App| {
+        sessions::select(&repo_id, window, cx);
+        if Workspace::get(cx).session_id() == repo_id {
+            chat::choose_repo_chat(window, cx);
+        }
+    };
     let hover_button = |button_id: String, icon: Icon, title: String, handle: &FocusHandle| {
         ui::titled(
             ui::icon_button(
@@ -1575,6 +1586,9 @@ fn session_row(
                 .on_hint_click(move |_, window, cx| sessions::select_from_rail(&id, window, cx))
                 .on_context_menu(move |_| {
                     let mut menu = ui::Menu::default().item("New chat", menu_chat.clone());
+                    if has_repos {
+                        menu = menu.item("New chat in a repo…", menu_repo_chat.clone());
+                    }
                     if let Some(set) = operations.clone() {
                         let add = set.id.clone();
                         let archive = set.id.clone();

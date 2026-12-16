@@ -1329,9 +1329,13 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
         crate::chat::new_worktree_chat,
     );
     let actions: [(_, _, OpenCheckout); 4] = [
-        ("New chat", "Choose checkout for new chat", |repo, _, cx| {
-            crate::chat::new_chat(repo, cx);
-        }),
+        (
+            "New chat in a repo…",
+            "Choose checkout for new chat",
+            |repo, _, cx| {
+                crate::chat::new_chat(repo, cx);
+            },
+        ),
         ("Terminal", "Choose checkout for terminal", |repo, w, cx| {
             crate::terminal::open_tab(repo, w, cx);
         }),
@@ -1350,15 +1354,12 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
     if repos.is_empty() && remote.is_none() {
         menu = menu.item("Terminal", |w, cx| super::open("terminal", w, cx));
     }
+    menu = menu.item_if(named || !repos.is_empty(), "New chat", move |w, cx| {
+        click(node, w, cx);
+        crate::chat::new_session_chat(cx);
+    });
     for (label, title, open) in actions.into_iter().chain(provider.then_some(worktree)) {
         if label == "Terminal" && remote.is_some() {
-            continue;
-        }
-        if named && label == "New chat" {
-            menu = menu.item(label, move |w, cx| {
-                click(node, w, cx);
-                crate::chat::new_session_chat(cx);
-            });
             continue;
         }
         menu = menu.item_if(!repos.is_empty(), label, move |w, cx| {

@@ -96,7 +96,8 @@ scrolling or a focus change dismisses the labels.
 | `markdown.preview` | Toggle the preview of an open markdown file | — | M2 | V2 |
 | `panel.terminal` | Open a new host terminal in a host workspace. Open or focus the bottom terminal in a local workspace | Cmd+T, Cmd+Shift+Space T | M2 | V7, RM35 |
 | `panel.terminalLocal` | Open a new local terminal in the current tab strip | Cmd+Shift+T | 0.8.0 | RM35 |
-| `agent.chat` | Open a session chat in a named session, or a chat about the current repo in Main checkouts | Cmd+Shift+N, Cmd+Shift+Space N | M2 | H11 |
+| `agent.chat` | Open a session chat (in the workspace root or current repo in Main checkouts) | Cmd+Shift+N, Cmd+Shift+Space N | M2 | H11 |
+| `agent.chatInRepo` | Choose a repository checkout for a new chat | — | 0.9.3 | H11 |
 | `chat.stop` | Stop the running agent in the active chat | Cmd+. | 0.9.0 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ (Ctrl+PgDn / Ctrl+PgUp on Linux) | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |

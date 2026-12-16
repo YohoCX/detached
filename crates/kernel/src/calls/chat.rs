@@ -493,8 +493,9 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                             prompt,
                         } => {
                             let repo = match repo {
-                                Some(repo) => repo,
-                                None => scratch(&core, ws, &workset)?,
+                                Some(repo) => Some(repo),
+                                None if workset == MAIN => None,
+                                None => Some(scratch(&core, ws, &workset)?),
                             };
                             Ok((workset, repo, None, prompt))
                         }
@@ -512,7 +513,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                             let workset = sessions::chat_owner(&core, &repo)
                                 .filter(|(workspace, _)| workspace == ws)
                                 .map_or(workset, |(_, id)| id.to_owned());
-                            Ok((workset, repo, Some((provider, id)), None))
+                            Ok((workset, Some(repo), Some((provider, id)), None))
                         }
                         OpenChat::Mission | OpenChat::Worker { .. } => unreachable!(),
                     }
@@ -556,6 +557,11 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                 .checkouts(&scope.workspace, &workset)
                 .cloned()
                 .collect();
+            let main_session = workset == MAIN && repo.is_none();
+            let repo = match repo {
+                Some(repo) => repo,
+                None => main_chat_folder(&checkouts).ok_or_else(|| error("Select a checkout"))?,
+            };
             let place = Path::new(&repo);
             let checkout = checkouts.iter().any(|r| {
                 r.path == repo
@@ -583,6 +589,9 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                 cx,
             );
             chat.update(cx, |chat, cx| -> Result<()> {
+                if main_session {
+                    chat.all_repos = true;
+                }
                 if let Some((provider, id)) = past {
                     chat.open_past(provider, id, cx);
                 }
@@ -595,6 +604,15 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
             Ok(opened(&chat, &scope, workset, cx))
         })
     })
+}
+
+fn main_chat_folder(checkouts: &[detached_core::types::RepoInfo]) -> Option<String> {
+    let first = checkouts.first()?;
+    if checkouts.iter().all(|r| r.folder == first.folder) {
+        Some(first.folder.clone())
+    } else {
+        Some(first.path.clone())
+    }
 }
 
 fn scratch(core: &AppState, workspace: &str, workset: &str) -> Result<String> {
