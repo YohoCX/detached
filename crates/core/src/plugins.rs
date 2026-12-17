@@ -3947,7 +3947,7 @@ run = ["fake-hook", "sleep"]
         assert!(!p.manifest.tabs[0].actions[1].needs_row());
         let items = OsString::from(format!("{}/items.py", p.dir.display()));
         let src = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
-        assert_eq!(src.args, [items.clone()]);
+        assert_eq!(src.args, std::slice::from_ref(&items));
         let act = spec(
             &sb.state,
             &p,
