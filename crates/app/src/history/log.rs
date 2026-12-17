@@ -522,6 +522,15 @@ impl Log {
         self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
+    fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sel.clear();
+        self.jump = None;
+        self.details = None;
+        self.comparison = CommitComparison::Range;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     /// Puts the selected rows in the side panel in list order. A reload calls it once done, so
     /// the panel keeps its commits while the rows stream in.
     fn show(&mut self, cx: &mut Context<Self>) {
@@ -543,9 +552,14 @@ impl Log {
             return;
         }
         let repo = self.filters.repo.clone().unwrap_or_default();
+        let log = cx.weak_entity();
         self.details = (!shas.is_empty()).then(|| {
             let view = cx.new(|cx| {
                 CommitDetails::comparison(self.scope.clone(), repo, shas.clone(), comparison, cx)
+                    .with_close(move |window, cx| {
+                        log.update(cx, |this, cx| this.clear_selection(window, cx))
+                            .ok();
+                    })
             });
             (shas, comparison, view)
         });
@@ -1064,7 +1078,7 @@ impl Render for Log {
             .overflow_hidden()
             .items_center()
             .gap(space::SM)
-            .h(theme::scale(px(44.)))
+            .h(theme::history::bar())
             .px(space::LG)
             .text_size(text::small())
             .children(repo_picker)
@@ -1257,17 +1271,15 @@ impl Render for Log {
                 )
                 .into_any_element()
         };
-        let side = match &self.details {
-            Some((_, _, view)) => view.clone().into_any_element(),
-            None => message("log.select", "Select a commit", t.muted).into_any_element(),
-        };
-        let side = ui::pane("log.side", Edge::Left, 420., 260., 1000.)
-            .named("Commit details divider")
-            .flex()
-            .flex_col()
-            .border_l_1()
-            .border_color(t.line)
-            .child(side);
+        let side = self.details.as_ref().map(|(_, _, view)| {
+            ui::pane("log.side", Edge::Left, 420., 260., 1000.)
+                .named("Commit details divider")
+                .flex()
+                .flex_col()
+                .border_l_1()
+                .border_color(t.line)
+                .child(view.clone())
+        });
         let branch = self.branch.as_ref().map(|b| self.bar(b, cx));
         div()
             .flex()
@@ -1275,7 +1287,7 @@ impl Render for Log {
             .size_full()
             .child(bar)
             .children(branch)
-            .child(div().flex().flex_1().min_h_0().child(body).child(side))
+            .child(div().flex().flex_1().min_h_0().child(body).children(side))
             .into_any_element()
     }
 }

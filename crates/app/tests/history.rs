@@ -17,6 +17,7 @@ use detached_app::actions;
 use detached_app::history::CommitDetails;
 use detached_app::util::when;
 use detached_core::types::Side;
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, ElementId, Modifiers, ScrollDelta, TestAppContext, VisualTestContext,
@@ -208,6 +209,7 @@ fn a_narrow_log_keeps_the_subject_over_long_refs_and_drops_the_author(cx: &mut T
         "the full date in its tip: {date}"
     );
 
+    click_row(cx, 0, Modifiers::none());
     let grip = cx.find("grip.log.side").unwrap().bounds().center();
     let list = cx.find("log.list").unwrap().bounds();
     let to = point(list.left() + px(380.), grip.y);
@@ -229,21 +231,33 @@ fn rows_take_the_lists_width_so_their_columns_line_up(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
-    let rows: Vec<_> = cx.update(|w, cx| {
-        w.render_frame(cx);
-        (0..3usize)
-            .map(|i| w.find(("log.row", i)).bounds())
-            .collect()
-    });
+    let rows = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            (0..3usize)
+                .map(|i| w.find(("log.row", i)).bounds())
+                .collect::<Vec<_>>()
+        })
+    };
+    let wide = rows(cx);
     assert!(
-        rows.iter()
-            .all(|r| r.size == rows[0].size && r.left() == rows[0].left())
+        wide.iter()
+            .all(|r| r.size == wide[0].size && r.left() == wide[0].left())
     );
-    let side = cx.find("grip.log.side").unwrap().bounds();
-    let gap = side.left() - rows[0].right();
+    let list = cx.find("log.list").unwrap().bounds();
+    let gap = list.right() - wide[0].right();
     assert!(
         gap >= px(0.) && gap < px(10.),
-        "the rows reach the side panel"
+        "unselected rows reach the full list width"
+    );
+
+    click_row(cx, 0, Modifiers::none());
+    let split = rows(cx);
+    let side = cx.find("grip.log.side").unwrap().bounds();
+    let gap = side.left() - split[0].right();
+    assert!(
+        gap >= px(0.) && gap < px(10.),
+        "selected rows reach the side panel"
     );
 }
 
@@ -599,16 +613,34 @@ fn field(cx: &mut VisualTestContext, name: &'static str) -> Option<String> {
     })
 }
 
-/// What the side panel shows once loaded: "Select a commit", one commit's full SHA, or
+/// Whether the commit details side pane is currently mounted.
+fn side_open(cx: &mut VisualTestContext) -> bool {
+    cx.find("details").is_some() || cx.find("grip.log.side").is_some()
+}
+
+/// Hovers `id` inside `details` and returns the visible tooltip popup text.
+fn details_tooltip(cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
+    cx.update(|w, cx| w.within("details").hover(id, cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w)
+            .into_iter()
+            .find(|t| t.visible() && t.path().contains(&"tooltip-popup".into()))
+            .map(|t| t.text().to_string())
+    })
+}
+
+/// What the side panel shows once loaded: one commit's full SHA, or
 /// "N commits, <parent> → <newest>" with short SHAs.
 fn side(cx: &mut VisualTestContext) -> String {
     let mut shown = None;
     wait_until(cx, |cx| {
         let range = label(cx, "details.range")
             .map(|r| format!("{}, {r}", label(cx, "details.subject").unwrap()));
-        shown = label(cx, "log.select")
-            .or_else(|| field(cx, "Commit"))
-            .or(range);
+        shown = field(cx, "Commit").or(range);
         shown.is_some()
     });
     shown.unwrap()
@@ -670,7 +702,7 @@ fn click_cmd_click_and_shift_click_show_the_selection_newest_first(cx: &mut Test
     let cmd = cx.update(|_, cx| Modifiers::secondary_key(cx));
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
-    assert_eq!(side(cx), "Select a commit");
+    assert!(!side_open(cx));
 
     click_row(cx, 1, Modifiers::none());
     assert_eq!(side(cx), one);
@@ -698,7 +730,7 @@ fn arrows_start_at_the_top_and_step_from_the_anchor(cx: &mut TestAppContext) {
     let focused = cx.find("log.list").and_then(|e| e.focused());
     assert_eq!(focused, Some(true), "a click focuses the rows");
     click_row(cx, 2, cmd);
-    assert_eq!(side(cx), "Select a commit");
+    assert!(!side_open(cx));
     cx.press("down");
     assert_eq!(side(cx), top, "nothing selected goes to the first row");
     cx.press("up");
@@ -742,7 +774,7 @@ fn a_repo_change_clears_the_selection(cx: &mut TestAppContext) {
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
     click_row(cx, 2, Modifiers::none());
-    assert_ne!(side(cx), "Select a commit");
+    assert!(side_open(cx));
     let app = cx.sb.repo("app");
     let want = count(&cx.sb, &app);
     set_current(cx, &app);
@@ -752,7 +784,7 @@ fn a_repo_change_clears_the_selection(cx: &mut TestAppContext) {
         "initial",
         "app has the commit too"
     );
-    assert_eq!(side(cx), "Select a commit");
+    assert!(!side_open(cx));
     let n = subjects(cx).len();
     assert!((0..n).all(|i| selected(cx, i) == Some(false)));
 }
@@ -782,6 +814,7 @@ fn the_side_panel_resizes_within_its_range_and_keeps_its_width(cx: &mut TestAppC
     cx.press("secondary-1");
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
+    click_row(cx, 0, Modifiers::none());
     let grip = |cx: &mut VisualTestContext| cx.find("grip.log.side").unwrap().bounds().center();
     let stored =
         |cx: &mut VisualTestContext| cx.update(|_, cx| ui_state::get::<f32>("size.log.side", cx));
@@ -806,6 +839,7 @@ fn the_side_panel_resizes_within_its_range_and_keeps_its_width(cx: &mut TestAppC
     toggle_log(cx);
     toggle_log(cx);
     wait_for_status(cx, "3 commits");
+    click_row(cx, 0, Modifiers::none());
     assert_eq!(
         grip(cx).x,
         start.x - px(580.),
@@ -996,7 +1030,7 @@ fn a_range_shows_its_count_its_ends_and_the_combined_files(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn a_commit_by_another_author_shows_its_committer(cx: &mut TestAppContext) {
+fn a_commit_by_another_author_shows_its_committer_in_tooltip(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "authors");
         let by = "--author=Ann Lee <ann@example.com>";
@@ -1014,13 +1048,18 @@ fn a_commit_by_another_author_shows_its_committer(cx: &mut TestAppContext) {
     click_row(cx, 1, Modifiers::none());
     side(cx);
     let ann = format!("Ann Lee <ann@example.com>, {}", when(times[0]));
-    assert_eq!(field(cx, "Author"), Some(ann));
+    assert_eq!(field(cx, "Author"), Some(ann.clone()));
+    assert_eq!(field(cx, "Committer"), None, "committer lives in tooltip");
     let test = format!("Test <test@example.com>, {}", when(times[1]));
-    assert_eq!(field(cx, "Committer"), Some(test));
+    let tip = details_tooltip(cx, "Author").expect("author tooltip");
+    assert!(tip.contains(&ann), "{tip}");
+    assert!(tip.contains(&format!("Committer: {test}")), "{tip}");
     assert_eq!(label(cx, "details.head").as_deref(), Some("0 files"));
+
     click_row(cx, 0, Modifiers::none());
     side(cx);
-    assert_eq!(field(cx, "Committer"), None);
+    let tip = details_tooltip(cx, "Author").expect("author tooltip");
+    assert!(!tip.contains("Committer:"), "{tip}");
     assert_eq!(label(cx, "details.head").as_deref(), Some("1 file"));
 }
 
@@ -1616,4 +1655,84 @@ fn log_repo_picker_and_file_history_keep_current_repo(cx: &mut TestAppContext) {
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(api)
     );
+}
+
+#[gpui_kit::test]
+fn side_pane_opens_on_selection_closes_to_full_width_and_bar_is_slim(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    toggle_log(cx);
+    wait_for_status(cx, "3 commits");
+    assert!(!side_open(cx));
+    assert!(cx.find("log.select").is_none());
+    assert_eq!(
+        cx.find("log.bar").unwrap().bounds().size.height,
+        ui::theme::history::bar()
+    );
+    let full_width = cx.find("log.list").unwrap().bounds().size.width;
+
+    click_row(cx, 0, Modifiers::none());
+    side(cx);
+    assert!(side_open(cx));
+    assert!(cx.find("details.close").is_some());
+    let split_width = cx.find("log.list").unwrap().bounds().size.width;
+    assert!(
+        split_width < full_width - px(200.),
+        "{split_width:?} vs {full_width:?}"
+    );
+
+    cx.click("details.close");
+    settle(cx);
+    assert!(!side_open(cx));
+    assert_eq!(selection(cx, 3), [false, false, false]);
+    assert_eq!(cx.find("log.list").unwrap().bounds().size.width, full_width);
+    assert_eq!(cx.find("log.list").and_then(|e| e.focused()), Some(true));
+}
+
+#[gpui_kit::test]
+fn commit_metadata_is_two_compact_lines_with_copy_sha_and_tooltips(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, four);
+    let r = cx.sb.path("repos/details");
+    let [head, parent] = ["HEAD", "HEAD~1"].map(|rev| cx.sb.git(&r, &["rev-parse", rev]));
+    let at: i64 = cx
+        .sb
+        .git(&r, &["log", "-1", "--format=%at"])
+        .parse()
+        .unwrap();
+    open_tall(cx);
+    wait_for_status(cx, "4 commits");
+    click_row(cx, 0, Modifiers::none());
+    side(cx);
+
+    let info = cx.find("details.info").unwrap().bounds();
+    let subject = cx.find("details.subject").unwrap().bounds();
+    assert_eq!(subject.left() - info.left(), ui::space::MD);
+    let meta = cx.find("details.meta").unwrap().bounds();
+    let links = cx.find("details.links").unwrap().bounds();
+    assert!(meta.size.height <= px(24.), "meta is one line: {meta:?}");
+    assert!(links.size.height <= px(24.), "links is one line: {links:?}");
+    assert!(links.top() >= meta.bottom());
+
+    let sha_tip = details_tooltip(cx, "Commit").expect("sha tooltip");
+    assert!(sha_tip.contains(&head), "{sha_tip}");
+    cx.update(|w, cx| w.within("details").click("Commit", cx));
+    settle(cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(head.as_str())
+    );
+    assert_eq!(said(cx), Some((format!("Copied {head}"), false)));
+
+    let exact = when(at);
+    let author_tip = details_tooltip(cx, "Author").expect("author tooltip");
+    assert!(
+        author_tip.contains("Test <test@example.com>"),
+        "{author_tip}"
+    );
+    assert!(author_tip.contains(&exact), "{author_tip}");
+    let date_tip = details_tooltip(cx, "details.date").expect("date tooltip");
+    assert_eq!(date_tip, exact);
+    let parent_tip = details_tooltip(cx, "Parent").expect("parent tooltip");
+    assert_eq!(parent_tip, parent);
+    let branches_tip = details_tooltip(cx, "Branches").expect("branches tooltip");
+    assert_eq!(branches_tip, "Show branches containing this commit");
 }

@@ -481,6 +481,10 @@ pub mod history {
     pub const FILTER_MIN: Pixels = px(72.);
     pub const BRANCH_MIN: Pixels = px(120.);
 
+    pub fn bar() -> Pixels {
+        super::scale(px(34.))
+    }
+
     pub fn refs_max() -> Pixels {
         super::scale(px(180.))
     }
