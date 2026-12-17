@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::plugins::catalog::{self, Catalog, Version};
 use detached_core::plugins::{self, Cmd, GitUpdate, Plugin, Row, State};
 use detached_core::proc::Spec;
 use detached_core::state::{AppState, Cancel};
@@ -104,6 +105,23 @@ impl InstallRef {
     }
 }
 
+#[derive(Clone)]
+pub struct CatalogSource {
+    pub url: String,
+    pub key: String,
+}
+
+impl Default for CatalogSource {
+    fn default() -> Self {
+        Self {
+            url: catalog::CATALOG_URL.into(),
+            key: catalog::CATALOG_KEY.into(),
+        }
+    }
+}
+
+impl Global for CatalogSource {}
+
 #[derive(Serialize, Deserialize)]
 pub enum Edit {
     Add(plugins::Scope, PathBuf),
@@ -120,6 +138,8 @@ pub enum Edit {
         rev: String,
         commit: String,
     },
+    InstallCatalog(plugins::Scope, String, Version),
+    UpdateCatalog(InstallRef, Version),
     Enable(InstallRef, bool),
     Remove(InstallRef),
     Approve(InstallRef),
@@ -409,6 +429,13 @@ impl Scope {
             _ => Err(invalid()),
         })
     }
+
+    pub fn plugin_catalog(&self, cx: &App, fetch: bool) -> Task<Result<Option<Catalog>>> {
+        self.query(cx, Call::PluginCatalog { fetch }, |reply| match reply {
+            Reply::PluginCatalog(catalog) => Ok(catalog),
+            _ => Err(invalid()),
+        })
+    }
 }
 
 struct HostedRun {
@@ -437,10 +464,12 @@ pub(crate) fn change(
         Edit::Enable(t, false)
         | Edit::Remove(t)
         | Edit::Update(t, _)
-        | Edit::UpdateGit { target: t, .. } => Some((t.scope.clone(), t.id.clone())),
+        | Edit::UpdateGit { target: t, .. }
+        | Edit::UpdateCatalog(t, _) => Some((t.scope.clone(), t.id.clone())),
         Edit::Add(_, _)
         | Edit::AddDev(_, _)
         | Edit::AddGit { .. }
+        | Edit::InstallCatalog(..)
         | Edit::Enable(_, true)
         | Edit::Approve(_) => None,
     };
@@ -521,8 +550,30 @@ pub(crate) fn change(
         edit => {
             let core = core.clone();
             blocking::run(cx, move || {
+                // Stage catalog archives outside `hosted` so downloads do not block `open_tui`.
+                let staged = match &edit {
+                    Edit::InstallCatalog(scope, id, version) => {
+                        within_workspace(&workspace, scope.clone())?;
+                        Some(catalog::stage(
+                            &core.data_dir,
+                            id,
+                            version,
+                            &Cancel::default(),
+                        )?)
+                    }
+                    Edit::UpdateCatalog(target, version) => {
+                        current_plugin(&core, &workspace, target)?;
+                        Some(catalog::stage(
+                            &core.data_dir,
+                            &target.id,
+                            version,
+                            &Cancel::default(),
+                        )?)
+                    }
+                    _ => None,
+                };
                 let mut runs = hosted.0.lock().unwrap();
-                let reply = apply_edit(&core, &workspace, edit);
+                let reply = apply_edit(&core, &workspace, edit, staged.as_ref());
                 retain_hosted(&core, &ptys, &mut runs);
                 reply
             })
@@ -1037,7 +1088,12 @@ pub(crate) fn open_tui(tab: TabRef, scope: &ScopeId, cx: &mut App) -> Task<Resul
     })
 }
 
-fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
+fn apply_edit(
+    core: &AppState,
+    workspace: &str,
+    edit: Edit,
+    staged: Option<&catalog::Staged>,
+) -> Result<Reply> {
     if let Edit::Add(_, folder) | Edit::AddDev(_, folder) | Edit::Update(_, folder) = &edit
         && !folder.is_absolute()
     {
@@ -1056,6 +1112,17 @@ fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
         Edit::Update(target, folder) => {
             let plugin = current_plugin(core, workspace, &target)?;
             plugins::update(core, &plugin, &folder)?;
+            plugin
+        }
+        Edit::InstallCatalog(scope, _, _) => {
+            let scope = within_workspace(workspace, scope)?;
+            let plugin = staged.ok_or_else(invalid)?.install(core, &scope)?;
+            plugins::set_on(core, &plugin, true)?;
+            plugin
+        }
+        Edit::UpdateCatalog(target, _) => {
+            let plugin = current_plugin(core, workspace, &target)?;
+            staged.ok_or_else(invalid)?.update(core, &plugin)?;
             plugin
         }
         Edit::Enable(target, on) => {
@@ -1078,6 +1145,15 @@ fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
 
 pub(crate) fn read(core: &AppState, workspace: &str) -> Result<Reply> {
     plugins::list(core, workspace_id(workspace)).map(Reply::Plugins)
+}
+
+pub(crate) fn read_catalog(core: &AppState, source: &CatalogSource, fetch: bool) -> Result<Reply> {
+    if fetch {
+        catalog::fetch(&source.url, &source.key, &core.data_dir)
+            .map(|c| Reply::PluginCatalog(Some(c)))
+    } else {
+        Ok(Reply::PluginCatalog(catalog::stored(&core.data_dir)))
+    }
 }
 
 pub(crate) fn read_secrets(
@@ -2083,5 +2159,72 @@ run = ["pg-dev", "sleep"]
         assert!(err.to_string().contains("this machine"), "{err}");
         assert!(plugins::dev_dirs(&host_core).is_empty());
         assert!(plugins::list(&host_core, None).unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn catalog_fetch_install_and_update_require_consent(cx: &mut TestAppContext) {
+        use detached_core::plugins::catalog::testutil::Fixture;
+
+        let _dir = crate::boot(cx);
+        let f = Fixture::new();
+        let (url, key) = (f.url(), f.key.clone());
+        cx.update(|cx| cx.set_global(CatalogSource { url, key }));
+        let scope = Scope::local(String::new());
+        let fg = cx.foreground_executor().clone();
+
+        let v1_toml = "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"0.1.0\"\n\n[mcp]\nrun = [\"fake-mcp\"]\n";
+        let v1 = f.entry(
+            "demo",
+            "Demo",
+            "Demo plugin",
+            "0.1.0",
+            &[("plugin.toml", v1_toml.as_bytes())],
+        );
+        f.publish(1, &[v1]);
+        let cat = fg
+            .block_test(cx.update(|cx| scope.plugin_catalog(cx, true)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cat.serial, 1);
+
+        let needs_consent = fg
+            .block_test(cx.update(|cx| {
+                scope.edit_plugin(
+                    cx,
+                    Edit::InstallCatalog(
+                        plugins::Scope::Global,
+                        "demo".into(),
+                        Version::new(0, 1, 0),
+                    ),
+                )
+            }))
+            .unwrap()
+            .expect("catalog install requires consent");
+        assert!(needs_consent.from_catalog);
+        assert_eq!(needs_consent.state, State::Consent);
+        let install: InstallRef = (&needs_consent).into();
+        fg.block_test(cx.update(|cx| scope.edit_plugin(cx, Edit::Approve(install.clone()))))
+            .unwrap();
+
+        let v2_toml = "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"0.2.0\"\n\n[mcp]\nrun = [\"fake-mcp\"]\n";
+        let v2 = f.entry(
+            "demo",
+            "Demo",
+            "Demo plugin",
+            "0.2.0",
+            &[("plugin.toml", v2_toml.as_bytes())],
+        );
+        f.publish(2, &[v2]);
+        fg.block_test(cx.update(|cx| scope.plugin_catalog(cx, true)))
+            .unwrap()
+            .unwrap();
+        let re_consent = fg
+            .block_test(cx.update(|cx| {
+                scope.edit_plugin(cx, Edit::UpdateCatalog(install, Version::new(0, 2, 0)))
+            }))
+            .unwrap()
+            .expect("catalog update re-enters consent");
+        assert_eq!(re_consent.manifest.version, "0.2.0");
+        assert_eq!(re_consent.state, State::Consent);
     }
 }

@@ -395,22 +395,19 @@ fn ensure_server(
     slot: &Arc<Mutex<Slot>>,
     cancel: &Cancel,
 ) -> Result<Arc<Server>> {
-    let (proc_spec, redact) = match mcp_spec(state, plugin) {
-        Ok(s) => s,
-        Err(e) => {
-            let r = log::redactions(state, &plugin.scope, &plugin.manifest.id);
-            log::line(
-                state,
-                &plugin.scope,
-                &plugin.manifest.id,
-                &format!("mcp error: {e}"),
-                &r,
-            );
-            let dropped = clear_slot(&mut slot.lock().unwrap());
-            drop(dropped);
-            return Err(e);
-        }
-    };
+    if let Err(e) = verify_mcp(state, plugin) {
+        let r = log::redactions(state, &plugin.scope, &plugin.manifest.id);
+        log::line(
+            state,
+            &plugin.scope,
+            &plugin.manifest.id,
+            &format!("mcp error: {e}"),
+            &r,
+        );
+        let dropped = clear_slot(&mut slot.lock().unwrap());
+        drop(dropped);
+        return Err(e);
+    }
     let timeout = state.plugin_mcp.timeout();
     let backoff_base = state.plugin_mcp.backoff_base();
     let deadline = Instant::now() + timeout;
@@ -479,27 +476,46 @@ fn ensure_server(
                 stop,
                 left,
             } => {
-                let argv = format_argv(&proc_spec.program, &proc_spec.args);
-                log::line(
-                    state,
-                    &plugin.scope,
-                    &plugin.manifest.id,
-                    &format!("mcp start {argv}"),
-                    &redact,
-                );
-                let sink = log::sink(state, &plugin.scope, &plugin.manifest.id);
-                let started = Server::start(&proc_spec, sink, redact.clone(), left, cancel, &stop);
-                if let Err(e) = &started
-                    && !matches!(e, Error::Cancelled)
-                {
-                    log::line(
-                        state,
-                        &plugin.scope,
-                        &plugin.manifest.id,
-                        &format!("mcp start error: {e}"),
-                        &redact,
-                    );
-                }
+                let started = match mcp_spec(state, plugin, cancel, &stop) {
+                    Ok((proc_spec, redact)) => {
+                        let argv = format_argv(&proc_spec.program, &proc_spec.args);
+                        log::line(
+                            state,
+                            &plugin.scope,
+                            &plugin.manifest.id,
+                            &format!("mcp start {argv}"),
+                            &redact,
+                        );
+                        let sink = log::sink(state, &plugin.scope, &plugin.manifest.id);
+                        let started =
+                            Server::start(&proc_spec, sink, redact.clone(), left, cancel, &stop);
+                        if let Err(e) = &started
+                            && !matches!(e, Error::Cancelled)
+                        {
+                            log::line(
+                                state,
+                                &plugin.scope,
+                                &plugin.manifest.id,
+                                &format!("mcp start error: {e}"),
+                                &redact,
+                            );
+                        }
+                        Ok(started)
+                    }
+                    Err(e) => {
+                        if !matches!(e, Error::Cancelled) {
+                            let r = log::redactions(state, &plugin.scope, &plugin.manifest.id);
+                            log::line(
+                                state,
+                                &plugin.scope,
+                                &plugin.manifest.id,
+                                &format!("mcp error: {e}"),
+                                &r,
+                            );
+                        }
+                        Err(e)
+                    }
+                };
                 let mut stale = None;
                 let outcome = {
                     let mut s = slot.lock().unwrap();
@@ -509,28 +525,35 @@ fn ensure_server(
                     {
                         s.starting = None;
                     }
-                    if s.generation != generation || stop.load(Ordering::SeqCst) {
-                        if let Ok(srv) = started {
-                            stale = Some(srv);
-                        }
-                        Err(Error::Cancelled)
-                    } else {
-                        match started {
-                            Ok(srv) => {
-                                let srv = Arc::new(srv);
-                                s.server = Some(srv.clone());
-                                s.hash = plugin.hash.clone();
-                                s.cached_tools = None;
-                                Ok(srv)
-                            }
-                            Err(e) => {
-                                if !matches!(e, Error::Cancelled) && !backend::call_ended() {
-                                    s.crashes = s.crashes.saturating_add(1);
-                                    s.backoff_until = Some(
-                                        Instant::now() + backoff_delay(backoff_base, s.crashes),
-                                    );
+                    match started {
+                        Err(e) => Err(e),
+                        Ok(started) => {
+                            if s.generation != generation || stop.load(Ordering::SeqCst) {
+                                if let Ok(srv) = started {
+                                    stale = Some(srv);
                                 }
-                                Err(e)
+                                Err(Error::Cancelled)
+                            } else {
+                                match started {
+                                    Ok(srv) => {
+                                        let srv = Arc::new(srv);
+                                        s.server = Some(srv.clone());
+                                        s.hash = plugin.hash.clone();
+                                        s.cached_tools = None;
+                                        Ok(srv)
+                                    }
+                                    Err(e) => {
+                                        if !matches!(e, Error::Cancelled) && !backend::call_ended()
+                                        {
+                                            s.crashes = s.crashes.saturating_add(1);
+                                            s.backoff_until = Some(
+                                                Instant::now()
+                                                    + backoff_delay(backoff_base, s.crashes),
+                                            );
+                                        }
+                                        Err(e)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1253,5 +1276,33 @@ always_confirm = ["read_item"]
         let out = call_tool(&sb.state, &p, "read_item", json!({"key": "ok"}), &cancel).unwrap();
         assert_eq!(out["content"][0]["text"], "read:ok");
         crate::testutil::eventually("server spawned on first call", || log.exists());
+    }
+
+    #[test]
+    fn mcp_binary_downloads_on_first_use_and_verifies_before_every_spawn() {
+        let sb = Sandbox::new();
+        let cancel = Cancel::default();
+        let f = crate::plugins::catalog::testutil::Fixture::new();
+        let bytes = fs::read(crate::testutil::fake_mcp()).unwrap();
+        let bin = f.serve_binary("/fake-mcp-bin", &bytes);
+        let platform = crate::update::platform();
+        let toml = format!(
+            "[mcp]\nrun = [\"{{binary}}\"]\n\n[mcp.binary.{platform}]\nurl = {:?}\nsha256 = {:?}\nsize = {}\n",
+            bin.url, bin.sha256, bin.size
+        );
+        let p = setup(&sb, "prebuilt", &toml);
+        let cached = crate::plugins::catalog::binary_path(&sb.state.data_dir, &bin.sha256).unwrap();
+        assert!(!cached.exists());
+
+        // First spawn downloads, verifies sha256, and serves MCP tools.
+        let out = call_tool(&sb.state, &p, "read_item", json!({"key": "bin"}), &cancel).unwrap();
+        assert_eq!(out["content"][0]["text"], "read:bin");
+        assert!(cached.is_file());
+
+        // Stopping and tampering with the cached binary refuses the next spawn.
+        sb.state.stop_plugin_mcp();
+        fs::write(&cached, b"tampered").unwrap();
+        let err = test(&sb.state, &p, &cancel).unwrap_err();
+        assert!(err.to_string().contains("verification"), "{err}");
     }
 }

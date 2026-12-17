@@ -152,6 +152,9 @@ pub enum Call {
         repo: Option<String>,
     },
     Plugins,
+    PluginCatalog {
+        fetch: bool,
+    },
     PluginRows(crate::plugins::TabRef),
     PluginActionPreview {
         tab: crate::plugins::TabRef,
@@ -391,6 +394,7 @@ impl Call {
             | Self::ReadSettings { .. }
             | Self::Skills { .. }
             | Self::Plugins
+            | Self::PluginCatalog { .. }
             | Self::PluginRows(_)
             | Self::PluginActionPreview { .. }
             | Self::PluginSecrets { .. }
@@ -1469,6 +1473,7 @@ pub(crate) enum Reply {
     SettingsPage(Box<SettingsPage>),
     Skills(detached_core::skills::Skills),
     Plugins(Vec<detached_core::plugins::Plugin>),
+    PluginCatalog(Option<detached_core::plugins::catalog::Catalog>),
     PluginRows(Vec<detached_core::plugins::Row>),
     PluginActionPreview(crate::plugins::CommandPreview),
     PluginActionOutput(crate::plugins::ActionResult),
@@ -2044,6 +2049,11 @@ fn dispatch(
         } => Some((repo.clone(), None)),
         _ => None,
     };
+    let catalog_source = matches!(&call, Call::PluginCatalog { .. }).then(|| {
+        cx.try_global::<crate::plugins::CatalogSource>()
+            .cloned()
+            .unwrap_or_default()
+    });
     let workspace = scope.workspace.clone();
     let forge_ws = workspace.clone();
     let done = blocking::run(cx, move || {
@@ -2119,6 +2129,9 @@ fn dispatch(
                         .map(Reply::Skills)
                 }
                 Call::Plugins => crate::plugins::read(&core, &workspace),
+                Call::PluginCatalog { fetch } => {
+                    crate::plugins::read_catalog(&core, &catalog_source.unwrap_or_default(), fetch)
+                }
                 Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),
                 Call::PluginActionPreview { tab, action, row } => {
                     crate::plugins::preview(&core, &workspace, tab, action, row)

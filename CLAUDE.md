@@ -54,6 +54,8 @@ make release  # tags v<version in Cargo.toml> once Check passed on HEAD; release
               # publishes Check's packages. Run `gh workflow run check.yml --ref main` by hand first
 make adapters-sign  # the owner's fallback to adapters.yml, which signs in CI: signs
                     # adapters/adapters.json (entry=<entry.json> adds one); the first run makes the key
+make plugins-sign   # the owner's fallback to plugins.yml, which signs in CI: signs
+                    # plugins/plugins.json (entry=<entry.json> adds one); the first run makes the key
 ```
 
 Keep this list in sync with the Makefile.

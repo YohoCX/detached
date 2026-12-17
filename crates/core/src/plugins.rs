@@ -1,7 +1,8 @@
-//! Plugins from a folder or a Git URL: themes, tabs, commands and MCP servers, installed as a
-//! copy or linked in memory for dev mode, global or a workspace's own. Commands run only through
-//! `spec`, while on and accepted.
+//! Plugins from a folder, a Git URL, or the signed catalog: themes, tabs, commands and MCP
+//! servers, installed as a copy or linked in memory for dev mode, global or a workspace's own.
+//! Commands run only through `spec`, while on and accepted.
 
+pub mod catalog;
 pub mod check;
 pub mod log;
 pub mod mcp;
@@ -100,6 +101,16 @@ pub struct Mcp {
     pub tools: Option<Vec<String>>,
     #[serde(default)]
     pub always_confirm: Vec<String>,
+    #[serde(default)]
+    pub binary: BTreeMap<String, Binary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binary {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -290,6 +301,9 @@ pub struct Plugin {
     /// Linked in memory for this session without copying or persisting.
     #[serde(default)]
     pub dev: bool,
+    /// Installed or updated from the signed catalog.
+    #[serde(default)]
+    pub from_catalog: bool,
 }
 
 #[derive(Default)]
@@ -375,7 +389,7 @@ pub(crate) struct Block {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-enum Source {
+pub(crate) enum Source {
     Folder(String),
     Git(GitSource),
 }
@@ -605,8 +619,14 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     )
 }
 
-fn install_from(state: &AppState, from: &Path, scope: &Scope, source: Source) -> Result<Plugin> {
-    let (files, links) = store::read_capped(from, MAX)?;
+pub(crate) fn install_from(
+    state: &AppState,
+    from: &Path,
+    scope: &Scope,
+    source: Source,
+) -> Result<Plugin> {
+    let from = from.canonicalize()?;
+    let (files, links) = store::read_capped(&from, MAX)?;
     let m = manifest(&files, &links)?;
     let settings = crate::sessions::lock(state)?;
     let root = root(state, scope)?;
@@ -617,7 +637,7 @@ fn install_from(state: &AppState, from: &Path, scope: &Scope, source: Source) ->
         return Err(other(format!("{} is already installed", m.id)));
     }
     fs::create_dir_all(&root)?;
-    store::copy(from, &dir, &files, &links)?;
+    store::copy(&from, &dir, &files, &links)?;
     let entry = |e: &mut Option<Entry>| {
         *e = Some(Entry {
             source: Some(source),
@@ -681,6 +701,7 @@ pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
         shadowed: false,
         git: None,
         dev: true,
+        from_catalog: false,
     })
 }
 
@@ -744,6 +765,7 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
                         shadowed: false,
                         git: None,
                         dev: true,
+                        from_catalog: false,
                     };
                     match mcp::test(state, &plugin, &Cancel::default()) {
                         Ok(tools) => log::line(
@@ -782,9 +804,18 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
     replace_from(state, p, &from, Source::Folder(from.display().to_string()))
 }
 
-fn replace_from(state: &AppState, p: &Plugin, from: &Path, source: Source) -> Result<()> {
+pub(crate) fn replace_from(
+    state: &AppState,
+    p: &Plugin,
+    from: &Path,
+    source: Source,
+) -> Result<()> {
+    if p.dev || state.plugin_dev.contains(&p.scope, &p.manifest.id) {
+        return Err(other("Dev plugins reload directly from their folder"));
+    }
     let dir = home(state, p)?;
-    let (files, links) = store::read_capped(from, MAX)?;
+    let from = from.canonicalize()?;
+    let (files, links) = store::read_capped(&from, MAX)?;
     if manifest(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
@@ -799,7 +830,7 @@ fn replace_from(state: &AppState, p: &Plugin, from: &Path, source: Source) -> Re
             .prefix(".update-")
             .tempdir_in(parent)?;
         let (new, old) = (staged.path().join("new"), staged.path().join("old"));
-        store::copy(from, &new, &files, &links)?;
+        store::copy(&from, &new, &files, &links)?;
         fs::rename(&dir, &old)?;
         if let Err(e) = fs::rename(&new, &dir) {
             fs::rename(&old, &dir)?;
@@ -912,13 +943,26 @@ pub fn with_spec<T>(
     cwd: &Path,
     start: impl FnOnce(proc::Spec) -> Result<T>,
 ) -> Result<T> {
-    with_spec_inner(state, p, cmd, cwd, |spec, _| start(spec))
+    with_spec_inner(state, p, cmd, cwd, &Cancel::default(), None, |spec, _| {
+        start(spec)
+    })
 }
 
-pub(super) fn mcp_spec(state: &AppState, p: &Plugin) -> Result<(proc::Spec, Vec<String>)> {
-    with_spec_inner(state, p, Cmd::Mcp, &p.dir, |spec, redact| {
-        Ok((spec, redact))
-    })
+pub(super) fn mcp_spec(
+    state: &AppState,
+    p: &Plugin,
+    cancel: &Cancel,
+    stop: &Cancel,
+) -> Result<(proc::Spec, Vec<String>)> {
+    with_spec_inner(
+        state,
+        p,
+        Cmd::Mcp,
+        &p.dir,
+        cancel,
+        Some(stop),
+        |spec, redact| Ok((spec, redact)),
+    )
 }
 
 pub(super) fn verify_mcp(state: &AppState, p: &Plugin) -> Result<()> {
@@ -966,12 +1010,33 @@ fn with_spec_inner<T>(
     p: &Plugin,
     cmd: Cmd<'_>,
     cwd: &Path,
+    cancel: &Cancel,
+    stop: Option<&Cancel>,
     start: impl FnOnce(proc::Spec, Vec<String>) -> Result<T>,
 ) -> Result<T> {
-    with_verified(state, p, |dir, m| {
+    enum SpecReady<T> {
+        Done(T),
+        Binary {
+            binary: Binary,
+            args: Vec<OsString>,
+            cwd: PathBuf,
+            env: Vec<(String, OsString)>,
+            redact: Vec<String>,
+        },
+    }
+
+    let mut start = Some(start);
+    let ready = with_verified(state, p, |dir, m| {
         let none = || other(format!("{} has no such command", m.name));
         let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
         let plugin_dir = dir.to_string_lossy();
+        let mcp_binary = match cmd {
+            Cmd::Mcp => m
+                .mcp
+                .as_ref()
+                .and_then(|mcp| catalog::select_binary(&mcp.binary).cloned()),
+            _ => None,
+        };
         let argv = match cmd {
             Cmd::Source(t) => tab(t)?.source.clone(),
             Cmd::Tui(t) => tab(t)?.tui.clone(),
@@ -1049,7 +1114,26 @@ fn with_spec_inner<T>(
         } else {
             cwd.into()
         };
-        start(
+        if matches!(cmd, Cmd::Mcp) && argv[0] == "{binary}" {
+            let binary = mcp_binary.ok_or_else(|| {
+                other(format!(
+                    "{} has no MCP binary for {}",
+                    m.name,
+                    crate::update::platform()
+                ))
+            })?;
+            return Ok(SpecReady::Binary {
+                binary,
+                args,
+                cwd,
+                env,
+                redact,
+            });
+        }
+        let run = start
+            .take()
+            .ok_or_else(|| other("Plugin spec starter was already consumed"))?;
+        let out = run(
             proc::Spec {
                 program: program(&dir, &argv[0], path.unwrap_or_default())?,
                 args,
@@ -1058,8 +1142,34 @@ fn with_spec_inner<T>(
                 temporary_dir: None,
             },
             redact,
-        )
-    })
+        )?;
+        Ok(SpecReady::Done(out))
+    })?;
+    match ready {
+        SpecReady::Done(out) => Ok(out),
+        SpecReady::Binary {
+            binary,
+            args,
+            cwd,
+            env,
+            redact,
+        } => {
+            let program = catalog::ensure_binary(state, &binary, cancel, stop)?;
+            let run = start
+                .take()
+                .ok_or_else(|| other("Plugin spec starter was already consumed"))?;
+            run(
+                proc::Spec {
+                    program,
+                    args,
+                    cwd,
+                    env,
+                    temporary_dir: None,
+                },
+                redact,
+            )
+        }
+    }
 }
 
 pub fn has_enabled(settings: &crate::settings::Settings, ws: Option<&str>) -> bool {
@@ -1083,7 +1193,7 @@ pub fn execute(
     let started = Instant::now();
     let mut argv = String::new();
     let mut redact = Vec::new();
-    let spawned = with_spec_inner(state, p, cmd, cwd, |spec, r| {
+    let spawned = with_spec_inner(state, p, cmd, cwd, cancel, None, |spec, r| {
         if cancel.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
@@ -1379,6 +1489,7 @@ fn dev_plugin(scope: &Scope, id: &str, entry: &DevEntry) -> Plugin {
         shadowed: false,
         git: None,
         dev: true,
+        from_catalog: false,
     }
 }
 
@@ -1421,11 +1532,12 @@ fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
         hash,
         state,
         shadowed: false,
-        git: match entry.source {
-            Some(Source::Git(git)) => Some(git),
+        git: match &entry.source {
+            Some(Source::Git(git)) => Some(git.clone()),
             _ => None,
         },
         dev: false,
+        from_catalog: matches!(&entry.source, Some(Source::Folder(s)) if s == catalog::CATALOG_SOURCE),
     }
 }
 
@@ -1588,8 +1700,16 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             }
         }
     }
+    let mcp_run = m.mcp.as_ref().map(|mcp| &mcp.run);
+    let has_mcp_binary = m.mcp.as_ref().is_some_and(|mcp| !mcp.binary.is_empty());
     for argv in m.commands() {
         let program = argv.first().ok_or_else(|| other("A command is empty"))?;
+        if mcp_run.is_some_and(|r| std::ptr::eq(r, argv)) && program == "{binary}" {
+            if !has_mcp_binary {
+                return Err(other("{binary} requires [mcp.binary.<target>]"));
+            }
+            continue;
+        }
         if program.contains('{') {
             return Err(other(format!(
                 "{program}: a program cannot be a placeholder"
@@ -1655,6 +1775,24 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         for tool in &mcp.always_confirm {
             if tool.is_empty() {
                 return Err(other("An [mcp] always_confirm entry cannot be empty"));
+            }
+        }
+        for (target, bin) in &mcp.binary {
+            if target.is_empty() {
+                return Err(other("An [mcp.binary] target cannot be empty"));
+            }
+            if bin.url.is_empty() {
+                return Err(other(format!("[mcp.binary.{target}] needs a url")));
+            }
+            if bin.size == 0 {
+                return Err(other(format!(
+                    "[mcp.binary.{target}] needs a non-zero size"
+                )));
+            }
+            if !catalog::is_valid_sha256(&bin.sha256) {
+                return Err(other(format!(
+                    "[mcp.binary.{target}] needs a 64-char hex sha256"
+                )));
             }
         }
     }
@@ -3537,5 +3675,54 @@ source = ["pg-dev", "args", "updated"]
         remove(&sb.state, &reloaded).unwrap();
         assert!(list(&sb.state, None).unwrap().is_empty());
         assert!(dir.join("plugin.toml").exists());
+    }
+
+    #[test]
+    fn mcp_binary_manifest_validation() {
+        let base = "detached = 2\nid = \"bin-demo\"\nname = \"Bin\"\n";
+        let sha = "a".repeat(64);
+        assert!(
+            err(parse(
+                &format!("{base}[mcp]\nrun = [\"{{binary}}\"]\n"),
+                &[]
+            ))
+            .contains("[mcp.binary.<target>]")
+        );
+        assert!(
+            err(parse(
+                &format!(
+                    "{base}[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"short\"\nsize = 10\n"
+                ),
+                &[],
+            ))
+            .contains("64-char hex sha256")
+        );
+        assert!(
+            err(parse(
+                &format!(
+                    "{base}[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 0\n"
+                ),
+                &[],
+            ))
+            .contains("non-zero size")
+        );
+        assert!(
+            err(parse(
+                &format!(
+                    "{base}[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"{{binary}}\"]\n[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 42\n"
+                ),
+                &[],
+            ))
+            .contains("cannot be a placeholder")
+        );
+        assert!(
+            parse(
+                &format!(
+                    "{base}[mcp]\nrun = [\"{{binary}}\", \"--flag\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 42\n"
+                ),
+                &[],
+            )
+            .is_ok()
+        );
     }
 }

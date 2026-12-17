@@ -432,7 +432,8 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "secrets",
         "hooks",
     ];
-    const MCP: &[&str] = &["run", "prefix", "tools", "always_confirm"];
+    const MCP: &[&str] = &["run", "prefix", "tools", "always_confirm", "binary"];
+    const BINARY: &[&str] = &["url", "sha256", "size"];
     const WORKTREE: &[&str] = &[
         "install", "teardown", "profile", "base", "copies", "removes",
     ];
@@ -457,6 +458,13 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
     strip_unknown(table, "", ROOT, problems);
     if let Some(toml::Value::Table(mcp)) = table.get_mut("mcp") {
         strip_unknown(mcp, "mcp", MCP, problems);
+        if let Some(toml::Value::Table(bins)) = mcp.get_mut("binary") {
+            for (target, item) in bins.iter_mut() {
+                if let toml::Value::Table(bin) = item {
+                    strip_unknown(bin, &format!("mcp.binary.{target}"), BINARY, problems);
+                }
+            }
+        }
     }
     if let Some(toml::Value::Table(wt)) = table.get_mut("worktree") {
         strip_unknown(wt, "worktree", WORKTREE, problems);
@@ -802,9 +810,47 @@ fn validate_manifest(m: &Manifest, files: &Files, links: &Links, problems: &mut 
                 ),
             );
         }
-        check_argv("mcp.run", &mcp.run, files, links, problems);
+        if mcp.run.first().is_some_and(|p| p == "{binary}") {
+            if mcp.binary.is_empty() {
+                push(
+                    problems,
+                    "mcp.run[0]",
+                    "{binary} requires [mcp.binary.<target>]",
+                );
+            }
+            check_argv_args("mcp.run", &mcp.run, files, links, problems);
+        } else {
+            check_argv("mcp.run", &mcp.run, files, links, problems);
+        }
         if let Err(e) = check_mcp_runner(&mcp.run) {
             push(problems, "mcp.run", e.to_string());
+        }
+        for (target, bin) in &mcp.binary {
+            let bk = format!("mcp.binary.{target}");
+            if target.is_empty() {
+                push(
+                    problems,
+                    "mcp.binary",
+                    "An [mcp.binary] target cannot be empty",
+                );
+            }
+            if bin.url.is_empty() {
+                push(problems, format!("{bk}.url"), format!("[{bk}] needs a url"));
+            }
+            if bin.size == 0 {
+                push(
+                    problems,
+                    format!("{bk}.size"),
+                    format!("[{bk}] needs a non-zero size"),
+                );
+            }
+            if !super::catalog::is_valid_sha256(&bin.sha256) {
+                push(
+                    problems,
+                    format!("{bk}.sha256"),
+                    format!("[{bk}] needs a 64-char hex sha256"),
+                );
+            }
         }
         let prefix = m.mcp_prefix();
         if mcp.prefix.is_none() && prefix.len() + 2 >= mcp::MAX_EXPOSED_NAME {
@@ -883,6 +929,16 @@ fn check_argv(
             }),
         }
     }
+    check_argv_args(key, argv, files, links, problems);
+}
+
+fn check_argv_args(
+    key: &str,
+    argv: &[String],
+    files: &Files,
+    links: &Links,
+    problems: &mut Vec<Problem>,
+) {
     for (idx, arg) in argv.iter().enumerate().skip(1) {
         if let Some(rel_str) = plugin_dir_rel(arg) {
             match inside(rel_str) {

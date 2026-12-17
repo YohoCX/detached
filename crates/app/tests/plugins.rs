@@ -1546,3 +1546,174 @@ fn log_has(cx: &mut gpui_kit::VisualTestContext, needle: &str) -> bool {
             .any(|e| e.label().is_some_and(|l| l.contains(needle)))
     })
 }
+
+#[gpui_kit::test]
+fn plugin_catalog_browses_installs_and_updates_with_consent(cx: &mut TestAppContext) {
+    use detached_core::plugins::catalog::testutil::{Fixture, other_signer};
+    use detached_core::plugins::{self, State};
+    use kernel::plugins::CatalogSource;
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+    });
+    let f = Fixture::new();
+    let (url, key) = (f.url(), f.key.clone());
+    app.update(|_, cx| {
+        cx.set_global(CatalogSource { url, key });
+    });
+
+    let v1_toml = "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"0.1.0\"\n\n[mcp]\nrun = [\"fake-mcp\"]\n";
+    let v1 = f.entry(
+        "demo",
+        "Demo",
+        "Demo catalog plugin",
+        "0.1.0",
+        &[("plugin.toml", v1_toml.as_bytes())],
+    );
+
+    // An untrusted signature shows an error and never lists unverified entries.
+    f.publish_signed_by(&other_signer(), 1, std::slice::from_ref(&v1));
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| cx.find("plugins.catalog.browse").is_some());
+    app.click("plugins.catalog.browse");
+    wait_until(&mut app, |cx| cx.find("plugins.catalog.error").is_some());
+    assert!(app.find("plugins.catalog.item.demo").is_none());
+
+    // A properly signed catalog lists Demo and installs it with consent.
+    f.publish(1, &[v1]);
+    app.click("plugins.catalog.browse");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.catalog.item.demo")
+            .is_some_and(|e| e.label() == Some("Demo"))
+            && cx.find("plugins.catalog.install.demo").is_some()
+    });
+    app.click("plugins.catalog.install.demo");
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.disable.demo").is_some()
+            && cx.find("plugins.review.demo").is_none()
+            && cx
+                .find("plugins.catalog.status.demo")
+                .is_some_and(|e| e.label() == Some("Installed"))
+    });
+    let installed = app.update(|_, cx| plugins::list(kernel::core(cx), None).unwrap());
+    assert_eq!(installed.len(), 1);
+    assert!(installed[0].from_catalog);
+    assert_eq!(installed[0].manifest.version, "0.1.0");
+    assert_eq!(installed[0].state, State::On);
+
+    // A newer version in the catalog shows "Update available" and one-click Update re-enters consent.
+    let v2_toml = "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"0.2.0\"\n\n[mcp]\nrun = [\"fake-mcp\"]\n";
+    let v2 = f.entry(
+        "demo",
+        "Demo",
+        "Demo catalog plugin",
+        "0.2.0",
+        &[("plugin.toml", v2_toml.as_bytes())],
+    );
+    f.publish(2, std::slice::from_ref(&v2));
+    app.click("plugins.catalog.browse");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.update_available.demo")
+            .is_some_and(|e| e.label() == Some("Update available"))
+            && cx.find("plugins.catalog_update.demo").is_some()
+    });
+    // A failed refresh keeps the previously verified catalog's Update available badge.
+    f.publish_signed_by(&other_signer(), 3, &[v2]);
+    app.click("plugins.catalog.browse");
+    wait_until(&mut app, |cx| cx.find("plugins.catalog.error").is_some());
+    app.click("plugins.catalog.close");
+    wait_until(&mut app, |cx| cx.find("plugins.catalog.close").is_none());
+    assert_eq!(
+        app.find("plugins.update_available.demo")
+            .and_then(|e| e.label().map(str::to_owned))
+            .as_deref(),
+        Some("Update available")
+    );
+    app.click("plugins.catalog_update.demo");
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.update_available.demo").is_none()
+            && cx.find("plugins.disable.demo").is_some()
+            && cx.find("plugins.review.demo").is_none()
+    });
+    let updated = app.update(|_, cx| plugins::list(kernel::core(cx), None).unwrap());
+    assert_eq!(updated.len(), 1);
+    assert!(updated[0].from_catalog);
+    assert_eq!(updated[0].manifest.version, "0.2.0");
+    assert_eq!(updated[0].state, State::On);
+}
+
+#[gpui_kit::test]
+fn remote_review_lists_all_mcp_binary_targets(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use detached_core::api;
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    repo(&sb, "api");
+    let cwd = sb.path("repos/api");
+    let (workspace, _) = api::add_folder_in(&sb.state, None, cwd.display().to_string()).unwrap();
+    let source = sb.path("bin-mcp");
+    fs::create_dir(&source).unwrap();
+    let sha = "a".repeat(64);
+    fs::write(
+        source.join("plugin.toml"),
+        format!(
+            r#"detached = 2
+id = "bin-mcp"
+name = "Bin MCP"
+
+[mcp]
+run = ["{{binary}}"]
+
+[mcp.binary.linux-x86_64]
+url = "https://example.test/linux-bin"
+sha256 = "{sha}"
+size = 12
+
+[mcp.binary.macos-aarch64]
+url = "https://example.test/macos-bin"
+sha256 = "{sha}"
+size = 12
+"#
+        ),
+    )
+    .unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    host.update(|cx| {
+        kernel::init(Arc::new(state), cx);
+        detached_app::register(cx);
+    });
+
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+    });
+    let remote =
+        host.read(|host| app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx)));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| w.switch_scope(&scope, cx));
+
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(app, |cx| cx.find("plugins.add.global").is_some());
+    app.click("plugins.add.global");
+    wait_until(app, |cx| cx.find("plugins.hostPath").is_some());
+    app.click("plugins.hostPath");
+    app.input(source.to_str().unwrap());
+    app.click("plugins.useHostPath");
+    wait_until(app, |_| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        detail.contains("Binary (linux-x86_64): https://example.test/linux-bin")
+            && detail.contains("Binary (macos-aarch64): https://example.test/macos-bin"),
+        "{detail}"
+    );
+    app.simulate_prompt_answer("Cancel");
+}
