@@ -1,9 +1,12 @@
 //! The Settings layer: its pages by group and by id.
 
+use std::time::Duration;
+
 use crate::common::*;
 use detached_app::settings::{self, Group};
 use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, TestAppContext,
@@ -577,6 +580,84 @@ fn chat_settings_keeps_mode_row_height_and_puts_save_error_below_header(cx: &mut
     assert!(
         err.right() <= page.right() + px(1.),
         "error stays within page width: {err:?} vs {page:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn chat_settings_compacts_provider_strip_and_moves_mode_details_to_tooltips(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    cx.update(|_, cx| settings::open(cx, "chat"));
+    wait_until(cx, |cx| cx.find("chat.defaults.claude.mode.row").is_some());
+
+    let provider_row = cx.find("chat.defaults.provider.row").unwrap().bounds();
+    let provider_select = cx.find("chat.defaults.provider").unwrap().bounds();
+    assert!(
+        provider_row.size.height <= provider_select.size.height + px(2.),
+        "Default provider sits in a compact strip without card padding: {provider_row:?} vs {provider_select:?}"
+    );
+
+    let effort_h = cx
+        .find("chat.defaults.claude.effort.row")
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    let mode_h = cx
+        .find("chat.defaults.claude.mode.row")
+        .unwrap()
+        .bounds()
+        .size
+        .height;
+    assert_eq!(
+        mode_h, effort_h,
+        "Permission mode row stays one line without inline subtitle"
+    );
+
+    let assert_tip = |cx: &mut VisualTestContext, id: &'static str, want: &str| {
+        cx.update(|w, cx| w.hover(id, cx));
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(500));
+        settle(cx);
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(
+                texts(w).iter().any(|t| t.visible() && t.text() == want),
+                "missing tooltip {want:?}"
+            );
+        });
+    };
+    assert_tip(
+        cx,
+        "chat.defaults.claude.mode.row",
+        "Uses the provider's default permission mode",
+    );
+
+    cx.click("chat.defaults.claude.mode");
+    let plan = cx.find("option:Plan").unwrap();
+    assert_eq!(
+        plan.description(),
+        Some("Explores and plans without changing files")
+    );
+    assert_tip(
+        cx,
+        "option:Plan",
+        "Explores and plans without changing files",
+    );
+    cx.click("option:Plan");
+    assert_eq!(
+        cx.find("chat.defaults.claude.mode.row")
+            .and_then(|e| e.description().map(str::to_owned))
+            .as_deref(),
+        Some("Explores and plans without changing files")
+    );
+    assert_tip(
+        cx,
+        "chat.defaults.claude.mode.row",
+        "Explores and plans without changing files",
     );
 }
 

@@ -8,14 +8,14 @@ use std::path::Path;
 use detached_core::adapters::{DeletePolicy, Provider};
 use detached_core::backend::{Kind, Past, Spec};
 use detached_core::sessions::MAIN;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, FocusHandle,
     FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder, px,
+    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::{State, label};
@@ -37,7 +37,6 @@ use ui::{self, DrawnMenu, Icon, Menu, space, text, theme};
 const PER_PLACE: usize = 5;
 /// The groups with the newest past conversations, open until toggled.
 const RECENT: usize = 3;
-const ROW: f32 = 48.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Filter {
@@ -235,19 +234,24 @@ fn places(cx: &App) -> Vec<String> {
     out
 }
 
-/// The `+`'s menu: a new chat in any session repo or (in MAIN) a folder above it.
-fn new_chat_menu(cx: &App) -> DrawnMenu {
+/// The `+`'s menu: a new chat in any session repo or (in MAIN) a folder above it, plus Refresh.
+fn new_chat_menu(this: WeakEntity<ChatList>, cx: &App) -> DrawnMenu {
     let w = Workspace::get(cx);
     let places = places(cx);
     let mut menu = DrawnMenu::default().section("New chat in");
+    let refresh = move |menu: DrawnMenu| {
+        menu.separator().item("Refresh", move |_, cx| {
+            this.update(cx, |l, cx| l.refresh(cx)).ok();
+        })
+    };
     if w.session_id() != MAIN {
         menu = menu.item("This session", |_, cx| super::new_session_chat(cx));
         if places.is_empty() {
-            return menu;
+            return refresh(menu);
         }
     }
     if places.is_empty() {
-        return menu.item_if(false, "No repository selected", |_, _| {});
+        return refresh(menu.item_if(false, "No repository selected", |_, _| {}));
     }
     let session = w.session_repos();
     let repos = w.repos();
@@ -272,7 +276,7 @@ fn new_chat_menu(cx: &App) -> DrawnMenu {
             menu.hint_text(hint)
         }
     });
-    if session
+    let menu = if session
         .iter()
         .any(|r| !r.read_only && super::worktree_repo(&r.path, cx).is_some())
     {
@@ -286,7 +290,8 @@ fn new_chat_menu(cx: &App) -> DrawnMenu {
         })
     } else {
         menu
-    }
+    };
+    refresh(menu)
 }
 
 fn tick(n: &mut usize) -> usize {
@@ -641,18 +646,41 @@ impl ChatList {
         tabs
     }
 
-    /// The conversations `archived` or not that the filter and the search keep, by place: its
-    /// open chats, then the past ones no open chat goes on with, newest first. Places with an
-    /// open chat lead, then the newest.
-    fn groups(&self, archived: bool, open: &[super::Tab], cx: &App) -> Vec<(String, Group)> {
-        let q = self.query(cx);
-        let ids: Vec<(&str, String)> = open
-            .iter()
+    fn open_ids(open: &[super::Tab], cx: &App) -> Vec<(&'static str, String)> {
+        open.iter()
             .filter_map(|tab| {
                 let s = tab.chat.as_ref()?.read(cx);
                 Some((s.provider.id, s.conversation(cx)?.to_string()))
             })
-            .collect();
+            .collect()
+    }
+
+    fn has_both_buckets(&self, open: &[super::Tab], cx: &App) -> bool {
+        if open.is_empty() {
+            return false;
+        }
+        let ids = Self::open_ids(open, cx);
+        self.past.iter().any(|((_, provider), past)| {
+            past.read(cx)
+                .value
+                .iter()
+                .flatten()
+                .any(|p| p.owned && !ids.iter().any(|(x, id)| x == provider && *id == p.id))
+        })
+    }
+
+    /// The conversations `archived` or not that the filter and the search keep, by place: its
+    /// open chats, then the past ones no open chat goes on with, newest first. Places with an
+    /// open chat lead, then the newest.
+    fn groups(
+        &self,
+        archived: bool,
+        open: &[super::Tab],
+        filter: Filter,
+        cx: &App,
+    ) -> Vec<(String, Group)> {
+        let q = self.query(cx);
+        let ids = Self::open_ids(open, cx);
         let mut seen: HashMap<String, Past> = HashMap::new();
         let mut groups: BTreeMap<String, Group> = BTreeMap::new();
         for ((place, provider), past) in &self.past {
@@ -662,7 +690,7 @@ impl ChatList {
                 if ids.iter().any(|(x, id)| x == provider && *id == p.id) {
                     seen.insert(p.id.clone(), p.clone());
                 } else if p.archived() == archived
-                    && self.filter != Filter::Active
+                    && filter != Filter::Active
                     && (has(&q, &p.title) || has(&q, &name))
                 {
                     let g = groups.entry(place.clone()).or_default();
@@ -671,7 +699,7 @@ impl ChatList {
                 }
             }
         }
-        if !archived && self.filter != Filter::Inactive {
+        if !archived && filter != Filter::Inactive {
             for tab in open {
                 let chat = tab.chat.as_ref().map(|s| s.read(cx));
                 let past = chat.and_then(|s| seen.get(s.conversation(cx)?));
@@ -775,10 +803,19 @@ impl ChatList {
 
     /// The rows in order: the groups, then behind Archived the archived ones.
     fn lines(&self, cx: &App) -> Vec<Line> {
-        let mut out = vec![];
         let open = Self::open_tabs(cx);
-        self.push(&mut out, self.groups(false, &open, cx), false, cx);
-        let archived = self.groups(true, &open, cx);
+        let filter = if self.has_both_buckets(&open, cx) {
+            self.filter
+        } else {
+            Filter::All
+        };
+        self.lines_for(&open, filter, cx)
+    }
+
+    fn lines_for(&self, open: &[super::Tab], filter: Filter, cx: &App) -> Vec<Line> {
+        let mut out = vec![];
+        self.push(&mut out, self.groups(false, open, filter, cx), false, cx);
+        let archived = self.groups(true, open, filter, cx);
         let n: usize = archived.iter().map(|(_, g)| g.past.len()).sum();
         if n > 0 {
             out.push(Line::Archived(n));
@@ -1001,39 +1038,31 @@ impl ChatList {
                     State::Failed => t.error,
                     State::Idle | State::Stopped => t.muted,
                 };
-                let row = row(("chats.open", i).into(), title.clone(), cx)
-                    .aria_description(SharedString::from(format!("{state:?} · {place}")));
-                let meta = div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
+                let ago = ago(*at);
+                let desc = SharedString::from(format!("{state:?} · {place}"));
+                let tip: SharedString = match &ago {
+                    Some(ago) => format!("{title}\n{desc} · {ago}").into(),
+                    None => format!("{title}\n{desc}").into(),
+                };
+                let mark: AnyElement = if *state != State::Idle {
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(text::label())
+                        .text_color(ink)
+                        .child(format!("{state:?}"))
+                        .into_any_element()
+                } else {
+                    age_mark(ago.as_deref(), cx)
+                };
+                row(("chats.open", i).into(), title.clone(), cx)
                     .gap(space::SM)
+                    .aria_description(desc)
+                    .tooltip(move |window, cx| tip_element(tip.clone(), window, cx))
                     .child(ui::dot(ink))
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(theme::chat::state_min())
-                            .whitespace_nowrap()
-                            .text_color(ink)
-                            .child(format!("{state:?}")),
-                    )
-                    .child(
-                        div()
-                            .id(("chats.open.place", i))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("· {place}")),
-                    );
-                two_lines(
-                    row,
-                    ("chats.open.title", i),
-                    title,
-                    meta,
-                    side(*at, end.into_iter().collect(), ground, cx),
-                    cx,
-                )
+                    .child(row_title(("chats.open.title", i), title, cx).flex_1())
+                    .child(side(mark, end.into_iter().collect(), ground))
+                    .into_any_element()
             }
             Line::Past(p, place) => {
                 let k = tick(&mut n[2]);
@@ -1052,17 +1081,20 @@ impl ChatList {
                     self.button(("chats.archive", k), Icon::Archive, archive, &key, cx),
                     self.button(("chats.delete", k), Icon::Trash, "Delete  ⌫", &key, cx),
                 ];
-                let row = row(("chats.past", k).into(), title.clone(), cx);
-                let meta = div().min_w_0().truncate().child(place.clone());
                 let at = (p.modified > 0).then_some(p.modified);
-                two_lines(
-                    row,
-                    ("chats.past.title", k),
-                    &title,
-                    meta,
-                    side(at, buttons, ground, cx),
-                    cx,
-                )
+                let ago = ago(at);
+                let desc = SharedString::from(place.clone());
+                let tip: SharedString = match &ago {
+                    Some(ago) => format!("{title}\n{place} · {ago}").into(),
+                    None => format!("{title}\n{place}").into(),
+                };
+                row(("chats.past", k).into(), title.clone(), cx)
+                    .gap(space::SM)
+                    .aria_description(desc)
+                    .tooltip(move |window, cx| tip_element(tip.clone(), window, cx))
+                    .child(row_title(("chats.past.title", k), &title, cx).flex_1())
+                    .child(side(age_mark(ago.as_deref(), cx), buttons, ground))
+                    .into_any_element()
             }
             Line::More { left, .. } => {
                 let said = format!("Show {left} more");
@@ -1225,7 +1257,7 @@ impl ChatList {
             .py(space::SM)
             .rounded(ui::radius::ITEM)
             .bg(ground)
-            .child(row_title(("chats.confirm.title", ix), title, cx))
+            .child(row_title(("chats.confirm.title", ix), title, cx).w_full())
             .child(
                 div()
                     .id(("chats.confirm.ask", ix))
@@ -1241,65 +1273,55 @@ impl ChatList {
     }
 }
 
-/// A chat row's age, covered by its actions on hover.
-fn side(at: Option<u64>, buttons: Vec<AnyElement>, ground: Hsla, cx: &App) -> Div {
-    let ago = at
-        .map(|ms| age((now() - ms as i64 / 1000).max(0)))
-        .unwrap_or_default();
-    let ago = ui::metric(ago, theme::chat::age_min(), cx).text_right();
-    let buttons = div().flex().gap(space::XXS).children(buttons);
-    ui::hover_slot(ago, buttons, ground)
+fn tip_element(tip: SharedString, window: &mut Window, cx: &mut App) -> gpui_kit::AnyView {
+    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
 }
 
-fn row_title(id: (&'static str, usize), title: &str, cx: &App) -> impl IntoElement + use<> {
+fn ago(at: Option<u64>) -> Option<String> {
+    at.map(|ms| age((now() - ms as i64 / 1000).max(0)))
+}
+
+fn age_mark(ago: Option<&str>, cx: &App) -> AnyElement {
+    match ago {
+        Some(ago) if !ago.is_empty() => ui::metric(ago.to_string(), theme::chat::age_min(), cx)
+            .text_right()
+            .text_size(text::label())
+            .text_color(theme(cx).muted)
+            .into_any_element(),
+        _ => div().h(theme::rail::meta_row()).into_any_element(),
+    }
+}
+
+/// A chat row's trailing status or age, covered by its actions on hover.
+fn side(mark: AnyElement, buttons: Vec<AnyElement>, ground: Hsla) -> AnyElement {
+    let mark = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(theme::rail::meta_row())
+        .child(mark);
+    if buttons.is_empty() {
+        return mark.into_any_element();
+    }
+    let buttons = div().flex().gap(space::XXS).children(buttons);
+    ui::hover_slot(mark, buttons, ground).into_any_element()
+}
+
+fn row_title(
+    id: (&'static str, usize),
+    title: &str,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
     let t = theme(cx);
-    let (tip, title) = (SharedString::from(title.to_string()), title.to_string());
     div()
         .id(id)
         .test_support()
-        .w_full()
         .min_w_0()
         .truncate()
         .text_size(text::body())
-        .line_height(theme::scale(px(18.)))
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.fg)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(title)
-}
-
-/// A chat row's title over `meta` and `side`, so the title keeps its bounds on hover.
-fn two_lines(
-    row: impl Styled + ParentElement + IntoElement,
-    id: (&'static str, usize),
-    title: &str,
-    meta: Div,
-    side: Div,
-    cx: &App,
-) -> AnyElement {
-    let t = theme(cx);
-    let meta = div()
-        .flex()
-        .items_center()
-        .gap(space::SM)
-        .h(theme::rail::meta_row())
-        .overflow_hidden()
-        .text_size(text::label())
-        .text_color(t.muted)
-        .child(div().flex_1().min_w_0().child(meta))
-        .child(side);
-    row.h(theme::scale(px(ROW)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(space::XXS)
-                .child(row_title(id, title, cx))
-                .child(meta),
-        )
-        .into_any_element()
+        .child(title.to_string())
 }
 
 fn has(q: &str, text: &str) -> bool {
@@ -1309,36 +1331,44 @@ fn has(q: &str, text: &str) -> bool {
 impl Render for ChatList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let lines = self.lines(cx);
+        let open = Self::open_tabs(cx);
+        let show_filter = self.has_both_buckets(&open, cx);
+        if !show_filter {
+            self.filter = Filter::All;
+        }
+        let lines = self.lines_for(&open, self.filter, cx);
         let mut n = [0; 4];
         let rows: Vec<_> = lines
             .iter()
             .map(|l| self.line(l, &mut n, window, cx))
             .collect();
-        let empty = match self.filter {
-            _ if !self.query(cx).is_empty() => "No chat matches.",
-            Filter::Active => "No chat is open. Start one with +.",
-            _ => "No chats yet. Open one on a repo or a folder.",
+        let empty = if !self.query(cx).is_empty() {
+            "No chat matches."
+        } else {
+            "No chats yet. Open one on a repo or a folder."
         };
         let this = cx.weak_entity();
-        let filter = ui::segmented_fill(
-            "chats.filter",
-            &[
-                (Filter::All, "All"),
-                (Filter::Active, "Active"),
-                (Filter::Inactive, "Inactive"),
-            ],
-            self.filter,
-            move |f, _, cx| {
-                this.update(cx, |l, cx| {
-                    l.filter = f;
-                    cx.notify();
-                })
-                .ok();
-            },
-            cx,
-        )
-        .test_support();
+        let filter = show_filter.then(|| {
+            let this = this.clone();
+            ui::segmented_fill(
+                "chats.filter",
+                &[
+                    (Filter::All, "All"),
+                    (Filter::Active, "Active"),
+                    (Filter::Inactive, "Inactive"),
+                ],
+                self.filter,
+                move |f, _, cx| {
+                    this.update(cx, |l, cx| {
+                        l.filter = f;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+                cx,
+            )
+            .test_support()
+        });
         let field = gpui_kit::Styled::h(ui::input(&self.query, cx), theme::control::height())
             .prefix(
                 div()
@@ -1359,15 +1389,7 @@ impl Render for ChatList {
                     .min_w_0()
                     .child(field),
             )
-            .child(new_chat_menu(cx).button("chats.new.menu", plus, window, cx))
-            .child(
-                ui::titled(
-                    ui::icon_button("chats.refresh", Icon::Refresh, cx),
-                    "Refresh",
-                )
-                .test_support()
-                .on_hint_click(cx.listener(|l, _, _, cx| l.refresh(cx))),
-            );
+            .child(new_chat_menu(this, cx).button("chats.new.menu", plus, window, cx));
         div()
             .id("chats")
             .test_support()
@@ -1383,7 +1405,7 @@ impl Render for ChatList {
                     .px(space::MD)
                     .py(space::SM)
                     .child(search)
-                    .child(filter),
+                    .children(filter),
             )
             .child(
                 div()
