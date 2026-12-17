@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::proc::{self, Proc};
+use crate::settings::Settings;
 use crate::state::{AppState, Cancel};
 use crate::store::{self, Files, Links};
 
@@ -216,6 +217,15 @@ impl Block {
             Scope::Workspace(ws) => self.workspaces.entry(ws.clone()).or_default(),
         }
     }
+}
+
+pub fn any_enabled(settings: &Settings) -> bool {
+    settings.block::<Block>(BLOCK).is_some_and(|b| {
+        b.global
+            .values()
+            .chain(b.workspaces.values().flat_map(|m| m.values()))
+            .any(|e| e.on)
+    })
 }
 
 /// The global plugins and, when `ws` is a workspace, its own.
@@ -1230,13 +1240,16 @@ run = ["pg-dev", "args", "ok"]
         }
 
         let sb = sandbox();
+        assert!(!any_enabled(&sb.state.get_settings()));
         let dir = folder(
             &sb,
             "sched-only",
             "[[schedules]]\nid = \"ping\"\nevery_secs = 60\nrun = [\"pg-dev\", \"args\", \"hi\"]\n",
         );
         let p = install(&sb.state, &dir, &Scope::Global).unwrap();
+        assert!(!any_enabled(&sb.state.get_settings()));
         set_on(&sb.state, &p, true).unwrap();
+        assert!(any_enabled(&sb.state.get_settings()));
         let pending = find(&sb, None, &Scope::Global, "sched-only");
         assert_eq!(pending.state, State::Consent);
         assert!(go(&sb, &pending, Cmd::Schedule("ping")).is_err());
@@ -1248,6 +1261,8 @@ run = ["pg-dev", "args", "ok"]
             serde_json::from_slice::<Value>(&out.stdout).unwrap(),
             json!(["hi"])
         );
+        set_on(&sb.state, &active, false).unwrap();
+        assert!(!any_enabled(&sb.state.get_settings()));
     }
 
     #[test]

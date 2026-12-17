@@ -287,7 +287,7 @@ pub(crate) fn change(edit: Edit, scope: &ScopeId, cx: &mut App) -> Task<Result<R
                 if let Some((scope, id)) = stop {
                     stop_plugin_schedules(&scope, &id, cx);
                 }
-                sync_schedules(cx);
+                sync_schedules(true, cx);
             });
         }
         reply
@@ -321,6 +321,7 @@ struct Schedules {
     running: HashMap<u64, oneshot::Receiver<()>>,
     generation: u64,
     sync: Option<Task<()>>,
+    syncing: bool,
     stopped: bool,
 }
 
@@ -328,14 +329,14 @@ impl Global for Schedules {}
 
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(Schedules::default());
-    cx.observe(&Settings::global(cx), |_, cx| sync_schedules(cx))
+    cx.observe(&Settings::global(cx), |_, cx| sync_schedules(false, cx))
         .detach();
     let mut local_ws = Workspace::get(cx).local_id().workspace.clone();
     cx.observe(&Workspace::global(cx), move |w, cx| {
         let ws = w.read(cx).local_id().workspace.clone();
         if ws != local_ws {
             local_ws = ws;
-            sync_schedules(cx);
+            sync_schedules(false, cx);
         }
     })
     .detach();
@@ -348,15 +349,19 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-fn sync_schedules(cx: &mut App) {
+fn sync_schedules(force: bool, cx: &mut App) {
     if !cx.has_global::<Schedules>() {
         return;
     }
+    let enabled = plugins::any_enabled(Settings::get(cx));
     let schedules = cx.global_mut::<Schedules>();
-    if schedules.stopped {
+    if schedules.stopped
+        || (!force && !enabled && schedules.active.is_empty() && !schedules.syncing)
+    {
         return;
     }
     schedules.generation += 1;
+    schedules.syncing = true;
     let generation = schedules.generation;
     let core = crate::core(cx).clone();
     let active_ws = Workspace::get(cx).local_id().workspace.clone();
@@ -451,6 +456,7 @@ fn apply_schedules(generation: u64, desired: HashMap<ScheduleKey, DesiredSchedul
         if schedules.stopped || schedules.generation != generation {
             return;
         }
+        schedules.syncing = false;
         let mut ops = Vec::new();
         schedules.active.retain(|key, active| {
             let keep = desired.get(key).is_some_and(|want| {
@@ -584,7 +590,7 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
                     Activity::global(cx).update(cx, |a, cx| {
                         a.record(Level::Error, format!("{label}: {error}"), cx);
                     });
-                    sync_schedules(cx);
+                    sync_schedules(true, cx);
                 }
             }
         });
@@ -622,6 +628,7 @@ fn stop_all_schedules(cx: &mut App) -> Vec<oneshot::Receiver<()>> {
         let schedules = cx.global_mut::<Schedules>();
         schedules.stopped = true;
         schedules.sync = None;
+        schedules.syncing = false;
         schedules.active.clear();
         schedules.running.drain().unzip()
     };
