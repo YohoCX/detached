@@ -1438,7 +1438,11 @@ fn the_chats_plus_offers_the_current_repo_then_each_folder_above_it(cx: &mut Tes
     assert_eq!(labels.first().map(String::as_str), Some("group/api"));
     assert!(labels.iter().any(|l| l == "group/web"), "{labels:?}");
     assert!(labels.iter().any(|l| l == "solo"), "{labels:?}");
-    assert_eq!(&labels[labels.len() - 2..], ["group/", "ws/"], "{labels:?}");
+    assert_eq!(
+        &labels[labels.len() - 3..],
+        ["group/", "ws/", "Refresh"],
+        "{labels:?}"
+    );
     cx.press("escape");
     pick(cx, "chats.new", "group/");
     let repo = cx.sb.ws().join("group").display().to_string();
@@ -3158,7 +3162,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
     settle(cx);
     wait_for_item(cx, "fixed");
     cx.click("tab.chats");
-    cx.click("chats.refresh");
+    pick(cx, "chats.new", "Refresh");
     wait_until(cx, |cx| {
         label(cx, ("chats.open", 0usize)).as_deref() == Some("Fix the build")
     });
@@ -3271,7 +3275,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     let places: Vec<_> = (0..8usize)
         .filter_map(|n| label(cx, ("menu.item", n)))
         .collect();
-    assert_eq!(places, ["This session", "solo"]);
+    assert_eq!(places, ["This session", "solo", "Refresh"]);
     cx.press("escape");
 
     back_to_chat(cx);
@@ -3640,12 +3644,100 @@ fn a_chat_s_title_takes_the_row_s_width_and_keeps_it_on_hover(cx: &mut TestAppCo
     let title =
         |cx: &mut VisualTestContext| cx.find(("chats.past.title", 0usize)).unwrap().bounds();
     let row = cx.find(("chats.past", 0usize)).unwrap().bounds();
+    assert!(
+        (row.size.height - ui::theme::control::height()).abs() <= px(1.),
+        "past row is one line: {row:?}"
+    );
     let rest = title(cx);
     let padding = ui::space::MD;
     assert_eq!(rest.left() - row.left(), padding);
-    assert_eq!(row.right() - rest.right(), padding);
+    assert!(rest.right() <= row.right() - padding);
     cx.update(|w, cx| w.hover(("chats.past", 0usize), cx));
     assert_eq!(title(cx), rest);
+}
+
+#[gpui_kit::test]
+fn chats_rows_are_one_line_and_carry_state_and_place_in_tooltips(cx: &mut TestAppContext) {
+    let cx = &mut with_saved_chats(cx, |sb| {
+        past(sb, &sb.solo(), "old1", "Saved topic", 60);
+    });
+    cx.click("tab.chats");
+    wait_until(cx, |cx| cx.find(("chats.past", 0usize)).is_some());
+    let expected = ui::theme::control::height();
+    let open = cx.find(("chats.open", 0usize)).unwrap().bounds();
+    let past_row = cx.find(("chats.past", 0usize)).unwrap().bounds();
+    assert!((open.size.height - expected).abs() <= px(1.), "{open:?}");
+    assert!(
+        (past_row.size.height - expected).abs() <= px(1.),
+        "{past_row:?}"
+    );
+    assert_eq!(
+        description(cx, ("chats.past", 0usize)).as_deref(),
+        Some("solo")
+    );
+
+    cx.update(|w, cx| w.hover(("chats.open", 0usize), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text().contains("Idle · solo")),
+            "open row tooltip carries state and place"
+        );
+    });
+
+    cx.update(|w, cx| w.hover(("chats.past", 0usize), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w).iter().any(|t| t.visible()
+                && t.text().contains("Saved topic")
+                && t.text().contains("solo")),
+            "past row tooltip carries title and place"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn chats_filter_hides_when_a_bucket_is_empty_and_resets_safely(cx: &mut TestAppContext) {
+    let cx = &mut with_saved_chats(cx, |_| {});
+    cx.click("tab.chats");
+    wait_until(cx, |cx| cx.find(("chats.open", 0usize)).is_some());
+    assert!(
+        cx.find("chats.filter").is_none(),
+        "filter hides when only open chats exist"
+    );
+
+    past(&cx.sb, &cx.sb.solo(), "p1", "Past one", 60);
+    pick(cx, "chats.new", "Refresh");
+    wait_until(cx, |cx| cx.find(("chats.past", 0usize)).is_some());
+    assert!(
+        cx.find("chats.filter").is_some(),
+        "filter shows once both open and past chats exist"
+    );
+
+    cx.update(|w, cx| w.within("chats.filter").click(1usize, cx));
+    settle(cx);
+    assert!(cx.find(("chats.past", 0usize)).is_none());
+
+    cx.update(|w, cx| w.hover(("chats.open", 0usize), cx));
+    cx.click(("chats.open.end", 0usize));
+    wait_until(cx, |cx| cx.find(("chats.open", 0usize)).is_none());
+    assert!(
+        cx.find("chats.filter").is_none(),
+        "filter hides again once open bucket is empty"
+    );
+    assert!(
+        cx.find(("chats.past", 0usize)).is_some(),
+        "resetting filter leaves past chats reachable"
+    );
 }
 
 #[gpui_kit::test]

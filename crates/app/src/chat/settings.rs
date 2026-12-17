@@ -1,18 +1,58 @@
 use detached_core::adapters::Provider;
 use detached_core::backend::{Model, effort_label};
 use detached_core::chat_settings::Preset;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::IndexPath;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::{blocking, settings::Settings};
 
-use ui::TAB_TITLE;
 use ui::page::{Opt, Pick, card, error, item, layout, muted, primary, select};
+use ui::{TAB_TITLE, radius, space, theme};
+
+const DEFAULT_MODE_ABOUT: &str = "Uses the provider's default permission mode";
+
+fn tip_element(tip: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+}
+
+#[derive(Clone)]
+struct ModeOpt {
+    value: String,
+    label: SharedString,
+    about: SharedString,
+}
+
+impl SelectItem for ModeOpt {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &String {
+        &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let id = SharedString::from(format!("option:{}", self.label));
+        let about = self.about.clone();
+        div()
+            .id(id)
+            .w_full()
+            .test_support()
+            .aria_description(about.clone())
+            .tooltip(move |window, cx| tip_element(about.clone(), window, cx))
+            .child(self.label.clone())
+    }
+}
+
+type ModePick = Entity<SelectState<Vec<ModeOpt>>>;
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page::new(window, cx)).into()
@@ -30,7 +70,8 @@ struct Page {
 /// A provider's model, effort and mode; an empty value is the provider's default.
 struct Fields {
     p: &'static Provider,
-    picks: [Pick; 3],
+    picks: [Pick; 2],
+    mode: ModePick,
     saved: [String; 3],
     _picks: Vec<Subscription>,
 }
@@ -50,6 +91,41 @@ fn options(
     (opts, at)
 }
 
+fn mode_options(p: &Provider, saved: &str) -> (Vec<ModeOpt>, usize) {
+    let mut opts = vec![ModeOpt {
+        value: String::new(),
+        label: "Provider default".into(),
+        about: DEFAULT_MODE_ABOUT.into(),
+    }];
+    opts.extend(p.modes.iter().map(|m| ModeOpt {
+        value: m.mode.as_str().to_string(),
+        label: m.mode.label().into(),
+        about: m.about.into(),
+    }));
+    let at = opts
+        .iter()
+        .position(|o| o.value == saved)
+        .unwrap_or_else(|| {
+            opts.push(ModeOpt {
+                value: saved.into(),
+                label: saved.to_string().into(),
+                about: DEFAULT_MODE_ABOUT.into(),
+            });
+            opts.len() - 1
+        });
+    (opts, at)
+}
+
+fn mode_select(pick: &ModePick, id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let select = Select::new(pick)
+        .id(id)
+        .h(theme::chat::option())
+        .px(space::MD)
+        .bg(theme(cx).input)
+        .rounded(radius::ITEM);
+    ui::key_hints::hint_select(select, pick)
+}
+
 fn value(pick: &Pick, cx: &App) -> String {
     pick.read(cx).selected_value().cloned().unwrap_or_default()
 }
@@ -64,18 +140,15 @@ impl Fields {
         let choices = preset.providers.get(p.id).cloned().unwrap_or_default();
         let saved = [choices.model, choices.effort, choices.mode].map(Option::unwrap_or_default);
         let models = preset.models(p.id);
-        let modes = p
-            .modes
-            .iter()
-            .map(|m| (m.mode.as_str().to_string(), m.mode.label().to_string()));
         let opts = [
             model_options(models, &saved[0]),
             efforts(models, preset.efforts(p.id), &saved[0], &saved[1]),
-            options(modes, &saved[2]),
         ];
         let picks = opts.map(|(opts, at)| {
             cx.new(|cx| SelectState::new(opts, Some(IndexPath::new(at)), window, cx))
         });
+        let (modes, mode_at) = mode_options(p, &saved[2]);
+        let mode = cx.new(|cx| SelectState::new(modes, Some(IndexPath::new(mode_at)), window, cx));
         let id = p.id;
         let changed =
             move |page: &mut Page, model: bool, window: &mut Window, cx: &mut Context<Page>| {
@@ -96,7 +169,7 @@ impl Fields {
                 }
                 cx.notify();
             };
-        let _picks = picks
+        let mut _picks: Vec<Subscription> = picks
             .iter()
             .enumerate()
             .map(|(k, pick)| {
@@ -109,16 +182,32 @@ impl Fields {
                 )
             })
             .collect();
+        _picks.push(cx.subscribe_in(
+            &mode,
+            window,
+            move |page, _, _: &SelectEvent<Vec<ModeOpt>>, window, cx| {
+                changed(page, false, window, cx)
+            },
+        ));
         Self {
             p,
             picks,
+            mode,
             saved,
             _picks,
         }
     }
 
     fn values(&self, cx: &App) -> [String; 3] {
-        self.picks.each_ref().map(|p| value(p, cx))
+        [
+            value(&self.picks[0], cx),
+            value(&self.picks[1], cx),
+            self.mode
+                .read(cx)
+                .selected_value()
+                .cloned()
+                .unwrap_or_default(),
+        ]
     }
 
     fn refresh(&self, preset: &Preset, window: &mut Window, cx: &mut Context<Page>) {
@@ -283,33 +372,62 @@ impl Page {
 
     fn choices(&self, f: &Fields, preset: &Preset, cx: &App) -> impl IntoElement + use<> {
         let id = |key: &str| SharedString::from(format!("chat.defaults.{}.{key}", f.p.id));
-        let mode = value(&f.picks[2], cx);
-        let mode: SharedString =
+        let mode = f
+            .mode
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_default();
+        let mode_about: SharedString =
             f.p.mode(&mode)
-                .map_or("Uses the provider's default permission mode", |m| m.about)
+                .map_or(DEFAULT_MODE_ABOUT, |m| m.about)
                 .into();
-        let details = [
-            preset
-                .models(f.p.id)
-                .is_empty()
-                .then(|| "No models reported yet.".into()),
-            None,
-            Some(mode),
-        ];
-        let rows = [
-            ("model", "Model"),
-            ("effort", "Effort"),
-            ("mode", "Permission mode"),
-        ];
-        let rows = rows.into_iter().zip(&f.picks).zip(details);
-        let rows = rows.map(|(((key, label), pick), detail)| {
-            item(label, detail.clone(), cx)
+        let no_models: Option<SharedString> = preset
+            .models(f.p.id)
+            .is_empty()
+            .then(|| "No models reported yet.".into());
+        let row = |key: &str,
+                   label: &'static str,
+                   visible: Option<SharedString>,
+                   desc: Option<SharedString>,
+                   tip: Option<SharedString>,
+                   control: Stateful<Div>| {
+            item(label, visible, cx)
                 .id(id(&format!("{key}.row")))
                 .test_support()
                 .aria_label(label)
-                .when_some(detail, |row, detail| row.aria_description(detail))
-                .child(div().w(TAB_TITLE).child(select(pick, id(key), cx)))
-        });
+                .when_some(desc, |row, d| row.aria_description(d))
+                .when_some(tip, |row, tip| {
+                    row.tooltip(move |window, cx| tip_element(tip.clone(), window, cx))
+                })
+                .child(div().w(TAB_TITLE).child(control))
+        };
+        let rows = [
+            row(
+                "model",
+                "Model",
+                no_models.clone(),
+                no_models,
+                None,
+                select(&f.picks[0], id("model"), cx),
+            ),
+            row(
+                "effort",
+                "Effort",
+                None,
+                None,
+                None,
+                select(&f.picks[1], id("effort"), cx),
+            ),
+            row(
+                "mode",
+                "Permission mode",
+                None,
+                Some(mode_about.clone()),
+                Some(mode_about),
+                mode_select(&f.mode, id("mode"), cx),
+            ),
+        ];
         card(Some(f.p.name), None, rows, cx)
     }
 }
@@ -347,8 +465,23 @@ impl Render for Page {
         })
         .when(!self.fields.is_empty(), |page| {
             let provider = select(&self.provider, "chat.defaults.provider", cx);
-            let row = item("Provider", None, cx).child(div().w(TAB_TITLE).child(provider));
-            page.child(card(None, None, [row], cx))
+            page.child(
+                div()
+                    .id("chat.defaults.provider.row")
+                    .test_support()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::LG)
+                    .px(space::XXS)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Default provider"),
+                    )
+                    .child(div().w(TAB_TITLE).child(provider)),
+            )
         })
         .children(fields)
     }

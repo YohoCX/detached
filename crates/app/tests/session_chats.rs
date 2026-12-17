@@ -1178,11 +1178,19 @@ fn chat_list_keeps_controls_confirm_state_and_menu_stable_in_188px_rail_at_130_p
     );
 
     let expected_h = theme::control::height();
+    assert!(
+        app.find("chats.refresh").is_none(),
+        "refresh moved out of narrow search row"
+    );
+    assert!(
+        app.find("chats.filter").is_none(),
+        "filter hides when only past chats exist"
+    );
     for id in [
         gpui_kit::ElementId::from("chats.search"),
         gpui_kit::ElementId::from("chats.new"),
-        gpui_kit::ElementId::from("chats.refresh"),
         gpui_kit::ElementId::from(("chats.group", 0usize)),
+        gpui_kit::ElementId::from(("chats.past", 0usize)),
     ] {
         let b = app.find(id.clone()).unwrap().bounds();
         assert!(
@@ -1194,6 +1202,34 @@ fn chat_list_keeps_controls_confirm_state_and_menu_stable_in_188px_rail_at_130_p
             "{id:?} fits inside 188px rail: {b:?} vs {chats:?}"
         );
     }
+
+    app.click("chats.new");
+    wait_until(app, |app| app.find("menu").is_some());
+    let menu = app.find("menu").unwrap().bounds();
+    let hint = app.find(("menu.hint", 1usize)).unwrap().bounds();
+    assert!(
+        hint.size.width <= theme::control::menu_hint_max() + px(1.),
+        "branch hint capped at menu_hint_max: {hint:?}"
+    );
+    assert!(
+        hint.right() <= menu.right() + px(1.),
+        "branch hint stays inside menu: {hint:?} vs {menu:?}"
+    );
+    assert!(
+        (0usize..16).any(|i| {
+            app.find(("menu.item", i))
+                .and_then(|e| e.label().map(str::to_owned))
+                .as_deref()
+                == Some("Refresh")
+        }),
+        "Refresh moved into the + menu"
+    );
+    app.press("escape");
+
+    let repo = app.sb.solo().display().to_string();
+    app.update(|_, cx| chat::new_chat(repo.clone(), cx));
+    app.update(|w, cx| dock::open("chats", w, cx));
+    wait_until(app, |app| app.find(("chats.open", 0usize)).is_some());
     let filter = app.find("chats.filter").unwrap().bounds();
     assert!(
         filter.right() <= chats.right() + px(1.),
@@ -1212,27 +1248,13 @@ fn chat_list_keeps_controls_confirm_state_and_menu_stable_in_188px_rail_at_130_p
             "segment stays inside filter: {seg:?} vs {filter:?}"
         );
     }
-
-    app.click("chats.new");
-    wait_until(app, |app| app.find("menu").is_some());
-    let menu = app.find("menu").unwrap().bounds();
-    let hint = app.find(("menu.hint", 1usize)).unwrap().bounds();
-    assert!(
-        hint.size.width <= theme::control::menu_hint_max() + px(1.),
-        "branch hint capped at menu_hint_max: {hint:?}"
-    );
-    assert!(
-        hint.right() <= menu.right() + px(1.),
-        "branch hint stays inside menu: {hint:?} vs {menu:?}"
-    );
-    app.press("escape");
-
-    let repo = app.sb.solo().display().to_string();
-    app.update(|_, cx| chat::new_chat(repo.clone(), cx));
-    app.update(|w, cx| dock::open("chats", w, cx));
-    wait_until(app, |app| app.find(("chats.open.place", 0usize)).is_some());
-    let place_idle = app.find(("chats.open.place", 0usize)).unwrap().bounds();
+    assert!(app.find(("chats.open.place", 0usize)).is_none());
+    let title_idle = app.find(("chats.open.title", 0usize)).unwrap().bounds();
     let open_idle = app.find(("chats.open", 0usize)).unwrap().bounds();
+    assert!(
+        (open_idle.size.height - expected_h).abs() <= px(1.),
+        "open row is single-line control::height(): {open_idle:?}"
+    );
     let handle = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
     app.update(|_, cx| {
         handle.update(cx, |c, cx| assert!(c.send("gate hang", cx)));
@@ -1242,12 +1264,12 @@ fn chat_list_keeps_controls_confirm_state_and_menu_stable_in_188px_rail_at_130_p
             .and_then(|e| e.description().map(str::to_owned))
             .is_some_and(|d| d.starts_with("Working"))
     });
-    let place_working = app.find(("chats.open.place", 0usize)).unwrap().bounds();
+    let title_working = app.find(("chats.open.title", 0usize)).unwrap().bounds();
     let open_working = app.find(("chats.open", 0usize)).unwrap().bounds();
     assert_eq!(
-        place_working.left(),
-        place_idle.left(),
-        "place x stays steady from Idle to Working: {place_idle:?} vs {place_working:?}"
+        title_working.left(),
+        title_idle.left(),
+        "title x stays steady from Idle to Working: {title_idle:?} vs {title_working:?}"
     );
     assert_eq!(
         open_working.size.height, open_idle.size.height,
