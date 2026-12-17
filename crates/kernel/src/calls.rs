@@ -163,6 +163,7 @@ pub enum Call {
         id: String,
     },
     TestPluginMcp(crate::plugins::InstallRef),
+    PluginGlobalActionPreview(crate::plugins::GlobalActionRef),
     EnvOverrides {
         checkout: String,
     },
@@ -228,6 +229,11 @@ pub enum Call {
         action: String,
         row: Option<detached_core::plugins::Row>,
         preview: crate::plugins::CommandPreview,
+    },
+    RunPluginGlobalAction {
+        target: crate::plugins::GlobalActionRef,
+        title: String,
+        preview: Option<crate::plugins::CommandPreview>,
     },
     OpenPluginTui(crate::plugins::TabRef),
     EditAgents(crate::agents::Edit),
@@ -384,6 +390,7 @@ impl Call {
             | Self::PluginActionPreview { .. }
             | Self::PluginSecrets { .. }
             | Self::TestPluginMcp(_)
+            | Self::PluginGlobalActionPreview(_)
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -417,6 +424,7 @@ impl Call {
             | Self::EditPlugin(_)
             | Self::SavePluginSecrets { .. }
             | Self::RunPluginAction { .. }
+            | Self::RunPluginGlobalAction { .. }
             | Self::OpenPluginTui(_)
             | Self::EditAgents(_)
             | Self::OpenAgentTerminal { .. }
@@ -1456,6 +1464,7 @@ pub(crate) enum Reply {
     Plugins(Vec<detached_core::plugins::Plugin>),
     PluginRows(Vec<detached_core::plugins::Row>),
     PluginActionPreview(crate::plugins::CommandPreview),
+    PluginActionOutput(crate::plugins::ActionResult),
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
     PluginSecrets(Vec<String>),
     PluginMcpTools(Vec<detached_core::plugins::mcp::ToolInfo>),
@@ -1794,6 +1803,11 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             row,
             preview,
         } => crate::plugins::run(cx, scope, tab, action, row, preview),
+        Call::RunPluginGlobalAction {
+            target,
+            title,
+            preview,
+        } => crate::plugins::run_global(cx, scope, target, title, preview),
         Call::OpenPluginTui(tab) => crate::plugins::open_tui(tab, scope, cx),
         Call::EditAgents(edit) => crate::agents::edit(edit, cx),
         Call::OpenAgentTerminal { cwd, id, install } => {
@@ -2083,6 +2097,9 @@ fn dispatch(
                 }
                 Call::TestPluginMcp(install) => {
                     crate::plugins::test_mcp(&core, &workspace, install, &cancel)
+                }
+                Call::PluginGlobalActionPreview(target) => {
+                    crate::plugins::preview_global(&core, &workspace, target)
                 }
                 Call::EnvOverrides { checkout } => {
                     detached_core::secrets::overrides(&core, checkout.as_ref())

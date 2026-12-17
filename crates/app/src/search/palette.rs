@@ -50,8 +50,8 @@ enum Item {
         label: String,
         target: CheckoutTarget,
     },
-    /// Whether a handler is registered.
-    Action(Action, bool),
+    /// Disabled reason when unavailable, `None` when runnable.
+    Action(Action, Option<&'static str>),
     DockApp {
         title: &'static str,
         name: &'static str,
@@ -519,7 +519,7 @@ impl Palette {
     fn sections(&self, window: &Window, cx: &App) -> Vec<(&'static str, Vec<Item>)> {
         let all_actions: Vec<Item> = actions::all_in(Some(window), cx)
             .into_iter()
-            .map(|(a, on)| Item::Action(a, on))
+            .map(|(a, off)| Item::Action(a, off))
             .collect();
         match self.mode {
             Some(Mode::Vcs) => {
@@ -654,7 +654,7 @@ impl Palette {
             let all: Vec<Item> = actions::all_in(Some(window), cx)
                 .into_iter()
                 .filter(|(a, _)| !vcs || a.group == Group::Vcs && a.id != "vcs.popup")
-                .map(|(a, on)| Item::Action(a, on))
+                .map(|(a, off)| Item::Action(a, off))
                 .collect();
             hits(&all, &query)
         };
@@ -826,7 +826,7 @@ impl Palette {
                     .filter(|id| {
                         *id != "session.addRepo" || w.session_id() != detached_core::sessions::MAIN
                     })
-                    .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, true)))
+                    .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, None)))
                     // An untitled mission's chat already reads "New mission"; one row is enough.
                     .filter(|a| {
                         let shown = |t: &str| t == a.text();
@@ -866,7 +866,7 @@ impl Palette {
         if Workspace::get(cx).scope().id() != &self.scope {
             return;
         }
-        if matches!(&item, Item::Action(_, false)) {
+        if matches!(&item, Item::Action(_, Some(_))) {
             self.input.update(cx, |input, cx| input.focus(window, cx));
             cx.notify();
             return;
@@ -1020,7 +1020,10 @@ impl Palette {
             Item::Recent(tab) => (session_name(&tab.session, Workspace::get(cx)).into(), false),
             Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::NewSession { .. } => (String::new(), false),
-            Item::Action(a, on) => (keymap::chord_for_context(a.id, self.from_terminal, cx), !on),
+            Item::Action(a, off) => (
+                keymap::chord_for_context(a.id, self.from_terminal, cx),
+                off.is_some(),
+            ),
             Item::DockApp { action, .. } => (
                 action
                     .filter(|id| {
@@ -1077,6 +1080,10 @@ impl Palette {
             };
             ui::kbd(format!("{prefix}{}", i + 1), cx).text_color(t.muted)
         });
+        let off_reason = match &row.item {
+            Item::Action(_, reason) => *reason,
+            _ => None,
+        };
         let item = row.item.clone();
         let base = div()
             .id(("palette.row", i))
@@ -1088,10 +1095,13 @@ impl Palette {
                 }
             })
             .role(Role::ListBoxOption)
-            .aria_description(if off {
-                "Unavailable in this view. Open the area where this command applies.".to_string()
-            } else {
-                detail.clone()
+            .aria_description(match off_reason {
+                Some(reason) if reason == actions::UNAVAILABLE => {
+                    "Unavailable in this view. Open the area where this command applies."
+                        .to_string()
+                }
+                Some(reason) => reason.to_string(),
+                None => detail.clone(),
             })
             .aria_selected(on)
             .w_full()
@@ -1112,7 +1122,7 @@ impl Palette {
                 }
             }))
             .on_hint_click(cx.listener(move |this, _, window, cx| {
-                if matches!(&item, Item::Action(_, false)) {
+                if matches!(&item, Item::Action(_, Some(_))) {
                     this.sel = i;
                 }
                 this.choose_item(item.clone(), window, cx);
@@ -1248,8 +1258,8 @@ impl Palette {
                         .child(detail),
                 ),
             Item::Action(..) | Item::DockApp { .. } => base
-                .when(off, |d| {
-                    d.tooltip(|w, cx| Tooltip::new("Unavailable in this view").build(w, cx))
+                .when_some(off_reason, |d, reason| {
+                    d.tooltip(move |w, cx| Tooltip::new(reason).build(w, cx))
                 })
                 .child(div().flex_none().w(px(14.)))
                 .child(
@@ -1488,10 +1498,14 @@ impl Render for Palette {
             roles.any(|role| Some(role) != first)
         });
         let has_actions = matches!(mode, Mode::Action | Mode::Vcs | Mode::Everywhere);
-        let selected_off = has_actions
-            && rows
-                .get(self.sel)
-                .is_some_and(|r| matches!(r.item, Item::Action(_, false)));
+        let selected_reason = has_actions
+            .then(|| {
+                rows.get(self.sel).and_then(|r| match r.item {
+                    Item::Action(_, reason) => reason,
+                    _ => None,
+                })
+            })
+            .flatten();
         let list = uniform_list(
             "palette.list",
             n,
@@ -1727,11 +1741,7 @@ impl Render for Palette {
                 }
             })
             .when(has_actions, |d| {
-                let hint = if selected_off {
-                    "Unavailable in this view"
-                } else {
-                    ""
-                };
+                let hint = selected_reason.unwrap_or("");
                 d.child(
                     div()
                         .id("palette.hint")

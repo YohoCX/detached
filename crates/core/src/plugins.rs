@@ -43,6 +43,8 @@ pub struct Manifest {
     pub themes: Vec<String>,
     #[serde(default)]
     pub tabs: Vec<Tab>,
+    #[serde(default)]
+    pub actions: Vec<GlobalAction>,
     pub worktree: Option<Worktree>,
     #[serde(default)]
     pub tracker: Option<DaemonDef>,
@@ -125,12 +127,61 @@ pub struct Action {
     pub confirm: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActionOutput {
+    #[default]
+    Status,
+    Notice,
+    Clipboard,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlobalAction {
+    pub id: String,
+    pub title: String,
+    pub run: Vec<String>,
+    pub confirm: Option<String>,
+    #[serde(default)]
+    pub output: ActionOutput,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionContext {
+    pub repo: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeLevel {
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginNotice {
+    #[serde(default)]
+    pub level: NoticeLevel,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
 impl Manifest {
     /// Every argv it lists.
     pub fn commands(&self) -> impl Iterator<Item = &Vec<String>> {
         self.tabs
             .iter()
             .flat_map(|t| (t.source.iter().chain(&t.tui)).chain(t.actions.iter().map(|a| &a.run)))
+            .chain(self.actions.iter().map(|a| &a.run))
             .chain(self.worktree.iter().flat_map(|w| [&w.install, &w.teardown]))
             .chain(self.tracker.iter().filter_map(|t| t.run.as_ref()))
             .chain(self.mcp.iter().map(|m| &m.run))
@@ -179,6 +230,7 @@ pub type Row = serde_json::Map<String, Value>;
 pub enum Cmd<'a> {
     Source(&'a str),
     Action(&'a str, &'a str, Option<&'a Row>),
+    GlobalAction(&'a str, &'a ActionContext),
     Tui(&'a str),
     Install,
     Teardown,
@@ -301,11 +353,64 @@ impl Action {
     }
 
     pub fn confirmation(&self, row: Option<&Row>) -> Result<Option<String>> {
+        let lookup = row_lookup(row, None);
         self.confirm
             .as_ref()
-            .map(|text| substitute(text, row, None))
+            .map(|text| substitute_with(text, &lookup))
             .transpose()
     }
+}
+
+impl GlobalAction {
+    pub fn needs_repo(&self) -> bool {
+        let uses_repo = |text: &str| {
+            KEY.captures_iter(text)
+                .any(|c| matches!(&c[1], "repo" | "branch" | "head"))
+        };
+        self.run.iter().skip(1).any(|a| uses_repo(a))
+            || self.confirm.as_deref().is_some_and(uses_repo)
+    }
+
+    pub fn confirmation(&self, ctx: &ActionContext, plugin_dir: &Path) -> Result<Option<String>> {
+        let lookup = context_lookup(ctx, plugin_dir);
+        self.confirm
+            .as_ref()
+            .map(|text| substitute_with(text, &lookup))
+            .transpose()
+    }
+}
+
+pub fn resolve_context(state: &AppState, repo: Option<&Path>) -> ActionContext {
+    let Some(path) = repo else {
+        return ActionContext::default();
+    };
+    let env = state.env();
+    let read = |args: &[&str]| {
+        crate::git::runner::out(&env, path, args, crate::git::runner::Kind::Read)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    ActionContext {
+        repo: Some(path.to_path_buf()),
+        branch: read(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        head: read(&["rev-parse", "--verify", "--quiet", "HEAD"]),
+    }
+}
+
+#[derive(Deserialize)]
+struct NoticeEnvelope {
+    notice: PluginNotice,
+}
+
+pub fn parse_notice(stdout: &[u8]) -> Option<PluginNotice> {
+    let text = std::str::from_utf8(stdout).ok()?.trim();
+    if !text.starts_with('{') {
+        return None;
+    }
+    serde_json::from_str::<NoticeEnvelope>(text)
+        .ok()
+        .map(|e| e.notice)
 }
 
 pub fn rows(
@@ -541,7 +646,13 @@ fn with_spec_inner<T>(
             .actions
             .iter()
             .find(|x| x.id == a)
-            .map(|a| fill(&a.run, row, &plugin_dir))
+            .map(|a| fill(&a.run, row_lookup(row, Some(&plugin_dir))))
+            .transpose()?,
+        Cmd::GlobalAction(a, ctx) => m
+            .actions
+            .iter()
+            .find(|x| x.id == a)
+            .map(|a| fill(&a.run, context_lookup(ctx, &dir)))
             .transpose()?,
         Cmd::Install => m.worktree.map(|w| w.install),
         Cmd::Teardown => m.worktree.map(|w| w.teardown),
@@ -582,7 +693,7 @@ fn with_spec_inner<T>(
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.as_os_str());
     let args = match cmd {
-        Cmd::Action(..) => argv[1..].iter().map(OsString::from).collect(),
+        Cmd::Action(..) | Cmd::GlobalAction(..) => argv[1..].iter().map(OsString::from).collect(),
         Cmd::Mcp => argv[1..]
             .iter()
             .map(|a| expand_plugin_dir(a, &dir))
@@ -859,6 +970,16 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             }
         }
     }
+    let mut global_actions = BTreeSet::new();
+    for a in &m.actions {
+        id(&a.id)?;
+        if !global_actions.insert(&a.id) {
+            return Err(other(format!("Two actions are {}", a.id)));
+        }
+        if tabs.contains(&a.id) {
+            return Err(other(format!("Action {} has the same id as a tab", a.id)));
+        }
+    }
     for argv in m.commands() {
         let program = argv.first().ok_or_else(|| other("A command is empty"))?;
         if program.contains('{') {
@@ -1097,9 +1218,9 @@ fn program(dir: &Path, name: &str, path: &OsStr) -> Result<PathBuf> {
 
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([A-Za-z0-9_-]+)\}").unwrap());
 
-/// `run` with each `{key}` replaced once by the row's value (or `{plugin_dir}`), inside its
-/// argument; a row value is never the program nor, unless after a literal `--`, an option.
-fn fill(run: &[String], row: Option<&Row>, plugin_dir: &str) -> Result<Vec<String>> {
+/// `run` with each `{key}` replaced once inside its argument; a value is never the program nor,
+/// unless after a literal `--`, an option.
+fn fill(run: &[String], lookup: impl Fn(&str) -> Result<String>) -> Result<Vec<String>> {
     let mut dashed = false;
     let mut argv = vec![run[0].clone()];
     for arg in &run[1..] {
@@ -1108,11 +1229,11 @@ fn fill(run: &[String], row: Option<&Row>, plugin_dir: &str) -> Result<Vec<Strin
             argv.push(arg.clone());
             continue;
         };
-        let from_row = &arg[first.start()..first.end()] != "{plugin_dir}";
-        let filled = substitute(arg, row, Some(plugin_dir))?;
+        let check_option = &arg[first.start()..first.end()] != "{plugin_dir}";
+        let filled = substitute_with(arg, &lookup)?;
         // Windows tools take `/x` as an option too.
         let option = filled.starts_with('-') || cfg!(windows) && filled.starts_with('/');
-        if first.start() == 0 && from_row && option && !dashed {
+        if first.start() == 0 && check_option && option && !dashed {
             return Err(other(format!(
                 "{filled} would be an option: put -- before {arg}"
             )));
@@ -1122,41 +1243,76 @@ fn fill(run: &[String], row: Option<&Row>, plugin_dir: &str) -> Result<Vec<Strin
     Ok(argv)
 }
 
-fn substitute(text: &str, row: Option<&Row>, plugin_dir: Option<&str>) -> Result<String> {
+fn substitute_with(text: &str, lookup: &impl Fn(&str) -> Result<String>) -> Result<String> {
     if !KEY.is_match(text) {
         return Ok(text.into());
     }
-    let mut missing_row = false;
-    let mut bad = None;
-    let value = |c: &Captures| {
-        if let Some(dir) = plugin_dir
-            && &c[1] == "plugin_dir"
-        {
-            return dir.to_string();
-        }
-        let Some(row) = row else {
-            missing_row = true;
-            return String::new();
-        };
-        match row.get(&c[1]) {
-            Some(Value::String(s)) => s.clone(),
-            Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
-            _ => {
-                bad.get_or_insert_with(|| c[1].to_string());
+    let mut err = None;
+    let filled = KEY
+        .replace_all(text, |c: &Captures| match lookup(&c[1]) {
+            Ok(v) => v,
+            Err(e) => {
+                err.get_or_insert(e);
                 String::new()
             }
-        }
-    };
-    let filled = KEY.replace_all(text, value).into_owned();
-    if missing_row {
-        return Err(other("This action needs a row"));
-    }
-    if let Some(key) = bad {
-        return Err(other(format!(
-            "The row's {key} is not a text, a number or a boolean"
-        )));
+        })
+        .into_owned();
+    if let Some(e) = err {
+        return Err(e);
     }
     Ok(filled)
+}
+
+fn row_lookup<'a>(
+    row: Option<&'a Row>,
+    plugin_dir: Option<&'a str>,
+) -> impl Fn(&str) -> Result<String> + 'a {
+    move |key| {
+        if let Some(dir) = plugin_dir
+            && key == "plugin_dir"
+        {
+            return Ok(dir.to_string());
+        }
+        let row = row.ok_or_else(|| other("This action needs a row"))?;
+        match row.get(key) {
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(v @ (Value::Number(_) | Value::Bool(_))) => Ok(v.to_string()),
+            _ => Err(other(format!(
+                "The row's {key} is not a text, a number or a boolean"
+            ))),
+        }
+    }
+}
+
+fn context_lookup<'a>(
+    ctx: &'a ActionContext,
+    plugin_dir: &'a Path,
+) -> impl Fn(&str) -> Result<String> + 'a {
+    move |key| match key {
+        "repo" => ctx
+            .repo
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .ok_or_else(|| other("This action needs a repository")),
+        "branch" => {
+            if ctx.repo.is_none() {
+                return Err(other("This action needs a repository"));
+            }
+            ctx.branch
+                .clone()
+                .ok_or_else(|| other("The repository has no current branch"))
+        }
+        "head" => {
+            if ctx.repo.is_none() {
+                return Err(other("This action needs a repository"));
+            }
+            ctx.head
+                .clone()
+                .ok_or_else(|| other("The repository has no commits yet"))
+        }
+        "plugin_dir" => Ok(plugin_dir.display().to_string()),
+        _ => Err(other(format!("Unknown placeholder {{{key}}}"))),
+    }
 }
 
 /// What a defined process gets, the login env and core's, without any `DETACHED_*`; a TUI also
@@ -1329,6 +1485,7 @@ mod tests {
             mcp: None,
             secrets: vec![],
             themes: vec!["themes/dusk.json".into()],
+            actions: vec![],
             tabs: vec![
                 Tab {
                     id: "databases".into(),
@@ -2112,5 +2269,225 @@ run = [\"pg-dev\", \"{plugin_dir}/run.py\", \"{name}\"]
 
         let fixture_src = fixture(&sb, "local-postgres");
         assert!(fixture_src.join("skills/local-postgres/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn global_actions_parse_validate_require_consent_and_substitute_with_injection_guard() {
+        let v2 = r#"
+detached = 2
+id = "kit"
+name = "Kit"
+
+[[actions]]
+id = "copy-ref"
+title = "Copy Ref"
+run = ["pg-dev", "args", "--", "{repo}", "{branch}", "{head}", "{plugin_dir}"]
+output = "clipboard"
+
+[[actions]]
+id = "bare"
+title = "Bare"
+run = ["pg-dev", "args", "{branch}"]
+confirm = "Run on {branch} at {head}?"
+output = "notice"
+
+[[actions]]
+id = "inside"
+title = "Inside"
+run = ["pg-dev", "args", "--branch={branch}"]
+
+[[actions]]
+id = "dir-only"
+title = "Dir Only"
+run = ["pg-dev", "args", "{plugin_dir}/tool"]
+
+[[actions]]
+id = "unknown"
+title = "Unknown"
+run = ["pg-dev", "args", "{nope}"]
+"#;
+        let parsed = parse(v2, &[]).unwrap();
+        assert_eq!(parsed.detached, 2);
+        assert_eq!(parsed.actions.len(), 5);
+        assert_eq!(parsed.actions[0].output, ActionOutput::Clipboard);
+        assert_eq!(parsed.actions[1].output, ActionOutput::Notice);
+        assert_eq!(parsed.actions[2].output, ActionOutput::Status);
+        assert!(parsed.actions[0].needs_repo());
+        assert!(parsed.actions[1].needs_repo());
+        assert!(!parsed.actions[3].needs_repo());
+        assert_eq!(parsed.commands().count(), 5);
+
+        let refused = [
+            (
+                format!(
+                    "{HEAD}[[actions]]\nid = \"a\"\ntitle = \"A\"\nrun = [\"pg-dev\"]\n\
+                     [[actions]]\nid = \"a\"\ntitle = \"B\"\nrun = [\"pg-dev\"]\n"
+                ),
+                "Two actions are a",
+            ),
+            (
+                format!(
+                    "{HEAD}[[tabs]]\nid = \"dup\"\ntitle = \"T\"\ntui = [\"pg-dev\"]\n\
+                     [[actions]]\nid = \"dup\"\ntitle = \"A\"\nrun = [\"pg-dev\"]\n"
+                ),
+                "Action dup has the same id as a tab",
+            ),
+            (
+                format!(
+                    "{HEAD}[[actions]]\nid = \"a\"\ntitle = \"A\"\nrun = [\"pg-dev\"]\noutput = \"file\"\n"
+                ),
+                "unknown variant `file`",
+            ),
+            (
+                format!(
+                    "{HEAD}[[actions]]\nid = \"a\"\ntitle = \"A\"\nrun = [\"{{plugin_dir}}/x\"]\n"
+                ),
+                "a program cannot be a placeholder",
+            ),
+        ];
+        for (toml, why) in refused {
+            let got = err(parse(&toml, &[]));
+            assert!(got.contains(why), "{toml}\n{got}");
+        }
+
+        let sb = sandbox();
+        // Keep system PATH so Windows git finds sh while pg-dev still resolves from bin.
+        let old = std::env::var("PATH").unwrap();
+        sb.state.env.write().unwrap().path = std::env::join_paths(
+            std::iter::once(sb.path("bin")).chain(std::env::split_paths(&old)),
+        )
+        .unwrap()
+        .into_string()
+        .unwrap();
+        let dir = sb.path("src/kit");
+        put(&dir.join("plugin.toml"), v2);
+        let installed = install(&sb.state, &dir, &Scope::Global).unwrap();
+        set_on(&sb.state, &installed, true).unwrap();
+        let pending = find(&sb, None, &Scope::Global, "kit");
+        assert_eq!(pending.state, State::Consent);
+        accept(&sb.state, &pending).unwrap();
+        let p = find(&sb, None, &Scope::Global, "kit");
+        assert_eq!(p.state, State::On);
+
+        let repo = sb.clone_pair("app");
+        let ctx = resolve_context(&sb.state, Some(&repo));
+        assert_eq!(ctx.repo.as_deref(), Some(repo.as_path()));
+        assert_eq!(ctx.branch.as_deref(), Some("main"));
+        assert!(ctx.head.as_deref().is_some_and(|h| h.len() == 40));
+
+        let out = go(&sb, &p, Cmd::GlobalAction("copy-ref", &ctx)).unwrap();
+        let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            got,
+            json!([
+                "--",
+                repo.display().to_string(),
+                "main",
+                ctx.head.as_deref().unwrap(),
+                p.dir.display().to_string(),
+            ])
+        );
+        assert_eq!(
+            p.manifest.actions[1]
+                .confirmation(&ctx, &p.dir)
+                .unwrap()
+                .as_deref(),
+            Some(format!("Run on main at {}?", ctx.head.as_deref().unwrap()).as_str())
+        );
+
+        let evil = ActionContext {
+            repo: Some(repo.clone()),
+            branch: Some("--upload-pack=sh".into()),
+            head: ctx.head.clone(),
+        };
+        assert!(
+            err(spec(&sb.state, &p, Cmd::GlobalAction("bare", &evil), &repo))
+                .contains("--upload-pack=sh would be an option")
+        );
+        let ok_dashed = go(&sb, &p, Cmd::GlobalAction("copy-ref", &evil)).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ok_dashed.stdout).unwrap()[2],
+            json!("--upload-pack=sh")
+        );
+        let ok_inside = go(&sb, &p, Cmd::GlobalAction("inside", &evil)).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ok_inside.stdout).unwrap(),
+            json!(["--branch=--upload-pack=sh"])
+        );
+        let slash = ActionContext {
+            repo: Some(repo.clone()),
+            branch: Some("/all".into()),
+            head: ctx.head.clone(),
+        };
+        let slash_res = go(&sb, &p, Cmd::GlobalAction("bare", &slash));
+        match cfg!(windows) {
+            true => assert!(err(slash_res).contains("/all would be an option")),
+            false => assert_eq!(
+                serde_json::from_slice::<Value>(&slash_res.unwrap().stdout).unwrap(),
+                json!(["/all"])
+            ),
+        }
+
+        let nested = ActionContext {
+            repo: Some(repo.clone()),
+            branch: Some("{head}".into()),
+            head: Some("abc123".into()),
+        };
+        let nested_out = go(&sb, &p, Cmd::GlobalAction("bare", &nested)).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&nested_out.stdout).unwrap(),
+            json!(["{head}"])
+        );
+
+        let empty = ActionContext::default();
+        assert!(err(go(&sb, &p, Cmd::GlobalAction("bare", &empty))).contains("needs a repository"));
+        assert!(
+            err(go(&sb, &p, Cmd::GlobalAction("unknown", &ctx))).contains("Unknown placeholder")
+        );
+        let detached = ActionContext {
+            repo: Some(repo.clone()),
+            branch: None,
+            head: ctx.head.clone(),
+        };
+        assert!(
+            err(go(&sb, &p, Cmd::GlobalAction("bare", &detached))).contains("no current branch")
+        );
+        let dir_only = go(&sb, &p, Cmd::GlobalAction("dir-only", &empty)).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&dir_only.stdout).unwrap(),
+            json!([format!("{}/tool", p.dir.display())])
+        );
+
+        assert_eq!(
+            parse_notice(
+                br#"{"notice":{"level":"warn","title":"Heads up","body":"2 items","url":"https://example.com"},"extra":1}"#
+            ),
+            Some(PluginNotice {
+                level: NoticeLevel::Warn,
+                title: "Heads up".into(),
+                body: Some("2 items".into()),
+                url: Some("https://example.com".into()),
+            })
+        );
+        assert_eq!(
+            parse_notice(br#"{"notice":{"title":"Done"}}"#),
+            Some(PluginNotice {
+                level: NoticeLevel::Info,
+                title: "Done".into(),
+                body: None,
+                url: None,
+            })
+        );
+        assert_eq!(
+            parse_notice(br#"{"notice":{"body":"Done"}}"#),
+            Some(PluginNotice {
+                level: NoticeLevel::Info,
+                title: String::new(),
+                body: Some("Done".into()),
+                url: None,
+            })
+        );
+        assert_eq!(parse_notice(b"plain text"), None);
+        assert_eq!(parse_notice(br#"{"other":1}"#), None);
     }
 }

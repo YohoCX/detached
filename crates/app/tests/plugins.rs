@@ -742,3 +742,227 @@ run = ["fake-mcp", "--long-tool"]
             .is_some_and(|text| text.contains("max 36") && text.contains("prefix"))
     });
 }
+
+#[gpui_kit::test]
+fn global_plugin_actions_run_from_palette_route_output_confirm_and_respect_repo_and_workspace(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::plugins::{self, Scope};
+    use kernel::activity::{Activity, Level};
+    use std::collections::BTreeMap;
+
+    let app = &mut open_app_with(cx, |sb| {
+        fixture(sb);
+        fs::write(
+            sb.path("bin/dbs.json"),
+            r#"{"notice":{"level":"warn","title":"Heads up","body":"From stdout json"}}"#,
+        )
+        .unwrap();
+        let toolkit = sb.path("toolkit");
+        fs::create_dir(&toolkit).unwrap();
+        fs::write(
+            toolkit.join("plugin.toml"),
+            r#"detached = 2
+id = "toolkit"
+name = "Toolkit"
+
+[[actions]]
+id = "copy-ref"
+title = "Copy Ref"
+run = ["pg-dev", "args", "{branch}@{head}"]
+output = "clipboard"
+
+[[actions]]
+id = "announce"
+title = "Announce"
+run = ["pg-dev", "list", "--json"]
+output = "status"
+
+[[actions]]
+id = "guarded"
+title = "Guarded"
+confirm = "Run on {branch}?"
+run = ["pg-dev", "args", "{branch}", "{plugin_dir}"]
+output = "notice"
+"#,
+        )
+        .unwrap();
+        let p = plugins::install(&sb.state, &toolkit, &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+
+        let ws_only = sb.path("ws-only");
+        fs::create_dir(&ws_only).unwrap();
+        fs::write(
+            ws_only.join("plugin.toml"),
+            r#"detached = 2
+id = "ws-only"
+name = "Workspace Only"
+
+[[actions]]
+id = "ping"
+title = "Ping"
+run = ["pg-dev", "args", "pong"]
+"#,
+        )
+        .unwrap();
+        let other = sb.state.save_workspace("Other".into(), None).unwrap();
+        let wp = plugins::install(&sb.state, &ws_only, &Scope::Workspace(other)).unwrap();
+        plugins::accept(&sb.state, &wp).unwrap();
+        plugins::set_on(&sb.state, &wp, true).unwrap();
+    });
+
+    let mut overrides = BTreeMap::new();
+    overrides.insert("plugin.toolkit.copy-ref".into(), "Ctrl+Alt+K".into());
+    assert!(
+        detached_app::keymap::bindings(&BTreeMap::new(), false)
+            .iter()
+            .all(|(id, _)| *id != "plugin.toolkit.copy-ref")
+    );
+    assert!(
+        detached_app::keymap::bindings(&overrides, false)
+            .iter()
+            .any(|(id, _)| *id == "plugin.toolkit.copy-ref")
+    );
+
+    let api = app.sb.path("repos/api");
+    let head = detached_core::plugins::resolve_context(&app.sb.state, Some(&api))
+        .head
+        .unwrap();
+
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            detached_app::actions::all(cx)
+                .iter()
+                .any(|(a, on)| a.id == "plugin.toolkit.copy-ref" && *on)
+        })
+    });
+    assert!(app.update(|_, cx| {
+        detached_app::actions::all(cx)
+            .iter()
+            .all(|(a, _)| a.id != "plugin.ws-only.ping")
+    }));
+
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "action.find"));
+    wait_until(app, |cx| cx.find("palette.query").is_some());
+    assert!((0usize..8).any(|i| {
+        app.find(("palette.section", i))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Plugins")
+    }));
+    app.input("Copy Ref");
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Toolkit · Copy Ref")
+    });
+    app.press("enter");
+    let expected_clip = json!([format!("main@{head}")]).to_string();
+    wait_until(app, |cx| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref()
+            == Some(expected_clip.as_str())
+    });
+
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "action.find"));
+    wait_until(app, |cx| cx.find("palette.query").is_some());
+    app.input("Toolkit · Announce");
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Toolkit · Announce")
+    });
+    app.press("enter");
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            Activity::global(cx).read(cx).notices.iter().any(|n| {
+                n.level == Level::Warn
+                    && n.title == "Heads up"
+                    && n.body.as_deref() == Some("From stdout json")
+            })
+        })
+    });
+
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "action.find"));
+    wait_until(app, |cx| cx.find("palette.query").is_some());
+    app.input("Toolkit · Guarded");
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Toolkit · Guarded")
+    });
+    app.press("enter");
+    wait_until(app, |_| cx.has_pending_prompt());
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Guarded");
+    assert!(detail.contains("Run on main?"), "{detail}");
+    app.simulate_prompt_answer("Cancel");
+    settle(app);
+    assert!(app.update(|_, cx| {
+        Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .all(|n| n.title != "Guarded")
+    }));
+
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "action.find"));
+    wait_until(app, |cx| cx.find("palette.query").is_some());
+    app.input("Toolkit · Guarded");
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize))
+            .and_then(|e| e.label().map(String::from))
+            .as_deref()
+            == Some("Toolkit · Guarded")
+    });
+    app.press("enter");
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Guarded");
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            Activity::global(cx).read(cx).notices.iter().any(|n| {
+                n.title == "Guarded"
+                    && n.body
+                        .as_deref()
+                        .is_some_and(|b| b.contains("main") && b.contains("toolkit"))
+            })
+        })
+    });
+
+    let other_id = app
+        .sb
+        .state
+        .get_settings()
+        .workspaces
+        .into_iter()
+        .find(|w| w.name == "Other")
+        .unwrap()
+        .id;
+    app.workspace(|w, cx| w.switch_scope(&kernel::calls::ScopeId::local(other_id), cx));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            detached_app::actions::all(cx)
+                .iter()
+                .any(|(a, on)| a.id == "plugin.ws-only.ping" && *on)
+        })
+    });
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "action.find"));
+    wait_until(app, |cx| cx.find("palette.query").is_some());
+    app.input("Copy Ref");
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize))
+            .is_some_and(|e| e.label() == Some("Toolkit · Copy Ref") && e.disabled() == Some(true))
+    });
+    assert_eq!(
+        app.find("palette.hint")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("Select a repository first")
+    );
+    app.press("escape");
+}

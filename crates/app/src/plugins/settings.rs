@@ -632,6 +632,7 @@ impl Page {
                     p.manifest.tabs.iter().filter(|t| t.tui.is_some()).count(),
                     "TUI",
                 ),
+                (p.manifest.actions.len(), "action"),
                 (p.manifest.themes.len(), "theme"),
                 (
                     usize::from(p.manifest.worktree.is_some()),

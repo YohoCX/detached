@@ -15,11 +15,12 @@ tabs with the session's checkout as the command folder.
 ## Public API
 
 - `plugins::register(cx)` registers the `plugin` document kind and the Settings page.
-- `register_tabs(plugins, cx)` registers `plugin.<id>.<tab>` actions for enabled, unshadowed installs.
+- `register_tabs(plugins, cx)` registers `plugin.<id>.<tab>` and global `plugin.<id>.<action>` actions for enabled, unshadowed installs.
 - `kernel::plugins::list(cx, scope)` is the shared install listing of a machine and workspace;
   `rows(cx, scope, tab)` a table's rows.
-- `Scope::edit_plugin`, `preview_plugin_action`, `run_plugin_action` and `open_plugin_tui`
-  run on the captured scope's machine.
+- `Scope::edit_plugin`, `preview_plugin_action`, `run_plugin_action`,
+  `preview_global_plugin_action`, `run_global_plugin_action` and `open_plugin_tui` run on the
+  captured scope's machine.
 - `terminal::session::start_plugin` starts a local TUI on a kernel PTY.
 
 ## Flow

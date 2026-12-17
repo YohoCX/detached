@@ -200,6 +200,8 @@ fn intern(s: &str) -> &'static str {
     s
 }
 
+pub(crate) const UNAVAILABLE: &str = "Unavailable in this view";
+
 pub(crate) fn register_plugin(
     cx: &mut App,
     id: &str,
@@ -207,6 +209,23 @@ pub(crate) fn register_plugin(
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
     register(cx, intern(id), intern(title), Group::Plugins, handler)
+}
+
+pub(crate) fn register_plugin_when(
+    cx: &mut App,
+    id: &str,
+    title: &str,
+    disabled: impl Fn(&App) -> Option<&'static str> + 'static,
+    handler: impl Fn(&mut Window, &mut App) + 'static,
+) -> Registration {
+    register_with_reason(
+        cx,
+        intern(id),
+        intern(title),
+        Group::Plugins,
+        move |_, cx| disabled(cx),
+        handler,
+    )
 }
 
 /// What key bindings and menu items carry: the action id to dispatch.
@@ -219,7 +238,7 @@ pub struct Run(pub &'static str);
 pub(crate) struct JumpRecent(pub usize);
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
-type Available = Rc<dyn Fn(Option<&Window>, &App) -> bool>;
+type Available = Rc<dyn Fn(Option<&Window>, &App) -> Option<&'static str>>;
 
 #[derive(Default)]
 struct Handlers {
@@ -278,6 +297,24 @@ pub(crate) fn register_with_context(
     available: impl Fn(Option<&Window>, &App) -> bool + 'static,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
+    register_with_reason(
+        cx,
+        id,
+        title,
+        group,
+        move |window, cx| (!available(window, cx)).then_some(UNAVAILABLE),
+        handler,
+    )
+}
+
+fn register_with_reason(
+    cx: &mut App,
+    id: &'static str,
+    title: &'static str,
+    group: Group,
+    disabled: impl Fn(Option<&Window>, &App) -> Option<&'static str> + 'static,
+    handler: impl Fn(&mut Window, &mut App) + 'static,
+) -> Registration {
     assert!(
         find(id).is_some() || group == Group::Plugins && plugin_id(id).is_some(),
         "unknown action {id}"
@@ -290,7 +327,7 @@ pub(crate) fn register_with_context(
         Action { id, title, group },
         key,
         Rc::new(handler),
-        Rc::new(available),
+        Rc::new(disabled),
     ));
     Registration {
         key,
@@ -321,11 +358,16 @@ fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available)> {
 /// Every action in list order, as its latest registration titles it, and whether one is registered.
 pub fn all(cx: &App) -> Vec<(Action, bool)> {
     all_in(None, cx)
+        .into_iter()
+        .map(|(a, disabled)| (a, disabled.is_none()))
+        .collect()
 }
 
-pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, bool)> {
+pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, Option<&'static str>)> {
     let shown = |a: &Action| {
-        registered(cx, a.id).map_or((*a, false), |(r, _, available)| (r, available(window, cx)))
+        registered(cx, a.id).map_or((*a, Some(UNAVAILABLE)), |(r, _, disabled)| {
+            (r, disabled(window, cx))
+        })
     };
     let mut all: Vec<_> = ACTIONS.iter().map(shown).collect();
     if let Some(r) = cx.try_global::<Registry>() {
@@ -336,7 +378,7 @@ pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, bool)> {
                 .iter()
                 .rev()
                 .filter(|(a, ..)| a.group == Group::Plugins && seen.insert(a.id))
-                .map(|(a, _, _, available)| (*a, available(window, cx))),
+                .map(|(a, _, _, disabled)| (*a, disabled(window, cx))),
         );
     }
     all

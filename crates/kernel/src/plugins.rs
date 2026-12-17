@@ -85,6 +85,15 @@ impl InstallRef {
     fn changed(&self) -> Error {
         Error::Other(format!("{} changed. Review it again.", self.id))
     }
+
+    fn active(&self, core: &AppState, workspace: &str) -> Result<Plugin> {
+        let plugin = plugins::active(core, workspace_id(workspace), &self.id)?;
+        if self.matches(&plugin) {
+            Ok(plugin)
+        } else {
+            Err(self.changed())
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,6 +112,21 @@ pub struct TabRef {
     pub cwd: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GlobalActionRef {
+    pub install: InstallRef,
+    pub action: String,
+    pub repo: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActionResult {
+    pub title: String,
+    pub output: plugins::ActionOutput,
+    pub stdout: String,
+    pub notice: Option<plugins::PluginNotice>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct CommandPreview {
     pub program: PathBuf,
@@ -111,14 +135,25 @@ pub struct CommandPreview {
     pub title: String,
 }
 
+impl GlobalActionRef {
+    fn repo_path(&self) -> Option<&std::path::Path> {
+        self.repo
+            .as_deref()
+            .filter(|r| !r.is_empty())
+            .map(std::path::Path::new)
+    }
+
+    fn folder(&self, core: &AppState) -> Result<PathBuf> {
+        match self.repo_path() {
+            Some(path) => Ok(path.to_path_buf()),
+            None => Ok(detached_core::api::browse_folders(core, None)?.path.into()),
+        }
+    }
+}
+
 impl TabRef {
     fn active(&self, core: &AppState, workspace: &str) -> Result<Plugin> {
-        let plugin = plugins::active(core, workspace_id(workspace), &self.install.id)?;
-        if self.install.matches(&plugin) {
-            Ok(plugin)
-        } else {
-            Err(self.install.changed())
-        }
+        self.install.active(core, workspace)
     }
 
     fn folder(&self, core: &AppState) -> Result<PathBuf> {
@@ -221,6 +256,42 @@ impl Scope {
                 preview,
             },
             written,
+        )
+    }
+
+    pub fn preview_global_plugin_action(
+        &self,
+        cx: &App,
+        target: GlobalActionRef,
+    ) -> Task<Result<CommandPreview>> {
+        self.query(
+            cx,
+            Call::PluginGlobalActionPreview(target),
+            |reply| match reply {
+                Reply::PluginActionPreview(preview) => Ok(preview),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
+    pub fn run_global_plugin_action(
+        &self,
+        cx: &App,
+        target: GlobalActionRef,
+        title: String,
+        preview: Option<CommandPreview>,
+    ) -> Task<Result<ActionResult>> {
+        self.edit(
+            cx,
+            Call::RunPluginGlobalAction {
+                target,
+                title,
+                preview,
+            },
+            |reply| match reply {
+                Reply::PluginActionOutput(result) => Ok(result),
+                _ => Err(invalid()),
+            },
         )
     }
 
@@ -483,6 +554,84 @@ pub(crate) fn preview(
     }))
 }
 
+pub(crate) fn preview_global(
+    core: &AppState,
+    workspace: &str,
+    target: GlobalActionRef,
+) -> Result<Reply> {
+    let plugin = target.install.active(core, workspace)?;
+    let cwd = target.folder(core)?;
+    let action = plugin
+        .manifest
+        .actions
+        .iter()
+        .find(|a| a.id == target.action)
+        .ok_or_else(invalid)?;
+    let ctx = plugins::resolve_context(core, target.repo_path().filter(|_| action.needs_repo()));
+    let spec = plugins::spec(core, &plugin, Cmd::GlobalAction(&target.action, &ctx), &cwd)?;
+    Ok(Reply::PluginActionPreview(CommandPreview {
+        program: spec.program,
+        args: spec.args,
+        confirmation: action.confirmation(&ctx, &plugin.dir)?,
+        title: action.title.clone(),
+    }))
+}
+
+pub(crate) fn run_global(
+    cx: &mut App,
+    scope: &ScopeId,
+    target: GlobalActionRef,
+    title: String,
+    preview: Option<CommandPreview>,
+) -> Task<Result<Reply>> {
+    let workspace = scope.workspace.clone();
+    let op_repo = target.repo.clone().unwrap_or_default();
+    let label = preview.as_ref().map_or(title, |p| p.title.clone());
+    Activity::global(cx).update(cx, |activity, cx| {
+        activity.run_op_in(
+            scope.clone(),
+            &op_repo,
+            &label,
+            move |core, op, _| {
+                core.op(op, |cancel| {
+                    let plugin = target.install.active(core, &workspace)?;
+                    let cwd = target.folder(core)?;
+                    let action = plugin
+                        .manifest
+                        .actions
+                        .iter()
+                        .find(|a| a.id == target.action)
+                        .ok_or_else(invalid)?;
+                    let ctx = plugins::resolve_context(
+                        core,
+                        target.repo_path().filter(|_| action.needs_repo()),
+                    );
+                    let confirmed = preview
+                        .as_ref()
+                        .map(|p| (p.program.as_path(), p.args.as_slice()));
+                    let stdout = plugins::execute(
+                        core,
+                        &plugin,
+                        Cmd::GlobalAction(&target.action, &ctx),
+                        &cwd,
+                        confirmed,
+                        cancel,
+                    )?
+                    .success()?;
+                    let notice = plugins::parse_notice(&stdout);
+                    Ok(Reply::PluginActionOutput(ActionResult {
+                        title: action.title.clone(),
+                        output: action.output,
+                        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                        notice,
+                    }))
+                })
+            },
+            cx,
+        )
+    })
+}
+
 pub(crate) fn run(
     cx: &mut App,
     scope: &ScopeId,
@@ -677,5 +826,124 @@ tui = ["sh", "-c", "read line"]
         assert!(cx.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64())).is_none());
         edit(cx, Edit::Enable(install, false));
         assert!(host.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64())).is_none());
+    }
+
+    #[gpui::test]
+    fn global_action_runs_as_cancellable_activity_op_and_parses_notice(cx: &mut TestAppContext) {
+        use std::env::consts::EXE_SUFFIX;
+
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let bin = sb.path("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::copy(
+            detached_core::testutil::fake_pg(),
+            bin.join(format!("pg-dev{EXE_SUFFIX}")),
+        )
+        .unwrap();
+        fs::write(
+            bin.join("dbs.json"),
+            r#"{"notice":{"level":"warn","title":"From json"}}"#,
+        )
+        .unwrap();
+        // Keep system PATH so Windows git calls in resolve_context still find sh.
+        let old = sb.state.env().path.clone();
+        sb.state.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
+        let source = sb.path("kit");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("plugin.toml"),
+            r#"
+detached = 2
+id = "kit"
+name = "Kit"
+
+[[actions]]
+id = "announce"
+title = "Announce"
+run = ["pg-dev", "list", "--json"]
+confirm = "Announce {branch}?"
+output = "status"
+
+[[actions]]
+id = "hang"
+title = "Hang"
+run = ["pg-dev", "sleep"]
+"#,
+        )
+        .unwrap();
+        let plugin = plugins::install(&sb.state, &source, &plugins::Scope::Global).unwrap();
+        plugins::set_on(&sb.state, &plugin, true).unwrap();
+        plugins::accept(&sb.state, &plugin).unwrap();
+        let plugin = plugins::active(&sb.state, None, "kit").unwrap();
+        let install: InstallRef = (&plugin).into();
+        let pid_file = bin.join("sleep.pid");
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        cx.executor().allow_parking();
+        let scope = Scope::local(String::new());
+        let foreground = cx.foreground_executor().clone();
+
+        let target = GlobalActionRef {
+            install: install.clone(),
+            action: "announce".into(),
+            repo: Some(repo.display().to_string()),
+        };
+        let preview = foreground
+            .block_test(cx.update(|cx| scope.preview_global_plugin_action(cx, target.clone())))
+            .unwrap();
+        assert_eq!(preview.confirmation.as_deref(), Some("Announce main?"));
+        let mut stale = CommandPreview {
+            program: preview.program.clone(),
+            args: preview.args.clone(),
+            confirmation: preview.confirmation.clone(),
+            title: preview.title.clone(),
+        };
+        stale.args.push("tampered".into());
+        assert!(
+            foreground
+                .block_test(cx.update(|cx| {
+                    scope.run_global_plugin_action(
+                        cx,
+                        target.clone(),
+                        "Announce".into(),
+                        Some(stale),
+                    )
+                }))
+                .is_err()
+        );
+        let out = foreground
+            .block_test(cx.update(|cx| {
+                scope.run_global_plugin_action(cx, target, "Announce".into(), Some(preview))
+            }))
+            .unwrap();
+        assert_eq!(
+            out.notice,
+            Some(plugins::PluginNotice {
+                level: plugins::NoticeLevel::Warn,
+                title: "From json".into(),
+                body: None,
+                url: None,
+            })
+        );
+
+        let hang = GlobalActionRef {
+            install,
+            action: "hang".into(),
+            repo: Some(repo.display().to_string()),
+        };
+        let task = cx.update(|cx| scope.run_global_plugin_action(cx, hang, "Hang".into(), None));
+        crate::wait_until(cx, |cx| {
+            pid_file.exists() && !Activity::global(cx).read(cx).ops.is_empty()
+        });
+        let op_id = cx.read(|cx| Activity::global(cx).read(cx).ops[0].id);
+        cx.update(|cx| Activity::cancel_op(op_id, cx));
+        let cancelled = foreground.block_test(task);
+        assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
+        assert!(cx.read(|cx| Activity::global(cx).read(cx).ops.is_empty()));
     }
 }
