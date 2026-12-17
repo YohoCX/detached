@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use detached_core::adapters::{self, Provider};
@@ -23,6 +23,7 @@ use detached_core::error::{Error, Result};
 use detached_core::git::snapshot::Restore;
 use detached_core::host::{self as tools, Act, Call};
 use detached_core::limits as quota;
+use detached_core::plugins::PluginFilter;
 use detached_core::processes::gate;
 use detached_core::run_record::{self, LimitShare, Metrics, TurnKind, TurnOutcome, TurnRecord};
 use detached_core::sessions;
@@ -297,6 +298,7 @@ pub struct Session {
     pub seat: Option<Seat>,
     worker: Option<Worker>,
     worker_scope: Option<run_record::Scope>,
+    plugin_filter: Arc<RwLock<PluginFilter>>,
     step_tree: Option<String>,
     /// Input and output tokens of its turns.
     pub tokens: u64,
@@ -465,21 +467,24 @@ pub fn all(cx: &App) -> impl Iterator<Item = Entity<Session>> {
 struct SessionPlugins {
     core: Arc<AppState>,
     workspace: Option<String>,
+    filter: Arc<RwLock<PluginFilter>>,
     me: WeakEntity<Session>,
     tx: mpsc::UnboundedSender<Job>,
 }
 
-impl tools::PluginHost for SessionPlugins {
-    fn list(&self) -> Vec<tools::PluginTool> {
+impl SessionPlugins {
+    fn list_with(&self, spawn: bool) -> Vec<tools::PluginTool> {
         let Ok(all) = detached_core::plugins::list(&self.core, self.workspace.as_deref()) else {
             return vec![];
         };
+        let filter = self.filter.read().unwrap().clone();
         let active: Vec<_> = all
             .into_iter()
             .filter(|p| {
                 !p.shadowed
                     && p.state == detached_core::plugins::State::On
                     && p.manifest.mcp.is_some()
+                    && filter.allows(&p.manifest.id)
             })
             .collect();
         let mut counts: HashMap<&str, usize> = HashMap::new();
@@ -492,16 +497,36 @@ impl tools::PluginHost for SessionPlugins {
             if counts.get(p.mcp_prefix()).copied().unwrap_or_default() > 1 {
                 continue;
             }
-            if let Ok(listed) = detached_core::plugins::mcp::list_tools(&self.core, p, &cancel) {
+            let Some(mcp) = &p.manifest.mcp else {
+                continue;
+            };
+            let listed = if spawn {
+                detached_core::plugins::mcp::list_tools(&self.core, p, &cancel).ok()
+            } else {
+                detached_core::plugins::mcp::cached_tools(&self.core, p)
+            };
+            if let Some(listed) = listed {
                 for tool in listed {
                     out.push(tools::PluginTool {
+                        plugin: p.manifest.id.clone(),
                         prefix: p.mcp_prefix().to_owned(),
+                        exposure: mcp.exposure,
                         tool,
                     });
                 }
             }
         }
         out
+    }
+}
+
+impl tools::PluginHost for SessionPlugins {
+    fn list(&self) -> Vec<tools::PluginTool> {
+        self.list_with(true)
+    }
+
+    fn list_cached(&self) -> Vec<tools::PluginTool> {
+        self.list_with(false)
     }
 
     fn call(
@@ -512,15 +537,26 @@ impl tools::PluginHost for SessionPlugins {
     ) -> std::result::Result<serde_json::Value, String> {
         let all = detached_core::plugins::list(&self.core, self.workspace.as_deref())
             .map_err(|e| e.to_string())?;
-        let (mut on, off): (Vec<_>, Vec<_>) = all
+        let filter = self.filter.read().unwrap().clone();
+        let (mut on, rest): (Vec<_>, Vec<_>) = all
             .into_iter()
             .filter(|p| !p.shadowed && p.manifest.mcp.is_some() && p.mcp_prefix() == prefix)
-            .partition(|p| p.state == detached_core::plugins::State::On);
+            .partition(|p| {
+                p.state == detached_core::plugins::State::On && filter.allows(&p.manifest.id)
+            });
         let plugin = if on.len() > 1 {
             return Err(format!("Multiple plugins use MCP prefix {prefix}"));
         } else if let Some(p) = on.pop() {
             p
-        } else if let Some(p) = off.into_iter().next() {
+        } else if let Some(p) = rest
+            .iter()
+            .find(|p| p.state == detached_core::plugins::State::On)
+        {
+            return Err(format!(
+                "Plugin {} is off for this session",
+                p.manifest.name
+            ));
+        } else if let Some(p) = rest.into_iter().next() {
             p
         } else {
             return Err(format!("Plugin {prefix} is missing"));
@@ -600,7 +636,7 @@ fn host_tools(
     me: WeakEntity<Session>,
     tx: mpsc::UnboundedSender<Job>,
     core: Option<Arc<AppState>>,
-    plugins: Option<(Arc<AppState>, Option<String>)>,
+    plugin_host: Option<Arc<dyn tools::PluginHost>>,
 ) -> backend::Tools {
     let step = who.can.contains(&"report_step");
     let role = if step {
@@ -616,14 +652,6 @@ fn host_tools(
     } else {
         tools::Role::Chat
     };
-    let plugin_host: Option<Arc<dyn tools::PluginHost>> = plugins.map(|(core, workspace)| {
-        Arc::new(SessionPlugins {
-            core,
-            workspace,
-            me: me.clone(),
-            tx: tx.clone(),
-        }) as Arc<dyn tools::PluginHost>
-    });
     let answer = move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
@@ -1212,6 +1240,15 @@ enum Worker {
     Step(String),
 }
 
+#[derive(Default)]
+struct OpenOpts {
+    seat: Option<Seat>,
+    repos: Option<Vec<RepoInfo>>,
+    workset: Option<(String, String)>,
+    worker: Option<Worker>,
+    plugins: PluginFilter,
+}
+
 impl Session {
     /// Starts a session, or resumes the past session `past`, with its kind's host tools.
     pub fn open(spec: Spec, past: Option<String>, cx: &mut App) -> Entity<Session> {
@@ -1224,21 +1261,61 @@ impl Session {
         repos: Vec<RepoInfo>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, None, Some(repos), None, None, cx)
+        Self::open_scoped_with_plugins(spec, past, repos, PluginFilter::default(), cx)
+    }
+
+    pub(crate) fn open_scoped_with_plugins(
+        spec: Spec,
+        past: Option<String>,
+        repos: Vec<RepoInfo>,
+        plugins: PluginFilter,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        Self::open_with(
+            spec,
+            past,
+            OpenOpts {
+                repos: Some(repos),
+                plugins,
+                ..OpenOpts::default()
+            },
+            cx,
+        )
     }
 
     pub fn open_in_workset(
+        spec: Spec,
+        past: Option<String>,
+        repos: Vec<RepoInfo>,
+        owner: (String, String),
+        cx: &mut App,
+    ) -> Entity<Session> {
+        Self::open_in_workset_with_plugins(spec, past, repos, owner, PluginFilter::default(), cx)
+    }
+
+    pub(crate) fn open_in_workset_with_plugins(
         mut spec: Spec,
         past: Option<String>,
         repos: Vec<RepoInfo>,
         owner: (String, String),
+        plugins: PluginFilter,
         cx: &mut App,
     ) -> Entity<Session> {
         let workset = (spec.kind == backend::Kind::Chat).then_some(owner);
         spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
             sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
         });
-        Self::open_with(spec, past, None, Some(repos), workset, None, cx)
+        Self::open_with(
+            spec,
+            past,
+            OpenOpts {
+                repos: Some(repos),
+                workset,
+                plugins,
+                ..OpenOpts::default()
+            },
+            cx,
+        )
     }
 
     /// `open` for a council participant in its seat.
@@ -1248,7 +1325,15 @@ impl Session {
         seat: Option<Seat>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, seat, None, None, None, cx)
+        Self::open_with(
+            spec,
+            past,
+            OpenOpts {
+                seat,
+                ..OpenOpts::default()
+            },
+            cx,
+        )
     }
 
     pub(crate) fn open_council(
@@ -1259,7 +1344,28 @@ impl Session {
         cx: &mut App,
     ) -> Entity<Session> {
         let owner = (scope.workspace.clone(), sessions::MAIN.to_owned());
-        Self::open_with(spec, past, Some(seat), None, Some(owner), None, cx)
+        Self::open_with(
+            spec,
+            past,
+            OpenOpts {
+                seat: Some(seat),
+                workset: Some(owner),
+                ..OpenOpts::default()
+            },
+            cx,
+        )
+    }
+
+    pub fn plugin_filter(&self) -> PluginFilter {
+        self.plugin_filter.read().unwrap().clone()
+    }
+
+    pub fn set_plugin_filter(&mut self, filter: PluginFilter) {
+        *self.plugin_filter.write().unwrap() = filter;
+    }
+
+    pub(crate) fn worker_plugins(&self, requested: Option<&[String]>) -> PluginFilter {
+        self.plugin_filter().narrowed(requested)
     }
 
     /// Stays closed and notifies when its transcript or read error is ready.
@@ -1427,12 +1533,16 @@ impl Session {
     fn open_with(
         mut spec: Spec,
         past: Option<String>,
-        seat: Option<Seat>,
-        repos: Option<Vec<RepoInfo>>,
-        workset: Option<(String, String)>,
-        worker: Option<Worker>,
+        opts: OpenOpts,
         cx: &mut App,
     ) -> Entity<Session> {
+        let OpenOpts {
+            seat,
+            repos,
+            workset,
+            worker,
+            plugins: plugin_filter,
+        } = opts;
         let s = cx.new(|cx| {
             let workspace = Workspace::global(cx);
             let scope = workset.as_ref().map_or_else(
@@ -1519,18 +1629,24 @@ impl Session {
             });
             who.repos = Some(repos);
             who.workset = workset;
-            let allow_plugins = spec.kind == backend::Kind::Chat
-                && who.council.is_none()
-                && who.subject.is_none()
-                && !who.can.contains(&"report_step");
-            let plugins = allow_plugins.then(|| {
-                let ws = (!scope.workspace.is_empty()).then(|| scope.workspace.clone());
-                (crate::core(cx).clone(), ws)
-            });
+            let allow_plugins =
+                spec.kind == backend::Kind::Chat && who.council.is_none() && who.subject.is_none();
+            let plugin_filter = Arc::new(RwLock::new(plugin_filter));
             let tx = cx.global::<Sessions>().tx.clone();
+            let plugins = allow_plugins.then(|| {
+                let workspace = (!scope.workspace.is_empty()).then(|| scope.workspace.clone());
+                Arc::new(SessionPlugins {
+                    core: crate::core(cx).clone(),
+                    workspace,
+                    filter: plugin_filter.clone(),
+                    me: cx.weak_entity(),
+                    tx: tx.clone(),
+                }) as Arc<dyn tools::PluginHost>
+            });
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core, plugins));
             let backend = configured(spec.provider, cx);
             let mut s = Self::new(spec, past, who, seat, scope, backend);
+            s.plugin_filter = plugin_filter;
             s.worker = worker;
             if matches!(s.worker, Some(Worker::Step(_))) {
                 cx.observe(&crate::settings::Settings::global(cx), |s, _, _| {
@@ -1591,6 +1707,7 @@ impl Session {
             seat,
             worker: None,
             worker_scope: None,
+            plugin_filter: Arc::new(RwLock::new(PluginFilter::default())),
             step_tree: None,
             tokens: 0,
             failure: None,

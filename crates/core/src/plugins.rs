@@ -100,6 +100,43 @@ pub struct Docs {
     pub run: Option<Vec<String>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Exposure {
+    #[default]
+    Direct,
+    Search,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginFilter {
+    Exclude(BTreeSet<String>),
+    Allow(BTreeSet<String>),
+}
+
+impl Default for PluginFilter {
+    fn default() -> Self {
+        Self::Exclude(BTreeSet::new())
+    }
+}
+
+impl PluginFilter {
+    pub fn allows(&self, id: &str) -> bool {
+        match self {
+            Self::Exclude(off) => !off.contains(id),
+            Self::Allow(on) => on.contains(id),
+        }
+    }
+
+    pub fn narrowed(&self, requested: Option<&[String]>) -> Self {
+        match requested {
+            None => self.clone(),
+            Some(ids) => Self::Allow(ids.iter().filter(|id| self.allows(id)).cloned().collect()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mcp {
@@ -110,6 +147,8 @@ pub struct Mcp {
     pub tools: Option<Vec<String>>,
     #[serde(default)]
     pub always_confirm: Vec<String>,
+    #[serde(default)]
+    pub exposure: Exposure,
     #[serde(default)]
     pub binary: BTreeMap<String, Binary>,
 }
@@ -3785,5 +3824,26 @@ source = ["pg-dev", "args", "updated"]
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn mcp_exposure_defaults_to_direct_and_accepts_search() {
+        let default = parse(
+            "detached = 2\nid = \"p\"\nname = \"P\"\n[mcp]\nrun = [\"fake-mcp\"]\n",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(default.mcp.unwrap().exposure, Exposure::Direct);
+        let search = parse(
+            "detached = 2\nid = \"p\"\nname = \"P\"\n[mcp]\nrun = [\"fake-mcp\"]\nexposure = \"search\"\n",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(search.mcp.unwrap().exposure, Exposure::Search);
+        let bad = err(parse(
+            "detached = 2\nid = \"p\"\nname = \"P\"\n[mcp]\nrun = [\"fake-mcp\"]\nexposure = \"lazy\"\n",
+            &[],
+        ));
+        assert!(bad.contains("direct") && bad.contains("search"), "{bad}");
     }
 }

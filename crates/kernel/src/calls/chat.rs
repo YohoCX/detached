@@ -100,6 +100,7 @@ pub enum ChatAction {
         entry: String,
     },
     Setting(Setting),
+    TogglePlugin(String),
     SaveDefaults,
     Provider(String),
     Trust {
@@ -730,6 +731,12 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
                 return Err(error("This agent does not support that mode"));
             }
             chat.set(setting, cx)?;
+        }
+        ChatAction::TogglePlugin(id) => {
+            if chat.terminal {
+                return Err(error("The chat is in a terminal"));
+            }
+            chat.toggle_plugin(id, cx)?;
         }
         ChatAction::Provider(id) => {
             let p = provider(&id)?;

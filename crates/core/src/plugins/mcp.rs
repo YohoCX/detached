@@ -298,22 +298,39 @@ fn fetch_live(
     Ok(tools)
 }
 
-/// Lists tools from `plugin`'s MCP server, answering from the disk cache when valid.
-pub fn list_tools(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<ToolInfo>> {
-    verify_mcp(state, plugin)?;
-    let slot = state
-        .plugin_mcp
-        .slot(&plugin.scope, &plugin.manifest.id, Service::Mcp);
+fn cached_in_slot(
+    state: &AppState,
+    plugin: &Plugin,
+    slot: &Arc<Mutex<Slot>>,
+) -> Option<Vec<ToolInfo>> {
     {
         let s = slot.lock().unwrap();
         if s.hash == plugin.hash
             && s.server.as_ref().is_some_and(|srv| srv.alive())
             && let Some(tools) = &s.cached_tools
         {
-            return Ok(tools.clone());
+            return Some(tools.clone());
         }
     }
-    if let Some(tools) = read_cache(state, plugin) {
+    read_cache(state, plugin)
+}
+
+/// Lists tools from memory or disk cache only, without starting the server.
+pub fn cached_tools(state: &AppState, plugin: &Plugin) -> Option<Vec<ToolInfo>> {
+    verify_mcp(state, plugin).ok()?;
+    let slot = state
+        .plugin_mcp
+        .slot(&plugin.scope, &plugin.manifest.id, Service::Mcp);
+    cached_in_slot(state, plugin, &slot)
+}
+
+/// Lists tools from `plugin`'s MCP server, answering from the disk cache when valid.
+pub fn list_tools(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<ToolInfo>> {
+    verify_mcp(state, plugin)?;
+    let slot = state
+        .plugin_mcp
+        .slot(&plugin.scope, &plugin.manifest.id, Service::Mcp);
+    if let Some(tools) = cached_in_slot(state, plugin, &slot) {
         return Ok(tools);
     }
     fetch_live(state, plugin, &slot, cancel)

@@ -19,9 +19,9 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 ## Public API
 - `Manifest` — `plugin.toml`: `detached = 1 | 2`, `id`, `name`, optional `tabs`, `actions`,
   `schedules`, `worktree`, `themes`; `detached = 2` also adds `[mcp]` (`run`, optional `prefix` ≤
-  16, `tools`, `always_confirm`, `binary.<target>` with `url`, `sha256`, `size`), `[docs]` (optional
-  `run` sharing `[mcp]` when omitted or matching), `[[secrets]]` (with optional `default`), and
-  `[[hooks]]`.
+  16, `tools`, `always_confirm`, `exposure = "direct" | "search"`, `binary.<target>` with `url`,
+  `sha256`, `size`), `[docs]` (optional `run` sharing `[mcp]` when omitted or matching),
+  `[[secrets]]` (with optional `default`), and `[[hooks]]`.
 - `plugins::log` — per-`(scope, id)` 256 KB ring log under `cache_dir/plugins` recording MCP/docs
   stderr, command runs (argv, exit, duration), hook runs, dev reloads and errors with plugin secret
   values redacted.
@@ -30,8 +30,9 @@ resolves the commands their tabs and worktree recipes run. The UI side is
   `install`/`update` into a temp dir (entering consent), and `ensure_binary`/`verify_binary` caching
   `[mcp.binary.<target>]` executables under `data_dir/plugin-bins/<sha256>/`.
 - `plugins::mcp` — stdio JSON-RPC 2.0 client and process pool keyed by `(scope, id, service)`,
-  disk-cached `tools/list` under `cache_dir/plugin-mcp` keyed by scope, id and plugin hash, 36-char
-  `<prefix>__<tool>` cap.
+  disk-cached `tools/list` under `cache_dir/plugin-mcp` keyed by scope, id and plugin hash
+  (`cached_tools` reads caches without spawning), 36-char `<prefix>__<tool>` cap.
+- `PluginFilter` — per-session exclude set or per-worker allowlist narrowing what a session exposes.
 - `ext_docs` — `DocsProvider` contract (`docs/search {query, limit}`, `docs/get {id}`), kept apart
   from git-backed `core::docs`, backing palette search, read-only tabs, prompt chips and `detached_read`.
 - `plugins::check` — headless authoring tools used by `detached-cli` without a window or config dir:

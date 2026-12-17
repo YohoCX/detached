@@ -502,6 +502,7 @@ mod tests {
             branch: "stage".into(),
             request_id: None,
             budget: Some(500),
+            plugins: None,
             steps: ["First change", "Second change"]
                 .map(|item| Step {
                     item: item.into(),

@@ -2,7 +2,7 @@
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use detached_core::adapters::{self, CLAUDE, Config, PROVIDERS, Provider};
 use detached_core::backend::{
@@ -11,6 +11,7 @@ use detached_core::backend::{
 use detached_core::chat_index::{self, Entry, Home};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
+use detached_core::plugins::PluginFilter;
 use detached_core::sessions::MAIN;
 use detached_core::trust::{self, Project};
 use detached_core::types::RepoInfo;
@@ -64,6 +65,7 @@ pub struct Chat {
     mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub disabled_plugins: BTreeSet<String>,
     /// The repo's own settings, for the user to trust.
     pub review: Option<Project>,
     /// The key of the settings put off or trusted here, whatever their bytes.
@@ -120,6 +122,7 @@ impl Chat {
             mode: choices.mode,
             model: choices.model,
             effort: choices.effort,
+            disabled_plugins: BTreeSet::new(),
             review: None,
             dismissed: None,
             accepted: None,
@@ -196,9 +199,12 @@ impl Chat {
                 .map(|r| (r.name.clone(), r.path.clone()))
                 .collect();
         }
+        let filter = PluginFilter::Exclude(self.disabled_plugins.clone());
         let s = match self.owner.clone() {
-            Some(owner) => Session::open_in_workset(spec, past, repos, owner, cx),
-            None => Session::open_scoped(spec, past, repos, cx),
+            Some(owner) => {
+                Session::open_in_workset_with_plugins(spec, past, repos, owner, filter, cx)
+            }
+            None => Session::open_scoped_with_plugins(spec, past, repos, filter, cx),
         };
         s.update(cx, |s, cx| {
             s.set_visible(self.visible, cx);
@@ -249,6 +255,7 @@ impl Chat {
                 self.model = home.model;
                 self.effort = home.effort;
                 self.all_repos = home.all_repos;
+                self.disabled_plugins = home.disabled_plugins;
             }
             self.open(Some(id), cx);
         }
@@ -577,6 +584,7 @@ impl Chat {
             model: self.model.clone(),
             effort: self.effort.clone(),
             all_repos: self.all_repos,
+            disabled_plugins: self.disabled_plugins.clone(),
             ..Home::default()
         };
         if self.home.as_ref() == Some(&(id.clone(), home.clone())) || !self.shows(&id, cx) {
@@ -747,6 +755,32 @@ impl Chat {
             Setting::Mode(m) => self.mode = Some(m),
             Setting::Model(m) => self.model = Some(m),
             Setting::Effort(e) => self.effort = Some(e),
+        }
+        self.place(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn plugin_enabled(&self, id: &str) -> bool {
+        !self.disabled_plugins.contains(id)
+    }
+
+    pub fn toggle_plugin(&mut self, id: String, cx: &mut Context<Self>) -> Result<()> {
+        if self.is_mirror() {
+            return Err(Error::Other("The chat belongs to a remote host".into()));
+        }
+        if self.live(cx).is_some_and(|s| s.read(cx).is_worker()) {
+            return Err(Error::Other(
+                "A worker's plugins are fixed by its conductor.".into(),
+            ));
+        }
+        if !self.disabled_plugins.remove(&id) {
+            self.disabled_plugins.insert(id);
+        }
+        self.configured = true;
+        if let Some(s) = self.live(cx) {
+            let filter = PluginFilter::Exclude(self.disabled_plugins.clone());
+            s.update(cx, |s, _| s.set_plugin_filter(filter));
         }
         self.place(cx);
         cx.notify();
@@ -987,6 +1021,10 @@ impl Chat {
         self.apply(p, Choices::default());
         let saved = index(cx).and_then(|all| all.get(&id)?.home.clone());
         self.all_repos = saved.as_ref().is_some_and(|h| h.all_repos);
+        self.disabled_plugins = saved
+            .as_ref()
+            .map(|h| h.disabled_plugins.clone())
+            .unwrap_or_default();
         if let Some(h) = saved.filter(|h| h.provider.as_deref() == Some(p.id)) {
             (self.mode, self.model, self.effort) = (h.mode, h.model, h.effort);
         }
@@ -1098,6 +1136,7 @@ impl Chat {
             return;
         }
         self.end(cx);
+        self.disabled_plugins.clear();
         if let Some((p, choices)) = defaults(cx) {
             self.apply(p, choices);
         }
@@ -1402,6 +1441,8 @@ pub(crate) struct Snapshot {
     mode: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    #[serde(default)]
+    disabled_plugins: BTreeSet<String>,
     review: Option<Project>,
     configured: bool,
     resumed: bool,
@@ -1433,6 +1474,7 @@ pub(crate) fn capture(
                 mode: chat.mode.clone(),
                 model: chat.model.clone(),
                 effort: chat.effort.clone(),
+                disabled_plugins: chat.disabled_plugins.clone(),
                 review: chat.review.clone(),
                 configured: chat.configured,
                 resumed: chat.resumed,
@@ -1530,6 +1572,7 @@ pub(crate) fn project(
             chat.mode = snapshot.mode;
             chat.model = snapshot.model;
             chat.effort = snapshot.effort;
+            chat.disabled_plugins = snapshot.disabled_plugins;
             chat.review = snapshot.review;
             chat.configured = snapshot.configured;
             chat.resumed = snapshot.resumed;
