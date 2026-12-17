@@ -1775,6 +1775,8 @@ fn turn_done_for_closed_session_does_not_leak_into_early() {
         turn: Ok(Turn {
             stop: StopReason::EndTurn,
             tokens: None,
+            cache_read: None,
+            cache_write: None,
         }),
         config: TurnConfig::default(),
     });

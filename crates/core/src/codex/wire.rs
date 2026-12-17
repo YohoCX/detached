@@ -330,7 +330,11 @@ pub(super) fn past_turn(turn: &Value) -> Vec<Update> {
     out
 }
 
-pub(super) fn turn(v: &Value, tokens: Option<(u64, u64)>) -> std::result::Result<Turn, Failure> {
+pub(super) fn turn(
+    v: &Value,
+    tokens: Option<(u64, u64)>,
+    cache_read: Option<u64>,
+) -> std::result::Result<Turn, Failure> {
     let stop = match v["status"].as_str() {
         Some("interrupted") => StopReason::Cancelled,
         Some("completed") => StopReason::EndTurn,
@@ -344,7 +348,12 @@ pub(super) fn turn(v: &Value, tokens: Option<(u64, u64)>) -> std::result::Result
             });
         }
     };
-    Ok(Turn { stop, tokens })
+    Ok(Turn {
+        stop,
+        tokens,
+        cache_read,
+        cache_write: None,
+    })
 }
 
 /// A failed turn's cause from `codexErrorInfo`: a name, or an object with the name as its key.

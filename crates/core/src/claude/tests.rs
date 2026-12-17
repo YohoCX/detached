@@ -1130,3 +1130,21 @@ fn an_idle_session_a_slash_command_or_a_claude_without_replay_leaves_a_steer_to_
     let (said, _) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
     assert!(!said.contains("--replay-user-messages"), "{said}");
 }
+
+#[test]
+fn result_usage_extracts_cache_read_and_write_tokens() {
+    assert_eq!(
+        result_usage(&json!({
+            "input_tokens": 100,
+            "output_tokens": 10,
+            "cache_read_input_tokens": 420,
+            "cache_creation_input_tokens": 180,
+        })),
+        (Some((100, 10)), Some(420), Some(180))
+    );
+    assert_eq!(
+        result_usage(&json!({"input_tokens": 50, "output_tokens": 5})),
+        (Some((50, 5)), None, None)
+    );
+    assert_eq!(result_usage(&json!({})), (None, None, None));
+}

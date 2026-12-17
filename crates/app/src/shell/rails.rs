@@ -423,7 +423,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         row.role(Role::Button)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover))
-            .on_hint_click(|_, _, cx| settings::open(cx, "agents"))
+            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
     });
     let keyboard_summary = focused_summary.map(|(id, lines)| {
         div()

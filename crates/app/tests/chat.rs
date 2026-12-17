@@ -5287,6 +5287,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
             id: format!("earlier-{n}"),
             session: format!("worker-{n}"),
             provider: CLAUDE.id.into(),
+            kind: Default::default(),
             finished_at_ms: 0,
             metrics: Metrics {
                 model: model.clone(),

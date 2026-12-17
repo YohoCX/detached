@@ -46,4 +46,5 @@ mod theme;
 mod tour;
 mod tracker;
 mod update;
+mod usage;
 mod worktrees;

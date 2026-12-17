@@ -77,7 +77,7 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
         assert!(tip.contains("Resets in"), "{tip}");
     }
     app.click("rail.limit.claude.Week");
-    assert!(app.find("settings").is_some_and(|e| e.visible()));
+    assert!(app.find("usage").is_some_and(|e| e.visible()));
     app.press("escape");
     app.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
 }

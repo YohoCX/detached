@@ -982,6 +982,8 @@ impl backend::Session for Open {
             let turn = Turn {
                 stop: StopReason::Cancelled,
                 tokens: None,
+                cache_read: None,
+                cache_write: None,
             };
             demux.got(Event::Ended(
                 self.id.clone(),
@@ -1589,9 +1591,16 @@ impl Adapter {
         self.cx
             .send_request(PromptRequest::new(session.to_string(), blocks))
             .on_receiving_result(async move |r| {
-                let turn = r.map(|r| Turn {
-                    stop: stop(r.stop_reason),
-                    tokens: r.usage.map(|u| (u.input_tokens, u.output_tokens)),
+                let turn = r.map(|r| {
+                    let tokens = r.usage.as_ref().map(|u| (u.input_tokens, u.output_tokens));
+                    let cache_read = r.usage.as_ref().and_then(|u| u.cached_read_tokens);
+                    let cache_write = r.usage.as_ref().and_then(|u| u.cached_write_tokens);
+                    Turn {
+                        stop: stop(r.stop_reason),
+                        tokens,
+                        cache_read,
+                        cache_write,
+                    }
                 });
                 let turn = turn.map_err(|e| {
                     let text = e.to_string();

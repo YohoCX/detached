@@ -5430,3 +5430,102 @@ fn host_tools_hides_forge_from_workers_and_draft_chats(cx: &mut TestAppContext) 
     assert!(!has_forge(Identity::of(Kind::Draft, &f.repo)));
     assert!(!has_forge(Identity::subject(&f.repo, None)));
 }
+
+#[gpui::test]
+fn acp_multi_step_usage_accumulates_cost_and_turn_usage_wins(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Acp);
+    let s = open(&f, Kind::Chat, cx);
+    let run_ask = |cx: &mut TestAppContext, updates: Vec<Update>| {
+        let from = s.read_with(cx, |s, _| s.items.len());
+        s.update(cx, |s, cx| s.prompt("ask".into(), cx));
+        wait_until(cx, |cx| asked(&s, from, cx).is_some());
+        let id = cx.read(|cx| asked(&s, from, cx).unwrap().0);
+        s.update(cx, |s, cx| {
+            for u in updates {
+                s.update(u, cx);
+            }
+            s.answer(&id, Answer::Once, cx).unwrap();
+        });
+        wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    };
+    let usage = |c: f64| Update::Usage {
+        used: 100,
+        size: 1_000,
+        cost: Some(c),
+        parts: vec![],
+    };
+
+    // Multi-step cumulative UsageUpdate within turn 1 ($0.02 -> $0.05 -> $0.11 = $0.11).
+    run_ask(cx, vec![usage(0.02), usage(0.05), usage(0.11)]);
+    assert_eq!(s.read_with(cx, |s, _| s.cost), Some(0.11));
+
+    // Multi-step cumulative UsageUpdate within turn 2 ($0.14 -> $0.20 = $0.09 delta).
+    run_ask(cx, vec![usage(0.14), usage(0.20)]);
+    assert_eq!(s.read_with(cx, |s, _| s.cost), Some(0.20));
+
+    // Once TurnUsage reports an authoritative cost, later Usage updates do not overwrite it.
+    run_ask(
+        cx,
+        vec![
+            usage(0.25),
+            Update::TurnUsage {
+                tokens: Some((50, 10)),
+                cache_read: None,
+                cache_write: None,
+                cost: Some(0.07),
+            },
+            usage(0.99),
+        ],
+    );
+
+    let store = run_record::Store::open(&f.core, Path::new(&f.repo)).unwrap();
+    wait_until(cx, |_| store.turns().is_ok_and(|t| t.len() == 3));
+    let mut turns = store.turns().unwrap();
+    turns.sort_by_key(|t| t.finished_at_ms);
+    let costs: Vec<f64> = turns.iter().map(|t| t.cost.unwrap()).collect();
+    assert!((costs[0] - 0.11).abs() < 1e-9, "{costs:?}");
+    assert!((costs[1] - 0.09).abs() < 1e-9, "{costs:?}");
+    assert!((costs[2] - 0.07).abs() < 1e-9, "{costs:?}");
+}
+
+#[gpui::test]
+fn council_and_draft_turns_persist_their_turn_kind(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let seat = Seat {
+        who: crate::host::Identity {
+            subject: None,
+            can: &[],
+            council: Some(crate::host::Scope {
+                run: "run-1".into(),
+                participant: "p1".into(),
+                finding: None,
+            }),
+            session: None,
+            workset: None,
+            repos: None,
+            repo: Some(f.repo.clone()),
+        },
+        accept: Some(f.repo.clone()),
+    };
+    let council = cx.update(|cx| Session::open_as(f.spec(Kind::Chat), None, Some(seat), cx));
+    wait_until(cx, |cx| council.read(cx).state == State::Idle);
+    assert_eq!(turn(&council, "say verdict", cx), "verdict");
+    let repo_store = run_record::Store::open(&f.core, Path::new(&f.repo)).unwrap();
+    wait_until(cx, |_| {
+        repo_store
+            .turns()
+            .is_ok_and(|t| t.iter().any(|r| r.kind == TurnKind::Council))
+    });
+
+    let scratch = f.dir.path().join("not-a-repo");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let draft_spec = Spec::new(f.provider, scratch.to_str().unwrap(), Kind::Draft);
+    let draft = open_spec(draft_spec, None, cx);
+    assert_eq!(turn(&draft, "say subject", cx), "subject");
+    let global_store = run_record::Store::open_global(&f.core).unwrap();
+    wait_until(cx, |_| {
+        global_store
+            .turns()
+            .is_ok_and(|t| t.iter().any(|r| r.kind == TurnKind::Draft))
+    });
+}

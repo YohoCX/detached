@@ -729,6 +729,10 @@ pub enum Update {
     /// Final usage, including results that end in an error.
     TurnUsage {
         tokens: Option<(u64, u64)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_read: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_write: Option<u64>,
         cost: Option<f64>,
     },
     Config(Vec<Config>),
@@ -950,6 +954,8 @@ pub struct Turn {
     pub stop: StopReason,
     /// Input and output tokens, when the agent says.
     pub tokens: Option<(u64, u64)>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

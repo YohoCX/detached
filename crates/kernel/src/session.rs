@@ -24,7 +24,7 @@ use detached_core::git::snapshot::Restore;
 use detached_core::host::{self as tools, Act, Call};
 use detached_core::limits as quota;
 use detached_core::processes::gate;
-use detached_core::run_record::{self, LimitShare, Metrics, TurnOutcome, TurnRecord};
+use detached_core::run_record::{self, LimitShare, Metrics, TurnKind, TurnOutcome, TurnRecord};
 use detached_core::sessions;
 use detached_core::skills::Skills;
 use detached_core::state::AppState;
@@ -3403,17 +3403,34 @@ impl Session {
                 parts,
             } => {
                 (self.usage, self.parts) = (Some((used, size)), parts);
-                self.cost = cost.or(self.cost);
+                if let Some(c) = cost.filter(|c| c.is_finite() && *c >= 0.) {
+                    if let Some(turn) = &mut self.turn
+                        && turn.reported.is_none()
+                    {
+                        let delta = self.cost.map_or(c, |prev| (c - prev).max(0.));
+                        if delta.is_finite() {
+                            turn.cost = Some(turn.cost.unwrap_or(0.) + delta);
+                        }
+                    }
+                    self.cost = Some(c);
+                }
             }
             Update::ActualModel(model) => {
                 if let Some(turn) = &mut self.turn {
                     turn.metrics.model = Some(model);
                 }
             }
-            Update::TurnUsage { tokens, cost } => {
+            Update::TurnUsage {
+                tokens,
+                cache_read,
+                cache_write,
+                cost,
+            } => {
                 if let Some(turn) = &mut self.turn {
                     turn.metrics.tokens = tokens;
-                    turn.cost = cost;
+                    turn.metrics.cache_read = cache_read.or(turn.metrics.cache_read);
+                    turn.metrics.cache_write = cache_write.or(turn.metrics.cache_write);
+                    turn.cost = cost.or(turn.cost);
                     turn.reported = Some((cx.background_executor().now(), council_record::now()));
                 }
             }
@@ -3516,6 +3533,8 @@ impl Session {
             _ => None,
         };
         let tokens = r.as_ref().ok().and_then(|t| t.tokens);
+        let cache_read = r.as_ref().ok().and_then(|t| t.cache_read);
+        let cache_write = r.as_ref().ok().and_then(|t| t.cache_write);
         let transient = matches!(&r, Err(f) if f.cause == Some(Cause::Transient));
         let stop = match r {
             Ok(t) => Some(t.stop),
@@ -3532,6 +3551,8 @@ impl Session {
             Some(mut turn) => {
                 let starts = std::mem::take(&mut turn.starts);
                 turn.metrics.tokens = tokens.or(turn.metrics.tokens);
+                turn.metrics.cache_read = cache_read.or(turn.metrics.cache_read);
+                turn.metrics.cache_write = cache_write.or(turn.metrics.cache_write);
                 turn.metrics.model = turn.metrics.model.or_else(|| config.model.clone());
                 let outcome = stop.map_or(TurnOutcome::Failed, TurnOutcome::Stopped);
                 (
@@ -3767,10 +3788,24 @@ impl Session {
         let Some(session) = self.id.clone() else {
             return (ms, None);
         };
+        let kind = if self.who.council.is_some() {
+            TurnKind::Council
+        } else if matches!(self.worker, Some(Worker::Step(_))) {
+            TurnKind::Step
+        } else if matches!(self.worker, Some(Worker::Brief)) {
+            TurnKind::Worker
+        } else if self.spec.session_chat {
+            TurnKind::Mission
+        } else if self.spec.kind == backend::Kind::Draft {
+            TurnKind::Draft
+        } else {
+            TurnKind::Chat
+        };
         let record = Arc::new(TurnRecord {
             id: backend::random(),
             session,
             provider: self.spec.provider.id.into(),
+            kind,
             finished_at_ms,
             metrics: turn.metrics,
             outcome,
@@ -3779,13 +3814,20 @@ impl Session {
             effort,
         });
         self.last_run = Some(record.clone());
-        if self.who.council.is_some() {
-            return (ms, Some(record));
-        }
         let to_save = record.clone();
-        let (core, repo) = (crate::core(cx).clone(), self.spec.repo.clone());
+        let store_repo = if self.who.council.is_some() {
+            self.who
+                .repo
+                .as_deref()
+                .or_else(|| self.who.subject.as_ref().map(|s| s.repo.as_str()))
+                .unwrap_or(&self.spec.repo)
+                .to_owned()
+        } else {
+            self.spec.repo.clone()
+        };
+        let core = crate::core(cx).clone();
         let saved = blocking::run(cx, move || {
-            run_record::Store::open(&core, Path::new(&repo))?.save_turn(&to_save)
+            run_record::Store::open(&core, Path::new(&store_repo))?.save_turn(&to_save)
         });
         crate::spawn(cx, async move |cx| {
             if let Err(e) = saved.await {

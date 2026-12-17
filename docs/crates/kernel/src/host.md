@@ -33,6 +33,7 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
    through `RESOLVERS` (including `trackerIssue(key, tracker)` with `transitions`, `trackerSearch(query, tracker, limit)`,
    and `trackerProjects` with `issueTypes`, plus `jiraIssue`/`jiraSearch`/`jiraProjects` aliases via `detached_core::tracker`,
+   `usage(period, groupBy)` via `detached_core::usage`,
    and forge reads `Repo.mr(number)`, `Repo.issue(number)`, `Repo.pipelines(all)`, `MergeRequest.threads`/
    `pipelines`/`diff`, `Pipeline.jobs`, and `Job.log(tail, page)` via `detached_core::forge`). A field lacking data records a `Need` and is `null` with an error.
 3. With needs, `hold` takes one `Interest` per distinct need (`forge::mrs` open or all,

@@ -62,13 +62,20 @@ impl LimitShare {
 pub struct Metrics {
     pub model: Option<String>,
     pub tokens: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<u64>,
     pub duration_ms: u64,
     pub limit_share: Vec<LimitShare>,
 }
 
 impl Metrics {
     pub fn total_tokens(&self) -> u64 {
-        self.tokens.map_or(0, |(i, o)| i.saturating_add(o))
+        self.tokens
+            .map_or(0, |(i, o)| i.saturating_add(o))
+            .saturating_add(self.cache_read.unwrap_or(0))
+            .saturating_add(self.cache_write.unwrap_or(0))
     }
 
     pub fn add_turn(&mut self, turn: &Self) {
@@ -78,6 +85,12 @@ impl Metrics {
         if let Some((i, o)) = turn.tokens {
             let (input, output) = self.tokens.unwrap_or_default();
             self.tokens = Some((input.saturating_add(i), output.saturating_add(o)));
+        }
+        if let Some(c) = turn.cache_read {
+            self.cache_read = Some(self.cache_read.unwrap_or(0).saturating_add(c));
+        }
+        if let Some(c) = turn.cache_write {
+            self.cache_write = Some(self.cache_write.unwrap_or(0).saturating_add(c));
         }
         self.duration_ms = self.duration_ms.saturating_add(turn.duration_ms);
         for share in &turn.limit_share {
@@ -94,11 +107,51 @@ impl Metrics {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnKind {
+    #[default]
+    Chat,
+    Mission,
+    Worker,
+    Step,
+    Council,
+    Draft,
+}
+
+impl TurnKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Mission => "mission",
+            Self::Worker => "worker",
+            Self::Step => "step",
+            Self::Council => "council",
+            Self::Draft => "draft",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat",
+            Self::Mission => "Mission",
+            Self::Worker => "Worker",
+            Self::Step => "Plan step",
+            Self::Council => "Council",
+            Self::Draft => "Draft",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TurnRecord {
     pub id: String,
     pub session: String,
     pub provider: String,
+    #[serde(default)]
+    pub kind: TurnKind,
     pub finished_at_ms: i64,
     pub metrics: Metrics,
     pub outcome: TurnOutcome,
@@ -160,16 +213,24 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn open_global(core: &AppState) -> Result<Self> {
+        Ok(Self {
+            runs: store::real_root(&core.data_dir)?.join("runs"),
+            loops: None,
+        })
+    }
+
     pub fn open(core: &AppState, cwd: &Path) -> Result<Self> {
+        if cwd.as_os_str().is_empty() {
+            return Self::open_global(core);
+        }
         match RepoStore::open(core, cwd) {
             Ok(repo) => Ok(Self {
                 runs: repo.local.join("runs"),
                 loops: Some(repo.local.join("loop")),
             }),
-            Err(Error::Git { .. }) => Ok(Self {
-                runs: store::real_root(&core.data_dir)?.join("runs"),
-                loops: None,
-            }),
+            Err(Error::Git { .. }) => Self::open_global(core),
+            Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Self::open_global(core),
             Err(e) => Err(e),
         }
     }
@@ -579,6 +640,7 @@ mod tests {
             id: format!("worker-{n}"),
             session: format!("session-{n}"),
             provider: "claude".into(),
+            kind: TurnKind::Worker,
             finished_at_ms: n as i64,
             metrics: Metrics {
                 model: Some("actual-model".into()),
@@ -663,6 +725,8 @@ mod tests {
         let metrics = Metrics {
             model: Some("actual-model".into()),
             tokens: Some((100, 10)),
+            cache_read: None,
+            cache_write: None,
             duration_ms: 1500,
             limit_share: vec![LimitShare {
                 window: "Week".into(),
@@ -674,6 +738,7 @@ mod tests {
             id: "turn-1".into(),
             session: "session-1".into(),
             provider: "claude".into(),
+            kind: TurnKind::Chat,
             finished_at_ms: 4,
             metrics: metrics.clone(),
             outcome: TurnOutcome::Stopped(StopReason::EndTurn),

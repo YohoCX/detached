@@ -19,6 +19,7 @@ type Query {
   jiraSearch(jql: String, limit: Int): [TrackerIssue!]
   jiraProjects: [TrackerProject!]
   skills(query: String, name: String): [Skill!] # active skills across this session's sources; omit query to list all
+  usage(period: UsagePeriod, groupBy: UsageGroup): UsageReport
 }
 type Mission {
   revision: Int!  stage: MissionStage!  goal: String!  limits: String!  acceptance: String!
@@ -112,3 +113,17 @@ type TrackerIssue {
 type TrackerComment { id: ID!  author: String!  body: String!  created: String! }
 type TrackerTransition { id: ID!  name: String!  toStatus: String!  toCategory: String! }
 type TrackerProject { key: String!  name: String!  tracker: String!  issueTypes: [String!]! }
+enum UsagePeriod { TODAY DAYS_7 DAYS_30 ALL }
+enum UsageGroup { PROVIDER MODEL REPO KIND SESSION DAY }
+type UsageReport {
+  period: UsagePeriod!  groupBy: UsageGroup!  totals: UsageTotals!  rows: [UsageRow!]!
+}
+type UsageTotals {
+  turns: Int!  inputTokens: Int!  outputTokens: Int!  cacheReadTokens: Int!  cacheWriteTokens: Int!
+  totalTokens: Int!  durationMs: Int!  reportedCostUsd: Float  estimatedCostUsd: Float
+  limitShare: [UsageLimitShare!]!
+}
+type UsageRow {
+  key: String!  label: String!  provider: String  repo: String  totals: UsageTotals!
+}
+type UsageLimitShare { window: String!  percent: Float! }
