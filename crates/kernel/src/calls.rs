@@ -158,6 +158,7 @@ pub enum Call {
         action: String,
         row: Option<detached_core::plugins::Row>,
     },
+    PluginGlobalActionPreview(crate::plugins::GlobalActionRef),
     EnvOverrides {
         checkout: String,
     },
@@ -220,6 +221,11 @@ pub enum Call {
         action: String,
         row: Option<detached_core::plugins::Row>,
         preview: crate::plugins::CommandPreview,
+    },
+    RunPluginGlobalAction {
+        target: crate::plugins::GlobalActionRef,
+        title: String,
+        preview: Option<crate::plugins::CommandPreview>,
     },
     OpenPluginTui(crate::plugins::TabRef),
     EditAgents(crate::agents::Edit),
@@ -374,6 +380,7 @@ impl Call {
             | Self::Plugins
             | Self::PluginRows(_)
             | Self::PluginActionPreview { .. }
+            | Self::PluginGlobalActionPreview(_)
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -406,6 +413,7 @@ impl Call {
             | Self::EditSkills { .. }
             | Self::EditPlugin(_)
             | Self::RunPluginAction { .. }
+            | Self::RunPluginGlobalAction { .. }
             | Self::OpenPluginTui(_)
             | Self::EditAgents(_)
             | Self::OpenAgentTerminal { .. }
@@ -1445,6 +1453,7 @@ pub(crate) enum Reply {
     Plugins(Vec<detached_core::plugins::Plugin>),
     PluginRows(Vec<detached_core::plugins::Row>),
     PluginActionPreview(crate::plugins::CommandPreview),
+    PluginActionOutput(crate::plugins::ActionResult),
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
@@ -1767,6 +1776,11 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             row,
             preview,
         } => crate::plugins::run(cx, scope, tab, action, row, preview),
+        Call::RunPluginGlobalAction {
+            target,
+            title,
+            preview,
+        } => crate::plugins::run_global(cx, scope, target, title, preview),
         Call::OpenPluginTui(tab) => crate::plugins::open_tui(tab, scope, cx),
         Call::EditAgents(edit) => crate::agents::edit(edit, cx),
         Call::OpenAgentTerminal { cwd, id, install } => {
@@ -2048,6 +2062,9 @@ fn dispatch(
                 Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),
                 Call::PluginActionPreview { tab, action, row } => {
                     crate::plugins::preview(&core, &workspace, tab, action, row)
+                }
+                Call::PluginGlobalActionPreview(target) => {
+                    crate::plugins::preview_global(&core, &workspace, target)
                 }
                 Call::EnvOverrides { checkout } => {
                     detached_core::secrets::overrides(&core, checkout.as_ref())

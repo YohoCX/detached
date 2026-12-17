@@ -1,14 +1,18 @@
 mod settings;
 mod tab;
 
-use detached_core::plugins::{Plugin, State};
-use gpui_kit::{App, Window};
-use kernel::activity::Activity;
+use detached_core::error::Error;
+use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, State};
+use gpui_kit::{App, ClipboardItem, PromptLevel, Window};
+use kernel::activity::{Activity, Level, Notice, ToastAction};
+use kernel::plugins::{ActionResult, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
 use crate::{dock, shell};
+
+const NEEDS_REPO: &str = "Select a repository first";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "plugin", tab::Docs);
@@ -23,20 +27,169 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 }
 
 pub(crate) fn register_tabs(plugins: &[Plugin], cx: &mut App) -> Vec<Registration> {
-    plugins
+    let mut regs = Vec::new();
+    for p in plugins
         .iter()
         .filter(|p| p.state == State::On && !p.shadowed)
-        .flat_map(|p| p.manifest.tabs.iter().map(move |t| (p, t)))
-        .map(|(p, tab)| {
+    {
+        for tab in &p.manifest.tabs {
             let (plugin, tab_id) = (p.manifest.id.clone(), tab.id.clone());
-            actions::register_plugin(
+            regs.push(actions::register_plugin(
                 cx,
                 &format!("plugin.{plugin}.{tab_id}"),
                 &format!("{} · {}", p.manifest.name, tab.title),
                 move |window, cx| open(&plugin, &tab_id, window, cx),
-            )
+            ));
+        }
+        for action in &p.manifest.actions {
+            let (plugin, action_id) = (p.manifest.id.clone(), action.id.clone());
+            let needs_repo = action.needs_repo();
+            regs.push(actions::register_plugin_when(
+                cx,
+                &format!("plugin.{plugin}.{action_id}"),
+                &format!("{} · {}", p.manifest.name, action.title),
+                move |cx| (needs_repo && dock::active_repo(cx).is_none()).then_some(NEEDS_REPO),
+                move |window, cx| run_global(&plugin, &action_id, window, cx),
+            ));
+        }
+    }
+    regs
+}
+
+fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    let Some((plugin, action)) = kernel::plugins::loaded(cx, scope.id()).and_then(|all| {
+        let p = all
+            .iter()
+            .find(|p| !p.shadowed && p.state == State::On && p.manifest.id == plugin_id)?;
+        let a = p.manifest.actions.iter().find(|a| a.id == action_id)?;
+        Some((p.clone(), a.clone()))
+    }) else {
+        say("Plugin action is unavailable".into(), false, cx);
+        return;
+    };
+    let repo = dock::active_repo(cx);
+    if action.needs_repo() && repo.is_none() {
+        say(NEEDS_REPO.into(), false, cx);
+        return;
+    }
+    let target = GlobalActionRef {
+        install: (&plugin).into(),
+        action: action.id.clone(),
+        repo,
+    };
+    let confirm = action.confirm.is_some();
+    let title = action.title;
+    window
+        .spawn(cx, async move |cx| {
+            let result = async {
+                let preview = if confirm {
+                    let prep = cx
+                        .update(|_, cx| scope.preview_global_plugin_action(cx, target.clone()))
+                        .map_err(|_| Error::Cancelled)?;
+                    let preview = prep.await?;
+                    if let Some(message) = &preview.confirmation {
+                        let detail =
+                            format!("{message}\n\n{:?} {:?}", preview.program, preview.args);
+                        let prompt = cx
+                            .update(|window, cx| {
+                                window.prompt(
+                                    PromptLevel::Warning,
+                                    &preview.title,
+                                    Some(&detail),
+                                    &[&preview.title, "Cancel"],
+                                    cx,
+                                )
+                            })
+                            .map_err(|_| Error::Cancelled)?;
+                        if !matches!(prompt.await, Ok(0)) {
+                            return Ok(None);
+                        }
+                    }
+                    Some(preview)
+                } else {
+                    None
+                };
+                let task = cx
+                    .update(|_, cx| scope.run_global_plugin_action(cx, target, title, preview))
+                    .map_err(|_| Error::Cancelled)?;
+                task.await.map(Some)
+            }
+            .await;
+            let _ = cx.update(|_, cx| match result {
+                Ok(Some(out)) => show_output(out, cx),
+                Ok(None) | Err(Error::Cancelled) => {}
+                Err(e) => say(e.to_string(), true, cx),
+            });
         })
-        .collect()
+        .detach();
+}
+
+fn show_output(out: ActionResult, cx: &mut App) {
+    if let Some(notice) = out.notice {
+        let level = match notice.level {
+            NoticeLevel::Info => Level::Info,
+            NoticeLevel::Warn => Level::Warn,
+            NoticeLevel::Error => Level::Error,
+        };
+        let title = if notice.title.trim().is_empty() {
+            out.title
+        } else {
+            notice.title
+        };
+        let body = notice.body.filter(|b| !b.trim().is_empty());
+        let action = notice
+            .url
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            .map(|u| ("Open".into(), ToastAction::Url(u)));
+        Activity::global(cx).update(cx, |a, cx| {
+            a.notify(
+                Notice {
+                    level,
+                    title,
+                    body,
+                    action,
+                    ..Notice::default()
+                },
+                cx,
+            );
+        });
+        return;
+    }
+    match out.output {
+        ActionOutput::Status => {
+            let line = out
+                .stdout
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{} done", out.title));
+            say(line, false, cx);
+        }
+        ActionOutput::Notice => {
+            let body = out.stdout.trim();
+            Activity::global(cx).update(cx, |a, cx| {
+                a.notify(
+                    Notice {
+                        title: out.title,
+                        body: (!body.is_empty()).then(|| body.to_owned()),
+                        ..Notice::default()
+                    },
+                    cx,
+                );
+            });
+        }
+        ActionOutput::Clipboard => {
+            let text = out.stdout.trim_end_matches(['\r', '\n']);
+            if text.is_empty() {
+                say(format!("{}: nothing to copy", out.title), false, cx);
+            } else {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                say(format!("Copied: {}", out.title), false, cx);
+            }
+        }
+    }
 }
 
 fn open(plugin: &str, tab: &str, window: &mut Window, cx: &mut App) {

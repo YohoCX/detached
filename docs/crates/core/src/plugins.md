@@ -12,7 +12,7 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 [app plugins](../../app/src/plugins.md).
 
 ## Public API
-- `Manifest` — `plugin.toml`: `detached = 1`, `id`, `name`, optional `tabs`, `worktree`, `themes`.
+- `Manifest` — `plugin.toml`: `detached = 1 | 2`, `id`, `name`, optional `tabs`, `actions`, `worktree`, `themes`.
 - `list(state, ws)` — global installs plus the workspace's, with `State` (`Off`, `On`, `Consent`,
   `Broken`) and `shadowed`; `active(state, ws, id)` — the unshadowed install of an id.
 - `install(state, from, scope)` copies a folder in the off state; `update` replaces the copy of the
@@ -20,7 +20,8 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - `provider(state, ws)` — the worktree provider; `Plugin::provider()` / `Provider::load(state)`
   record and reload the one a session used.
 - `spec`, `with_spec`, `execute(…, confirmed, cancel)` — resolve and spawn a `Cmd` after the
-  consent check; `run(spec, cancel)` collects output; `rows`/`rows_for` parse a tab's source.
+  consent check; `run(spec, cancel)` collects output; `rows`/`rows_for` parse a tab's source;
+  `resolve_context` reads git branch/head for global actions; `parse_notice` parses `{"notice": ...}` stdout.
 
 ## Flow
 1. A global install lives in `config/plugins/<id>`, a workspace one in
