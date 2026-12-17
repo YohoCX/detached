@@ -3,6 +3,7 @@ checked: 2026-12-17
 covers:
   - crates/core/src/plugins.rs
   - crates/core/src/plugins/mcp.rs
+  - crates/core/src/plugins/check.rs
   - crates/core/src/git/worktree.rs
 ---
 # Folder plugin manifests
@@ -19,6 +20,19 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - `plugins::mcp` — one stdio MCP process per `(scope, id)`, disk-cached `tools/list` under
   `cache_dir/plugin-mcp` keyed by scope, id and plugin hash, 36-char `<prefix>__<tool>` cap, and
   redacted stderr logs.
+- `plugins::check` — headless authoring tools used by `detached-cli` without a window or config dir:
+  - `scaffold(parent, id, template)` (`detached-cli plugin new <id> --template <mcp|table>`): writes
+    a ready plugin folder (`plugin.toml`, stdlib-only Python script with `{plugin_dir}`, `README.md`).
+    Only templates whose manifest sections exist on this branch (`mcp`, `table`) are enabled; `hook`,
+    `skills` and `tracker` are skipped with a note in CLI help.
+  - `check(dir)` (`detached-cli plugin check [dir]`): strictly validates `plugin.toml` (unknown keys,
+    `detached` version, `id`, paths and `{plugin_dir}` targets, pinned `uvx`/`npx`, 36-char tool-name
+    cap) and `skills/<name>/SKILL.md` front matter when present; prints every problem with its key and
+    exits 1 on any.
+  - `test_plugin(dir, opts, cancel)` (`detached-cli plugin test [dir] [--env K=V] [--call <tool> '<json>'] [--hook <event>]`):
+    runs the `[mcp]` server in a cleaned `DETACHED_*`-free env with secret defaults and `--env`
+    overrides, validates `initialize` and `tools/list` (or one `tools/call`), prints latency and
+    redacted stderr (`--hook` reports that `[[hooks]]` is not on this branch yet).
 - `list(state, ws)` — global installs plus the workspace's, with `State` (`Off`, `On`, `Consent`,
   `Broken`) and `shadowed`; `active(state, ws, id)` — the unshadowed install of an id.
 - `install(state, from, scope)` copies a folder in the off state; `update` replaces the copy of the
@@ -59,12 +73,17 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - A provider that is off or needs review stops the operation with its name. A failed provider
   teardown keeps the checkout, even with force.
 - Ids are `a-z`, `0-9`, `-`, at most 40; the folder must be named by the id.
-- `[mcp] run` expands `{plugin_dir}` in args, runs with the plugin folder as `cwd`, requires pinned
-  versions for `uvx` (`==<version>`) and `npx` (`@<version>`), and receives scoped secrets from
-  `plugin:global:<id>` / `plugin:ws:<ws>:<id>` (redacted from its stderr log and deleted on remove).
+- `{plugin_dir}` expands in all plugin command args except tab action args that contain row
+  placeholders.
+- `[mcp] run` runs with the plugin folder as `cwd`, requires pinned versions for `uvx`
+  (`==<version>`) and `npx` (`@<version>`), and receives scoped secrets from `plugin:global:<id>` /
+  `plugin:ws:<ws>:<id>` (redacted from its stderr log and deleted on remove).
 
 ## Tests
 - `crates/core/src/plugins.rs`: manifest parsing, install/update/remove, scopes and shadowing,
   consent (`a_command_runs_only_while_its_files_are_the_accepted_ones`), argv filling, PATH and env.
+- `crates/core/src/plugins/check.rs`: `scaffold`, `check` (valid and broken manifests, unknown keys,
+  paths, skill front matter, pinned `uvx`/`npx`, tool-name cap), and `test_plugin` against `fake_mcp`.
+- `crates/app/tests/cli.rs`: `detached-cli plugin new`, `plugin check`, and `plugin test` end-to-end.
 - `crates/core/src/sessions/tests.rs`: `mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal`.
-- Run: `cargo test -p detached-core plugins`.
+- Run: `cargo test -p detached-core plugins` and `cargo test -p detached-app --test all cli::`.

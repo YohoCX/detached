@@ -23,12 +23,12 @@ pub const MAX_PREFIX: usize = 16;
 pub const MAX_EXPOSED_NAME: usize = 36;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_BACKOFF: Duration = Duration::from_millis(200);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const STABLE_AFTER: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(50);
-const MAX_PAGES: usize = 16;
+pub(super) const MAX_PAGES: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolInfo {
@@ -217,12 +217,18 @@ pub(crate) fn clear_cache(state: &AppState, scope: &Scope, id: &str) {
 }
 
 fn apply_manifest(plugin: &Plugin, raw: Vec<ToolInfo>) -> Result<Vec<ToolInfo>> {
-    let mcp = plugin
-        .manifest
+    apply_manifest_def(&plugin.manifest, raw)
+}
+
+pub(super) fn apply_manifest_def(
+    manifest: &super::Manifest,
+    raw: Vec<ToolInfo>,
+) -> Result<Vec<ToolInfo>> {
+    let mcp = manifest
         .mcp
         .as_ref()
-        .ok_or_else(|| Error::Other(format!("{} has no MCP server", plugin.manifest.name)))?;
-    let prefix = plugin.mcp_prefix();
+        .ok_or_else(|| Error::Other(format!("{} has no MCP server", manifest.name)))?;
+    let prefix = manifest.mcp_prefix();
     let mut out = Vec::new();
     for mut tool in raw {
         if let Some(allow) = &mcp.tools
@@ -569,7 +575,7 @@ fn fetch_tools(server: &Server, timeout: Duration, cancel: &Cancel) -> Result<Ve
 
 type Waiters = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value>>>>>;
 
-struct Server {
+pub(super) struct Server {
     proc: Proc,
     stdin: Mutex<Option<ChildStdin>>,
     pending: Waiters,
@@ -597,10 +603,24 @@ impl Server {
         cancel: &Cancel,
         stop: &Cancel,
     ) -> Result<Self> {
+        Self::start_with(spec, Some(log), redact, timeout, cancel, stop).map(|(s, _)| s)
+    }
+
+    pub(super) fn start_with(
+        spec: &crate::proc::Spec,
+        log: Option<PathBuf>,
+        redact: Vec<String>,
+        timeout: Duration,
+        cancel: &Cancel,
+        stop: &Cancel,
+    ) -> Result<(Self, Value)> {
         if cancel.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
-        let mut proc = Proc::spawn_logged(spec, log, redact)?;
+        let mut proc = match log {
+            Some(path) => Proc::spawn_logged(spec, path, redact)?,
+            None => Proc::spawn_redacted(spec, redact)?,
+        };
         let stdin = proc
             .stdin
             .take()
@@ -629,9 +649,17 @@ impl Server {
             "capabilities": {},
             "clientInfo": {"name": "detached", "version": env!("CARGO_PKG_VERSION")},
         });
-        server.request("initialize", init, timeout, cancel, Some(stop))?;
+        let init_result = server.request("initialize", init, timeout, cancel, Some(stop))?;
         server.notify("notifications/initialized", None)?;
-        Ok(server)
+        Ok((server, init_result))
+    }
+
+    pub(super) fn finish(self) -> String {
+        self.stdin.lock().unwrap().take();
+        if self.proc.wait(Duration::from_millis(200)).is_none() {
+            self.proc.kill();
+        }
+        self.proc.stderr_after_exit()
     }
 
     fn alive(&self) -> bool {
@@ -657,7 +685,7 @@ impl Server {
         self.write_line(&msg)
     }
 
-    fn request(
+    pub(super) fn request(
         &self,
         method: &str,
         params: Value,

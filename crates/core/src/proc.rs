@@ -258,7 +258,7 @@ pub struct Proc {
 
 impl Proc {
     pub fn spawn(spec: &Spec) -> Result<Proc> {
-        Self::start(spec, Self::command(spec), None, None, None, None)
+        Self::start(spec, Self::command(spec), None, None, None, None, vec![])
     }
 
     pub fn spawn_logged(spec: &Spec, log: PathBuf, redact: Vec<String>) -> Result<Proc> {
@@ -268,8 +268,13 @@ impl Proc {
             None,
             None,
             None,
-            Some((log, redact)),
+            Some(log),
+            redact,
         )
+    }
+
+    pub fn spawn_redacted(spec: &Spec, redact: Vec<String>) -> Result<Proc> {
+        Self::start(spec, Self::command(spec), None, None, None, None, redact)
     }
 
     fn command(spec: &Spec) -> Command {
@@ -291,10 +296,18 @@ impl Proc {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let (cmd, control) = leash::command(spec, temp.as_ref().map(|dir| &dir.lease))?;
-            Self::start(spec, cmd, Some(control), exit_guard, temp, None)
+            Self::start(spec, cmd, Some(control), exit_guard, temp, None, vec![])
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Self::start(spec, Self::command(spec), None, exit_guard, temp, None)
+        Self::start(
+            spec,
+            Self::command(spec),
+            None,
+            exit_guard,
+            temp,
+            None,
+            vec![],
+        )
     }
 
     fn start(
@@ -303,7 +316,8 @@ impl Proc {
         _control: Option<io::PipeWriter>,
         exit_guard: Option<ExitGuard>,
         temp: Option<AgentTemp>,
-        log: Option<(PathBuf, Vec<String>)>,
+        log: Option<PathBuf>,
+        redact: Vec<String>,
     ) -> Result<Proc> {
         cmd.current_dir(&spec.cwd)
             .env_clear()
@@ -327,10 +341,6 @@ impl Proc {
             let tail = stderr.clone();
             thread::spawn(move || {
                 use std::io::Write;
-                let (log, redact) = match log {
-                    Some((p, r)) => (Some(p), r),
-                    None => (None, vec![]),
-                };
                 let mut file = log.and_then(|path| {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);

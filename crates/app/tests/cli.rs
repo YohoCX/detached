@@ -518,3 +518,113 @@ fn cli_install_button_uses_short_label_with_stable_min_width_at_130_percent(
         "Install button reserves scaled min width: {bounds:?}"
     );
 }
+
+#[test]
+fn plugin_new_check_and_test_work_headlessly() {
+    use std::env::consts::EXE_SUFFIX;
+
+    let tmp = tempfile::tempdir().unwrap();
+    for (id, template) in [("demo-mcp", "mcp"), ("demo-table", "table")] {
+        let created = Command::new(CLI)
+            .args(["plugin", "new", id, "--template", template])
+            .current_dir(tmp.path())
+            .env_remove(SOCKET_VAR)
+            .output()
+            .unwrap();
+        assert!(
+            created.status.success(),
+            "new {template}: {}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        let dir = tmp.path().join(id);
+        let checked = Command::new(CLI)
+            .args(["plugin", "check"])
+            .arg(&dir)
+            .env_remove(SOCKET_VAR)
+            .output()
+            .unwrap();
+        assert!(
+            checked.status.success(),
+            "check {template}: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+    }
+
+    // Adding an unknown key fails check with exit 1 and prints its key.
+    let bad_toml = tmp.path().join("demo-mcp/plugin.toml");
+    let mut text = std::fs::read_to_string(&bad_toml).unwrap();
+    text.push_str("unknown_flag = 1\n");
+    std::fs::write(&bad_toml, text).unwrap();
+    let failed = Command::new(CLI)
+        .args(["plugin", "check"])
+        .arg(tmp.path().join("demo-mcp"))
+        .env_remove(SOCKET_VAR)
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("unknown_flag"), "{stderr}");
+
+    // Help notes the templates skipped on this branch.
+    let help = Command::new(CLI)
+        .args(["plugin", "--help"])
+        .env_remove(SOCKET_VAR)
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help_out = String::from_utf8_lossy(&help.stdout);
+    assert!(help_out.contains("hook, skills, tracker"), "{help_out}");
+
+    // Skipped templates report clearly.
+    let skipped = Command::new(CLI)
+        .args(["plugin", "new", "hook-demo", "--template", "hook"])
+        .current_dir(tmp.path())
+        .env_remove(SOCKET_VAR)
+        .output()
+        .unwrap();
+    assert!(!skipped.status.success());
+    let skipped_err = String::from_utf8_lossy(&skipped.stderr);
+    assert!(
+        skipped_err.contains("not available on this branch"),
+        "{skipped_err}"
+    );
+
+    // plugin test runs fake-mcp headlessly with --env and --call, printing latency and redacted stderr.
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        detached_core::testutil::fake_mcp(),
+        bin.join(format!("fake-mcp{EXE_SUFFIX}")),
+    )
+    .unwrap();
+    let mcp_dir = tmp.path().join("fake-demo");
+    std::fs::create_dir_all(&mcp_dir).unwrap();
+    std::fs::write(
+        mcp_dir.join("plugin.toml"),
+        "detached = 2\nid = \"fake-demo\"\nname = \"Fake Demo\"\n\
+         [mcp]\nrun = [\"fake-mcp\"]\n\
+         [[secrets]]\nname = \"API_TOKEN\"\ntitle = \"Token\"\nrequired = true\n",
+    )
+    .unwrap();
+    let secret = "cli-secret-token-9988";
+    let tested = Command::new(CLI)
+        .args(["plugin", "test"])
+        .arg(&mcp_dir)
+        .args(["--env", &format!("PATH={}", bin.display())])
+        .args(["--env", &format!("API_TOKEN={secret}")])
+        .args(["--call", "read_item", r#"{"key":"stderr_env:API_TOKEN"}"#])
+        .env_remove(SOCKET_VAR)
+        .output()
+        .unwrap();
+    assert!(
+        tested.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tested.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&tested.stdout);
+    assert!(stdout.contains("initialize: ok"), "{stdout}");
+    assert!(stdout.contains("tools/call read_item: ok"), "{stdout}");
+    assert!(stdout.contains("total:"), "{stdout}");
+    assert!(stdout.contains("leaked: [redacted]"), "{stdout}");
+    assert!(!stdout.contains(secret), "{stdout}");
+}

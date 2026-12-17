@@ -1,6 +1,7 @@
 //! Plugins from a folder: themes, tabs, commands and MCP servers, installed as a copy,
 //! global or a workspace's own. Commands run only through `spec`, while on and accepted.
 
+pub mod check;
 pub mod mcp;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -280,8 +281,8 @@ impl Plugin {
 
 impl Action {
     pub fn needs_row(&self) -> bool {
-        self.run.iter().skip(1).any(|a| KEY.is_match(a))
-            || self.confirm.as_ref().is_some_and(|text| KEY.is_match(text))
+        self.run.iter().skip(1).any(|a| has_row_key(a))
+            || self.confirm.as_ref().is_some_and(|text| has_row_key(text))
     }
 
     pub fn confirmation(&self, row: Option<&Row>) -> Result<Option<String>> {
@@ -514,15 +515,18 @@ fn with_spec_inner<T>(
     }
     let none = || other(format!("{} has no such command", m.name));
     let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
-    let argv = match cmd {
-        Cmd::Source(t) => tab(t)?.source.clone(),
-        Cmd::Tui(t) => tab(t)?.tui.clone(),
-        Cmd::Action(t, a, row) => tab(t)?
+    let raw_action = match cmd {
+        Cmd::Action(t, a, _) => tab(t)?
             .actions
             .iter()
             .find(|x| x.id == a)
-            .map(|a| fill(&a.run, row))
-            .transpose()?,
+            .map(|a| a.run.clone()),
+        _ => None,
+    };
+    let argv = match cmd {
+        Cmd::Source(t) => tab(t)?.source.clone(),
+        Cmd::Tui(t) => tab(t)?.tui.clone(),
+        Cmd::Action(_, _, row) => raw_action.as_ref().map(|run| fill(run, row)).transpose()?,
         Cmd::Install => m.worktree.map(|w| w.install),
         Cmd::Teardown => m.worktree.map(|w| w.teardown),
         Cmd::Mcp => m.mcp.map(|m| m.run),
@@ -560,13 +564,23 @@ fn with_spec_inner<T>(
         .iter()
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.as_os_str());
-    let args = if matches!(cmd, Cmd::Mcp) {
-        argv[1..]
+    let args = match raw_action {
+        // Expand `{plugin_dir}` only on args without row placeholders so a row value cannot inject it.
+        Some(raw) => raw[1..]
+            .iter()
+            .zip(argv[1..].iter())
+            .map(|(r, a)| {
+                if r.contains("{plugin_dir}") && !has_row_key(r) {
+                    expand_plugin_dir(a, &dir)
+                } else {
+                    OsString::from(a)
+                }
+            })
+            .collect(),
+        None => argv[1..]
             .iter()
             .map(|a| expand_plugin_dir(a, &dir))
-            .collect()
-    } else {
-        argv[1..].iter().map(OsString::from).collect()
+            .collect(),
     };
     let cwd = if matches!(cmd, Cmd::Mcp) {
         dir.clone()
@@ -1052,13 +1066,21 @@ fn program(dir: &Path, name: &str, path: &OsStr) -> Result<PathBuf> {
 
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([A-Za-z0-9_-]+)\}").unwrap());
 
+fn has_row_key(text: &str) -> bool {
+    KEY.captures_iter(text).any(|c| &c[1] != "plugin_dir")
+}
+
 /// `run` with each `{key}` replaced once by the row's value, inside its argument; a value is
 /// never the program nor, unless after a literal `--`, an option.
 fn fill(run: &[String], row: Option<&Row>) -> Result<Vec<String>> {
     let mut dashed = false;
     let mut argv = vec![run[0].clone()];
     for arg in &run[1..] {
-        let Some(first) = KEY.find(arg) else {
+        let Some(first) = KEY
+            .captures_iter(arg)
+            .find(|c| &c[1] != "plugin_dir")
+            .and_then(|c| c.get(0))
+        else {
             dashed |= arg == "--";
             argv.push(arg.clone());
             continue;
@@ -1077,17 +1099,22 @@ fn fill(run: &[String], row: Option<&Row>) -> Result<Vec<String>> {
 }
 
 fn substitute(text: &str, row: Option<&Row>) -> Result<String> {
-    if !KEY.is_match(text) {
+    if !has_row_key(text) {
         return Ok(text.into());
     }
     let row = row.ok_or_else(|| other("This action needs a row"))?;
     let mut bad = None;
-    let value = |c: &Captures| match row.get(&c[1]) {
-        Some(Value::String(s)) => s.clone(),
-        Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
-        _ => {
-            bad.get_or_insert_with(|| c[1].to_string());
-            String::new()
+    let value = |c: &Captures| {
+        if &c[1] == "plugin_dir" {
+            return c[0].to_string();
+        }
+        match row.get(&c[1]) {
+            Some(Value::String(s)) => s.clone(),
+            Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
+            _ => {
+                bad.get_or_insert_with(|| c[1].to_string());
+                String::new()
+            }
         }
     };
     let filled = KEY.replace_all(text, value).into_owned();
@@ -1974,6 +2001,38 @@ mod tests {
             crate::secrets::plugin_names(&sb.state, &Scope::Global, "dir-demo")
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn tab_commands_expand_plugin_dir_without_letting_row_values_inject_it() {
+        let sb = sandbox();
+        let dir = folder(
+            &sb,
+            "tbl-dir",
+            "[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"pg-dev\", \"{plugin_dir}/items.py\"]\n\
+             [[tabs.actions]]\nid = \"a\"\ntitle = \"A\"\nrun = [\"pg-dev\", \"{plugin_dir}/items.py\", \"--\", \"{name}\"]\n\
+             [[tabs.actions]]\nid = \"b\"\ntitle = \"B\"\nrun = [\"pg-dev\", \"{plugin_dir}/items.py\"]\n",
+        );
+        let p = ready(&sb, &dir);
+        assert!(p.manifest.tabs[0].actions[0].needs_row());
+        assert!(!p.manifest.tabs[0].actions[1].needs_row());
+        let src = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
+        assert_eq!(src.args, [p.dir.join("items.py").into_os_string()]);
+        let act = spec(
+            &sb.state,
+            &p,
+            Cmd::Action("t", "a", Some(&row(json!({"name": "{plugin_dir}/secret"})))),
+            sb.dir.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            act.args,
+            [
+                p.dir.join("items.py").into_os_string(),
+                OsString::from("--"),
+                OsString::from("{plugin_dir}/secret"),
+            ]
         );
     }
 }
