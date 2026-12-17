@@ -85,6 +85,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     agents::init(cx);
     waiting::init(cx);
     keep_awake::init(cx);
+    plugins::init(cx);
     session::init(cx);
     chat::init(cx);
     inbox::init(cx);

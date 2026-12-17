@@ -1,6 +1,7 @@
-//! Plugins from a folder: a manifest's themes, tabs and commands, installed as a
-//! copy, global or a workspace's own. A command runs only through `spec`, while the plugin is on
-//! and its files hash to the ones the owner accepted.
+//! Plugins from a folder: themes, tabs, commands and MCP servers, installed as a copy,
+//! global or a workspace's own. Commands run only through `spec`, while on and accepted.
+
+pub mod mcp;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -41,6 +42,30 @@ pub struct Manifest {
     #[serde(default)]
     pub tabs: Vec<Tab>,
     pub worktree: Option<Worktree>,
+    #[serde(default)]
+    pub mcp: Option<Mcp>,
+    #[serde(default)]
+    pub secrets: Vec<Secret>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mcp {
+    pub run: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Secret {
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub default: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,10 +115,11 @@ impl Manifest {
             .iter()
             .flat_map(|t| (t.source.iter().chain(&t.tui)).chain(t.actions.iter().map(|a| &a.run)))
             .chain(self.worktree.iter().flat_map(|w| [&w.install, &w.teardown]))
+            .chain(self.mcp.iter().map(|m| &m.run))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Scope {
     Global,
     Workspace(String),
@@ -131,6 +157,7 @@ pub enum Cmd<'a> {
     Tui(&'a str),
     Install,
     Teardown,
+    Mcp,
 }
 
 #[derive(Debug)]
@@ -326,29 +353,32 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
     if manifest(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
-    let settings = crate::sessions::lock(state)?;
-    let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
-    let parent = dir
-        .parent()
-        .ok_or_else(|| other("Plugin folder has no parent"))?;
-    let staged = tempfile::Builder::new()
-        .prefix(".update-")
-        .tempdir_in(parent)?;
-    let (new, old) = (staged.path().join("new"), staged.path().join("old"));
-    store::copy(&from, &new, &files, &links)?;
-    fs::rename(&dir, &old)?;
-    if let Err(e) = fs::rename(&new, &dir) {
-        fs::rename(&old, &dir)?;
-        return Err(e.into());
+    {
+        let settings = crate::sessions::lock(state)?;
+        let lock = state.locks.get(&dir);
+        let _guard = lock.lock().unwrap();
+        let parent = dir
+            .parent()
+            .ok_or_else(|| other("Plugin folder has no parent"))?;
+        let staged = tempfile::Builder::new()
+            .prefix(".update-")
+            .tempdir_in(parent)?;
+        let (new, old) = (staged.path().join("new"), staged.path().join("old"));
+        store::copy(&from, &new, &files, &links)?;
+        fs::rename(&dir, &old)?;
+        if let Err(e) = fs::rename(&new, &dir) {
+            fs::rename(&old, &dir)?;
+            return Err(e.into());
+        }
+        if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| {
+            entry.get_or_insert_default().source = Some(from.display().to_string());
+        }) {
+            fs::rename(&dir, new)?;
+            fs::rename(&old, dir)?;
+            return Err(e);
+        }
     }
-    if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| {
-        entry.get_or_insert_default().source = Some(from.display().to_string());
-    }) {
-        fs::rename(&dir, new)?;
-        fs::rename(&old, dir)?;
-        return Err(e);
-    }
+    state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     Ok(())
 }
 
@@ -368,31 +398,40 @@ pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
 }
 
 pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
-    let settings = crate::sessions::lock(state)?;
-    let dir = home(state, p)?;
-    let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
-    if !dir.is_dir() {
-        return Err(other("Plugin folder is missing"));
+    {
+        let settings = crate::sessions::lock(state)?;
+        let dir = home(state, p)?;
+        let lock = state.locks.get(&dir);
+        let _guard = lock.lock().unwrap();
+        if !dir.is_dir() {
+            return Err(other("Plugin folder is missing"));
+        }
+        change(&settings, &p.scope, &p.manifest.id, |e| {
+            e.get_or_insert_default().on = on
+        })?;
     }
-    change(&settings, &p.scope, &p.manifest.id, |e| {
-        e.get_or_insert_default().on = on
-    })
+    if !on {
+        state.plugin_mcp.stop(&p.scope, &p.manifest.id);
+    }
+    Ok(())
 }
 
 /// Deletes the copy and its entry; the folder it came from stays.
 pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
-    let settings = crate::sessions::lock(state)?;
-    let dir = home(state, p)?;
-    let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
-    let trash = tempfile::tempdir_in(dir.parent().unwrap())?;
-    let old = trash.path().join("plugin");
-    fs::rename(&dir, &old)?;
-    if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| *entry = None) {
-        fs::rename(old, dir)?;
-        return Err(e);
+    {
+        let settings = crate::sessions::lock(state)?;
+        let dir = home(state, p)?;
+        let lock = state.locks.get(&dir);
+        let _guard = lock.lock().unwrap();
+        let trash = tempfile::tempdir_in(dir.parent().unwrap())?;
+        let old = trash.path().join("plugin");
+        fs::rename(&dir, &old)?;
+        if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| *entry = None) {
+            fs::rename(old, dir)?;
+            return Err(e);
+        }
     }
+    state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     Ok(())
 }
 
@@ -433,9 +472,35 @@ pub fn with_spec<T>(
             .transpose()?,
         Cmd::Install => m.worktree.map(|w| w.install),
         Cmd::Teardown => m.worktree.map(|w| w.teardown),
+        Cmd::Mcp => m.mcp.map(|m| m.run),
     };
     let argv = argv.ok_or_else(none)?;
-    let env = env(state, matches!(cmd, Cmd::Tui(_)));
+    let mut env = env(state, matches!(cmd, Cmd::Tui(_)));
+    if matches!(cmd, Cmd::Mcp) && !m.secrets.is_empty() {
+        let stored = crate::secrets::plugin_values(state, &m.id)?;
+        let norm = |k: &str| {
+            if cfg!(windows) {
+                k.to_ascii_uppercase()
+            } else {
+                k.to_owned()
+            }
+        };
+        for secret in &m.secrets {
+            let value = stored
+                .get(&secret.name)
+                .filter(|v| !v.is_empty())
+                .or(secret.default.as_ref());
+            let Some(value) = value else {
+                if secret.required {
+                    return Err(other(format!("{} requires secret {}", m.name, secret.name)));
+                }
+                continue;
+            };
+            let k = norm(&secret.name);
+            env.retain(|(existing, _)| existing != &k);
+            env.push((k, value.into()));
+        }
+    }
     let path = env
         .iter()
         .find(|(k, _)| k == "PATH")
@@ -704,10 +769,26 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             return Err(other(format!("{theme} is not in the plugin's folder")));
         }
     }
+    let mut secret_names = BTreeSet::new();
+    for secret in &m.secrets {
+        crate::secrets::check_var_name(&secret.name)?;
+        if secret.name.to_ascii_uppercase().starts_with("DETACHED_") {
+            return Err(other(format!(
+                "{}: plugin secrets cannot start with DETACHED_",
+                secret.name
+            )));
+        }
+        if !secret_names.insert(&secret.name) {
+            return Err(other(format!("Two secrets are {}", secret.name)));
+        }
+        if secret.default.as_deref().is_some_and(|d| d.contains('\0')) {
+            return Err(other(format!("{} contains a NUL byte.", secret.name)));
+        }
+    }
     Ok(m)
 }
 
-fn id(id: &str) -> Result<()> {
+pub(crate) fn id(id: &str) -> Result<()> {
     match valid(id) {
         true => Ok(()),
         false => Err(other(format!(
@@ -962,6 +1043,8 @@ mod tests {
             description: "Databases of pg-dev.".into(),
             version: "0.1.0".into(),
             worktree: None,
+            mcp: None,
+            secrets: vec![],
             themes: vec!["themes/dusk.json".into()],
             tabs: vec![
                 Tab {
@@ -1486,5 +1569,48 @@ mod tests {
         assert_eq!(block(&sb)["global"], json!({}));
         assert!(src.join("plugin.toml").is_file());
         assert!(list(&sb.state, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mcp_and_secrets_manifest_rules_and_outline_example_parse() {
+        let outline_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/plugins/outline")
+            .canonicalize()
+            .unwrap();
+        let (files, links) = store::read(&outline_dir, false).unwrap();
+        let m = manifest(&files, &links).unwrap();
+        assert_eq!(m.id, "outline");
+        assert!(m.mcp.is_some());
+        assert_eq!(m.commands().count(), 1);
+        assert_eq!(m.secrets.len(), 2);
+        assert_eq!(m.secrets[0].name, "OUTLINE_API_KEY");
+        assert!(m.secrets[0].required);
+        assert_eq!(m.secrets[1].name, "OUTLINE_API_URL");
+        assert_eq!(
+            m.secrets[1].default.as_deref(),
+            Some("https://app.getoutline.com/api")
+        );
+
+        let refused = [
+            (
+                format!("{HEAD}[[secrets]]\nname = \"1BAD\"\ntitle = \"Bad\"\n"),
+                "is not a variable name",
+            ),
+            (
+                format!("{HEAD}[[secrets]]\nname = \"DETACHED_X\"\ntitle = \"Bad\"\n"),
+                "cannot start with DETACHED_",
+            ),
+            (
+                format!(
+                    "{HEAD}[[secrets]]\nname = \"A\"\ntitle = \"A\"\n[[secrets]]\nname = \"A\"\ntitle = \"B\"\n"
+                ),
+                "Two secrets are A",
+            ),
+            (format!("{HEAD}[mcp]\nrun = []\n"), "A command is empty"),
+        ];
+        for (toml, why) in refused {
+            let got = err(parse(&toml, &[]));
+            assert!(got.contains(why), "{toml}\n{got}");
+        }
     }
 }

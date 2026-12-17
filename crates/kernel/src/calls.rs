@@ -158,6 +158,10 @@ pub enum Call {
         action: String,
         row: Option<detached_core::plugins::Row>,
     },
+    PluginSecrets {
+        id: String,
+    },
+    TestPluginMcp(crate::plugins::InstallRef),
     EnvOverrides {
         checkout: String,
     },
@@ -215,6 +219,10 @@ pub enum Call {
         agents: bool,
     },
     EditPlugin(crate::plugins::Edit),
+    SavePluginSecrets {
+        id: String,
+        vars: Vec<(String, Option<String>)>,
+    },
     RunPluginAction {
         tab: crate::plugins::TabRef,
         action: String,
@@ -374,6 +382,8 @@ impl Call {
             | Self::Plugins
             | Self::PluginRows(_)
             | Self::PluginActionPreview { .. }
+            | Self::PluginSecrets { .. }
+            | Self::TestPluginMcp(_)
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -405,6 +415,7 @@ impl Call {
             | Self::EditSettings(_)
             | Self::EditSkills { .. }
             | Self::EditPlugin(_)
+            | Self::SavePluginSecrets { .. }
             | Self::RunPluginAction { .. }
             | Self::OpenPluginTui(_)
             | Self::EditAgents(_)
@@ -1446,6 +1457,8 @@ pub(crate) enum Reply {
     PluginRows(Vec<detached_core::plugins::Row>),
     PluginActionPreview(crate::plugins::CommandPreview),
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
+    PluginSecrets(Vec<String>),
+    PluginMcpTools(Vec<detached_core::plugins::mcp::ToolInfo>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
@@ -1761,6 +1774,7 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             })
         }
         Call::EditPlugin(edit) => crate::plugins::change(edit, scope, cx),
+        Call::SavePluginSecrets { id, vars } => crate::plugins::save_secrets(&id, vars, cx),
         Call::RunPluginAction {
             tab,
             action,
@@ -2048,6 +2062,12 @@ fn dispatch(
                 Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),
                 Call::PluginActionPreview { tab, action, row } => {
                     crate::plugins::preview(&core, &workspace, tab, action, row)
+                }
+                Call::PluginSecrets { id } => {
+                    detached_core::secrets::plugin_names(&core, &id).map(Reply::PluginSecrets)
+                }
+                Call::TestPluginMcp(install) => {
+                    crate::plugins::test_mcp(&core, &workspace, install, &cancel)
                 }
                 Call::EnvOverrides { checkout } => {
                     detached_core::secrets::overrides(&core, checkout.as_ref())

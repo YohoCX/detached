@@ -1,0 +1,21 @@
+detached    = 1
+id          = "outline"
+name        = "Outline"
+description = "Search and read Outline documents through MCP."
+version     = "0.1.0"
+
+[mcp]
+run = ["uvx", "mcp-outline==1.11.0"]
+
+[[secrets]]
+name        = "OUTLINE_API_KEY"
+title       = "API key"
+description = "Personal API key from Outline (Settings > API Keys)."
+required    = true
+
+[[secrets]]
+name        = "OUTLINE_API_URL"
+title       = "API URL"
+description = "Outline API base URL."
+required    = false
+default     = "https://app.getoutline.com/api"

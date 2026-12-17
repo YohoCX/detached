@@ -547,3 +547,142 @@ tui = ["definitely-missing-tui-bin"]
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn plugin_settings_edits_a_secret_and_tests_the_mcp_server(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let bin = sb.path("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::copy(
+            detached_core::testutil::fake_mcp(),
+            bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+        let old = sb.state.env().path.clone();
+        sb.state.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
+        let plugin = sb.path("mcp-demo");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(
+            plugin.join("plugin.toml"),
+            r#"detached = 1
+id = "mcp-demo"
+name = "MCP Demo"
+
+[mcp]
+run = ["fake-mcp"]
+
+[[secrets]]
+name = "DEMO_TOKEN"
+title = "Demo token"
+description = "Token for the demo MCP server."
+required = true
+
+[[secrets]]
+name = "DEMO_URL"
+title = "Demo URL"
+required = false
+default = "https://default.example/api"
+"#,
+        )
+        .unwrap();
+    });
+
+    let plugin = app.sb.path("mcp-demo");
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| cx.find("plugins.add.global").is_some());
+    app.click("plugins.add.global");
+    wait_until(&mut app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.secrets.mcp-demo").is_some() && cx.find("plugins.test.mcp-demo").is_some()
+    });
+
+    // Before saving the required secret, Test reports the missing secret.
+    app.click("plugins.test.mcp-demo");
+    wait_until(&mut app, |cx| cx.find("plugins.error").is_some());
+
+    // Edit and save the required and optional secrets.
+    app.click("plugins.secrets.mcp-demo");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_some()
+            && cx.find("plugins.secret.mcp-demo.DEMO_URL").is_some()
+    });
+    assert!(app.find("plugins.secret.clear.mcp-demo.DEMO_URL").is_none());
+    app.click("plugins.secret.mcp-demo.DEMO_TOKEN");
+    app.input("super-secret-token");
+    app.click("plugins.secret.mcp-demo.DEMO_URL");
+    app.input("https://custom.example/api");
+    app.click("plugins.secrets.save");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_none()
+            && cx.find("plugins.test.mcp-demo").is_some()
+    });
+    assert_eq!(
+        detached_core::secrets::plugin_names(&app.sb.state, "mcp-demo").unwrap(),
+        ["DEMO_TOKEN", "DEMO_URL"]
+    );
+
+    // Clear the optional secret back to its default while keeping the required one.
+    app.click("plugins.secrets.mcp-demo");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.secret.clear.mcp-demo.DEMO_URL").is_some()
+    });
+    assert!(
+        app.find("plugins.secret.clear.mcp-demo.DEMO_TOKEN")
+            .is_none()
+    );
+    app.click("plugins.secret.clear.mcp-demo.DEMO_URL");
+    app.click("plugins.secrets.save");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_none()
+    });
+    assert_eq!(
+        detached_core::secrets::plugin_names(&app.sb.state, "mcp-demo").unwrap(),
+        ["DEMO_TOKEN"]
+    );
+
+    // Test starts the MCP server and lists its tools.
+    app.click("plugins.test.mcp-demo");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.tool.mcp-demo.read_item").is_some()
+            && cx.find("plugins.tool.mcp-demo.write_item").is_some()
+    });
+    assert_eq!(
+        app.find("plugins.tool.mode.mcp-demo.read_item")
+            .unwrap()
+            .label(),
+        Some("Read-only")
+    );
+    assert_eq!(
+        app.find("plugins.tool.mode.mcp-demo.write_item")
+            .unwrap()
+            .label(),
+        Some("Confirms")
+    );
+    assert!(app.find("plugins.error").is_none());
+
+    // Disabling clears the tested tools card; removing also clears an open secrets form.
+    app.click("plugins.disable.mcp-demo");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.enable.mcp-demo").is_some()
+            && cx.find("plugins.tool.mcp-demo.read_item").is_none()
+    });
+    app.click("plugins.secrets.mcp-demo");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_some()
+    });
+    app.click("plugins.remove.mcp-demo");
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Remove");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.remove.mcp-demo").is_none()
+            && cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_none()
+    });
+}

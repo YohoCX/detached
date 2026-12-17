@@ -19,6 +19,21 @@ use crate::resource::{self, On, Policy, Resource};
 
 const LIST: &str = "plugins";
 
+pub(crate) fn init(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let core = crate::core(cx).clone();
+        let (stopped, done) = futures::channel::oneshot::channel();
+        if !cx.is_test() {
+            blocking::submit(Box::new(move || {
+                core.stop_plugin_mcp();
+                _ = stopped.send(());
+            }));
+        }
+        async move { _ = done.await }
+    })
+    .detach();
+}
+
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
     resource::named(
         cx,
@@ -212,6 +227,33 @@ impl Scope {
     pub fn open_plugin_tui(&self, cx: &App, tab: TabRef) -> Task<WriteOutcome<HostedPty>> {
         self.open_hosted_pty(cx, Call::OpenPluginTui(tab))
     }
+
+    pub fn plugin_secrets(&self, cx: &App, id: String) -> Task<Result<Vec<String>>> {
+        self.query(cx, Call::PluginSecrets { id }, |reply| match reply {
+            Reply::PluginSecrets(names) => Ok(names),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn save_plugin_secrets(
+        &self,
+        cx: &App,
+        id: String,
+        vars: Vec<(String, Option<String>)>,
+    ) -> Task<Result<()>> {
+        self.edit(cx, Call::SavePluginSecrets { id, vars }, written)
+    }
+
+    pub fn test_plugin_mcp(
+        &self,
+        cx: &App,
+        install: InstallRef,
+    ) -> Task<Result<Vec<plugins::mcp::ToolInfo>>> {
+        self.query(cx, Call::TestPluginMcp(install), |reply| match reply {
+            Reply::PluginMcpTools(tools) => Ok(tools),
+            _ => Err(invalid()),
+        })
+    }
 }
 
 struct HostedRun {
@@ -340,6 +382,37 @@ fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
 
 pub(crate) fn read(core: &AppState, workspace: &str) -> Result<Reply> {
     plugins::list(core, workspace_id(workspace)).map(Reply::Plugins)
+}
+
+pub(crate) fn save_secrets(
+    id: &str,
+    vars: Vec<(String, Option<String>)>,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    let id = id.to_owned();
+    blocking::run(cx, move || {
+        detached_core::secrets::save_plugin(&core, &id, &vars)?;
+        Ok(Reply::Written)
+    })
+}
+
+pub(crate) fn test_mcp(
+    core: &AppState,
+    workspace: &str,
+    target: InstallRef,
+    cancel: &detached_core::state::Cancel,
+) -> Result<Reply> {
+    if let plugins::Scope::Workspace(ws) = &target.scope
+        && ws != workspace
+    {
+        return Err(invalid());
+    }
+    let plugin = plugins::list(core, workspace_id(workspace))?
+        .into_iter()
+        .find(|p| target.matches(p))
+        .ok_or_else(|| target.changed())?;
+    plugins::mcp::test(core, &plugin, cancel).map(Reply::PluginMcpTools)
 }
 
 pub(crate) fn read_rows(

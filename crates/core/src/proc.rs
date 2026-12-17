@@ -59,6 +59,7 @@ pub const ALLOWED: &[&str] = &[
 /// How long an adapter gets to exit once its stdin closes, before a kill.
 pub const GRACE: Duration = Duration::from_secs(5);
 const TAIL: usize = 4000;
+const MAX_STDERR_LOG: u64 = 1 << 20;
 
 /// `ALLOWED` and `extra`, each only when `get` has it.
 pub fn env(extra: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<(String, OsString)> {
@@ -257,7 +258,11 @@ pub struct Proc {
 
 impl Proc {
     pub fn spawn(spec: &Spec) -> Result<Proc> {
-        Self::start(spec, Self::command(spec), None, None, None)
+        Self::start(spec, Self::command(spec), None, None, None, None)
+    }
+
+    pub fn spawn_logged(spec: &Spec, log: PathBuf) -> Result<Proc> {
+        Self::start(spec, Self::command(spec), None, None, None, Some(log))
     }
 
     fn command(spec: &Spec) -> Command {
@@ -279,10 +284,10 @@ impl Proc {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let (cmd, control) = leash::command(spec, temp.as_ref().map(|dir| &dir.lease))?;
-            Self::start(spec, cmd, Some(control), exit_guard, temp)
+            Self::start(spec, cmd, Some(control), exit_guard, temp, None)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Self::start(spec, Self::command(spec), None, exit_guard, temp)
+        Self::start(spec, Self::command(spec), None, exit_guard, temp, None)
     }
 
     fn start(
@@ -291,6 +296,7 @@ impl Proc {
         _control: Option<io::PipeWriter>,
         exit_guard: Option<ExitGuard>,
         temp: Option<AgentTemp>,
+        log: Option<PathBuf>,
     ) -> Result<Proc> {
         cmd.current_dir(&spec.cwd)
             .env_clear()
@@ -313,8 +319,31 @@ impl Proc {
         if let Some(mut pipe) = child.stderr.take() {
             let tail = stderr.clone();
             thread::spawn(move || {
+                use std::io::Write;
+                let mut file = log.and_then(|path| {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let truncate = std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_STDERR_LOG);
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .append(!truncate)
+                        .truncate(truncate)
+                        .open(&path)
+                        .ok()
+                });
+                let mut written = 0u64;
                 let mut buf = [0; 4096];
                 while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                    if let Some(f) = file.as_mut()
+                        && written < MAX_STDERR_LOG
+                    {
+                        let take = (n as u64).min(MAX_STDERR_LOG - written) as usize;
+                        if f.write_all(&buf[..take]).is_ok() {
+                            written += take as u64;
+                        }
+                    }
                     let mut t = tail.lock().unwrap();
                     t.extend_from_slice(&buf[..n]);
                     let over = t.len().saturating_sub(TAIL);

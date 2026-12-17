@@ -79,15 +79,94 @@ pub(crate) fn check_profile(profile: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn check_var_name(name: &str) -> Result<()> {
+    let first = name.as_bytes().first().is_some_and(|b| !b.is_ascii_digit());
+    if !first || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(Error::Other(format!("\"{name}\" is not a variable name.")));
+    }
+    Ok(())
+}
+
 fn check_vars(vars: &[(String, String)]) -> Result<()> {
     for (name, value) in vars {
-        let first = name.as_bytes().first().is_some_and(|b| !b.is_ascii_digit());
-        if !first || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return Err(Error::Other(format!("\"{name}\" is not a variable name.")));
-        }
+        check_var_name(name)?;
         if value.contains('\0') {
             return Err(Error::Other(format!("{name} contains a NUL byte.")));
         }
+    }
+    Ok(())
+}
+
+fn plugin_key(plugin_id: &str) -> String {
+    format!("plugin:{plugin_id}")
+}
+
+/// Names of secrets currently saved for `plugin_id`; values never leave core.
+pub fn plugin_names(state: &AppState, plugin_id: &str) -> Result<Vec<String>> {
+    crate::plugins::id(plugin_id)?;
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let all = read(state)?;
+    Ok(all
+        .get(&plugin_key(plugin_id))
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
+pub(crate) fn plugin_values(state: &AppState, plugin_id: &str) -> Result<BTreeMap<String, String>> {
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let mut all = read(state)?;
+    Ok(all.remove(&plugin_key(plugin_id)).unwrap_or_default())
+}
+
+/// Updates `plugin_id`'s secrets: `Some(non_empty)` sets, `None` clears, `Some("")` keeps.
+pub fn save_plugin(
+    state: &AppState,
+    plugin_id: &str,
+    vars: &[(String, Option<String>)],
+) -> Result<()> {
+    crate::plugins::id(plugin_id)?;
+    for (name, value) in vars {
+        check_var_name(name)?;
+        if let Some(v) = value
+            && v.contains('\0')
+        {
+            return Err(Error::Other(format!("{name} contains a NUL byte.")));
+        }
+    }
+    let changed = {
+        let lock = state.locks.get(&state.data_dir.join(FILE));
+        let _guard = lock.lock().unwrap();
+        let key = plugin_key(plugin_id);
+        let mut all = read(state)?;
+        let old = all.get(&key).cloned().unwrap_or_default();
+        let mut values = old.clone();
+        for (name, value) in vars {
+            match value {
+                Some(v) if !v.is_empty() => {
+                    values.insert(name.clone(), v.clone());
+                }
+                None => {
+                    values.remove(name);
+                }
+                Some(_) => {}
+            }
+        }
+        if values == old {
+            false
+        } else {
+            if values.is_empty() {
+                all.remove(&key);
+            } else {
+                all.insert(key, values);
+            }
+            write(state, &all)?;
+            true
+        }
+    };
+    if changed {
+        state.plugin_mcp.stop_id(plugin_id);
     }
     Ok(())
 }
@@ -536,5 +615,52 @@ mod tests {
         assert!(key.is_file());
         assert!(sb.state.tokens.get(KEY).unwrap().is_none());
         assert_eq!(values(&sb.state, "new").unwrap(), expected);
+    }
+
+    #[test]
+    fn plugin_secrets_validate_id_skip_noop_writes_and_support_clearing() {
+        let sb = Sandbox::new();
+        assert!(save_plugin(&sb.state, "", &[]).is_err());
+        assert!(save_plugin(&sb.state, "bad:id", &[]).is_err());
+        assert!(plugin_names(&sb.state, "bad:id").is_err());
+
+        // No-op save does not write data/secrets or create a keyring key.
+        save_plugin(
+            &sb.state,
+            "demo",
+            &[("API_URL".into(), Some(String::new()))],
+        )
+        .unwrap();
+        assert!(!sb.state.data_dir.join(FILE).exists());
+        assert!(sb.state.tokens.get(KEY).unwrap().is_none());
+
+        save_plugin(
+            &sb.state,
+            "demo",
+            &[
+                ("API_KEY".into(), Some("secret".into())),
+                ("API_URL".into(), Some("https://custom.example".into())),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            plugin_names(&sb.state, "demo").unwrap(),
+            ["API_KEY", "API_URL"]
+        );
+
+        // Clearing an optional secret removes only that key.
+        save_plugin(
+            &sb.state,
+            "demo",
+            &[
+                ("API_KEY".into(), Some(String::new())),
+                ("API_URL".into(), None),
+            ],
+        )
+        .unwrap();
+        assert_eq!(plugin_names(&sb.state, "demo").unwrap(), ["API_KEY"]);
+        let stored = plugin_values(&sb.state, "demo").unwrap();
+        assert_eq!(stored.get("API_KEY").map(String::as_str), Some("secret"));
+        assert!(!stored.contains_key("API_URL"));
     }
 }

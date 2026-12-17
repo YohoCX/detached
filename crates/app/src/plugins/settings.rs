@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
 use detached_core::error::{Error, Result};
-use detached_core::plugins::{Plugin, Scope, State};
+use detached_core::plugins::{Plugin, Scope, Secret, State, mcp::ToolInfo};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, AsyncWindowContext, Context, Entity, IntoElement,
-    ParentElement, PathPromptOptions, PromptLevel, SharedString, Styled, WeakEntity, Window, div,
+    ParentElement, PathPromptOptions, PromptLevel, SharedString, StatefulInteractiveElement,
+    Styled, WeakEntity, Window, div,
 };
 use kernel::blocking;
 use kernel::calls::{Machine, Scope as Route};
@@ -14,7 +16,8 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
-use ui::page::{button, card, error, item, item_actions, layout, muted, tag};
+use ui::page::{button, card, error, item, item_actions, labeled, layout, muted, primary, tag};
+use ui::{text, theme::space};
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     let scope = Workspace::get(cx).scope().clone();
@@ -25,10 +28,31 @@ pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
         scope,
         source: None,
         path: cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path on host")),
+        secrets: None,
+        tested: None,
         busy: false,
         error: None,
     })
     .into()
+}
+
+struct SecretField {
+    secret: Secret,
+    input: Entity<InputState>,
+    saved: bool,
+    cleared: bool,
+}
+
+struct SecretsForm {
+    plugin_id: String,
+    plugin_name: String,
+    fields: Vec<SecretField>,
+}
+
+struct TestResult {
+    plugin_id: String,
+    plugin_name: String,
+    tools: Vec<ToolInfo>,
 }
 
 struct Page {
@@ -37,6 +61,8 @@ struct Page {
     path: Entity<InputState>,
     ws: Option<String>,
     list: Interest<Vec<Plugin>>,
+    secrets: Option<SecretsForm>,
+    tested: Option<TestResult>,
     busy: bool,
     error: Option<String>,
 }
@@ -79,8 +105,13 @@ impl Page {
         self.busy = true;
         self.error = None;
         let scope = self.scope.clone();
+        let clear_for = match &change {
+            Change::Remove(p) => Some((p.manifest.id.clone(), true)),
+            Change::Disable(p) | Change::Update(p) => Some((p.manifest.id.clone(), false)),
+            _ => None,
+        };
         cx.spawn_in(window, async move |page, cx| {
-            let result: Result<()> = async {
+            let result: Result<bool> = async {
                 let pick = folder.is_none() && matches!(change, Change::Add(_) | Change::Update(_));
                 let folder = if pick {
                     let picked = page
@@ -94,13 +125,13 @@ impl Page {
                         })
                         .map_err(|_| Error::Cancelled)?;
                     let Ok(paths) = picked.await else {
-                        return Ok(());
+                        return Ok(false);
                     };
                     let Some(path) = paths
                         .map_err(|e| Error::Other(e.to_string()))?
                         .and_then(|paths| paths.into_iter().next())
                     else {
-                        return Ok(());
+                        return Ok(false);
                     };
                     Some(path)
                 } else {
@@ -121,9 +152,9 @@ impl Page {
                             cx,
                         )
                     });
-                    let Ok(prompt) = prompt else { return Ok(()) };
+                    let Ok(prompt) = prompt else { return Ok(false) };
                     if !matches!(prompt.await, Ok(0)) {
-                        return Ok(());
+                        return Ok(false);
                     }
                 }
                 if let Change::Disable(plugin) = &change {
@@ -133,11 +164,7 @@ impl Page {
                         })
                         .map_err(|_| Error::Cancelled)?;
                     if !active.is_empty() {
-                        let name = if plugin.manifest.name.is_empty() {
-                            &plugin.manifest.id
-                        } else {
-                            &plugin.manifest.name
-                        };
+                        let name = plugin_title(plugin);
                         let title = format!("Turn off {name}?");
                         let detail = format!(
                             "Turning it off ends these TUI sessions:\n{}",
@@ -155,7 +182,7 @@ impl Page {
                             })
                             .map_err(|_| Error::Cancelled)?;
                         if !matches!(prompt.await, Ok(1)) {
-                            return Ok(());
+                            return Ok(false);
                         }
                     }
                 }
@@ -166,7 +193,8 @@ impl Page {
                     Change::Disable(p) => Edit::Enable((&p).into(), false),
                     Change::Remove(p) => Edit::Remove((&p).into()),
                     Change::Review(p) => {
-                        return Self::review(&scope, p, &page, cx).await;
+                        Self::review(&scope, p, &page, cx).await?;
+                        return Ok(true);
                     }
                 };
                 let task = page
@@ -175,13 +203,21 @@ impl Page {
                 if let Some(plugin) = task.await? {
                     Self::review(&scope, plugin, &page, cx).await?;
                 }
-                Ok(())
+                Ok(true)
             }
             .await;
             let _ = page.update(cx, |p, cx| {
                 p.busy = false;
-                if result.is_ok() {
+                if let Ok(applied) = &result {
                     p.source = None;
+                    if *applied && let Some((id, removed)) = clear_for {
+                        if removed && p.secrets.as_ref().is_some_and(|s| s.plugin_id == id) {
+                            p.secrets = None;
+                        }
+                        if p.tested.as_ref().is_some_and(|t| t.plugin_id == id) {
+                            p.tested = None;
+                        }
+                    }
                 }
                 p.error = result.err().map(|e| e.to_string());
                 p.list.refresh(cx);
@@ -240,6 +276,311 @@ impl Page {
         Ok(())
     }
 
+    fn open_secrets(&mut self, p: Plugin, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let scope = self.scope.clone();
+        cx.spawn_in(window, async move |page, cx| {
+            let Ok(task) = page.update(cx, |_, cx| scope.plugin_secrets(cx, p.manifest.id.clone()))
+            else {
+                return;
+            };
+            let saved = task.await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.busy = false;
+                match saved {
+                    Ok(saved) => {
+                        let fields = p
+                            .manifest
+                            .secrets
+                            .iter()
+                            .cloned()
+                            .map(|secret| {
+                                let is_saved = saved.contains(&secret.name);
+                                let placeholder = secret_placeholder(&secret, is_saved);
+                                let input = cx.new(|cx| {
+                                    InputState::new(window, cx)
+                                        .masked(true)
+                                        .placeholder(placeholder)
+                                });
+                                SecretField {
+                                    secret,
+                                    input,
+                                    saved: is_saved,
+                                    cleared: false,
+                                }
+                            })
+                            .collect();
+                        page.secrets = Some(SecretsForm {
+                            plugin_name: plugin_title(&p).to_owned(),
+                            plugin_id: p.manifest.id.clone(),
+                            fields,
+                        });
+                    }
+                    Err(e) => page.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn toggle_clear_secret(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.secrets else {
+            return;
+        };
+        let Some(field) = form.fields.get_mut(idx) else {
+            return;
+        };
+        field.cleared = !field.cleared;
+        let placeholder = secret_placeholder(&field.secret, field.saved && !field.cleared);
+        field.input.update(cx, |input, cx| {
+            if field.cleared {
+                input.set_value("", window, cx);
+            }
+            input.set_placeholder(placeholder, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn save_secrets(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(form) = &self.secrets else { return };
+        let id = form.plugin_id.clone();
+        let vars: Vec<(String, Option<String>)> = form
+            .fields
+            .iter()
+            .filter_map(|field| {
+                let value = field.input.read(cx).value().to_string();
+                if !value.is_empty() {
+                    Some((field.secret.name.clone(), Some(value)))
+                } else if field.cleared {
+                    Some((field.secret.name.clone(), None))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.busy = true;
+        self.error = None;
+        let task = self.scope.save_plugin_secrets(cx, id, vars);
+        cx.spawn(async move |page, cx| {
+            let done = task.await;
+            let _ = page.update(cx, |page, cx| {
+                page.busy = false;
+                match done {
+                    Ok(()) => {
+                        page.secrets = None;
+                        page.tested = None;
+                        super::say("Plugin secrets saved.".into(), false, cx);
+                    }
+                    Err(e) => page.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn test_mcp(&mut self, p: Plugin, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.tested = None;
+        let plugin_id = p.manifest.id.clone();
+        let plugin_name = plugin_title(&p).to_owned();
+        let task = self.scope.test_plugin_mcp(cx, (&p).into());
+        cx.spawn(async move |page, cx| {
+            let done = task.await;
+            let _ = page.update(cx, |page, cx| {
+                page.busy = false;
+                match done {
+                    Ok(tools) => {
+                        page.tested = Some(TestResult {
+                            plugin_id,
+                            plugin_name,
+                            tools,
+                        });
+                    }
+                    Err(e) => page.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_log(&self, p: &Plugin, cx: &mut Context<Self>) {
+        let path =
+            detached_core::plugins::mcp::log_path(kernel::core(cx), &p.scope, &p.manifest.id);
+        let task = blocking::run(cx, move || {
+            if !path.exists() {
+                return Err(Error::Other(
+                    "No MCP log yet. Run Test or use a tool first.".into(),
+                ));
+            }
+            detached_core::os::open_path(&path)
+        });
+        cx.spawn(async move |_, cx| {
+            if let Err(e) = task.await {
+                cx.update(|cx| super::say(e.to_string(), true, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn secrets_card(&self, form: &SecretsForm, cx: &Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = form
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(idx, field)| {
+                let secret = &field.secret;
+                let heading = if secret.title.is_empty() {
+                    secret.name.clone()
+                } else {
+                    format!("{} ({})", secret.title, secret.name)
+                };
+                let desc = match (secret.description.is_empty(), secret.required) {
+                    (true, true) => Some(SharedString::from("Required")),
+                    (true, false) => None,
+                    (false, true) => Some(SharedString::from(format!(
+                        "{} · Required",
+                        secret.description
+                    ))),
+                    (false, false) => Some(SharedString::from(secret.description.clone())),
+                };
+                let id = SharedString::from(format!(
+                    "plugins.secret.{}.{}",
+                    form.plugin_id, secret.name
+                ));
+                let right = div()
+                    .w_1_2()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(ui::input(&field.input, cx).id(id)),
+                    )
+                    .children((field.saved && !secret.required).then(|| {
+                        let clear_id = SharedString::from(format!(
+                            "plugins.secret.clear.{}.{}",
+                            form.plugin_id, secret.name
+                        ));
+                        let label = if field.cleared { "Undo" } else { "Clear" };
+                        button(clear_id, label, !self.busy, cx, move |p, window, cx| {
+                            p.toggle_clear_secret(idx, window, cx);
+                        })
+                    }));
+                item(heading, desc, cx).child(right).into_any_element()
+            })
+            .collect();
+        rows.push(
+            item_actions(
+                item(
+                    muted("An empty value keeps the stored one.", cx).text_size(text::small()),
+                    None,
+                    cx,
+                ),
+                [
+                    button(
+                        "plugins.secrets.cancel",
+                        "Cancel",
+                        !self.busy,
+                        cx,
+                        |p, _, cx| {
+                            p.secrets = None;
+                            p.error = None;
+                            cx.notify();
+                        },
+                    )
+                    .into_any_element(),
+                    primary(
+                        "plugins.secrets.save",
+                        "Save",
+                        !self.busy,
+                        cx,
+                        |p, _, cx| {
+                            p.save_secrets(cx);
+                        },
+                    )
+                    .into_any_element(),
+                ],
+            )
+            .into_any_element(),
+        );
+        let title = format!("{} · Secrets", form.plugin_name);
+        card(Some(&title), None, rows, cx).into_any_element()
+    }
+
+    fn tested_card(&self, result: &TestResult, cx: &Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = if result.tools.is_empty() {
+            vec![item(muted("This MCP server reported no tools.", cx), None, cx).into_any_element()]
+        } else {
+            result
+                .tools
+                .iter()
+                .map(|tool| {
+                    let id = SharedString::from(format!(
+                        "plugins.tool.{}.{}",
+                        result.plugin_id, tool.name
+                    ));
+                    let mode_id = SharedString::from(format!(
+                        "plugins.tool.mode.{}.{}",
+                        result.plugin_id, tool.name
+                    ));
+                    let mode = if tool.read_only {
+                        "Read-only"
+                    } else {
+                        "Confirms"
+                    };
+                    let desc = (!tool.description.is_empty())
+                        .then(|| SharedString::from(tool.description.clone()));
+                    item(labeled(id, tool.name.clone()), desc, cx)
+                        .child(tag(mode_id, mode, cx).aria_label(mode).test_support())
+                        .into_any_element()
+                })
+                .collect()
+        };
+        rows.push(
+            item(
+                button(
+                    "plugins.tools.close",
+                    "Dismiss",
+                    !self.busy,
+                    cx,
+                    |p, _, cx| {
+                        p.tested = None;
+                        cx.notify();
+                    },
+                ),
+                None,
+                cx,
+            )
+            .into_any_element(),
+        );
+        let title = format!(
+            "{} · {} tool{}",
+            result.plugin_name,
+            result.tools.len(),
+            if result.tools.len() == 1 { "" } else { "s" }
+        );
+        card(Some(&title), None, rows, cx).into_any_element()
+    }
+
     fn section(&self, title: &str, scope: Scope, cx: &Context<Self>) -> AnyElement {
         let list = self.list.read(cx);
         let mut rows = Vec::new();
@@ -263,6 +604,7 @@ impl Page {
                     usize::from(p.manifest.worktree.is_some()),
                     "worktree provider",
                 ),
+                (usize::from(p.manifest.mcp.is_some()), "MCP server"),
             ];
             let mut about = vec![p.manifest.description.clone(), p.manifest.version.clone()];
             about.extend(
@@ -280,11 +622,7 @@ impl Page {
             if p.shadowed {
                 about.push("Overridden in this workspace".into());
             }
-            let title = if p.manifest.name.is_empty() {
-                p.manifest.id.clone()
-            } else {
-                p.manifest.name.clone()
-            };
+            let title = plugin_title(p).to_owned();
             let row = item(
                 div().min_w_0().truncate().child(title),
                 Some(
@@ -331,6 +669,39 @@ impl Page {
                             page.change(Change::Disable(p.clone()), w, cx);
                         },
                     )
+                    .into_any_element(),
+                );
+            }
+            if !p.manifest.secrets.is_empty() && !matches!(p.state, State::Broken(_)) {
+                let p = p.clone();
+                actions.push(
+                    button(
+                        id("secrets"),
+                        "Secrets",
+                        !self.busy,
+                        cx,
+                        move |page, w, cx| {
+                            page.open_secrets(p.clone(), w, cx);
+                        },
+                    )
+                    .into_any_element(),
+                );
+            }
+            if p.manifest.mcp.is_some() && p.state == State::On {
+                let p = p.clone();
+                actions.push(
+                    button(id("test"), "Test", !self.busy, cx, move |page, _, cx| {
+                        page.test_mcp(p.clone(), cx);
+                    })
+                    .into_any_element(),
+                );
+            }
+            if self.scope.id().is_local() && p.manifest.mcp.is_some() {
+                let p = p.clone();
+                actions.push(
+                    button(id("log"), "Open log", !self.busy, cx, move |page, _, cx| {
+                        page.open_log(&p, cx);
+                    })
                     .into_any_element(),
                 );
             }
@@ -395,6 +766,26 @@ impl Page {
     }
 }
 
+fn plugin_title(p: &Plugin) -> &str {
+    if p.manifest.name.is_empty() {
+        &p.manifest.id
+    } else {
+        &p.manifest.name
+    }
+}
+
+fn secret_placeholder(secret: &Secret, saved: bool) -> String {
+    if saved {
+        "Saved (leave blank to keep)".to_owned()
+    } else if let Some(def) = &secret.default {
+        format!("Default: {def}")
+    } else if secret.required {
+        "Required".to_owned()
+    } else {
+        "Optional".to_owned()
+    }
+}
+
 impl gpui_kit::Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut page = layout(
@@ -433,6 +824,8 @@ impl gpui_kit::Render for Page {
                     },
                 ))
         }))
+        .children(self.secrets.as_ref().map(|f| self.secrets_card(f, cx)))
+        .children(self.tested.as_ref().map(|r| self.tested_card(r, cx)))
         .child(self.section("Global", Scope::Global, cx))
         .children(self.ws.as_ref().map(|ws| {
             self.section(
