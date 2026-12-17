@@ -16,7 +16,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder, relative,
 };
 
-use super::{action_notice, color, glyph, name, note, now, setup_note, took};
+use super::{action_notice, color, glyph, name, note, now, setup_note, took, tooltip};
 use crate::settings;
 use crate::util;
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, PipelineHosts, PipelineRunOptions, Scope};
@@ -28,7 +28,7 @@ use kernel::resource::{Interest, Resource};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
-use ui::{self, DrawnMenu, Icon, Menu, RepoScope, radius, text, theme};
+use ui::{self, DrawnMenu, Edge, Icon, Menu, RepoScope, radius, text, theme};
 
 const PREFETCH_JOBS: usize = 3;
 
@@ -165,6 +165,8 @@ pub struct Pipelines {
     busy: bool,
     run: Option<RunForm>,
     run_seq: u64,
+    projects_open: bool,
+    show_empty_projects: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -216,6 +218,8 @@ impl Pipelines {
             busy: false,
             run: None,
             run_seq: 0,
+            projects_open: ui_state::get::<bool>("pipelines.projects.open", cx).unwrap_or(true),
+            show_empty_projects: false,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -1031,6 +1035,12 @@ impl Pipelines {
             .into_any_element()
     }
 
+    fn toggle_projects(&mut self, cx: &mut Context<Self>) {
+        self.projects_open = !self.projects_open;
+        ui_state::set("pipelines.projects.open", self.projects_open, cx);
+        cx.notify();
+    }
+
     fn projects_col(&self, repos: &[RepoInfo], cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let total_running: usize = repos
@@ -1060,7 +1070,7 @@ impl Pipelines {
             .justify_between()
             .gap(ui::space::XS)
             .px(ui::space::SM)
-            .py(ui::space::SM)
+            .py(ui::space::XS)
             .rounded(radius::ITEM)
             .text_size(text::small())
             .bg(if all_on { t.selected } else { t.panel })
@@ -1087,7 +1097,7 @@ impl Pipelines {
                 )
             });
 
-        let repo_rows = repos.iter().enumerate().map(|(i, repo)| {
+        let make_row = |i: usize, repo: &RepoInfo| {
             let on = !all_on && active_single.as_deref() == Some(repo.path.as_str());
             let list = self
                 .project_lists
@@ -1105,81 +1115,112 @@ impl Pipelines {
                 format!("{} · {status_desc}", repo.name)
             };
             let path = repo.path.clone();
-            let tip = repo.name.clone();
+            let tip = aria.clone();
             ui::pressable(("pipelines.project", i))
                 .test_support()
                 .role(Role::ListItem)
                 .aria_selected(on)
                 .aria_label(aria)
-                .flex_col()
-                .items_stretch()
                 .w_full()
-                .gap(ui::space::XXS)
+                .gap(ui::space::SM)
                 .px(ui::space::SM)
-                .py(ui::space::SM)
+                .py(ui::space::XS)
                 .rounded(radius::ITEM)
                 .bg(if on { t.selected } else { t.panel })
                 .when(!on, |d| d.hover(|s| s.bg(t.hover)))
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
                 .on_hint_click(cx.listener(move |this, _, _, cx| {
                     this.set_repo_scope(RepoScope::Pinned(path.clone()), cx);
                 }))
+                .child(ui::dot(latest.map_or(t.muted, |p| color(&p.status, cx))))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(ui::space::XS)
+                        .flex_1()
                         .min_w_0()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::small())
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(repo.name.clone()),
-                        )
-                        .when(running > 0, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px(ui::space::XS)
-                                    .rounded(radius::BADGE)
-                                    .bg(t.accent.opacity(0.16))
-                                    .text_size(text::label())
-                                    .text_color(t.accent)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(running.to_string()),
-                            )
-                        }),
+                        .truncate()
+                        .text_size(text::small())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(repo.name.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(ui::space::XS)
-                        .min_w_0()
-                        .text_size(text::label())
-                        .text_color(latest.map_or(t.muted, |p| color(&p.status, cx)))
-                        .child(div().min_w_0().truncate().child(status_desc)),
-                )
-        });
+                .when(running > 0, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px(ui::space::XS)
+                            .rounded(radius::BADGE)
+                            .bg(t.accent.opacity(0.16))
+                            .text_size(text::label())
+                            .text_color(t.accent)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(running.to_string()),
+                    )
+                })
+        };
 
-        div()
-            .id("pipelines.projects")
-            .test_support()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(theme::forge::projects_col())
-            .min_h_0()
-            .overflow_y_scroll()
+        let mut active_rows = Vec::new();
+        let mut empty_repos = Vec::new();
+        for (i, repo) in repos.iter().enumerate() {
+            let on = !all_on && active_single.as_deref() == Some(repo.path.as_str());
+            let empty = self
+                .project_lists
+                .get(&repo.path)
+                .and_then(|l| l.read(cx).value.as_ref())
+                .is_some_and(Vec::is_empty);
+            if empty && !on {
+                empty_repos.push((i, repo));
+            } else {
+                active_rows.push(make_row(i, repo));
+            }
+        }
+        let empty_toggle = (!empty_repos.is_empty()).then(|| {
+            let label = format!("{} without pipelines", empty_repos.len());
+            ui::pressable("pipelines.projects.empty")
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .w_full()
+                .gap(ui::space::XS)
+                .px(ui::space::SM)
+                .py(ui::space::XS)
+                .rounded(radius::ITEM)
+                .text_size(text::label())
+                .text_color(t.muted)
+                .hover(|s| s.bg(t.hover).text_color(t.fg))
+                .on_hint_click(cx.listener(|this, _, _, cx| {
+                    this.show_empty_projects = !this.show_empty_projects;
+                    cx.notify();
+                }))
+                .child(if self.show_empty_projects {
+                    Icon::Down.size(theme::control::CHEVRON)
+                } else {
+                    Icon::Chevron.size(theme::control::CHEVRON)
+                })
+                .child(div().min_w_0().truncate().child(label))
+        });
+        let folded_rows = self
+            .show_empty_projects
+            .then(|| empty_repos.into_iter().map(|(i, repo)| make_row(i, repo)));
+
+        ui::pane("pipelines.projects", Edge::Right, 180., 120., 320.)
+            .named("Projects divider")
             .border_r_1()
             .border_color(t.line)
-            .p(ui::space::XS)
-            .gap(ui::space::XXS)
-            .child(all_row)
-            .children(repo_rows)
+            .child(
+                div()
+                    .id("pipelines.projects")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(ui::space::XS)
+                    .gap(ui::space::XXS)
+                    .child(all_row)
+                    .children(active_rows)
+                    .children(empty_toggle)
+                    .children(folded_rows.into_iter().flatten()),
+            )
     }
 
     fn branch_picker(&self, repo: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1261,6 +1302,7 @@ impl Pipelines {
         &self,
         note: Option<String>,
         off: bool,
+        has_projects: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1274,7 +1316,26 @@ impl Pipelines {
         let note = note.unwrap_or_default();
         let tip = note.clone();
         let this = cx.weak_entity();
-        let embedded_picker = (self.embedded && self.fixed.is_none()).then(|| {
+        let projects_toggle = has_projects.then(|| {
+            let label = if self.projects_open {
+                "Hide projects"
+            } else {
+                "Show projects"
+            };
+            ui::titled(
+                ui::icon_button(
+                    "pipelines.projects.toggle",
+                    Icon::PanelLeft.size(theme::control::SMALL_ICON),
+                    cx,
+                ),
+                label,
+            )
+            .test_support()
+            .on_hint_click(cx.listener(|this, _, _, cx| this.toggle_projects(cx)))
+        });
+        let inline_picker = ((self.embedded || (has_projects && !self.projects_open))
+            && self.fixed.is_none())
+        .then(|| {
             let this = this.clone();
             ui::repo_picker(
                 "pipelines.repo",
@@ -1315,7 +1376,8 @@ impl Pipelines {
             .border_b_1()
             .border_color(t.line)
             .text_size(text::small())
-            .children(embedded_picker.flatten())
+            .children(projects_toggle)
+            .children(inline_picker.flatten())
             .when(self.mr.is_none(), |d| {
                 d.child(ui::segmented(
                     "pipelines.scope",
@@ -1455,7 +1517,7 @@ impl Pipelines {
                 .border_color(t.line)
                 .rounded(radius::ITEM)
                 .bg(t.input)
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
                 .child(
                     div()
                         .min_w_0()
@@ -1663,7 +1725,7 @@ impl Pipelines {
                     .border_color(t.line)
                     .rounded(radius::ITEM)
                     .bg(t.input)
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
                     .on_hint_click(
                         cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)),
                     )
@@ -1741,9 +1803,8 @@ impl Pipelines {
         let t = theme(cx);
         let sha = p.sha.get(..8).unwrap_or(&p.sha).to_string();
         let end = p.finished.unwrap_or_else(now);
-        let dur = p
-            .started
-            .map(|s| format!(" · {}", took(Some((end - s).max(0) as u64))));
+        let dur_text = p.started.map(|s| took(Some((end - s).max(0) as u64)));
+        let dur = dur_text.as_deref().map(|d| format!(" · {d}"));
         let meta = format!(
             "{} · {}{}",
             p.source,
@@ -1804,6 +1865,13 @@ impl Pipelines {
             p.id,
             p.ref_,
         );
+        let row_tip = match &subject {
+            Some(s) => format!(
+                "#{} {} · {status_text} · {sha} · {meta} · {s}",
+                p.id, p.ref_
+            ),
+            None => format!("#{} {} · {status_text} · {sha} · {meta}", p.id, p.ref_),
+        };
         let toggle_repo = repo.to_string();
         let p1 = p.clone();
         div()
@@ -1817,7 +1885,7 @@ impl Pipelines {
             .overflow_hidden()
             .gap(ui::space::XS)
             .px(ui::space::MD)
-            .py(ui::space::SM)
+            .py(ui::space::XS)
             .border_b_1()
             .border_color(t.line.opacity(0.4))
             .hover(|s| s.bg(t.hover))
@@ -1826,76 +1894,61 @@ impl Pipelines {
                     .id("toggle")
                     .test_support()
                     .flex()
-                    .flex_col()
+                    .items_center()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .gap(ui::space::XXS)
+                    .gap(ui::space::SM)
                     .px(ui::space::XS)
+                    .tooltip(move |w, cx| tooltip(row_tip.clone(), w, cx))
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.toggle(&toggle_repo, &p1, cx)),
                     )
+                    .child(match is_expanded {
+                        true => Icon::Down.size(theme::control::SMALL_ICON),
+                        false => Icon::Chevron.size(theme::control::SMALL_ICON),
+                    })
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .gap(ui::space::SM)
-                            .child(match is_expanded {
-                                true => Icon::Down.size(theme::control::SMALL_ICON),
-                                false => Icon::Chevron.size(theme::control::SMALL_ICON),
-                            })
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .whitespace_nowrap()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color(&p.status, cx))
-                                    .child(format!("{} {status_text}", glyph(&p.status))),
-                            )
-                            .children(repo_chip.map(|r| ui::repo_chip(r, cx)))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .whitespace_nowrap()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("#{}", p.id)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .max_w(theme::forge::branch_max())
-                                    .truncate()
-                                    .child(p.ref_.clone()),
-                            )
-                            .when_some(subject, |d, subject| {
-                                d.child(div().flex_1().min_w_0().truncate().child(subject))
-                            }),
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(&p.status, cx))
+                            .child(glyph(&p.status)),
+                    )
+                    .children(repo_chip.map(|r| ui::repo_chip(r, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("#{}", p.id)),
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
+                            .flex_none()
+                            .max_w(theme::forge::branch_max())
+                            .truncate()
+                            .child(p.ref_.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
                             .min_w_0()
-                            .gap(ui::space::XS)
-                            .pl(ui::space::XL)
+                            .truncate()
                             .text_size(text::small())
                             .text_color(t.muted)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .whitespace_nowrap()
-                                    .font_family(theme::mono(cx))
-                                    .child(sha),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(format!("· {meta}")),
-                            ),
-                    ),
+                            .children(subject),
+                    )
+                    .when_some(dur_text, |d, dur| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .font_family(theme::mono(cx))
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .child(dur),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1925,6 +1978,7 @@ impl Pipelines {
         repo: &str,
         p: &Pipeline,
         j: &Job,
+        inline_stage: Option<(usize, &Stage)>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
@@ -1951,6 +2005,30 @@ impl Pipelines {
             };
             self.act_button(id, label, run, cx)
         };
+        let indent = if inline_stage.is_some() {
+            ui::space::XL
+        } else {
+            ui::space::XXL
+        };
+        let inline_name = inline_stage.filter(|(_, g)| !g.name.eq_ignore_ascii_case(&j.name));
+        let stage_prefix = inline_name.map(|(i, g)| {
+            div()
+                .id(("stage", i))
+                .test_support()
+                .aria_label(format!("{}{}", glyph(&g.status), g.name))
+                .flex_none()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child(format!("{} /", g.name))
+        });
+        let mut job_tip = match inline_name {
+            Some((_, g)) => format!("{} / {} · {}", g.name, j.name, name(&j.status)),
+            None => format!("{} · {}", j.name, name(&j.status)),
+        };
+        if !duration.is_empty() {
+            job_tip.push_str(" · ");
+            job_tip.push_str(&duration);
+        }
         div()
             .id(("job", j.id))
             .test_support()
@@ -1962,7 +2040,7 @@ impl Pipelines {
             .overflow_hidden()
             .gap(ui::space::XXS)
             .h(ui::theme::control::height())
-            .pl(ui::space::XXL * 2.)
+            .pl(indent)
             .pr(ui::space::MD)
             .hover(|s| s.bg(t.hover))
             .child(
@@ -1975,8 +2053,9 @@ impl Pipelines {
                     .overflow_hidden()
                     .h_full()
                     .items_center()
-                    .gap(ui::space::MD)
+                    .gap(ui::space::SM)
                     .px(ui::space::XS)
+                    .tooltip(move |w, cx| tooltip(job_tip.clone(), w, cx))
                     .on_hint_click(move |_, w, cx| {
                         if Workspace::get(cx).scope().id() == &scope {
                             nav::visit(cx, &loc);
@@ -1984,6 +2063,7 @@ impl Pipelines {
                         }
                     })
                     .child(status(&j.status, cx))
+                    .children(stage_prefix)
                     .child(div().min_w_0().truncate().child(j.name.clone()))
                     .when(j.allow_failure, |d| {
                         d.child(
@@ -2027,9 +2107,9 @@ impl Pipelines {
                 .items_center()
                 .min_w_0()
                 .overflow_hidden()
-                .gap(ui::space::MD)
+                .gap(ui::space::SM)
                 .h(theme::forge::sub_row())
-                .pl(ui::space::PAGE)
+                .pl(ui::space::XL)
                 .pr(ui::space::MD)
                 .text_size(text::small())
         };
@@ -2049,7 +2129,7 @@ impl Pipelines {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
                                 .child(e.clone()),
                         )
                         .into_any_element(),
@@ -2074,6 +2154,9 @@ impl Pipelines {
                 .iter()
                 .enumerate()
                 .flat_map(|(i, g)| {
+                    if let [only] = g.jobs.as_slice() {
+                        return vec![self.job(repo, p, only, Some((i, g)), cx).into_any_element()];
+                    }
                     let tip = g.name.clone();
                     let stage = sub()
                         .id(("stage", i))
@@ -2081,7 +2164,7 @@ impl Pipelines {
                         .aria_label(format!("{}{}", glyph(&g.status), g.name))
                         .text_color(t.muted)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
                         .child(
                             div()
                                 .flex_none()
@@ -2092,11 +2175,14 @@ impl Pipelines {
                         .when(g.jobs.is_empty(), |d| {
                             d.child(div().flex_none().whitespace_nowrap().child("0 jobs"))
                         });
-                    let jobs = g
-                        .jobs
-                        .iter()
-                        .map(|j| self.job(repo, p, j, cx).into_any_element());
-                    std::iter::once(stage.into_any_element()).chain(jobs)
+                    let mut out = Vec::with_capacity(1 + g.jobs.len());
+                    out.push(stage.into_any_element());
+                    out.extend(
+                        g.jobs
+                            .iter()
+                            .map(|j| self.job(repo, p, j, None, cx).into_any_element()),
+                    );
+                    out
                 })
                 .collect(),
         };
@@ -2281,7 +2367,7 @@ impl Render for Pipelines {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.bar(bar_note, setup_off, window, cx))
+            .child(self.bar(bar_note, setup_off, show_col, window, cx))
             .children(self.run.as_ref().map(|f| self.form(f, window, cx)))
             .child(
                 div()
@@ -2298,7 +2384,9 @@ impl Render for Pipelines {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .when(show_col, |d| d.child(self.projects_col(&session_repos, cx)))
+            .when(show_col && self.projects_open, |d| {
+                d.child(self.projects_col(&session_repos, cx))
+            })
             .child(main)
             .into_any_element()
     }

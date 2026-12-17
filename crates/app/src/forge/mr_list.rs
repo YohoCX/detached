@@ -11,11 +11,11 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
-    relative, transparent_black,
+    transparent_black,
 };
 
 use super::mr::{bare_title, location, number};
-use super::{color, glyph, name, note, now, setup_note};
+use super::{color, glyph, name, note, now, setup_note, tooltip};
 use crate::util::{ago, fuzzy};
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -146,7 +146,7 @@ impl MrList {
         }
     }
 
-    fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
         let picker = ui::repo_picker(
             "mrs.repo",
@@ -165,23 +165,35 @@ impl MrList {
             cx,
         );
         ui::band(div(), cx)
+            .id("mrs.toolbar")
+            .test_support()
             .flex()
+            .flex_wrap()
             .flex_none()
             .items_center()
-            .gap(ui::space::XS)
-            .h(theme::forge::bar())
-            .pl(ui::space::XL)
-            .pr(ui::space::MD)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::title())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Merge Requests"),
-            )
+            .min_w_0()
+            .gap(ui::space::SM)
+            .px(ui::space::MD)
+            .py(ui::space::SM)
+            .text_size(text::small())
             .children(picker)
+            .when(!self.repos.is_empty(), |d| {
+                d.child(
+                    Input::new(&self.query)
+                        .id("mrs.search")
+                        .small()
+                        .flex_1()
+                        .min_w(ui::space::PAGE * 3.),
+                )
+                // The kit's Select fills its parent whatever its own width.
+                .child(div().flex_none().w(theme::forge::mr_filter()).child(
+                    ui::key_hints::hint_select(
+                        Select::new(&self.pick).id("mrs.filter").small(),
+                        &self.pick,
+                    ),
+                ))
+            })
+            .when(self.repos.is_empty(), |d| d.child(div().flex_1()))
             .child(
                 ui::icon_button("mrs.refresh", Icon::Refresh, cx)
                     .test_support()
@@ -229,9 +241,9 @@ impl MrList {
             opt(pipeline_status.as_deref()),
         );
         let (repo, n) = (repo.to_string(), m.number);
-        let tooltip = match &pipeline_status {
-            Some(status) => format!("{} · {status}", m.title),
-            None => m.title.clone(),
+        let tip_text = match &pipeline_status {
+            Some(status) => format!("{} · {branch} · {} · {status}", m.title, m.author),
+            None => format!("{} · {branch} · {}", m.title, m.author),
         };
         let explanation = pipeline_explanation(m.pipeline.as_ref());
         let approved = format!("Approved by {}", m.approved_by.join(", "));
@@ -239,12 +251,12 @@ impl MrList {
             div()
                 .id("pipeline")
                 .test_support()
-                .aria_label(label.clone())
+                .aria_label(label)
                 .flex_none()
                 .text_color(color(s, cx))
                 .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{} {label}", glyph(s)))
+                .child(glyph(s))
         });
         let tag = |(text, ink, edge): (&'static str, Hsla, Hsla)| {
             div()
@@ -258,7 +270,6 @@ impl MrList {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
-        let line = || div().flex().items_center().gap(ui::space::SM).min_w_0();
         ui::row(row_id, shown, cx)
             .test_support()
             .role(Role::ListItem)
@@ -267,65 +278,58 @@ impl MrList {
             .track_focus(focus)
             .focus_visible(|s| s.border_color(t.selected_ring))
             .aria_selected(shown)
-            .flex_col()
-            .items_stretch()
-            .gap(ui::space::XXS)
+            .gap(ui::space::SM)
             .mx(ui::space::SM)
             .mb(ui::space::XXS)
-            .py(ui::space::SM)
+            .py(ui::space::XS)
             .border_1()
             .border_color(if shown {
                 t.selected_ring
             } else {
                 transparent_black()
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(move |window, cx| tooltip(tip_text.clone(), window, cx))
             .on_hint_click(move |_, w, cx| {
                 let loc = location(repo.clone(), n);
                 nav::visit(cx, &loc);
                 crate::dock::open_companion(loc.into(), true, w, cx);
             })
+            .children(repo_chip.map(|r| ui::repo_chip(r, cx)))
             .child(
-                line()
+                div()
+                    .flex_none()
+                    .text_color(t.muted)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .children(repo_chip.map(|r| ui::repo_chip(r, cx)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(t.muted)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(num),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(title))
-                    .children(jira_chip)
-                    .children(draft.map(|d| tag((d, t.muted, t.line))))
-                    .children(state.map(tag))
-                    .children(pipeline),
+                    .child(num),
             )
             .child(
-                line()
-                    .text_size(text::small())
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(jira_chip)
+            .children(draft.map(|d| tag((d, t.muted, t.line))))
+            .children(state.map(tag))
+            .children(pipeline)
+            .children(approvals.map(|a| {
+                div()
+                    .id("approvals")
+                    .flex_none()
+                    .text_size(text::label())
+                    .text_color(t.success)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tooltip(move |window, cx| Tooltip::new(approved.clone()).build(window, cx))
+                    .child(a)
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(text::label())
                     .text_color(t.muted)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w(relative(0.6))
-                            .truncate()
-                            .child(branch),
-                    )
-                    .child(div().min_w_0().truncate().child(m.author.clone()))
-                    .children(approvals.map(|a| {
-                        div()
-                            .id("approvals")
-                            .flex_none()
-                            .text_color(t.success)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(approved.clone()).build(window, cx)
-                            })
-                            .child(a)
-                    }))
-                    .child(div().flex_none().ml_auto().child(when)),
+                    .child(when),
             )
     }
 }
@@ -451,11 +455,26 @@ impl Render for MrList {
                         let mut seen_ids = HashSet::new();
                         let scope = Workspace::get(cx).scope().clone();
                         self.jira.sync(&scope, cx);
+                        let explanation = window
+                            .last_input_was_keyboard()
+                            .then(|| {
+                                hits.iter()
+                                    .find(|h| {
+                                        let key = ((*h.item.1).clone(), h.item.3.number);
+                                        self.row_focus
+                                            .get(&key)
+                                            .is_some_and(|(handle, _, _)| handle.is_focused(window))
+                                    })
+                                    .map(|h| pipeline_explanation(h.item.3.pipeline.as_ref()))
+                            })
+                            .flatten();
                         let rows = div()
                             .id("mrs.rows")
+                            .test_support()
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .when(explanation.is_some(), |d| d.pb(theme::forge::mr_footer()))
                             .children(hits.iter().enumerate().map(|(ix, h)| {
                                 let (_, repo, repo_name, m) = h.item;
                                 let fresh_num = seen_ids.insert(m.number);
@@ -511,40 +530,32 @@ impl Render for MrList {
                                     cx,
                                 )
                             }));
-                        let explanation = window
-                            .last_input_was_keyboard()
-                            .then(|| {
-                                hits.iter()
-                                    .find(|h| {
-                                        let key = ((*h.item.1).clone(), h.item.3.number);
-                                        self.row_focus
-                                            .get(&key)
-                                            .is_some_and(|(handle, _, _)| handle.is_focused(window))
-                                    })
-                                    .map(|h| pipeline_explanation(h.item.3.pipeline.as_ref()))
-                            })
-                            .flatten();
                         div()
+                            .relative()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_h_0()
                             .child(rows)
-                            .child(
-                                div()
-                                    .id("mrs.footer")
-                                    .test_support()
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .h(theme::forge::mr_footer())
-                                    .px(ui::space::MD)
-                                    .border_t_1()
-                                    .border_color(t.line)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .when_some(explanation, |d, text| {
-                                        d.child(
+                            .when_some(explanation, |d, text| {
+                                d.child(
+                                    div()
+                                        .id("mrs.footer")
+                                        .test_support()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .flex()
+                                        .items_center()
+                                        .h(theme::forge::mr_footer())
+                                        .px(ui::space::MD)
+                                        .bg(t.panel_bg)
+                                        .border_t_1()
+                                        .border_color(t.line)
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(
                                             div()
                                                 .id("pipeline.explanation")
                                                 .test_support()
@@ -554,9 +565,9 @@ impl Render for MrList {
                                                 .text_size(text::small())
                                                 .text_color(t.muted)
                                                 .child(text),
-                                        )
-                                    }),
-                            )
+                                        ),
+                                )
+                            })
                             .into_any_element()
                     }
                 }
@@ -582,33 +593,7 @@ impl Render for MrList {
             .flex_col()
             .size_full()
             .pb(ui::space::SM)
-            .child(self.header(window, cx))
-            .when(!self.repos.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .min_w_0()
-                        .gap(ui::space::SM)
-                        .px(ui::space::MD)
-                        .py(ui::space::MD)
-                        .text_size(text::small())
-                        .child(
-                            Input::new(&self.query)
-                                .id("mrs.search")
-                                .small()
-                                .flex_1()
-                                .min_w_0(),
-                        )
-                        // The kit's Select fills its parent whatever its own width.
-                        .child(div().flex_none().w(theme::forge::mr_filter()).child(
-                            ui::key_hints::hint_select(
-                                Select::new(&self.pick).id("mrs.filter").small(),
-                                &self.pick,
-                            ),
-                        )),
-                )
-            })
+            .child(self.toolbar(window, cx))
             .children(stale)
             .child(body)
     }

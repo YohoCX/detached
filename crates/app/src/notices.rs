@@ -6,11 +6,12 @@ use std::path::PathBuf;
 
 use detached_core::error::Result;
 use detached_core::os;
-use gpui_kit::base::{SelectableText, TestSupportExt};
+use gpui_kit::base::{SelectableText, TestSupportExt, TestTextExt};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
-    SystemNotification, Task, Window, div, relative,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, SystemNotification, Task, Window, div, prelude::FluentBuilder, relative,
 };
 use kernel::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
 use kernel::blocking;
@@ -110,6 +111,14 @@ fn toast_signal(n: &Notice) -> Signal {
             Level::Warn => Signal::Wait,
             Level::Error => Signal::Fail,
         },
+    }
+}
+
+fn notice_status(remaining: Option<(u64, u64)>, paused: bool) -> String {
+    match remaining {
+        None => "Stays until dismissed".to_string(),
+        Some((rem, _)) if paused => format!("{}s · Paused", rem.div_ceil(1000)),
+        Some((rem, _)) => format!("{}s", rem.div_ceil(1000)),
     }
 }
 
@@ -242,11 +251,7 @@ fn toast(
         None
     };
 
-    let status_text = match remaining {
-        None => "Stays until dismissed".to_string(),
-        Some((rem, _)) if paused => format!("{}s · Paused", rem.div_ceil(1000)),
-        Some((rem, _)) => format!("{}s · Hover to pause", rem.div_ceil(1000)),
-    };
+    let status_text = notice_status(remaining, paused);
     let progress = remaining.map(|(rem, total)| {
         let frac = if total == 0 {
             0.0
@@ -262,30 +267,32 @@ fn toast(
             .bg(t.fg.opacity(if paused { 0.45 } else { 0.22 }))
     });
 
-    let footer = div()
-        .flex()
-        .flex_none()
-        .flex_wrap()
-        .min_w_0()
-        .items_center()
-        .justify_between()
-        .gap(space::MD)
-        .pl(space::LG)
-        .pt(space::XXS)
-        .child(
-            div()
-                .id("toast.status")
-                .test_support()
-                .aria_label(status_text.clone())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_family(mono(cx))
-                .text_size(text::label())
-                .text_color(t.muted)
-                .child(status_text),
-        )
-        .children(primary);
+    let has_action = primary.is_some();
+    let footer = primary.map(|action| {
+        div()
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
+            .pl(space::LG)
+            .pt(space::XXS)
+            .child(
+                div()
+                    .id("toast.status")
+                    .test_support()
+                    .aria_label(status_text.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono(cx))
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(status_text.clone()),
+            )
+            .child(action)
+    });
 
     let max_h = (window.viewport_size().height - space::XL * 2.).max(space::PAGE * 4.);
     let card = toast_card(("notice", id as usize), signal, n.title, Some(close), cx)
@@ -294,8 +301,15 @@ fn toast(
         .on_hover(move |hovered: &bool, _, cx| {
             Activity::global(cx).update(cx, |a, cx| a.set_paused(id, *hovered, cx));
         })
+        .when(!has_action, |c| {
+            c.aria_description(status_text).tooltip(move |w, cx| {
+                let a = Activity::global(cx).read(cx);
+                let tip = SharedString::from(notice_status(a.remaining(id), a.is_paused(id)));
+                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
+            })
+        })
         .children(details)
-        .child(footer)
+        .children(footer)
         .children(progress);
 
     ui::appear(("notice.in", id as usize), card, 8., ui::motion::FAST)

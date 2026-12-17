@@ -174,8 +174,11 @@ fn gitlab_pipelines_jobs_retry_and_run_with_variables(cx: &mut TestAppContext) {
     show(cx, "gitlab");
     open_pipeline(cx, 100);
     let (row, job) = (("pipeline", 100u64), ("job", 101u64));
-    let stage = label_in(cx, ("jobs", 100u64), ("stage", 0usize));
-    assert_eq!(stage.as_deref(), Some("✓build"));
+    assert!(
+        find_in(cx, ("jobs", 100u64), ("stage", 0usize)).is_none(),
+        "single-job stage with same name as job omits redundant stage row"
+    );
+    assert!(label_in(cx, ("jobs", 100u64), job).is_some_and(|l| l.contains("build")));
     for b in ["retry-failed", "retry", "cancel"] {
         assert!(
             find_in(cx, row, b).is_none(),
@@ -1061,7 +1064,7 @@ fn the_pipelines_tab_lists_the_mr_heads_pipelines(cx: &mut TestAppContext) {
     // The header's pipeline opens the tab, and the header stays on it.
     cx.click("mr.pipeline");
     wait_until(cx, |cx| label(cx, ("pipeline", 100u64)).is_some());
-    assert!(label(cx, "mr.meta").is_some_and(|m| m.contains(" wants to merge ")));
+    assert!(label(cx, "mr.meta").is_some_and(|m| m.contains(" → ")));
     assert!(
         cx.find(("pipeline", 150u64)).is_none(),
         "main's pipeline is not the MR's"
@@ -1929,10 +1932,13 @@ fn mr_list_filter_scales_and_keyboard_focus_keeps_row_height_stable(cx: &mut Tes
     );
 
     let row_before = cx.find(("mr", 1u64)).unwrap().bounds();
-    let footer_before = cx.find("mrs.footer").unwrap().bounds();
+    assert!(
+        cx.find("mrs.footer").is_none(),
+        "mrs.footer stays unmounted at rest"
+    );
     assert!(cx.find("pipeline.explanation").is_none());
 
-    // Tab to focus the MR row via keyboard; explanation mounts in the fixed footer without growing the row.
+    // Tab to focus the MR row via keyboard; explanation overlays at bottom without shifting the row.
     cx.click("mrs.search");
     let mut visited = Vec::new();
     while cx.find("pipeline.explanation").is_none() {
@@ -1945,7 +1951,7 @@ fn mr_list_filter_scales_and_keyboard_focus_keeps_row_height_stable(cx: &mut Tes
     let footer_after = cx.find("mrs.footer").unwrap().bounds();
     let explain = cx.find("pipeline.explanation").unwrap().bounds();
     assert_eq!(row_after.size.height, row_before.size.height);
-    assert_eq!(footer_after.size.height, footer_before.size.height);
+    assert_eq!(row_after.origin.y, row_before.origin.y);
     assert!(explain.top() >= footer_after.top() - px(1.));
     assert!(explain.bottom() <= footer_after.bottom() + px(1.));
 }
@@ -2894,4 +2900,364 @@ fn mrs_and_pipelines_screens_open_on_leader_move_act_and_open_tabs(cx: &mut Test
     cx.press("shift-enter");
     assert!(cx.find("pipelines.screen").is_none());
     assert!(on_screen(cx, "bottom.Pipelines"));
+}
+
+#[gpui_kit::test]
+fn pipelines_projects_collapse_fold_empty_and_rows_inline_single_job_stages(
+    cx: &mut TestAppContext,
+) {
+    use detached_forge_fake::Job as FakeJob;
+    use gpui_kit::base::test_support::texts;
+
+    let (mut app, _forge, _seed) = open_forge_setup(cx, |_, _, seed| {
+        // GitLab pipeline 100: distinct single-job (verify/lint), multi-job (deploy), and matching
+        // single-job without duration (build/build, Pending).
+        seed.projects[0].pipelines[0].jobs = vec![
+            FakeJob {
+                id: 101,
+                name: "lint".into(),
+                stage: "verify".into(),
+                status: Status::Success,
+                log: String::new(),
+            },
+            FakeJob {
+                id: 102,
+                name: "staging".into(),
+                stage: "deploy".into(),
+                status: Status::Success,
+                log: String::new(),
+            },
+            FakeJob {
+                id: 103,
+                name: "prod".into(),
+                stage: "deploy".into(),
+                status: Status::Manual,
+                log: String::new(),
+            },
+            FakeJob {
+                id: 104,
+                name: "build".into(),
+                stage: "build".into(),
+                status: Status::Pending,
+                log: String::new(),
+            },
+        ];
+        // GitHub has zero pipelines so it folds behind the empty-projects toggle.
+        seed.projects[1].pipelines.clear();
+    });
+    let cx = &mut app;
+    show(cx, "gitlab");
+    let gitlab_idx = cx.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .position(|r| r.name == "gitlab")
+            .unwrap()
+    });
+    let github_idx = cx.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .position(|r| r.name == "github")
+            .unwrap()
+    });
+
+    pane_item(cx, "Pipelines");
+    wait_until(cx, |cx| {
+        cx.find("pipelines.projects").is_some()
+            && cx.find("pipelines.projects.empty").is_some()
+            && cx.find(("pipeline", 100u64)).is_some()
+    });
+
+    assert!(cx.find("grip.pipelines.projects").is_some());
+    let proj_b = cx.find(("pipelines.project", gitlab_idx)).unwrap().bounds();
+    assert!(
+        proj_b.size.height <= px(32.),
+        "project row must be one line: {proj_b:?}"
+    );
+    assert!(cx.find(("pipelines.project", github_idx)).is_none());
+    cx.click("pipelines.projects.empty");
+    assert!(cx.find(("pipelines.project", github_idx)).is_some());
+
+    cx.update(|w, cx| w.hover(("pipelines.project", gitlab_idx), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible() && t.path().contains(&"tooltip-popup".into()) && t.text().contains("Passed")
+        }));
+    });
+
+    assert_eq!(
+        cx.find("pipelines.projects.toggle").unwrap().role(),
+        Some(gpui_kit::Role::Button)
+    );
+    assert!(cx.find("pipelines.repo").is_none());
+    cx.update(|w, cx| w.hover("pipelines.projects.toggle", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible() && t.path().contains(&"tooltip-popup".into()) && t.text() == "Hide projects"
+        }));
+    });
+    cx.click("pipelines.projects.toggle");
+    assert!(cx.find("pipelines.projects").is_none());
+    assert!(cx.find("pipelines.repo").is_some());
+    cx.click("pipelines.projects.toggle");
+    assert!(cx.find("pipelines.projects").is_some());
+    assert!(cx.find("pipelines.repo").is_none());
+
+    let pipe_b = cx.find(("pipeline", 100u64)).unwrap().bounds();
+    assert!(
+        pipe_b.size.height <= px(36.),
+        "pipeline row must be one line: {pipe_b:?}"
+    );
+    let sha = label(cx, ("pipeline", 100u64)).unwrap();
+    cx.update(|w, cx| w.within(("pipeline", 100u64)).hover("toggle", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text().contains("Passed")
+                && t.text().contains("#100")
+        }));
+    });
+    assert!(sha.contains("Passed"));
+
+    click_in(cx, ("pipeline", 100u64), "toggle");
+    wait_until(cx, |cx| cx.find(("job", 104u64)).is_some());
+    let s0 = find_in(cx, ("jobs", 100u64), ("stage", 0usize))
+        .unwrap()
+        .bounds();
+    let j101 = find_in(cx, ("jobs", 100u64), ("job", 101u64))
+        .unwrap()
+        .bounds();
+    assert!(
+        s0.top() >= j101.top() - px(1.) && s0.bottom() <= j101.bottom() + px(1.),
+        "single-job stage must sit inline inside its job row: stage={s0:?} job={j101:?}"
+    );
+    let s1 = find_in(cx, ("jobs", 100u64), ("stage", 1usize))
+        .unwrap()
+        .bounds();
+    let j102 = find_in(cx, ("jobs", 100u64), ("job", 102u64))
+        .unwrap()
+        .bounds();
+    assert!(
+        s1.bottom() <= j102.top() + px(1.),
+        "multi-job stage keeps its header above jobs: stage={s1:?} job={j102:?}"
+    );
+    assert!(
+        find_in(cx, ("jobs", 100u64), ("stage", 2usize)).is_none(),
+        "matching single-job stage must suppress duplicate prefix"
+    );
+
+    cx.update(|w, cx| w.within(("job", 101u64)).hover("open", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text() == "verify / lint · success · 1m 00s"
+        }));
+    });
+    cx.update(|w, cx| w.within(("job", 104u64)).hover("open", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text() == "build · pending"
+        }));
+    });
+
+    cx.press("secondary-shift-space");
+    cx.press("g");
+    wait_until(cx, |cx| cx.find(("pipelines.screen.job", 104u64)).is_some());
+    assert!(cx.find(("pipelines.screen.stage", 0usize)).is_none());
+    assert!(cx.find(("pipelines.screen.stage", 2usize)).is_none());
+    let screen_stage = cx.find(("pipelines.screen.stage", 1usize)).unwrap();
+    let screen_j102 = cx.find(("pipelines.screen.job", 102u64)).unwrap().bounds();
+    assert_eq!(screen_stage.label(), Some("deploy"));
+    assert!(screen_stage.bounds().bottom() <= screen_j102.top() + px(1.));
+    assert_eq!(
+        label(cx, ("pipelines.screen.job", 101u64)).as_deref(),
+        Some("verify / lint · success")
+    );
+    assert_eq!(
+        label(cx, ("pipelines.screen.job", 104u64)).as_deref(),
+        Some("build · pending")
+    );
+    cx.update(|w, cx| w.hover(("pipelines.screen.job", 101u64), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text() == "verify / lint · success"
+        }));
+    });
+}
+
+#[gpui_kit::test]
+fn mr_list_merges_toolbar_and_renders_one_line_rows_with_hover_tooltip(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::texts;
+    use gpui_kit::{InputEvent, ScrollDelta, ScrollEvent, point, size};
+
+    let (mut app, _forge, _seed) = open_forge_setup(cx, |_, _, seed| {
+        let base = seed.projects[0].mrs[0].clone();
+        for n in 2..=18u64 {
+            let mut m = base.clone();
+            m.number = n;
+            m.title = format!("Change {n}");
+            seed.projects[0].mrs.push(m);
+        }
+    });
+    let cx = &mut app;
+    cx.simulate_resize(size(px(1100.), px(420.)));
+    show(cx, "gitlab");
+    open_tab(cx, "tool.MRs");
+    wait_until(cx, |cx| cx.find(("mr", 18u64)).is_some());
+
+    let bar = cx.find("mrs.toolbar").unwrap().bounds();
+    let first = cx.find("mrs.repo").unwrap().bounds();
+    for id in ["mrs.repo", "mrs.search", "mrs.filter", "mrs.refresh"] {
+        let b = cx.find(id).unwrap().bounds();
+        assert!(
+            b.top() >= bar.top() - px(1.)
+                && b.bottom() <= bar.bottom() + px(1.)
+                && (b.center().y - first.center().y).abs() <= px(2.),
+            "{id} must sit on one row in mrs.toolbar: item={b:?} first={first:?} bar={bar:?}"
+        );
+    }
+
+    let row_b = cx.find(("mr", 18u64)).unwrap().bounds();
+    assert!(
+        row_b.size.height <= px(36.),
+        "MR row must be one line: {row_b:?}"
+    );
+    assert_eq!(
+        label_in(cx, ("mr", 18u64), "pipeline").as_deref(),
+        Some("CI success")
+    );
+    cx.update(|w, cx| w.hover(("mr", 18u64), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text().contains("feature → main")
+                && t.text().contains("CI success")
+        }));
+    });
+
+    cx.click("mrs.search");
+    let mut visited = Vec::new();
+    while cx.find("mrs.footer").is_none() {
+        let focus = cx.update(|w, cx| w.focused(cx));
+        assert!(!visited.contains(&focus), "Tab must reach MR row");
+        visited.push(focus);
+        cx.press("tab");
+    }
+    let rows_center = cx.find("mrs.rows").unwrap().bounds().center();
+    cx.update(|w, cx| {
+        w.dispatch_event(
+            ScrollEvent {
+                position: rows_center,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+    });
+    settle(cx);
+    let last = cx.find(("mr", 1u64)).unwrap().bounds();
+    let footer = cx.find("mrs.footer").unwrap().bounds();
+    assert!(
+        last.bottom() <= footer.top() + px(1.),
+        "last MR row must scroll clear of mrs.footer: last={last:?} footer={footer:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn mr_overview_hides_empty_description_and_activity_and_inlines_merge_target(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, forge, _seed) = open_forge_setup(cx, |_, _, seed| {
+        seed.projects[0].mrs[0].description = String::new();
+    });
+    let cx = &mut app;
+    open_mr(cx, "gitlab");
+
+    assert!(
+        cx.find("mr.description").is_none(),
+        "empty MR description must not render a box"
+    );
+    assert!(
+        cx.find("mr.activity").is_none(),
+        "empty activity section must stay hidden"
+    );
+    let meta = label(cx, "mr.meta").unwrap();
+    assert!(
+        meta.contains(" → ") && !meta.contains("wants to merge"),
+        "{meta}"
+    );
+    assert_eq!(label(cx, "mr.open").as_deref(), Some("Open in browser"));
+    assert_eq!(
+        cx.find("mr.open").unwrap().role(),
+        Some(gpui_kit::Role::Button)
+    );
+    cx.update(|w, cx| w.hover("mr.open", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(gpui_kit::base::test_support::texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text() == "Open in browser"
+        }));
+    });
+
+    let status_b = cx.find("merge.status").unwrap().bounds();
+    let target_b = cx.find("merge.target").unwrap().bounds();
+    assert!(
+        (status_b.center().y - target_b.center().y).abs() <= px(2.),
+        "merge.target must sit inline with merge.status: status={status_b:?} target={target_b:?}"
+    );
+    let target = label(cx, "merge.target").unwrap();
+    assert!(
+        !target.contains("→"),
+        "merge.target must not repeat branches: {target}"
+    );
+
+    click_in(cx, "mr.comment", "thread.text");
+    cx.input("First note");
+    click_in(cx, "mr.comment", "thread.send");
+    let notes = format!("{GL_MR}/notes");
+    wait_until(cx, |_| {
+        sent(&forge, "POST", &notes, json!({ "body": "First note" }))
+    });
+    wait_until(cx, |cx| cx.find("mr.activity").is_some());
 }

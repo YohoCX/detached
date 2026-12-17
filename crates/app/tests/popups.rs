@@ -1655,3 +1655,86 @@ fn screens_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
     app.press("escape");
     assert!(app.find("keymap.sheet").is_none());
 }
+
+#[gpui_kit::test]
+fn passive_toast_omits_footer_and_exposes_status_in_description_and_tooltip(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::base::test_support::texts;
+    use std::time::Duration;
+
+    let app = &mut open_app(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let passive_id = app.activity(|a, cx| {
+        a.notify(
+            Notice {
+                level: Level::Info,
+                signal: Some(ToastSignal::Ready),
+                title: "Copied to clipboard".into(),
+                duration_ms: Some(8_000),
+                ..Notice::default()
+            },
+            cx,
+        )
+    });
+    let passive_el = ElementId::from(("notice", passive_id as usize));
+    assert!(app.find(passive_el.clone()).is_some_and(|e| e.visible()));
+    assert!(
+        app.find("toast.status").is_none(),
+        "passive toast without action must omit footer"
+    );
+    assert_eq!(
+        app.find(passive_el.clone()).unwrap().description(),
+        Some("8s")
+    );
+    let passive_h = app.find(passive_el.clone()).unwrap().bounds().size.height;
+
+    app.update(|w, cx| w.hover(passive_el.clone(), cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    assert!(app.activity(|a, _| a.is_paused(passive_id)));
+    assert!(
+        app.find(passive_el.clone())
+            .unwrap()
+            .description()
+            .is_some_and(|d| d.ends_with(" · Paused"))
+    );
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let tips: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible() && t.path().contains(&"tooltip-popup".into()))
+            .map(|t| t.text().to_string())
+            .collect();
+        assert!(
+            tips.iter().any(|t| t.ends_with(" · Paused")),
+            "passive toast hover tooltip must show paused status, got {tips:?}"
+        );
+    });
+    app.update(|w, cx| w.within(passive_el).click("close", cx));
+    settle(app);
+
+    let action_id = app.activity(|a, cx| {
+        a.notify(
+            Notice {
+                level: Level::Info,
+                signal: Some(ToastSignal::Ready),
+                title: "Copied to clipboard".into(),
+                action: Some(("Open".into(), ToastAction::Command("panel.events".into()))),
+                duration_ms: Some(8_000),
+                ..Notice::default()
+            },
+            cx,
+        )
+    });
+    let action_el = ElementId::from(("notice", action_id as usize));
+    let status = label(app, "toast.status").expect("actionable toast status");
+    assert!(!status.contains("Hover to pause"), "{status}");
+    let action_h = app.find(action_el).unwrap().bounds().size.height;
+    assert!(
+        action_h > passive_h,
+        "passive toast ({passive_h:?}) should be shorter than actionable ({action_h:?})"
+    );
+}
