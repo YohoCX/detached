@@ -53,6 +53,7 @@ pub enum Act {
     Finish(FinishAct),
     FinishSession(FinishSessionAct),
     Jira(JiraAct),
+    Tracker(TrackerAct),
 }
 
 impl Act {
@@ -85,6 +86,7 @@ impl Act {
             Act::Finish(_) => "finish",
             Act::FinishSession(_) => "finish_session",
             Act::Jira(_) => "jira",
+            Act::Tracker(_) => "tracker",
         }
     }
 }
@@ -420,6 +422,8 @@ pub struct AssembleRepo {
     pub base: Option<String>,
 }
 
+pub type TrackerAct = JiraAct;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum JiraAct {
@@ -493,8 +497,16 @@ pub fn server_as(
                     if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
                         return Err("A plan step can only call proc or report_step.".into());
                     }
-                    if role == Role::Participant && matches!(call, Call::Act(Act::Jira(_))) {
-                        return Err("This session cannot jira.".into());
+                    if role == Role::Participant
+                        && matches!(call, Call::Act(Act::Jira(_) | Act::Tracker(_)))
+                    {
+                        return Err(format!(
+                            "This session cannot {}.",
+                            match call {
+                                Call::Act(a) => a.name(),
+                                _ => "tracker",
+                            }
+                        ));
                     }
                     answer(call)
                 }) {
@@ -652,8 +664,9 @@ fn tools(role: Role) -> Value {
         &["query"],
     );
     let mut read_description = String::from(
-        "Reads Detached's data: its repos, their status, merge requests, Jira issues (`jiraIssue`, \
-         `jiraSearch`, `jiraProjects`), skills, docs and defined processes with their logs, the agent sessions, \
+        "Reads Detached's data: its repos, their status, merge requests, tracker issues (`trackerIssue`, \
+         `trackerSearch`, `trackerProjects`, with `jiraIssue`/`jiraSearch`/`jiraProjects` aliases), \
+         skills, docs and defined processes with their logs, the agent sessions, \
          and this session's `inbox` and `group`. \
          Use `inboxPage` for large queues and reports. \
          A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
@@ -697,18 +710,19 @@ fn tools(role: Role) -> Value {
             "profile": s("The env profile it runs with")}),
         &["name", "command"],
     );
-    let jira = object(
+    let tracker = object(
         json!({"op": one_of(&["transition", "comment", "assign", "create"]),
             "key": s("Issue key, e.g. PROJ-123 (for transition, comment, assign)"),
             "to": s("Transition id, transition name or target status name, case-insensitive (for transition)"),
             "body": s("Comment body in Markdown (for comment)"),
             "assignee": one_of(&["me", "none"]),
-            "project": s("Project key from jiraProjects (for create)"),
-            "type": s("Issue type name from JiraProject.issueTypes (for create)"),
+            "project": s("Project key from trackerProjects (for create)"),
+            "type": s("Issue type name from TrackerProject.issueTypes (for create)"),
             "summary": s("Issue summary (for create)"),
             "description": s("Issue description in Markdown (for create)")}),
         &["op"],
     );
+    let jira = tracker.clone();
     let mut actions = vec![
         "report_finding",
         "report_verdict",
@@ -726,6 +740,7 @@ fn tools(role: Role) -> Value {
         "council",
         "assemble",
         "title",
+        "tracker",
         "jira",
     ];
     let title = object(
@@ -734,7 +749,7 @@ fn tools(role: Role) -> Value {
     );
     let mut args = vec![
         finding, verdict, group, outcome, synthesis, idea, rank, done, proc, define, gate, send,
-        watch, council, assemble, title, jira,
+        watch, council, assemble, title, tracker, jira,
     ];
     let mut act_description = String::from(
         "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings \
@@ -755,9 +770,9 @@ fn tools(role: Role) -> Value {
          to this chat's named session after the user confirms, unless this chat is in Auto or Full \
          mode. Call it with `repos: []` to list \
          its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
-         `jira` acts on the connected Jira account (`transition`, `comment`, `assign`, `create`) and \
+         `tracker` (alias `jira`) acts on any connected issue tracker (`transition`, `comment`, `assign`, `create`) and \
          returns the issue key and new status. \
-         The user confirms `council`, `assemble`, `jira` and a new `define` first unless this chat is in \
+         The user confirms `council`, `assemble`, `tracker`/`jira` and a new `define` first unless this chat is in \
          Auto or Full mode; in those modes they run at once, so use them on your own whenever they \
          serve the task, without asking first. Changing a defined process, giving one a `profile` or defining `check`, \
          and a Council blocked on unaccepted agent settings wait for the user in every mode. \
@@ -1388,6 +1403,7 @@ mod tests {
                 .as_array()
                 .unwrap();
             assert_eq!(actions.contains(&json!("jira")), expected, "{role:?}");
+            assert_eq!(actions.contains(&json!("tracker")), expected, "{role:?}");
         }
         let participant = server_as(Role::Participant, |_| Ok(Value::Null));
         let refused = call(
@@ -1396,21 +1412,29 @@ mod tests {
             json!({"action": "jira", "args": {"op": "transition", "key": "DET-1", "to": "Done"}}),
         );
         assert_eq!(refused["isError"], true);
+        let refused_tracker = call(
+            &participant,
+            ACT,
+            json!({"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}),
+        );
+        assert_eq!(refused_tracker["isError"], true);
 
         let chat = server_as(Role::Chat, |call| match call {
-            Call::Act(act @ Act::Jira(_)) => Ok(json!(act)),
-            _ => Err("Expected jira".into()),
+            Call::Act(act @ (Act::Jira(_) | Act::Tracker(_))) => Ok(json!(act)),
+            _ => Err("Expected tracker or jira".into()),
         });
-        for args in [
-            json!({"op": "transition", "key": "DET-101", "to": "In Review"}),
-            json!({"op": "comment", "key": "DET-101", "body": "Opened MR !1"}),
-            json!({"op": "assign", "key": "DET-101", "assignee": "me"}),
-            json!({"op": "assign", "key": "DET-101", "assignee": "none"}),
-            json!({"op": "create", "project": "DET", "type": "Bug", "summary": "Fix it"}),
-            json!({"op": "create", "project": "DET", "type": "Bug", "summary": "Fix it", "description": "Steps"}),
-        ] {
-            let res = call(&chat, ACT, json!({"action": "jira", "args": args}));
-            assert_eq!(res["isError"], false, "{res}");
+        for action in ["jira", "tracker"] {
+            for args in [
+                json!({"op": "transition", "key": "DET-101", "to": "In Review"}),
+                json!({"op": "comment", "key": "DET-101", "body": "Opened MR !1"}),
+                json!({"op": "assign", "key": "DET-101", "assignee": "me"}),
+                json!({"op": "assign", "key": "DET-101", "assignee": "none"}),
+                json!({"op": "create", "project": "DET", "type": "Bug", "summary": "Fix it"}),
+                json!({"op": "create", "project": "DET", "type": "Bug", "summary": "Fix it", "description": "Steps"}),
+            ] {
+                let res = call(&chat, ACT, json!({"action": action, "args": args}));
+                assert_eq!(res["isError"], false, "{action}: {res}");
+            }
         }
         let unknown = call(
             &chat,

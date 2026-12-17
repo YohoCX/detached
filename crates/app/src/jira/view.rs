@@ -1,6 +1,7 @@
-//! The Jira screen & dock app: JQL search, keyboard-navigable issue list, and issue detail pane.
+//! The Issues screen & dock app: search, keyboard-navigable issue list, Kanban board, and detail pane.
 
-use detached_core::jira::{self, DEFAULT_JQL, JiraAccount, JiraIssue, JiraSearchPage};
+use detached_core::jira::DEFAULT_JQL;
+use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Enter as InputEnter, Input, InputEvent, InputState};
@@ -24,14 +25,13 @@ use super::board::{BoardState, VIEW_STATE_KEY};
 use super::{
     apply_transition, ask_agent_for_issue, create_branch_for_issue, new_session_for_issue,
     open_as_tab, open_in_browser, start_mission_for_issue, status_bg, status_color,
+    transition_target,
 };
 use crate::actions::{self, Group, Registration};
 use crate::settings;
 use crate::util::{ago, now};
 
-const PAGE_SIZE: u32 = 50;
-
-type DetailKey = (ScopeId, Option<String>, String);
+type DetailKey = (ScopeId, Option<TrackerSource>, String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ViewMode {
@@ -41,14 +41,16 @@ pub(super) enum ViewMode {
 
 pub struct JiraView {
     pub(super) scope: Scope,
-    pub(super) account_id: Option<String>,
+    sources_res: Option<(Interest<Vec<TrackerInfo>>, Subscription)>,
+    pub(super) source: Option<TrackerSource>,
     pub(super) mode: ViewMode,
     jql_input: Entity<InputState>,
     pub(super) active_jql: String,
-    start_at: u32,
-    page_token: Option<String>,
+    pending_query_sync: Option<String>,
+    page_offset: u32,
+    cursor: Option<String>,
     page_history: Vec<(u32, Option<String>)>,
-    search: Option<(Interest<JiraSearchPage>, Subscription)>,
+    search: Option<(Interest<SearchPage>, Subscription)>,
     pub(super) selected_key: Option<String>,
     pub(super) detail: Option<(DetailKey, Interest<JiraIssueDetail>)>,
     description_md: Option<(String, Entity<Markdown>)>,
@@ -64,15 +66,17 @@ pub struct JiraView {
 impl JiraView {
     pub fn new(
         initial_key: Option<String>,
-        initial_account: Option<String>,
+        initial_source: Option<TrackerSource>,
         in_overlay: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial_query = Self::default_query_for(initial_source.as_ref());
+        let placeholder = Self::placeholder_for(initial_source.as_ref());
         let jql_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("JQL (default: my open issues)")
-                .default_value(DEFAULT_JQL)
+                .placeholder(placeholder)
+                .default_value(initial_query.clone())
         });
         let focus = cx.focus_handle().tab_stop(true);
         let mode = match ui_state::get::<String>(VIEW_STATE_KEY, cx).as_deref() {
@@ -97,12 +101,14 @@ impl JiraView {
         let _actions = Self::register_board_actions(cx);
         let mut this = Self {
             scope,
-            account_id: initial_account,
+            sources_res: None,
+            source: initial_source,
             mode,
             jql_input,
-            active_jql: DEFAULT_JQL.to_string(),
-            start_at: 0,
-            page_token: None,
+            active_jql: initial_query,
+            pending_query_sync: None,
+            page_offset: 0,
+            cursor: None,
             page_history: Vec::new(),
             search: None,
             selected_key: initial_key,
@@ -116,6 +122,7 @@ impl JiraView {
             _settings,
             _subscriptions: subscriptions,
         };
+        this.watch_sources(cx);
         this.sync(cx);
         this
     }
@@ -211,15 +218,48 @@ impl JiraView {
         }
     }
 
-    pub(super) fn accounts(&self, cx: &App) -> Vec<JiraAccount> {
-        Settings::in_scope(cx, self.scope.id())
-            .map(|s| jira::config_from(s).accounts)
+    fn watch_sources(&mut self, cx: &mut Context<Self>) {
+        let res = kernel_jira::sources(cx, self.scope.clone());
+        let watch = cx.observe(&res, |this, _, cx| this.sync(cx));
+        self.sources_res = Some((Interest::view(res, cx), watch));
+    }
+
+    pub(super) fn sources(&self, cx: &App) -> Vec<TrackerInfo> {
+        self.sources_res
+            .as_ref()
+            .and_then(|(s, _)| s.read(cx).value.clone())
             .unwrap_or_default()
     }
 
+    fn sources_loading(&self, cx: &App) -> bool {
+        self.sources_res
+            .as_ref()
+            .is_some_and(|(s, _)| s.read(cx).value.is_none() && s.read(cx).loading())
+    }
+
+    pub(super) fn is_jira_source(&self) -> bool {
+        self.source.as_ref().is_none_or(TrackerSource::is_jira)
+    }
+
+    fn default_query_for(source: Option<&TrackerSource>) -> String {
+        if source.is_none_or(TrackerSource::is_jira) {
+            DEFAULT_JQL.to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    fn placeholder_for(source: Option<&TrackerSource>) -> &'static str {
+        if source.is_none_or(TrackerSource::is_jira) {
+            "JQL (default: my open issues)"
+        } else {
+            "Filter issues…"
+        }
+    }
+
     fn reset_page(&mut self) {
-        self.start_at = 0;
-        self.page_token = None;
+        self.page_offset = 0;
+        self.cursor = None;
         self.page_history.clear();
     }
 
@@ -232,17 +272,37 @@ impl JiraView {
             self._settings = Settings::entity_in(cx, self.scope.id())
                 .map(|e| cx.observe(&e, |this, _, cx| this.sync(cx)));
         }
-        let accounts = self.accounts(cx);
-        let prev_account = self.account_id.clone();
-        if self
-            .account_id
-            .as_ref()
-            .is_none_or(|id| !accounts.iter().any(|a| a.id == *id))
-        {
-            self.account_id = accounts.first().map(|a| a.id.clone());
+        if scope_changed || self.sources_res.is_none() {
+            self.watch_sources(cx);
         }
-        let account_changed = self.account_id != prev_account;
-        if accounts.is_empty() {
+        if self.sources_loading(cx) {
+            if scope_changed {
+                self.search = None;
+                self.detail = None;
+                self.board.reset_account();
+                self.reset_page();
+            }
+            cx.notify();
+            return;
+        }
+        let sources = self.sources(cx);
+        let prev_source = self.source.clone();
+        if self
+            .source
+            .as_ref()
+            .is_none_or(|src| !sources.iter().any(|info| info.source == *src))
+        {
+            self.source = sources.first().map(|info| info.source.clone());
+        }
+        let source_changed = self.source != prev_source;
+        if source_changed {
+            let next_default = Self::default_query_for(self.source.as_ref());
+            if self.active_jql == DEFAULT_JQL || self.active_jql.is_empty() {
+                self.active_jql = next_default.clone();
+                self.pending_query_sync = Some(next_default);
+            }
+        }
+        if sources.is_empty() {
             self.search = None;
             self.detail = None;
             self.board.reset_account();
@@ -250,8 +310,8 @@ impl JiraView {
             cx.notify();
             return;
         }
-        if scope_changed || account_changed || self.search.is_none() {
-            if scope_changed || account_changed {
+        if scope_changed || source_changed || self.search.is_none() {
+            if scope_changed || source_changed {
                 self.reset_page();
                 self.detail = None;
                 self.board.reset_account();
@@ -268,17 +328,16 @@ impl JiraView {
     }
 
     fn watch_search(&mut self, cx: &mut Context<Self>) {
-        if self.accounts(cx).is_empty() {
+        if self.sources(cx).is_empty() {
             self.search = None;
             return;
         }
         let res = kernel_jira::search(
             cx,
             self.scope.clone(),
-            self.account_id.clone(),
+            self.source.clone(),
             self.active_jql.clone(),
-            self.start_at,
-            self.page_token.clone(),
+            self.cursor.clone(),
         );
         let watch = cx.observe(&res, |this, res, cx| {
             if this.mode == ViewMode::List
@@ -305,19 +364,15 @@ impl JiraView {
 
     pub(super) fn watch_detail(&mut self, key: String, cx: &mut Context<Self>) {
         self.selected_key = Some(key.clone());
-        if self.accounts(cx).is_empty() {
+        if self.sources(cx).is_empty() {
             self.detail = None;
             return;
         }
-        let target: DetailKey = (
-            self.scope.id().clone(),
-            self.account_id.clone(),
-            key.clone(),
-        );
+        let target: DetailKey = (self.scope.id().clone(), self.source.clone(), key.clone());
         if self.detail.as_ref().is_some_and(|(id, _)| id == &target) {
             return;
         }
-        let res = kernel_jira::issue(cx, self.scope.clone(), self.account_id.clone(), key);
+        let res = kernel_jira::issue(cx, self.scope.clone(), self.source.clone(), key);
         self.detail = Some((target, Interest::view(res, cx)));
         self.description_md = None;
         self.comment_mds.clear();
@@ -325,11 +380,11 @@ impl JiraView {
     }
 
     fn run_jql(&mut self, cx: &mut Context<Self>) {
-        let jql = self.jql_input.read(cx).value().trim().to_string();
-        self.active_jql = if jql.is_empty() {
-            DEFAULT_JQL.to_string()
+        let query = self.jql_input.read(cx).value().trim().to_string();
+        self.active_jql = if query.is_empty() {
+            Self::default_query_for(self.source.as_ref())
         } else {
-            jql
+            query
         };
         self.reset_page();
         self.watch_search(cx);
@@ -340,6 +395,9 @@ impl JiraView {
     }
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some((sources, _)) = &self.sources_res {
+            sources.refresh(cx);
+        }
         if let Some((search, _)) = &self.search {
             search.refresh(cx);
         }
@@ -354,7 +412,7 @@ impl JiraView {
         }
     }
 
-    pub(super) fn issues(&self, cx: &App) -> Vec<JiraIssue> {
+    pub(super) fn issues(&self, cx: &App) -> Vec<Issue> {
         self.search
             .as_ref()
             .and_then(|(s, _)| s.read(cx).value.as_ref())
@@ -461,7 +519,7 @@ impl JiraView {
         self.detail.as_ref()?.1.read(cx).value.clone()
     }
 
-    fn sync_markdown(&mut self, issue: &JiraIssue, cx: &mut Context<Self>) {
+    fn sync_markdown(&mut self, issue: &Issue, cx: &mut Context<Self>) {
         let desc_key = format!("{}\0{}", issue.key, issue.description);
         if self
             .description_md
@@ -511,37 +569,38 @@ impl JiraView {
 
     fn render_header(
         &self,
-        accounts: &[JiraAccount],
+        sources: &[TrackerInfo],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let account_picker = (accounts.len() > 1).then(|| {
-            let cur_name = accounts
+        let source_picker = (!sources.is_empty()).then(|| {
+            let cur_name = sources
                 .iter()
-                .find(|a| Some(&a.id) == self.account_id.as_ref())
-                .map(|a| {
-                    if a.label.is_empty() {
-                        a.base_url.clone()
-                    } else {
-                        a.label.clone()
-                    }
-                })
-                .unwrap_or_else(|| "Account".into());
+                .find(|s| Some(&s.source) == self.source.as_ref())
+                .map(|s| s.label.clone())
+                .unwrap_or_else(|| "Source".into());
             let mut menu = DrawnMenu::default();
-            for acc in accounts {
-                let id = acc.id.clone();
-                let checked = self.account_id.as_deref() == Some(acc.id.as_str());
-                let label = if acc.label.is_empty() {
-                    acc.base_url.clone()
-                } else {
-                    acc.label.clone()
-                };
+            for info in sources {
+                let src = info.source.clone();
+                let checked = self.source.as_ref() == Some(&info.source);
+                let label = info.label.clone();
                 let view = cx.entity();
                 menu = menu
-                    .item(label, move |_, cx| {
+                    .item(label, move |window, cx| {
                         view.update(cx, |this, cx| {
-                            this.account_id = Some(id.clone());
+                            let next_default = Self::default_query_for(Some(&src));
+                            let next_placeholder = Self::placeholder_for(Some(&src));
+                            if this.source.as_ref().is_none_or(TrackerSource::is_jira)
+                                != src.is_jira()
+                            {
+                                this.active_jql = next_default.clone();
+                                this.jql_input.update(cx, |input, cx| {
+                                    input.set_placeholder(next_placeholder, window, cx);
+                                    input.set_value(next_default, window, cx);
+                                });
+                            }
+                            this.source = Some(src.clone());
                             this.reset_page();
                             this.detail = None;
                             this.selected_key = None;
@@ -555,13 +614,15 @@ impl JiraView {
                     })
                     .checked(checked);
             }
-            let trigger = ui::quiet_button("jira.account", cur_name, cx).test_support();
+            let trigger = ui::quiet_button("jira.account", format!("{cur_name} ▾"), cx)
+                .test_support()
+                .aria_label(cur_name);
             menu.button("jira.account.menu", trigger, window, cx)
         });
         let selected_for_tab = self.selected_key.clone();
-        let account_for_tab = self.account_id.clone();
+        let source_for_tab = self.source.clone();
         let mode_view = cx.entity();
-        let mode_switch = (!accounts.is_empty()).then(|| {
+        let mode_switch = (!sources.is_empty()).then(|| {
             ui::segmented(
                 "jira.mode",
                 &[(ViewMode::List, "List"), (ViewMode::Board, "Board")],
@@ -573,7 +634,7 @@ impl JiraView {
             )
             .test_support()
         });
-        let middle: AnyElement = if self.mode == ViewMode::Board && !accounts.is_empty() {
+        let middle: AnyElement = if self.mode == ViewMode::Board && !sources.is_empty() {
             self.render_board_header_controls(window, cx)
         } else {
             div()
@@ -620,10 +681,10 @@ impl JiraView {
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.fg)
-                    .child("Jira"),
+                    .child("Issues"),
             )
             .children(mode_switch)
-            .children(account_picker)
+            .children(source_picker)
             .child(middle)
             .when(self.in_overlay, |d| {
                 d.child(
@@ -632,7 +693,7 @@ impl JiraView {
                         .relative()
                         .child(ui::anchor("jira.openTab"))
                         .on_hint_click(move |_, w, cx| {
-                            open_as_tab(selected_for_tab.clone(), account_for_tab.clone(), w, cx);
+                            open_as_tab(selected_for_tab.clone(), source_for_tab.clone(), w, cx);
                         }),
                 )
             })
@@ -765,22 +826,19 @@ impl JiraView {
         });
 
         let page_len = page.issues.len() as u32;
-        let next_token = page.next_page_token.clone();
-        let has_prev = !self.page_history.is_empty() || page.start_at > 0;
-        let has_next = next_token.is_some()
-            || page
-                .total
-                .is_some_and(|total| (page.start_at as usize + page.issues.len()) < total as usize);
+        let next_cursor = page.next_cursor.clone();
+        let has_prev = !self.page_history.is_empty();
+        let has_next = next_cursor.is_some();
         let showing = match page.total {
             Some(total) => format!(
                 "{}–{} of {total}",
-                page.start_at + 1,
-                page.start_at as usize + page.issues.len(),
+                self.page_offset + 1,
+                self.page_offset as usize + page.issues.len(),
             ),
             None => format!(
                 "{}–{}",
-                page.start_at + 1,
-                page.start_at as usize + page.issues.len(),
+                self.page_offset + 1,
+                self.page_offset as usize + page.issues.len(),
             ),
         };
         div()
@@ -823,15 +881,10 @@ impl JiraView {
                                         ui::quiet_button("jira.prevPage", "Prev", cx)
                                             .test_support()
                                             .on_hint_click(cx.listener(|this, _, _, cx| {
-                                                if let Some((start_at, tok)) =
-                                                    this.page_history.pop()
+                                                if let Some((offset, cur)) = this.page_history.pop()
                                                 {
-                                                    this.start_at = start_at;
-                                                    this.page_token = tok;
-                                                } else {
-                                                    this.start_at =
-                                                        this.start_at.saturating_sub(PAGE_SIZE);
-                                                    this.page_token = None;
+                                                    this.page_offset = offset;
+                                                    this.cursor = cur;
                                                 }
                                                 this.watch_search(cx);
                                                 cx.notify();
@@ -844,9 +897,9 @@ impl JiraView {
                                             .test_support()
                                             .on_hint_click(cx.listener(move |this, _, _, cx| {
                                                 this.page_history
-                                                    .push((this.start_at, this.page_token.clone()));
-                                                this.start_at += page_len.max(1);
-                                                this.page_token = next_token.clone();
+                                                    .push((this.page_offset, this.cursor.clone()));
+                                                this.page_offset += page_len.max(1);
+                                                this.cursor = next_cursor.clone();
                                                 this.watch_search(cx);
                                                 cx.notify();
                                             })),
@@ -911,16 +964,16 @@ impl JiraView {
             let mut menu = DrawnMenu::default();
             for tr in &detail.transitions {
                 let sc = self.scope.clone();
-                let acc = self.account_id.clone();
+                let src = self.source.clone();
                 let k = issue.key.clone();
-                let tid = tr.id.clone();
+                let to = transition_target(src.as_ref(), tr);
                 let tname = tr.name.clone();
                 menu = menu.item(tr.name.clone(), move |_, cx| {
                     apply_transition(
                         sc.clone(),
-                        acc.clone(),
+                        src.clone(),
                         k.clone(),
-                        tid.clone(),
+                        to.clone(),
                         tname.clone(),
                         cx,
                     );
@@ -1131,9 +1184,31 @@ impl JiraView {
 
 impl Render for JiraView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let placeholder = Self::placeholder_for(self.source.as_ref());
+        let needs_placeholder =
+            *self.jql_input.read(cx).presentation().placeholder() != placeholder;
+        let pending_query = self.pending_query_sync.take();
+        if needs_placeholder || pending_query.is_some() {
+            self.jql_input.update(cx, |input, cx| {
+                if needs_placeholder {
+                    input.set_placeholder(placeholder, window, cx);
+                }
+                if let Some(q) = pending_query {
+                    input.set_value(q, window, cx);
+                }
+            });
+        }
         let t = theme(cx);
-        let accounts = self.accounts(cx);
-        let body = if accounts.is_empty() {
+        let sources = self.sources(cx);
+        let body = if sources.is_empty() && self.sources_loading(cx) {
+            div()
+                .id("jira.loading")
+                .test_support()
+                .p(space::XL)
+                .text_color(t.muted)
+                .child("Loading trackers…")
+                .into_any_element()
+        } else if sources.is_empty() {
             div()
                 .id("jira.setup")
                 .test_support()
@@ -1143,17 +1218,31 @@ impl Render for JiraView {
                 .gap(space::MD)
                 .p(space::XL)
                 .child(
-                    div()
-                        .text_color(t.muted)
-                        .child("No Jira account configured. Add one in Settings › Accounts."),
+                    div().text_color(t.muted).child(
+                        "No issue tracker configured. Add a Jira account in Settings › Accounts or enable a tracker plugin in Settings › Plugins.",
+                    ),
                 )
                 .child(
-                    ui::button("jira.openSettings", "Open Settings", cx)
-                        .test_support()
-                        .on_hint_click(|_, w, cx| {
-                            ui::overlay::close(w, cx);
-                            settings::open(cx, "accounts");
-                        }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            ui::button("jira.openSettings", "Open Accounts", cx)
+                                .test_support()
+                                .on_hint_click(|_, w, cx| {
+                                    ui::overlay::close(w, cx);
+                                    settings::open(cx, "accounts");
+                                }),
+                        )
+                        .child(
+                            ui::quiet_button("jira.openPlugins", "Open Plugins", cx)
+                                .test_support()
+                                .on_hint_click(|_, w, cx| {
+                                    ui::overlay::close(w, cx);
+                                    settings::open(cx, "plugins");
+                                }),
+                        ),
                 )
                 .into_any_element()
         } else if self.mode == ViewMode::Board {
@@ -1189,7 +1278,7 @@ impl Render for JiraView {
             .flex_col()
             .size_full()
             .min_h_0()
-            .child(self.render_header(&accounts, window, cx))
+            .child(self.render_header(&sources, window, cx))
             .child(body)
     }
 }

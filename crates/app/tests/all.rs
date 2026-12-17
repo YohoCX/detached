@@ -43,5 +43,6 @@ mod terminal;
 mod terminal_broker;
 mod theme;
 mod tour;
+mod tracker;
 mod update;
 mod worktrees;

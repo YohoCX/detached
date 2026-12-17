@@ -1661,9 +1661,99 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
         Identity::of(Kind::Verifier, &a),
         Identity::of(Kind::Draft, &a),
         Identity::subject(&a, None),
-        Identity::participant(&a, scope, &["jira"]),
+        Identity::participant(&a, scope.clone(), &["jira"]),
         Identity::fix(),
     ] {
         assert!(blocked.may(&jira_act).is_err(), "{blocked:?}");
     }
+
+    let tracker_act = Act::Tracker(detached_core::host::TrackerAct::Transition {
+        key: "ENG-1".into(),
+        to: "In Review".into(),
+    });
+    assert_eq!(Identity::of(Kind::Chat, &a).may(&tracker_act), Ok(()));
+    assert!(
+        Identity::participant(&a, scope, &["tracker"])
+            .may(&tracker_act)
+            .is_err()
+    );
+}
+
+#[gpui::test]
+fn tracker_queries_resolve_plugin_and_jira_sources(cx: &mut TestAppContext) {
+    use std::env::consts::EXE_SUFFIX;
+    use std::fs;
+
+    use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+    use detached_core::plugins;
+
+    let (dir, forge, a, _) = boot(cx);
+    cx.read(|cx| {
+        let core = crate::core(cx);
+        jira::save_account(
+            core,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: forge.jira_cloud(),
+                email: "dev@example.com".into(),
+                label: "Work".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+        let src = dir.path().join("linear-src");
+        fs::create_dir_all(&src).unwrap();
+        let bin = format!("fake_tracker{EXE_SUFFIX}");
+        fs::copy(detached_core::testutil::fake_tracker(), src.join(&bin)).unwrap();
+        fs::write(
+            src.join("plugin.toml"),
+            format!(
+                "detached = 2\nid = \"linear\"\nname = \"Linear\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\", \"--prefix\", \"ENG\"]\n"
+            ),
+        )
+        .unwrap();
+        let p = plugins::install(core, &src, &plugins::Scope::Global).unwrap();
+        plugins::set_on(core, &p, true).unwrap();
+        plugins::accept(core, &p).unwrap();
+    });
+    let who = Identity::of(Kind::Chat, &a);
+    let projects = ask(
+        cx,
+        &who,
+        r#"{ trackerProjects { key name tracker issueTypes } }"#,
+    );
+    assert!(projects.get("errors").is_none(), "{projects}");
+    let list = projects["data"]["trackerProjects"].as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|p| p["key"] == "ENG" && p["tracker"] == "Linear")
+    );
+    assert!(
+        list.iter()
+            .any(|p| p["key"] == "DET" && p["tracker"] == "Work")
+    );
+
+    let issue = ask(
+        cx,
+        &who,
+        r#"{ trackerIssue(key: "ENG-1") { key summary status transitions { name } } }"#,
+    );
+    assert!(issue.get("errors").is_none(), "{issue}");
+    assert_eq!(issue["data"]["trackerIssue"]["key"], "ENG-1");
+    assert_eq!(issue["data"]["trackerIssue"]["summary"], "Fix PTY leak");
+
+    let search = ask(
+        cx,
+        &who,
+        r#"{ trackerSearch(query: "PTY", tracker: "linear", limit: 10) { key summary } }"#,
+    );
+    assert!(search.get("errors").is_none(), "{search}");
+    let keys: Vec<&str> = search["data"]["trackerSearch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["ENG-1"]);
 }

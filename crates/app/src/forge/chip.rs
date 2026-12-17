@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use detached_core::jira::{self as core_jira, JiraTransition};
+use detached_core::jira as core_jira;
+use detached_core::tracker::{TrackerSource, Transition};
 use detached_core::types::{CreateMr, MergeRequest, NewMr};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
@@ -60,9 +61,9 @@ fn branch_key(repo: &str, cx: &App) -> Option<String> {
 struct JiraMove {
     key: String,
     project: String,
-    account_id: Option<String>,
+    source: Option<TrackerSource>,
     enabled: bool,
-    transitions: Vec<JiraTransition>,
+    transitions: Vec<Transition>,
     pick: Pick<String>,
     _pick: Subscription,
 }
@@ -352,9 +353,9 @@ impl MrChip {
             let tr = jm.transitions.iter().find(|t| t.id == tid)?;
             Some((
                 jm.project.clone(),
-                jm.account_id.clone(),
+                jm.source.clone(),
                 jm.key.clone(),
-                tr.id.clone(),
+                crate::jira::transition_target(jm.source.as_ref(), tr),
                 tr.name.clone(),
             ))
         });
@@ -370,7 +371,7 @@ impl MrChip {
             let done = done.await;
             cx.update(|_, cx| match &done {
                 Ok(mr) => {
-                    if let Some((project, account_id, key, tid, tname)) = jira_transition.clone() {
+                    if let Some((project, source, key, to, tname)) = jira_transition.clone() {
                         jira_scope
                             .edit_jira(
                                 cx,
@@ -382,9 +383,9 @@ impl MrChip {
                             .detach();
                         crate::jira::apply_transition(
                             jira_scope.clone(),
-                            account_id,
+                            source,
                             key,
-                            tid,
+                            to,
                             tname,
                             cx,
                         );
@@ -530,7 +531,7 @@ impl MrChip {
         f.jira_move = Some(JiraMove {
             key,
             project,
-            account_id: chip.account_id,
+            source: chip.source,
             enabled: false,
             transitions: detail.transitions,
             pick,

@@ -95,11 +95,15 @@ pub struct JiraProject {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JiraComment {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub author: String,
     /// Markdown.
+    #[serde(default)]
     pub body: String,
     /// Unix seconds.
+    #[serde(default)]
     pub created: i64,
 }
 
@@ -107,24 +111,40 @@ pub struct JiraComment {
 #[serde(rename_all = "camelCase")]
 pub struct JiraIssue {
     pub key: String,
+    #[serde(default)]
     pub summary: String,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub status_id: String,
+    #[serde(default = "unknown_category")]
     pub status_category: StatusCategory,
+    #[serde(default)]
     pub issue_type: String,
+    #[serde(default)]
     pub priority: Option<String>,
+    #[serde(default)]
     pub assignee: Option<String>,
+    #[serde(default)]
     pub reporter: Option<String>,
+    #[serde(default)]
     pub project: String,
     #[serde(default)]
     pub parent_key: Option<String>,
     /// Markdown.
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub comments: Vec<JiraComment>,
+    #[serde(default)]
     pub web_url: String,
     /// Unix seconds.
+    #[serde(default)]
     pub updated: i64,
+}
+
+fn unknown_category() -> StatusCategory {
+    StatusCategory::Unknown
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -778,6 +798,15 @@ pub fn add_comment(
     key: &str,
     markdown: &str,
 ) -> Result<()> {
+    add_comment_id(state, account_id, key, markdown).map(|_| ())
+}
+
+pub(crate) fn add_comment_id(
+    state: &AppState,
+    account_id: Option<&str>,
+    key: &str,
+    markdown: &str,
+) -> Result<String> {
     if markdown.trim().is_empty() {
         return Err(Error::Other("Comment body cannot be empty".into()));
     }
@@ -789,7 +818,7 @@ pub fn add_comment(
             let body = json!({ "body": markup::encode(markdown, client.is_cloud()) });
             client.call("POST", &path, Some(&body))
         },
-        |_, _| Ok(()),
+        |_, v| Ok(json_id(&v["id"]).unwrap_or_default()),
     )
 }
 

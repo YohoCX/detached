@@ -780,7 +780,18 @@ fn host_tools(
                         _ = said.send(Err("The session is gone.".into()));
                         return;
                     };
-                    let done = crate::jira::act(cx, me, act);
+                    let done = crate::jira::act(cx, me, act, true);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
+            Call::Act(Act::Tracker(act)) => {
+                who.may(&Act::Tracker(act.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = crate::jira::act(cx, me, act, false);
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
@@ -1304,6 +1315,7 @@ impl Session {
                         "finish_session",
                         "title",
                         "jira",
+                        "tracker",
                     ],
                     false => &[
                         "proc",
@@ -1320,6 +1332,7 @@ impl Session {
                         "finish_session",
                         "title",
                         "jira",
+                        "tracker",
                     ],
                 };
             }

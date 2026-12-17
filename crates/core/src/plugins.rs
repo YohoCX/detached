@@ -2,6 +2,8 @@
 //! copy, global or a workspace's own. A command runs only through `spec`, while the plugin is on
 //! and its files hash to the ones the owner accepted.
 
+pub(crate) mod rpc;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -41,6 +43,15 @@ pub struct Manifest {
     #[serde(default)]
     pub tabs: Vec<Tab>,
     pub worktree: Option<Worktree>,
+    #[serde(default)]
+    pub tracker: Option<DaemonDef>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonDef {
+    #[serde(default)]
+    pub run: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,10 +101,11 @@ impl Manifest {
             .iter()
             .flat_map(|t| (t.source.iter().chain(&t.tui)).chain(t.actions.iter().map(|a| &a.run)))
             .chain(self.worktree.iter().flat_map(|w| [&w.install, &w.teardown]))
+            .chain(self.tracker.iter().filter_map(|t| t.run.as_ref()))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Scope {
     Global,
     Workspace(String),
@@ -131,6 +143,7 @@ pub enum Cmd<'a> {
     Tui(&'a str),
     Install,
     Teardown,
+    Tracker,
 }
 
 #[derive(Debug)]
@@ -236,14 +249,17 @@ impl Plugin {
 
 impl Action {
     pub fn needs_row(&self) -> bool {
-        self.run.iter().skip(1).any(|a| KEY.is_match(a))
+        self.run
+            .iter()
+            .skip(1)
+            .any(|a| KEY.captures_iter(a).any(|c| &c[1] != "plugin_dir"))
             || self.confirm.as_ref().is_some_and(|text| KEY.is_match(text))
     }
 
     pub fn confirmation(&self, row: Option<&Row>) -> Result<Option<String>> {
         self.confirm
             .as_ref()
-            .map(|text| substitute(text, row))
+            .map(|text| substitute(text, row, None))
             .transpose()
     }
 }
@@ -349,6 +365,7 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
         fs::rename(&old, dir)?;
         return Err(e);
     }
+    state.plugin_rpc.stop(&p.scope, &p.manifest.id);
     Ok(())
 }
 
@@ -377,7 +394,11 @@ pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
     }
     change(&settings, &p.scope, &p.manifest.id, |e| {
         e.get_or_insert_default().on = on
-    })
+    })?;
+    if !on {
+        state.plugin_rpc.stop(&p.scope, &p.manifest.id);
+    }
+    Ok(())
 }
 
 /// Deletes the copy and its entry; the folder it came from stays.
@@ -393,6 +414,7 @@ pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
         fs::rename(old, dir)?;
         return Err(e);
     }
+    state.plugin_rpc.stop(&p.scope, &p.manifest.id);
     Ok(())
 }
 
@@ -422,6 +444,7 @@ pub fn with_spec<T>(
     }
     let none = || other(format!("{} has no such command", m.name));
     let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
+    let plugin_dir = dir.to_string_lossy();
     let argv = match cmd {
         Cmd::Source(t) => tab(t)?.source.clone(),
         Cmd::Tui(t) => tab(t)?.tui.clone(),
@@ -429,10 +452,11 @@ pub fn with_spec<T>(
             .actions
             .iter()
             .find(|x| x.id == a)
-            .map(|a| fill(&a.run, row))
+            .map(|a| fill(&a.run, row, &plugin_dir))
             .transpose()?,
         Cmd::Install => m.worktree.map(|w| w.install),
         Cmd::Teardown => m.worktree.map(|w| w.teardown),
+        Cmd::Tracker => m.tracker.and_then(|t| t.run),
     };
     let argv = argv.ok_or_else(none)?;
     let env = env(state, matches!(cmd, Cmd::Tui(_)));
@@ -440,13 +464,33 @@ pub fn with_spec<T>(
         .iter()
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.as_os_str());
+    let expand_dir = !matches!(cmd, Cmd::Action(..));
     start(proc::Spec {
         program: program(&dir, &argv[0], path.unwrap_or_default())?,
-        args: argv[1..].iter().map(OsString::from).collect(),
+        args: argv[1..]
+            .iter()
+            .map(|a| {
+                OsString::from(if expand_dir {
+                    a.replace("{plugin_dir}", &plugin_dir)
+                } else {
+                    a.clone()
+                })
+            })
+            .collect(),
         cwd: cwd.into(),
         env,
         temporary_dir: None,
     })
+}
+
+pub fn has_enabled(settings: &crate::settings::Settings, ws: Option<&str>) -> bool {
+    let Some(b) = settings.block::<Block>(BLOCK) else {
+        return false;
+    };
+    b.global.values().any(|e| e.on)
+        || ws
+            .and_then(|w| b.workspaces.get(w))
+            .is_some_and(|m| m.values().any(|e| e.on))
 }
 
 pub fn execute(
@@ -642,11 +686,16 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
     let bad = |e: toml::de::Error| other(format!("plugin.toml: {}", e.message()));
     let raw: toml::Table = toml::from_str(text).map_err(bad)?;
     match raw.get("detached").and_then(toml::Value::as_integer) {
-        Some(1) => {}
-        Some(2..) => return Err(other("This plugin needs a newer Detached")),
-        _ => return Err(other("plugin.toml needs detached = 1")),
+        Some(1 | 2) => {}
+        Some(3..) => return Err(other("This plugin needs a newer Detached")),
+        _ => return Err(other("plugin.toml needs detached = 1 or 2")),
     }
     let m: Manifest = toml::from_str(text).map_err(bad)?;
+    if let Some(t) = &m.tracker
+        && t.run.is_none()
+    {
+        return Err(other("[tracker] needs run"));
+    }
     if let Some(profile) = m.worktree.as_ref().and_then(|w| w.profile.as_deref()) {
         crate::secrets::check_profile(profile)?;
     }
@@ -749,9 +798,9 @@ fn program(dir: &Path, name: &str, path: &OsStr) -> Result<PathBuf> {
 
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([A-Za-z0-9_-]+)\}").unwrap());
 
-/// `run` with each `{key}` replaced once by the row's value, inside its argument; a value is
-/// never the program nor, unless after a literal `--`, an option.
-fn fill(run: &[String], row: Option<&Row>) -> Result<Vec<String>> {
+/// `run` with each `{key}` replaced once by the row's value (or `{plugin_dir}`), inside its
+/// argument; a row value is never the program nor, unless after a literal `--`, an option.
+fn fill(run: &[String], row: Option<&Row>, plugin_dir: &str) -> Result<Vec<String>> {
     let mut dashed = false;
     let mut argv = vec![run[0].clone()];
     for arg in &run[1..] {
@@ -760,10 +809,11 @@ fn fill(run: &[String], row: Option<&Row>) -> Result<Vec<String>> {
             argv.push(arg.clone());
             continue;
         };
-        let filled = substitute(arg, row)?;
+        let from_row = &arg[first.start()..first.end()] != "{plugin_dir}";
+        let filled = substitute(arg, row, Some(plugin_dir))?;
         // Windows tools take `/x` as an option too.
         let option = filled.starts_with('-') || cfg!(windows) && filled.starts_with('/');
-        if first.start() == 0 && option && !dashed {
+        if first.start() == 0 && from_row && option && !dashed {
             return Err(other(format!(
                 "{filled} would be an option: put -- before {arg}"
             )));
@@ -773,21 +823,35 @@ fn fill(run: &[String], row: Option<&Row>) -> Result<Vec<String>> {
     Ok(argv)
 }
 
-fn substitute(text: &str, row: Option<&Row>) -> Result<String> {
+fn substitute(text: &str, row: Option<&Row>, plugin_dir: Option<&str>) -> Result<String> {
     if !KEY.is_match(text) {
         return Ok(text.into());
     }
-    let row = row.ok_or_else(|| other("This action needs a row"))?;
+    let mut missing_row = false;
     let mut bad = None;
-    let value = |c: &Captures| match row.get(&c[1]) {
-        Some(Value::String(s)) => s.clone(),
-        Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
-        _ => {
-            bad.get_or_insert_with(|| c[1].to_string());
-            String::new()
+    let value = |c: &Captures| {
+        if let Some(dir) = plugin_dir
+            && &c[1] == "plugin_dir"
+        {
+            return dir.to_string();
+        }
+        let Some(row) = row else {
+            missing_row = true;
+            return String::new();
+        };
+        match row.get(&c[1]) {
+            Some(Value::String(s)) => s.clone(),
+            Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
+            _ => {
+                bad.get_or_insert_with(|| c[1].to_string());
+                String::new()
+            }
         }
     };
     let filled = KEY.replace_all(text, value).into_owned();
+    if missing_row {
+        return Err(other("This action needs a row"));
+    }
     if let Some(key) = bad {
         return Err(other(format!(
             "The row's {key} is not a text, a number or a boolean"
@@ -962,6 +1026,7 @@ mod tests {
             description: "Databases of pg-dev.".into(),
             version: "0.1.0".into(),
             worktree: None,
+            tracker: None,
             themes: vec!["themes/dusk.json".into()],
             tabs: vec![
                 Tab {
@@ -997,7 +1062,7 @@ mod tests {
         };
         let refused = [
             (format!("{HEAD}colour = 1"), "unknown field `colour`"),
-            (HEAD.replace("= 1", "= 2"), "needs a newer Detached"),
+            (HEAD.replace("= 1", "= 3"), "needs a newer Detached"),
             (HEAD.replace("detached = 1\n", ""), "needs detached = 1"),
             (
                 HEAD.replace("\"p\"", "\"Bad_Id\""),
@@ -1486,5 +1551,59 @@ mod tests {
         assert_eq!(block(&sb)["global"], json!({}));
         assert!(src.join("plugin.toml").is_file());
         assert!(list(&sb.state, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn plugin_dir_expands_in_tracker_source_and_action_args() {
+        let sb = sandbox();
+        let body = "\
+[tracker]
+run = [\"pg-dev\", \"{plugin_dir}/tracker.py\"]
+[[tabs]]
+id = \"t\"
+title = \"T\"
+source = [\"pg-dev\", \"{plugin_dir}/list.py\"]
+[[tabs.actions]]
+id = \"ping\"
+title = \"Ping\"
+run = [\"pg-dev\", \"{plugin_dir}/ping.py\"]
+[[tabs.actions]]
+id = \"run\"
+title = \"Run\"
+run = [\"pg-dev\", \"{plugin_dir}/run.py\", \"{name}\"]
+";
+        let p = ready(&sb, &folder(&sb, "pdir", body));
+        let dir = p.dir.to_string_lossy().into_owned();
+
+        let tracker = spec(&sb.state, &p, Cmd::Tracker, sb.dir.path()).unwrap();
+        assert_eq!(
+            tracker.args,
+            vec![OsString::from(format!("{dir}/tracker.py"))]
+        );
+
+        let source = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
+        assert_eq!(source.args, vec![OsString::from(format!("{dir}/list.py"))]);
+
+        assert!(!p.manifest.tabs[0].actions[0].needs_row());
+        let ping = spec(&sb.state, &p, Cmd::Action("t", "ping", None), sb.dir.path()).unwrap();
+        assert_eq!(ping.args, vec![OsString::from(format!("{dir}/ping.py"))]);
+
+        assert!(p.manifest.tabs[0].actions[1].needs_row());
+        // Row values containing {plugin_dir} must stay literal rather than expanding again.
+        let r = row(json!({"name": "{plugin_dir}"}));
+        let act = spec(
+            &sb.state,
+            &p,
+            Cmd::Action("t", "run", Some(&r)),
+            sb.dir.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            act.args,
+            vec![
+                OsString::from(format!("{dir}/run.py")),
+                OsString::from("{plugin_dir}"),
+            ]
+        );
     }
 }

@@ -416,7 +416,7 @@ fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent, cx: &App) -
         let st = state;
         row = row.badge(move |ix, window, cx| {
             let scope = st.read(cx).scope.clone();
-            if !st.read(cx).jira.has_key(&key) {
+            if !st.read(cx).jira.has_key(&key, cx) {
                 let st = st.clone();
                 let scope = scope.clone();
                 let key = key.clone();
@@ -578,7 +578,7 @@ fn actions_screen(state: Entity<BranchState>, b: Branch, _cx: &mut App) -> Scree
                 .jira
                 .detect_key([header_b.full(), header_b.last().subject.as_str()], cx)
                 .map(|key| {
-                    if !header_state.read(cx).jira.has_key(&key) {
+                    if !header_state.read(cx).jira.has_key(&key, cx) {
                         let st = header_state.clone();
                         let scope = scope.clone();
                         let key = key.clone();

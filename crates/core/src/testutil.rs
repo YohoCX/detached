@@ -137,6 +137,13 @@ pub fn fake_pg() -> PathBuf {
     FAKE.get_or_init(|| bin("detached-core", "fake_pg")).clone()
 }
 
+/// Builds `fake_tracker` once and returns its executable.
+pub fn fake_tracker() -> PathBuf {
+    static FAKE: OnceLock<PathBuf> = OnceLock::new();
+    FAKE.get_or_init(|| bin("detached-core", "fake_tracker"))
+        .clone()
+}
+
 /// Whether `pid` runs, a zombie counting as gone.
 pub fn alive(pid: u32) -> bool {
     if cfg!(windows) {

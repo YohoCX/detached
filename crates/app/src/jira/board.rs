@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use detached_core::jira::{
-    JiraBoard, JiraBoardColumn, JiraBoardData, JiraBoardType, JiraIssue, JiraSprint,
-    JiraTransition, StatusCategory, extract_keys,
+use detached_core::tracker::{
+    Board, BoardColumn, BoardData, BoardKind, Issue, Sprint, StatusCategory, TrackerSource,
+    Transition, extract_keys,
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::Sizable;
@@ -31,14 +31,17 @@ use super::chip::{branch_link_chip, mr_link_chip};
 use super::view::{JiraView, ViewMode};
 use super::{
     ask_agent_for_issue, copy_issue_key, create_branch_for_issue, new_session_for_issue,
-    open_in_browser, start_mission_for_issue, status_color,
+    open_in_browser, start_mission_for_issue, status_color, transition_target,
 };
 use crate::keymap;
 
 pub(super) const VIEW_STATE_KEY: &str = "jira.view";
 
-pub(super) fn board_state_key(account_id: Option<&str>) -> String {
-    format!("jira.board.{}", account_id.unwrap_or("default"))
+pub(super) fn board_state_key(source: Option<&TrackerSource>) -> String {
+    let suffix = source
+        .map(TrackerSource::storage_key)
+        .unwrap_or_else(|| "default".into());
+    format!("jira.board.{suffix}")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +62,7 @@ pub(super) struct OptimisticStatus {
 pub(super) struct PendingTransition {
     key: String,
     column_name: String,
-    transitions: Vec<JiraTransition>,
+    transitions: Vec<Transition>,
 }
 
 #[derive(Clone)]
@@ -105,8 +108,8 @@ impl Render for CardDragPreview {
 
 pub(super) struct BoardState {
     pub boards: Option<(Interest<JiraBoards>, Subscription)>,
-    pub selected_board_id: Option<u64>,
-    pub data: Option<(Interest<JiraBoardData>, Subscription)>,
+    pub selected_board_id: Option<String>,
+    pub data: Option<(Interest<BoardData>, Subscription)>,
     pub filter_input: Entity<InputState>,
     pub only_mine: bool,
     pub assignee_filter: Option<AssigneeFilter>,
@@ -157,14 +160,14 @@ struct LinkedInfo {
 }
 
 struct VisibleColumn<'a> {
-    column: &'a JiraBoardColumn,
+    column: &'a BoardColumn,
     total_count: usize,
-    issues: Vec<JiraIssue>,
+    issues: Vec<Issue>,
 }
 
 impl JiraView {
     pub(super) fn ensure_board_loaded(&mut self, cx: &mut Context<Self>) {
-        if self.accounts(cx).is_empty() {
+        if self.sources(cx).is_empty() {
             self.board.reset_account();
             return;
         }
@@ -195,11 +198,11 @@ impl JiraView {
     }
 
     pub(super) fn watch_boards(&mut self, cx: &mut Context<Self>) {
-        if self.accounts(cx).is_empty() {
+        if self.sources(cx).is_empty() {
             self.board.reset_account();
             return;
         }
-        let res = kernel_jira::boards(cx, self.scope.clone(), self.account_id.clone());
+        let res = kernel_jira::boards(cx, self.scope.clone(), self.source.clone());
         let watch = cx.observe(&res, |this, _, cx| {
             this.pick_and_watch_board(cx);
         });
@@ -210,7 +213,7 @@ impl JiraView {
         }
     }
 
-    fn sorted_boards(&self, cx: &App) -> Vec<JiraBoard> {
+    fn sorted_boards(&self, cx: &App) -> Vec<Board> {
         let Some(mut boards) = self
             .board
             .boards
@@ -222,7 +225,7 @@ impl JiraView {
         };
         if let Some(proj) = self.current_project_key(&boards, cx) {
             boards.sort_by_key(|b| {
-                !b.project_key
+                !b.project
                     .as_deref()
                     .is_some_and(|k| k.eq_ignore_ascii_case(&proj))
             });
@@ -230,11 +233,8 @@ impl JiraView {
         boards
     }
 
-    fn current_project_key(&self, boards: &[JiraBoard], cx: &App) -> Option<String> {
-        let known: HashSet<String> = boards
-            .iter()
-            .filter_map(|b| b.project_key.clone())
-            .collect();
+    fn current_project_key(&self, boards: &[Board], cx: &App) -> Option<String> {
+        let known: HashSet<String> = boards.iter().filter_map(|b| b.project.clone()).collect();
         if known.is_empty() {
             return None;
         }
@@ -281,17 +281,19 @@ impl JiraView {
             return;
         }
         let boards = self.sorted_boards(cx);
-        let chosen = if let Some(id) = self.board.selected_board_id
+        let chosen = if let Some(id) = self.board.selected_board_id.as_deref()
             && let Some(b) = boards.iter().find(|b| b.id == id)
         {
             Some(b.clone())
         } else {
-            let saved = ui_state::get::<u64>(&board_state_key(self.account_id.as_deref()), cx);
+            let state_key = board_state_key(self.source.as_ref());
+            let saved = ui_state::get::<String>(&state_key, cx)
+                .or_else(|| ui_state::get::<u64>(&state_key, cx).map(|n| n.to_string()));
             saved
                 .and_then(|id| boards.iter().find(|b| b.id == id).cloned())
                 .or_else(|| boards.first().cloned())
         };
-        let next_id = chosen.as_ref().map(|b| b.id);
+        let next_id = chosen.as_ref().map(|b| b.id.clone());
         let changed = self.board.selected_board_id != next_id || self.board.data.is_none();
         self.board.selected_board_id = next_id;
         if changed {
@@ -300,22 +302,22 @@ impl JiraView {
         cx.notify();
     }
 
-    pub(super) fn select_board(&mut self, board: JiraBoard, cx: &mut Context<Self>) {
-        self.board.selected_board_id = Some(board.id);
+    pub(super) fn select_board(&mut self, board: Board, cx: &mut Context<Self>) {
+        self.board.selected_board_id = Some(board.id.clone());
         self.board.optimistic.clear();
         self.board.pending_choice = None;
         self.selected_key = None;
         self.board.detail_open = false;
-        ui_state::set(&board_state_key(self.account_id.as_deref()), board.id, cx);
+        ui_state::set(&board_state_key(self.source.as_ref()), &board.id, cx);
         self.watch_board_data(Some(board), cx);
         cx.notify();
     }
 
-    pub(super) fn watch_board_data(&mut self, board: Option<JiraBoard>, cx: &mut Context<Self>) {
+    pub(super) fn watch_board_data(&mut self, board: Option<Board>, cx: &mut Context<Self>) {
         let res = kernel_jira::board_data(
             cx,
             self.scope.clone(),
-            self.account_id.clone(),
+            self.source.clone(),
             board,
             self.active_jql.clone(),
         );
@@ -339,7 +341,7 @@ impl JiraView {
         }
     }
 
-    fn sync_board_selection(&mut self, data: &JiraBoardData, cx: &App) -> Option<String> {
+    fn sync_board_selection(&mut self, data: &BoardData, cx: &App) -> Option<String> {
         let cols = self.visible_columns(data, cx);
         if let Some(key) = self.selected_key.as_deref()
             && cols.iter().any(|c| c.issues.iter().any(|i| i.key == key))
@@ -360,14 +362,14 @@ impl JiraView {
         }
     }
 
-    pub(super) fn board_data(&self, cx: &App) -> Option<JiraBoardData> {
+    pub(super) fn board_data(&self, cx: &App) -> Option<BoardData> {
         self.board
             .data
             .as_ref()
             .and_then(|(d, _)| d.read(cx).value.clone())
     }
 
-    fn effective_issue(&self, issue: &JiraIssue) -> JiraIssue {
+    fn effective_issue(&self, issue: &Issue) -> Issue {
         let mut out = issue.clone();
         if let Some(opt) = self.board.optimistic.get(&issue.key) {
             out.status_id = opt.status_id.clone();
@@ -377,7 +379,7 @@ impl JiraView {
         out
     }
 
-    fn matches_filters(&self, issue: &JiraIssue, cx: &App) -> bool {
+    fn matches_filters(&self, issue: &Issue, cx: &App) -> bool {
         let q = self
             .board
             .filter_input
@@ -419,7 +421,7 @@ impl JiraView {
         true
     }
 
-    fn visible_columns<'a>(&self, data: &'a JiraBoardData, cx: &App) -> Vec<VisibleColumn<'a>> {
+    fn visible_columns<'a>(&self, data: &'a BoardData, cx: &App) -> Vec<VisibleColumn<'a>> {
         let mut cols: Vec<VisibleColumn<'a>> = data
             .columns
             .iter()
@@ -591,11 +593,11 @@ impl JiraView {
         }
         let key = key.to_string();
         let scope = self.scope.clone();
-        let account_id = self.account_id.clone();
+        let source = self.source.clone();
         let fetch = scope.jira_read(
             cx,
             JiraRead::Transitions {
-                account_id: account_id.clone(),
+                source: source.clone(),
                 key: key.clone(),
             },
             |view| match view {
@@ -657,7 +659,7 @@ impl JiraView {
         .detach();
     }
 
-    fn apply_board_transition(&mut self, key: String, tr: JiraTransition, cx: &mut Context<Self>) {
+    fn apply_board_transition(&mut self, key: String, tr: Transition, cx: &mut Context<Self>) {
         self.board.pending_choice = None;
         self.selected_key = Some(key.clone());
         self.board.optimistic.insert(
@@ -670,12 +672,13 @@ impl JiraView {
             },
         );
         cx.notify();
+        let to = transition_target(self.source.as_ref(), &tr);
         let done = self.scope.edit_jira(
             cx,
             JiraEdit::Transition {
-                account_id: self.account_id.clone(),
+                source: self.source.clone(),
                 key: key.clone(),
-                transition_id: tr.id.clone(),
+                to,
             },
         );
         let target_status_id = tr.to_status_id.clone();
@@ -742,7 +745,7 @@ impl JiraView {
         .detach();
     }
 
-    fn linked_map(&self, issues: &[JiraIssue], cx: &App) -> HashMap<String, LinkedInfo> {
+    fn linked_map(&self, issues: &[Issue], cx: &App) -> HashMap<String, LinkedInfo> {
         let known: HashSet<String> = issues
             .iter()
             .filter_map(|i| {
@@ -808,16 +811,22 @@ impl JiraView {
         let current_board = self
             .board
             .selected_board_id
+            .as_deref()
             .and_then(|id| boards.iter().find(|b| b.id == id))
             .or_else(|| boards.first());
 
         let picker: AnyElement = if boards.is_empty() {
+            let fallback_text = if self.is_jira_source() {
+                "Board (JQL)"
+            } else {
+                "Board"
+            };
             div()
                 .id("jira.board.fallbackLabel")
                 .test_support()
                 .text_size(text::small())
                 .text_color(t.muted)
-                .child("Board (JQL)")
+                .child(fallback_text)
                 .into_any_element()
         } else {
             let label = current_board
@@ -828,9 +837,9 @@ impl JiraView {
                 let checked = current_board.is_some_and(|c| c.id == board.id);
                 let b = board.clone();
                 let view = cx.entity();
-                let kind = match board.board_type {
-                    JiraBoardType::Scrum => "Scrum",
-                    JiraBoardType::Kanban => "Kanban",
+                let kind = match board.kind {
+                    BoardKind::Scrum => "Scrum",
+                    BoardKind::Kanban => "Kanban",
                 };
                 menu = menu
                     .item(board.name.clone(), move |w, cx| {
@@ -853,7 +862,8 @@ impl JiraView {
             let is_scrum = data
                 .board
                 .as_ref()
-                .is_some_and(|b| b.board_type == JiraBoardType::Scrum);
+                .is_some_and(|b| b.kind == BoardKind::Scrum)
+                || data.sprint.is_some();
             if !is_scrum {
                 return None;
             }
@@ -891,7 +901,7 @@ impl JiraView {
 
     fn render_filter_row(
         &self,
-        data: Option<&JiraBoardData>,
+        data: Option<&BoardData>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1193,7 +1203,7 @@ impl JiraView {
             .into_any_element()
     }
 
-    fn render_columns(&self, data: &JiraBoardData, cx: &mut Context<Self>) -> AnyElement {
+    fn render_columns(&self, data: &BoardData, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let cols = self.visible_columns(data, cx);
         let linked = self.linked_map(&data.issues, cx);
@@ -1313,7 +1323,7 @@ impl JiraView {
 
     fn render_card(
         &self,
-        issue: &JiraIssue,
+        issue: &Issue,
         col_ix: usize,
         col_names: &[String],
         is_selected: bool,
@@ -1396,7 +1406,7 @@ impl JiraView {
             .on_context_menu(move |_| {
                 let issue = issue_for_menu.clone();
                 let mut menu = Menu::default()
-                    .item("Open in Jira", {
+                    .item("Open in browser", {
                         let url = issue.web_url.clone();
                         move |_, cx| open_in_browser(url.clone(), cx)
                     })
@@ -1643,12 +1653,19 @@ impl JiraView {
     }
 }
 
-pub(super) fn column_for_issue(columns: &[JiraBoardColumn], issue: &JiraIssue) -> Option<usize> {
+pub(super) fn column_for_issue(columns: &[BoardColumn], issue: &Issue) -> Option<usize> {
     if !issue.status_id.is_empty()
         && let Some(ix) = columns
             .iter()
-            .position(|c| c.status_ids.iter().any(|id| id == &issue.status_id))
+            .position(|c| c.statuses.iter().any(|s| s == &issue.status_id))
     {
+        return Some(ix);
+    }
+    if let Some(ix) = columns.iter().position(|c| {
+        c.statuses
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&issue.status))
+    }) {
         return Some(ix);
     }
     if let Some(ix) = columns.iter().position(|c| {
@@ -1665,13 +1682,18 @@ pub(super) fn column_for_issue(columns: &[JiraBoardColumn], issue: &JiraIssue) -
 }
 
 pub(super) fn matching_transitions<'a>(
-    col: &JiraBoardColumn,
-    transitions: &'a [JiraTransition],
-) -> Vec<&'a JiraTransition> {
-    if !col.status_ids.is_empty() {
+    col: &BoardColumn,
+    transitions: &'a [Transition],
+) -> Vec<&'a Transition> {
+    if !col.statuses.is_empty() {
         transitions
             .iter()
-            .filter(|t| col.status_ids.iter().any(|id| id == &t.to_status_id))
+            .filter(|t| {
+                (!t.to_status_id.is_empty() && col.statuses.iter().any(|id| id == &t.to_status_id))
+                    || col.statuses.iter().any(|s| {
+                        s.eq_ignore_ascii_case(&t.to_status) || s.eq_ignore_ascii_case(&t.name)
+                    })
+            })
             .collect()
     } else if let Some(cat) = col.category {
         transitions
@@ -1716,7 +1738,7 @@ fn initials(name: &str) -> String {
     }
 }
 
-fn format_sprint_header(sprint: &JiraSprint) -> String {
+fn format_sprint_header(sprint: &Sprint) -> String {
     match (
         sprint.start_date.as_deref().and_then(short_date),
         sprint.end_date.as_deref().and_then(short_date),

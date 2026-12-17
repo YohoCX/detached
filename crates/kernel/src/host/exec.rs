@@ -44,6 +44,7 @@ pub struct Snap {
     pub councils: Vec<CouncilSnap>,
     pub env: Option<Env>,
     pub core: Option<Arc<AppState>>,
+    pub workspace: Option<String>,
     pub gate_logs: bool,
     /// The asking session's messages, and the ids of the others in its group.
     pub inbox: Arc<Inbox>,
@@ -312,118 +313,224 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
                 .collect(),
         ))
     }),
-    ("Query", "jiraIssue", |c, _, a| {
-        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+    ("Query", "trackerIssue", |c, _, a| {
+        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
+        let ws = c.snap.workspace.as_deref();
         let key = text(a, "key").unwrap_or_default();
-        let issue = detached_core::jira::get_issue(core, None, key).map_err(|e| e.to_string())?;
-        Ok(Out::Row(jira_issue_row(&issue)))
-    }),
-    ("Query", "jiraSearch", |c, _, a| {
-        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
-        let jql = text(a, "jql").unwrap_or_default();
-        let limit = int(a, "limit").map_or(20, |l| l.clamp(1, 50) as u32);
-        let page = detached_core::jira::search(core, None, jql, 0, limit, None)
+        let source = match text(a, "tracker").filter(|t| !t.trim().is_empty()) {
+            Some(sel) => Some(
+                detached_core::tracker::resolve_source(core, ws, Some(sel))
+                    .map_err(|e| e.to_string())?
+                    .source,
+            ),
+            None => None,
+        };
+        let (info, detail) = detached_core::tracker::get_issue(core, ws, source.as_ref(), key)
             .map_err(|e| e.to_string())?;
-        Ok(Out::Rows(page.issues.iter().map(jira_issue_row).collect()))
+        Ok(Out::Row(tracker_issue_row(
+            &detail.issue,
+            Some(&detail.transitions),
+            Some(&info.source),
+        )))
     }),
-    ("Query", "jiraProjects", |c, _, _| {
-        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
-        let projects = detached_core::jira::all_projects(core).map_err(|e| e.to_string())?;
+    ("Query", "trackerSearch", |c, _, a| {
+        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
+        let ws = c.snap.workspace.as_deref();
+        let query = text(a, "query").unwrap_or_default();
+        let sel = text(a, "tracker");
+        let limit = int(a, "limit").map_or(20, |l| l.clamp(1, 50) as u32);
+        let info =
+            detached_core::tracker::resolve_source(core, ws, sel).map_err(|e| e.to_string())?;
+        let provider =
+            detached_core::tracker::open(core, ws, &info.source).map_err(|e| e.to_string())?;
+        let page = provider
+            .search(query, None, limit)
+            .map_err(|e| e.to_string())?;
         Ok(Out::Rows(
-            projects
-                .into_iter()
-                .map(|p| json!({ "key": p.key, "name": p.name }))
+            page.issues
+                .iter()
+                .map(|i| tracker_issue_row(i, None, Some(&info.source)))
                 .collect(),
         ))
     }),
-    ("JiraIssue", "key", |_, n, _| {
-        Ok(Out::Value(n.row()["key"].clone()))
-    }),
-    ("JiraIssue", "summary", |_, n, _| {
-        Ok(Out::Value(n.row()["summary"].clone()))
-    }),
-    ("JiraIssue", "status", |_, n, _| {
-        Ok(Out::Value(n.row()["status"].clone()))
-    }),
-    ("JiraIssue", "statusCategory", |_, n, _| {
-        Ok(Out::Value(n.row()["statusCategory"].clone()))
-    }),
-    ("JiraIssue", "issueType", |_, n, _| {
-        Ok(Out::Value(n.row()["issueType"].clone()))
-    }),
-    ("JiraIssue", "priority", |_, n, _| {
-        Ok(Out::Value(n.row()["priority"].clone()))
-    }),
-    ("JiraIssue", "assignee", |_, n, _| {
-        Ok(Out::Value(n.row()["assignee"].clone()))
-    }),
-    ("JiraIssue", "reporter", |_, n, _| {
-        Ok(Out::Value(n.row()["reporter"].clone()))
-    }),
-    ("JiraIssue", "project", |_, n, _| {
-        Ok(Out::Value(n.row()["project"].clone()))
-    }),
-    ("JiraIssue", "description", |_, n, _| {
-        Ok(Out::Value(n.row()["description"].clone()))
-    }),
-    ("JiraIssue", "url", |_, n, _| {
-        Ok(Out::Value(n.row()["url"].clone()))
-    }),
-    ("JiraIssue", "comments", |_, n, _| {
-        let rows = n.row()["comments"].as_array().cloned().unwrap_or_default();
-        Ok(Out::Rows(rows))
-    }),
-    ("JiraIssue", "transitions", |c, n, _| {
-        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
-        let key = n.row()["key"].as_str().unwrap_or_default();
-        let list = detached_core::jira::transitions(core, None, key).map_err(|e| e.to_string())?;
+    ("Query", "trackerProjects", |c, _, _| {
+        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
+        let ws = c.snap.workspace.as_deref();
+        let projects = detached_core::tracker::all_projects(core, ws).map_err(|e| e.to_string())?;
         Ok(Out::Rows(
-            list.into_iter()
-                .map(|t| {
+            projects
+                .into_iter()
+                .map(|(info, p)| {
                     json!({
-                        "id": t.id,
-                        "name": t.name,
-                        "toStatus": t.to_status,
-                        "toCategory": jira_status_category(t.to_category),
+                        "key": p.key,
+                        "name": p.name,
+                        "tracker": info.label,
+                        "_issueTypes": p.issue_types,
+                        "_source": info.source,
                     })
                 })
                 .collect(),
         ))
     }),
-    ("JiraComment", "id", |_, n, _| {
-        Ok(Out::Value(n.row()["id"].clone()))
+    ("Query", "jiraIssue", |c, _, a| {
+        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+        let ws = c.snap.workspace.as_deref();
+        let key = text(a, "key").unwrap_or_default();
+        let (info, detail) =
+            detached_core::tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+        Ok(Out::Row(tracker_issue_row(
+            &detail.issue,
+            Some(&detail.transitions),
+            Some(&info.source),
+        )))
     }),
-    ("JiraComment", "author", |_, n, _| {
-        Ok(Out::Value(n.row()["author"].clone()))
+    ("Query", "jiraSearch", |c, _, a| {
+        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+        let ws = c.snap.workspace.as_deref();
+        let jql = text(a, "jql").unwrap_or_default();
+        let limit = int(a, "limit").map_or(20, |l| l.clamp(1, 50) as u32);
+        let info = detached_core::tracker::resolve_source(core, ws, Some("jira"))
+            .or_else(|_| detached_core::tracker::resolve_source(core, ws, None))
+            .map_err(|e| e.to_string())?;
+        let provider =
+            detached_core::tracker::open(core, ws, &info.source).map_err(|e| e.to_string())?;
+        let page = provider
+            .search(jql, None, limit)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Rows(
+            page.issues
+                .iter()
+                .map(|i| tracker_issue_row(i, None, Some(&info.source)))
+                .collect(),
+        ))
     }),
-    ("JiraComment", "body", |_, n, _| {
-        Ok(Out::Value(n.row()["body"].clone()))
+    ("Query", "jiraProjects", |c, _, _| {
+        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+        let ws = c.snap.workspace.as_deref();
+        let projects = detached_core::tracker::all_projects(core, ws).map_err(|e| e.to_string())?;
+        Ok(Out::Rows(
+            projects
+                .into_iter()
+                .map(|(info, p)| {
+                    json!({
+                        "key": p.key,
+                        "name": p.name,
+                        "tracker": info.label,
+                        "_issueTypes": p.issue_types,
+                        "_source": info.source,
+                    })
+                })
+                .collect(),
+        ))
     }),
-    ("JiraComment", "created", |_, n, _| {
-        Ok(Out::Value(n.row()["created"].clone()))
-    }),
-    ("JiraTransition", "id", |_, n, _| {
-        Ok(Out::Value(n.row()["id"].clone()))
-    }),
-    ("JiraTransition", "name", |_, n, _| {
-        Ok(Out::Value(n.row()["name"].clone()))
-    }),
-    ("JiraTransition", "toStatus", |_, n, _| {
-        Ok(Out::Value(n.row()["toStatus"].clone()))
-    }),
-    ("JiraTransition", "toCategory", |_, n, _| {
-        Ok(Out::Value(n.row()["toCategory"].clone()))
-    }),
-    ("JiraProject", "key", |_, n, _| {
+    ("TrackerIssue", "key", |_, n, _| {
         Ok(Out::Value(n.row()["key"].clone()))
     }),
-    ("JiraProject", "name", |_, n, _| {
+    ("TrackerIssue", "summary", |_, n, _| {
+        Ok(Out::Value(n.row()["summary"].clone()))
+    }),
+    ("TrackerIssue", "status", |_, n, _| {
+        Ok(Out::Value(n.row()["status"].clone()))
+    }),
+    ("TrackerIssue", "statusCategory", |_, n, _| {
+        Ok(Out::Value(n.row()["statusCategory"].clone()))
+    }),
+    ("TrackerIssue", "issueType", |_, n, _| {
+        Ok(Out::Value(n.row()["issueType"].clone()))
+    }),
+    ("TrackerIssue", "priority", |_, n, _| {
+        Ok(Out::Value(n.row()["priority"].clone()))
+    }),
+    ("TrackerIssue", "assignee", |_, n, _| {
+        Ok(Out::Value(n.row()["assignee"].clone()))
+    }),
+    ("TrackerIssue", "reporter", |_, n, _| {
+        Ok(Out::Value(n.row()["reporter"].clone()))
+    }),
+    ("TrackerIssue", "project", |_, n, _| {
+        Ok(Out::Value(n.row()["project"].clone()))
+    }),
+    ("TrackerIssue", "description", |_, n, _| {
+        Ok(Out::Value(n.row()["description"].clone()))
+    }),
+    ("TrackerIssue", "url", |_, n, _| {
+        Ok(Out::Value(n.row()["url"].clone()))
+    }),
+    ("TrackerIssue", "comments", |_, n, _| {
+        let rows = n.row()["comments"].as_array().cloned().unwrap_or_default();
+        Ok(Out::Rows(rows))
+    }),
+    ("TrackerIssue", "transitions", |c, n, _| {
+        if let Some(cached) = n.row().get("_transitions").and_then(Value::as_array) {
+            return Ok(Out::Rows(cached.clone()));
+        }
+        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
+        let ws = c.snap.workspace.as_deref();
+        let key = n.row()["key"].as_str().unwrap_or_default();
+        let source = n.row().get("_source").and_then(|v| {
+            serde_json::from_value::<detached_core::tracker::TrackerSource>(v.clone()).ok()
+        });
+        let (_, detail) = detached_core::tracker::get_issue(core, ws, source.as_ref(), key)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Rows(
+            detail
+                .transitions
+                .iter()
+                .map(tracker_transition_row)
+                .collect(),
+        ))
+    }),
+    ("TrackerComment", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("TrackerComment", "author", |_, n, _| {
+        Ok(Out::Value(n.row()["author"].clone()))
+    }),
+    ("TrackerComment", "body", |_, n, _| {
+        Ok(Out::Value(n.row()["body"].clone()))
+    }),
+    ("TrackerComment", "created", |_, n, _| {
+        Ok(Out::Value(n.row()["created"].clone()))
+    }),
+    ("TrackerTransition", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("TrackerTransition", "name", |_, n, _| {
         Ok(Out::Value(n.row()["name"].clone()))
     }),
-    ("JiraProject", "issueTypes", |c, n, _| {
-        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+    ("TrackerTransition", "toStatus", |_, n, _| {
+        Ok(Out::Value(n.row()["toStatus"].clone()))
+    }),
+    ("TrackerTransition", "toCategory", |_, n, _| {
+        Ok(Out::Value(n.row()["toCategory"].clone()))
+    }),
+    ("TrackerProject", "key", |_, n, _| {
+        Ok(Out::Value(n.row()["key"].clone()))
+    }),
+    ("TrackerProject", "name", |_, n, _| {
+        Ok(Out::Value(n.row()["name"].clone()))
+    }),
+    ("TrackerProject", "tracker", |_, n, _| {
+        Ok(Out::Value(n.row()["tracker"].clone()))
+    }),
+    ("TrackerProject", "issueTypes", |c, n, _| {
+        if let Some(types) = n.row().get("_issueTypes").and_then(Value::as_array)
+            && !types.is_empty()
+        {
+            return Ok(Out::Value(Value::Array(types.clone())));
+        }
+        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
+        let ws = c.snap.workspace.as_deref();
         let key = n.row()["key"].as_str().unwrap_or_default();
-        let types = detached_core::jira::issue_types(core, None, key).map_err(|e| e.to_string())?;
+        let source = n.row().get("_source").and_then(|v| {
+            serde_json::from_value::<detached_core::tracker::TrackerSource>(v.clone()).ok()
+        });
+        let types = match source {
+            Some(src) => detached_core::tracker::open(core, ws, &src)
+                .and_then(|p| p.issue_types(key))
+                .map_err(|e| e.to_string())?,
+            None => detached_core::jira::issue_types(core, None, key).map_err(|e| e.to_string())?,
+        };
         val(types)
     }),
     ("Message", "id", |_, n, _| val(&n.message().id)),
@@ -782,17 +889,30 @@ fn val<'a>(v: impl Serialize) -> Result<Out<'a>, String> {
     Ok(Out::Value(json!(v)))
 }
 
-fn jira_status_category(cat: detached_core::jira::StatusCategory) -> &'static str {
+fn tracker_status_category(cat: detached_core::tracker::StatusCategory) -> &'static str {
     match cat {
-        detached_core::jira::StatusCategory::Todo => "todo",
-        detached_core::jira::StatusCategory::InProgress => "inProgress",
-        detached_core::jira::StatusCategory::Done => "done",
-        detached_core::jira::StatusCategory::Unknown => "unknown",
+        detached_core::tracker::StatusCategory::Todo => "todo",
+        detached_core::tracker::StatusCategory::InProgress => "inProgress",
+        detached_core::tracker::StatusCategory::Done => "done",
+        detached_core::tracker::StatusCategory::Unknown => "unknown",
     }
 }
 
-fn jira_issue_row(issue: &detached_core::jira::JiraIssue) -> Value {
-    let category = jira_status_category(issue.status_category);
+fn tracker_transition_row(t: &detached_core::tracker::Transition) -> Value {
+    json!({
+        "id": t.id,
+        "name": t.name,
+        "toStatus": t.to_status,
+        "toCategory": tracker_status_category(t.to_category),
+    })
+}
+
+fn tracker_issue_row(
+    issue: &detached_core::tracker::Issue,
+    transitions: Option<&[detached_core::tracker::Transition]>,
+    source: Option<&detached_core::tracker::TrackerSource>,
+) -> Value {
+    let category = tracker_status_category(issue.status_category);
     let comments: Vec<Value> = issue
         .comments
         .iter()
@@ -805,7 +925,7 @@ fn jira_issue_row(issue: &detached_core::jira::JiraIssue) -> Value {
             })
         })
         .collect();
-    json!({
+    let mut row = json!({
         "key": issue.key,
         "summary": issue.summary,
         "status": issue.status,
@@ -818,7 +938,14 @@ fn jira_issue_row(issue: &detached_core::jira::JiraIssue) -> Value {
         "description": issue.description,
         "url": issue.web_url,
         "comments": comments,
-    })
+    });
+    if let Some(trs) = transitions {
+        row["_transitions"] = Value::Array(trs.iter().map(tracker_transition_row).collect());
+    }
+    if let Some(src) = source {
+        row["_source"] = json!(src);
+    }
+    row
 }
 
 impl<'a> Node<'a> {

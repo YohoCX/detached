@@ -109,6 +109,7 @@ impl Identity {
             Kind::Chat => Identity {
                 can: &[
                     "proc", "define", "gate", "send", "watch", "council", "title", "jira",
+                    "tracker",
                 ],
                 repo: (!repo.is_empty()).then(|| repo.into()),
                 ..Identity::owner()
@@ -206,8 +207,8 @@ impl Identity {
         if matches!(act, Act::Council(_)) && self.subject.is_some() {
             return Err("A Council participant cannot start a Council.".into());
         }
-        if matches!(act, Act::Jira(_)) && self.subject.is_some() {
-            return Err("This session cannot jira.".into());
+        if matches!(act, Act::Jira(_) | Act::Tracker(_)) && self.subject.is_some() {
+            return Err(format!("This session cannot {}.", act.name()));
         }
         if !self.can.contains(&act.name()) {
             return Err(format!("This session cannot {}.", act.name()));
@@ -470,6 +471,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         councils: councils(cx, who, visible_repos),
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
+        workspace: (!scope.workspace.is_empty()).then(|| scope.workspace.clone()),
         gate_logs: who.subject.is_none(),
     }
 }

@@ -152,7 +152,7 @@ scrolling or a focus change dismisses the labels.
 | `ports.open` | Ports screen | Cmd+Shift+Space P | 0.9.0 | RM31 |
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
 | `tour.whatsNew` | What's new | — | 0.9.3 | tour |
-| `panel.jira` | Jira issues | Cmd+Shift+Space L | 0.9.3 | Jira |
+| `panel.jira` | Issues (Jira and tracker plugins) | Cmd+Shift+Space L | 0.9.3 | Jira |
 | `jira.board.up` / `jira.board.down` | Previous / next card on Jira board | Up / Down | 0.9.4 | Jira |
 | `jira.board.left` / `jira.board.right` | Previous / next column on Jira board | Left / Right | 0.9.4 | Jira |
 | `jira.board.open` | Open selected Jira card detail pane | Enter | 0.9.4 | Jira |

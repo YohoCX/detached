@@ -2711,7 +2711,7 @@ impl ChatView {
                     Act::Track(_) => "Updated the task list".into(),
                     Act::Name(n) => format!("Named the mission {}", n.name),
                     Act::Title(t) => format!("Titled the chat {}", t.title),
-                    Act::Jira(j) => match j {
+                    Act::Jira(j) | Act::Tracker(j) => match j {
                         detached_core::host::JiraAct::Transition { key, to } => {
                             format!("Moved {key} to {to}")
                         }
@@ -2946,7 +2946,14 @@ impl ChatView {
             _ if work => format!("{name} asks to start a worker"),
             _ if define => format!("{name} asks to define a process"),
             _ if finish_session => format!("{name} asks to finish this session"),
-            _ if jira => format!("{name} asks to update Jira"),
+            _ if jira => {
+                let tracker = tool
+                    .input
+                    .as_ref()
+                    .and_then(|i| i["tracker"].as_str())
+                    .unwrap_or("Jira");
+                format!("{name} asks to update {tracker}")
+            }
             _ if resume_plan => format!("{name} asks to continue the plan loop"),
             _ if plan => format!("{name} asks to start a plan loop"),
             _ if brief.is_some() => format!("{name} asks to approve the mission scope"),

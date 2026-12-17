@@ -263,6 +263,7 @@ impl Page {
                     usize::from(p.manifest.worktree.is_some()),
                     "worktree provider",
                 ),
+                (usize::from(p.manifest.tracker.is_some()), "issue tracker"),
             ];
             let mut about = vec![p.manifest.description.clone(), p.manifest.version.clone()];
             about.extend(

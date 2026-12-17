@@ -1,11 +1,13 @@
-//! Jira issues app, overlay screen, actions, and issue-key chips.
+//! Issues app, overlay screen, actions, and issue-key chips over any tracker provider.
 
 mod board;
 pub(crate) mod chip;
 mod view;
 
-use detached_core::jira::{JiraIssue, StatusCategory, branch_name, issue_brief};
 use detached_core::sessions::MAIN;
+use detached_core::tracker::{
+    Issue, StatusCategory, TrackerSource, Transition, branch_name, issue_brief,
+};
 use gpui_kit::{App, AppContext, ClipboardItem, Global, Hsla, Window};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, JiraEdit, Scope};
@@ -25,7 +27,7 @@ pub const SCREEN_ID: &str = "jira.screen";
 #[derive(Default)]
 struct PendingIssue {
     key: Option<String>,
-    account_id: Option<String>,
+    source: Option<TrackerSource>,
 }
 impl Global for PendingIssue {}
 
@@ -33,13 +35,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let app = AppSpec {
         name: "jira",
         id: "tool.Jira",
-        title: "Jira",
+        title: "Issues",
         action: Some("panel.jira"),
         view: |w, cx| {
             let pending = cx.default_global::<PendingIssue>();
-            let (key, account_id) = (pending.key.take(), pending.account_id.take());
-            cx.new(|cx| JiraView::new(key, account_id, false, w, cx))
-                .into()
+            let (key, source) = (pending.key.take(), pending.source.take());
+            cx.new(|cx| JiraView::new(key, source, false, w, cx)).into()
         },
         shown: None,
         repo: None,
@@ -97,7 +98,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     vec![actions::register(
         cx,
         "panel.jira",
-        "Jira",
+        "Issues",
         Group::View,
         toggle_screen,
     )]
@@ -111,23 +112,23 @@ pub fn toggle_screen(window: &mut Window, cx: &mut App) {
     open_screen(None, None, window, cx);
 }
 
-/// Opens the Jira screen focused on `key` (and `account_id` when known).
-pub fn open_issue(key: String, account_id: Option<String>, window: &mut Window, cx: &mut App) {
-    open_screen(Some(key), account_id, window, cx);
+/// Opens the Issues screen focused on `key` (and `source` when known).
+pub fn open_issue(key: String, source: Option<TrackerSource>, window: &mut Window, cx: &mut App) {
+    open_screen(Some(key), source, window, cx);
 }
 
 fn open_screen(
     initial_key: Option<String>,
-    initial_account: Option<String>,
+    initial_source: Option<TrackerSource>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let view = cx.new(|cx| JiraView::new(initial_key, initial_account, true, window, cx));
+    let view = cx.new(|cx| JiraView::new(initial_key, initial_source, true, window, cx));
     let body_view = view.clone();
     let focus_view = view.clone();
     let layer = ui::Layer::new(
         SCREEN_ID,
-        "Jira",
+        "Issues",
         overlay::Kind::Screen {
             width: overlay::size::SCREEN_W,
             height: overlay::size::SCREEN_H,
@@ -141,13 +142,13 @@ fn open_screen(
 
 pub(crate) fn open_as_tab(
     selected_key: Option<String>,
-    account_id: Option<String>,
+    source: Option<TrackerSource>,
     window: &mut Window,
     cx: &mut App,
 ) {
     cx.set_global(PendingIssue {
         key: selected_key,
-        account_id,
+        source,
     });
     overlay::close(window, cx);
     dock::open("jira", window, cx);
@@ -183,20 +184,30 @@ pub(crate) fn copy_issue_key(key: String, cx: &mut App) {
     Activity::global(cx).update(cx, |a, cx| a.say(format!("Copied {key}"), false, cx));
 }
 
+pub(crate) fn transition_target(source: Option<&TrackerSource>, tr: &Transition) -> String {
+    if source.is_none_or(TrackerSource::is_jira) {
+        tr.id.clone()
+    } else if !tr.to_status.is_empty() {
+        tr.to_status.clone()
+    } else {
+        tr.name.clone()
+    }
+}
+
 pub(crate) fn apply_transition(
     scope: Scope,
-    account_id: Option<String>,
+    source: Option<TrackerSource>,
     key: String,
-    transition_id: String,
+    to: String,
     transition_name: String,
     cx: &mut App,
 ) {
     let done = scope.edit_jira(
         cx,
         JiraEdit::Transition {
-            account_id,
+            source,
             key: key.clone(),
-            transition_id,
+            to,
         },
     );
     cx.spawn(async move |cx| {
@@ -221,12 +232,12 @@ pub(crate) fn apply_transition(
     .detach();
 }
 
-pub(crate) fn create_branch_for_issue(issue: JiraIssue, window: &mut Window, cx: &mut App) {
+pub(crate) fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     let name = branch_name(&issue.key, &issue.summary);
     let scope = Workspace::get(cx).scope().clone();
     overlay::close(window, cx);
     crate::search::choose_checkout(
-        "Create branch for Jira issue",
+        "Create branch for issue",
         move |repo, _, cx| {
             let scope_id = scope.id().clone();
             let branch = name.clone();
@@ -268,14 +279,14 @@ pub(crate) fn create_branch_for_issue(issue: JiraIssue, window: &mut Window, cx:
     );
 }
 
-pub(crate) fn new_session_for_issue(issue: JiraIssue, window: &mut Window, cx: &mut App) {
+pub(crate) fn new_session_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
     let branch = branch_name(&issue.key, &issue.summary);
     let name = format!("{} {}", issue.key, issue.summary);
     crate::sessions::provision::new_for_issue(&name, &branch, window, cx);
 }
 
-pub(crate) fn ask_agent_for_issue(issue: JiraIssue, window: &mut Window, cx: &mut App) {
+pub(crate) fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
     let brief = issue_brief(&issue);
     let w = Workspace::get(cx);
@@ -292,14 +303,14 @@ pub(crate) fn ask_agent_for_issue(issue: JiraIssue, window: &mut Window, cx: &mu
         return;
     }
     crate::search::choose_checkout(
-        "Choose checkout for Jira chat",
+        "Choose checkout for issue chat",
         move |repo, _, cx| crate::chat::compose(repo, brief, cx),
         window,
         cx,
     );
 }
 
-pub(crate) fn start_mission_for_issue(issue: JiraIssue, window: &mut Window, cx: &mut App) {
+pub(crate) fn start_mission_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     overlay::close(window, cx);
     let brief = issue_brief(&issue);
     crate::chat::new_mission_with(brief, window, cx);

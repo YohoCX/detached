@@ -12,9 +12,12 @@ type Query {
   inbox(all: Boolean): [Message!]!           # this session's unread messages, or all; read once returned
   inboxPage(after: String, limit: Int, all: Boolean): [Message!]! # up to 32 KiB of text, default 50 rows (1-100). Pass the last cursor to continue.
   group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group
-  jiraIssue(key: String!): JiraIssue
-  jiraSearch(jql: String, limit: Int): [JiraIssue!]
-  jiraProjects: [JiraProject!]
+  trackerIssue(key: String!, tracker: String): TrackerIssue
+  trackerSearch(query: String, tracker: String, limit: Int): [TrackerIssue!]
+  trackerProjects: [TrackerProject!]
+  jiraIssue(key: String!): TrackerIssue
+  jiraSearch(jql: String, limit: Int): [TrackerIssue!]
+  jiraProjects: [TrackerProject!]
 }
 type Mission {
   revision: Int!  stage: MissionStage!  goal: String!  limits: String!  acceptance: String!
@@ -77,12 +80,12 @@ enum SessionState { IDLE RUNNING WAITING ENDED }
 enum SkillSource { LOCAL SHARED PROJECT USER AGENTS }
 enum ProcessAccess { OFF READ START }
 enum ProcessState { STOPPED STARTING RUNNING EXITED FAILED }
-type JiraIssue {
+type TrackerIssue {
   key: String!  summary: String!  status: String!  statusCategory: String!
   issueType: String!  priority: String  assignee: String  reporter: String
-  project: String!  description: String!  url: String!  comments: [JiraComment!]!
-  transitions: [JiraTransition!]!
+  project: String!  description: String!  url: String!  comments: [TrackerComment!]!
+  transitions: [TrackerTransition!]!
 }
-type JiraComment { id: ID!  author: String!  body: String!  created: String! }
-type JiraTransition { id: ID!  name: String!  toStatus: String!  toCategory: String! }
-type JiraProject { key: String!  name: String!  issueTypes: [String!]! }
+type TrackerComment { id: ID!  author: String!  body: String!  created: String! }
+type TrackerTransition { id: ID!  name: String!  toStatus: String!  toCategory: String! }
+type TrackerProject { key: String!  name: String!  tracker: String!  issueTypes: [String!]! }

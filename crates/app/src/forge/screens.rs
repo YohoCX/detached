@@ -177,7 +177,7 @@ impl MrScreenState {
                     let st = state.clone();
                     let scope = scope.clone();
                     row = row.badge(move |ix, window, cx| {
-                        if !st.read(cx).jira.has_key(&key) {
+                        if !st.read(cx).jira.has_key(&key, cx) {
                             let st = st.clone();
                             let scope = scope.clone();
                             let key = key.clone();
@@ -225,7 +225,7 @@ fn mr_detail(
         .jira
         .detect_key([mr.source_branch.as_str(), mr.title.as_str()], cx)
         .map(|key| {
-            if !state.read(cx).jira.has_key(&key) {
+            if !state.read(cx).jira.has_key(&key, cx) {
                 let st = state.clone();
                 let scope = scope.clone();
                 let key = key.clone();

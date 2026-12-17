@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use detached_core::jira::{StatusCategory, extract_keys};
+use detached_core::tracker::{StatusCategory, TrackerSource, extract_keys};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
@@ -18,22 +18,24 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use ui::{self, DrawnMenu, radius, space, text, theme, theme::mono};
 
-use super::{apply_transition, open_in_browser, open_issue, status_bg, status_color};
+use super::{
+    apply_transition, open_in_browser, open_issue, status_bg, status_color, transition_target,
+};
 
 #[derive(Clone, Default)]
 pub(crate) struct JiraChipState {
     pub detail: Option<JiraIssueDetail>,
-    pub account_id: Option<String>,
+    pub source: Option<TrackerSource>,
     pub loading: bool,
     pub error: Option<String>,
 }
 
-/// Lazy per-key cache of Jira projects and issue details for any view rendering Jira chips.
+/// Lazy per-key cache of tracker projects and issue details for any view rendering issue chips.
 #[derive(Default)]
 pub(crate) struct JiraKeyCache {
     scope: Option<ScopeId>,
-    projects: Option<Interest<BTreeMap<String, String>>>,
-    issues: HashMap<String, Interest<JiraIssueDetail>>,
+    projects: Option<Interest<BTreeMap<String, TrackerSource>>>,
+    issues: HashMap<String, (Option<TrackerSource>, Interest<JiraIssueDetail>)>,
 }
 
 impl JiraKeyCache {
@@ -43,7 +45,7 @@ impl JiraKeyCache {
             self.projects = None;
             self.issues.clear();
         }
-        if !kernel_jira::has_accounts(cx, scope.id()) {
+        if !kernel_jira::has_sources(cx, scope.id()) {
             self.projects = None;
             self.issues.clear();
             return;
@@ -59,7 +61,7 @@ impl JiraKeyCache {
         Some(map.keys().cloned().collect())
     }
 
-    pub fn account_for(&self, key: &str, cx: &App) -> Option<String> {
+    pub fn source_for(&self, key: &str, cx: &App) -> Option<TrackerSource> {
         let project = key.split('-').next()?;
         self.projects
             .as_ref()?
@@ -82,8 +84,11 @@ impl JiraKeyCache {
             .find_map(|text| extract_keys(text, &known).into_iter().next())
     }
 
-    pub fn has_key(&self, key: &str) -> bool {
-        self.issues.contains_key(key)
+    pub fn has_key(&self, key: &str, cx: &App) -> bool {
+        let source = self.source_for(key, cx);
+        self.issues
+            .get(key)
+            .is_some_and(|(cached, _)| *cached == source)
     }
 
     /// Detects the first known Jira key across `texts` and lazily ensures its detail Resource.
@@ -105,30 +110,35 @@ impl JiraKeyCache {
         key: &str,
         cx: &mut Context<V>,
     ) -> JiraChipState {
-        let account_id = self.account_for(key, cx);
-        self.issues.entry(key.to_string()).or_insert_with(|| {
-            let res = kernel_jira::issue(cx, scope.clone(), account_id.clone(), key.to_string());
-            Interest::shared_view(res, cx)
-        });
+        let source = self.source_for(key, cx);
+        if self
+            .issues
+            .get(key)
+            .is_none_or(|(cached, _)| *cached != source)
+        {
+            let res = kernel_jira::issue(cx, scope.clone(), source.clone(), key.to_string());
+            self.issues
+                .insert(key.to_string(), (source, Interest::shared_view(res, cx)));
+        }
         self.state(key, cx)
     }
 
     /// Read-only lookup without starting a load (for pure render helpers).
     pub fn state(&self, key: &str, cx: &App) -> JiraChipState {
-        let account_id = self.account_for(key, cx);
+        let source = self.source_for(key, cx);
         match self.issues.get(key) {
-            Some(interest) => {
+            Some((cached, interest)) if *cached == source => {
                 let r = interest.read(cx);
                 JiraChipState {
                     detail: r.value.clone(),
-                    account_id,
+                    source,
                     loading: r.loading(),
                     error: r.error.clone(),
                 }
             }
-            None => JiraChipState {
+            _ => JiraChipState {
                 detail: None,
-                account_id,
+                source,
                 loading: true,
                 error: None,
             },
@@ -199,7 +209,7 @@ pub(crate) fn issue_chip(
             );
         menu = menu.child(info).separator();
         let url = d.issue.web_url.clone();
-        menu = menu.item("Open in Jira", move |_, cx| {
+        menu = menu.item("Open in browser", move |_, cx| {
             open_in_browser(url.clone(), cx);
         });
     } else if let Some(err) = &state.error
@@ -218,9 +228,9 @@ pub(crate) fn issue_chip(
             .separator();
     }
     let open_key = key.to_string();
-    let open_account = state.account_id.clone();
-    menu = menu.item("Open in Jira app", move |window, cx| {
-        open_issue(open_key.clone(), open_account.clone(), window, cx);
+    let open_source = state.source.clone();
+    menu = menu.item("Open in Issues", move |window, cx| {
+        open_issue(open_key.clone(), open_source.clone(), window, cx);
     });
     if let Some(d) = detail
         && !d.transitions.is_empty()
@@ -228,16 +238,16 @@ pub(crate) fn issue_chip(
         menu = menu.separator().section("Move to");
         for tr in &d.transitions {
             let sc = scope.clone();
-            let acc = state.account_id.clone();
+            let src = state.source.clone();
             let k = d.issue.key.clone();
-            let tid = tr.id.clone();
+            let to = transition_target(src.as_ref(), tr);
             let tname = tr.name.clone();
             menu = menu.item(tr.name.clone(), move |_, cx| {
                 apply_transition(
                     sc.clone(),
-                    acc.clone(),
+                    src.clone(),
                     k.clone(),
-                    tid.clone(),
+                    to.clone(),
                     tname.clone(),
                     cx,
                 );

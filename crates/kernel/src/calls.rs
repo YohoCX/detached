@@ -2036,7 +2036,7 @@ fn dispatch(
                     Ok(Reply::AvailableFiles(files))
                 }
                 Call::Forge { repo, read } => forge::read(&core, &repo, read),
-                Call::JiraRead(read) => jira::read(&core, read),
+                Call::JiraRead(read) => jira::read(&core, &workspace, read),
                 Call::SessionsForMr { number } => Ok(Reply::SessionsForMr(api::sessions_for_mr(
                     &core, &sessions, number, id,
                 ))),

@@ -1,12 +1,16 @@
-//! Cached Jira projects, JQL search results, boards, and per-key issue details as kernel Resources.
+//! Cached tracker sources, projects, search results, boards, and issue details as kernel Resources.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use detached_core::backend::{self, Answer, Reply, Tool};
-use detached_core::host::{Act, JiraAct};
-use detached_core::jira::{self, Assignee, JiraBoard, JiraBoardData, JiraSearchPage};
+use detached_core::host::{Act, TrackerAct};
+use detached_core::jira;
+use detached_core::plugins;
 use detached_core::state::AppState;
+use detached_core::tracker::{
+    self, Assignee, Board, BoardData, SearchPage, TrackerInfo, TrackerSource,
+};
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
@@ -19,17 +23,23 @@ use crate::session::Session;
 use crate::settings::Settings;
 
 pub const ACT_KIND: &str = "jira";
-const CANCELLED: &str = "The turn ended or was stopped before the Jira action ran.";
+const CANCELLED: &str = "The turn ended or was stopped before the tracker action ran.";
 
+const FRESH_SOURCES: Duration = Duration::from_secs(30);
 const FRESH_PROJECTS: Duration = Duration::from_secs(300);
 const FRESH_ISSUES: Duration = Duration::from_secs(60);
 
-const PROJECTS_POLICY: Policy<BTreeMap<String, String>> = Policy {
+const SOURCES_POLICY: Policy<Vec<TrackerInfo>> = Policy {
+    fresh_for: Some(FRESH_SOURCES),
+    poll: None,
+};
+
+const PROJECTS_POLICY: Policy<BTreeMap<String, TrackerSource>> = Policy {
     fresh_for: Some(FRESH_PROJECTS),
     poll: None,
 };
 
-const SEARCH_POLICY: Policy<JiraSearchPage> = Policy {
+const SEARCH_POLICY: Policy<SearchPage> = Policy {
     fresh_for: Some(FRESH_ISSUES),
     poll: None,
 };
@@ -44,7 +54,7 @@ const BOARDS_POLICY: Policy<JiraBoards> = Policy {
     poll: None,
 };
 
-const BOARD_DATA_POLICY: Policy<JiraBoardData> = Policy {
+const BOARD_DATA_POLICY: Policy<BoardData> = Policy {
     fresh_for: Some(FRESH_ISSUES),
     poll: None,
 };
@@ -53,9 +63,31 @@ pub fn has_accounts(cx: &App, scope: &ScopeId) -> bool {
     Settings::in_scope(cx, scope).is_some_and(|s| !jira::config_from(s).accounts.is_empty())
 }
 
-pub fn projects(cx: &mut App, scope: Scope) -> Entity<Resource<BTreeMap<String, String>>> {
+/// True when the scope has a Jira account or at least one enabled plugin that may provide a tracker.
+pub fn has_sources(cx: &App, scope: &ScopeId) -> bool {
+    let ws = (!scope.workspace.is_empty()).then_some(scope.workspace.as_str());
+    Settings::in_scope(cx, scope)
+        .is_some_and(|s| !jira::config_from(s).accounts.is_empty() || plugins::has_enabled(s, ws))
+}
+
+fn source_key(source: Option<&TrackerSource>) -> String {
+    source.map(TrackerSource::storage_key).unwrap_or_default()
+}
+
+pub fn sources(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<TrackerInfo>>> {
+    let key = "jira.sources".to_string();
+    let on = vec![On::Jira, On::Plugins];
+    resource::named(cx, scope, key, SOURCES_POLICY, on, move |scope, cx| {
+        scope.jira_read(cx, JiraRead::Sources, |view| match view {
+            JiraView::Sources(list) => Some(list),
+            _ => None,
+        })
+    })
+}
+
+pub fn projects(cx: &mut App, scope: Scope) -> Entity<Resource<BTreeMap<String, TrackerSource>>> {
     let key = "jira.projects".to_string();
-    let on = vec![On::Jira];
+    let on = vec![On::Jira, On::Plugins];
     resource::named(cx, scope, key, PROJECTS_POLICY, on, move |scope, cx| {
         scope.jira_read(cx, JiraRead::Projects, |view| match view {
             JiraView::Projects(map) => Some(map),
@@ -67,24 +99,22 @@ pub fn projects(cx: &mut App, scope: Scope) -> Entity<Resource<BTreeMap<String, 
 pub fn search(
     cx: &mut App,
     scope: Scope,
-    account_id: Option<String>,
-    jql: String,
-    start_at: u32,
-    page_token: Option<String>,
-) -> Entity<Resource<JiraSearchPage>> {
-    let acc = account_id.as_deref().unwrap_or("");
-    let tok = page_token.as_deref().unwrap_or("");
-    let key = format!("jira.search\0{acc}\0{jql}\0{start_at}\0{tok}");
-    let on = vec![On::Jira];
+    source: Option<TrackerSource>,
+    query: String,
+    cursor: Option<String>,
+) -> Entity<Resource<SearchPage>> {
+    let src = source_key(source.as_ref());
+    let cur = cursor.as_deref().unwrap_or("");
+    let key = format!("jira.search\0{src}\0{query}\0{cur}");
+    let on = vec![On::Jira, On::Plugins];
     resource::named_for_view(cx, scope, key, SEARCH_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::Search {
-                account_id: account_id.clone(),
-                jql: jql.clone(),
-                start_at,
-                max_results: 50,
-                page_token: page_token.clone(),
+                source: source.clone(),
+                query: query.clone(),
+                cursor: cursor.clone(),
+                limit: 50,
             },
             |view| match view {
                 JiraView::Search(page) => Some(page),
@@ -97,17 +127,17 @@ pub fn search(
 pub fn issue(
     cx: &mut App,
     scope: Scope,
-    account_id: Option<String>,
+    source: Option<TrackerSource>,
     key: String,
 ) -> Entity<Resource<JiraIssueDetail>> {
-    let acc = account_id.as_deref().unwrap_or("");
-    let res_key = format!("jira.issue\0{acc}\0{key}");
-    let on = vec![On::Jira, On::JiraIssue(key.clone())];
+    let src = source_key(source.as_ref());
+    let res_key = format!("jira.issue\0{src}\0{key}");
+    let on = vec![On::Jira, On::Plugins, On::JiraIssue(key.clone())];
     resource::named(cx, scope, res_key, ISSUE_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::IssueDetail {
-                account_id: account_id.clone(),
+                source: source.clone(),
                 key: key.clone(),
             },
             |view| match view {
@@ -121,16 +151,16 @@ pub fn issue(
 pub fn boards(
     cx: &mut App,
     scope: Scope,
-    account_id: Option<String>,
+    source: Option<TrackerSource>,
 ) -> Entity<Resource<JiraBoards>> {
-    let acc = account_id.as_deref().unwrap_or("");
-    let key = format!("jira.boards\0{acc}");
-    let on = vec![On::Jira];
+    let src = source_key(source.as_ref());
+    let key = format!("jira.boards\0{src}");
+    let on = vec![On::Jira, On::Plugins];
     resource::named(cx, scope, key, BOARDS_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::Boards {
-                account_id: account_id.clone(),
+                source: source.clone(),
                 project: None,
             },
             |view| match view {
@@ -144,23 +174,23 @@ pub fn boards(
 pub fn board_data(
     cx: &mut App,
     scope: Scope,
-    account_id: Option<String>,
-    board: Option<JiraBoard>,
-    fallback_jql: String,
-) -> Entity<Resource<JiraBoardData>> {
-    let acc = account_id.as_deref().unwrap_or("");
+    source: Option<TrackerSource>,
+    board: Option<Board>,
+    fallback_query: String,
+) -> Entity<Resource<BoardData>> {
+    let src = source_key(source.as_ref());
     let key = match &board {
-        Some(b) => format!("jira.board\0{acc}\0{}", b.id),
-        None => format!("jira.board\0{acc}\0fallback\0{fallback_jql}"),
+        Some(b) => format!("jira.board\0{src}\0{}", b.id),
+        None => format!("jira.board\0{src}\0fallback\0{fallback_query}"),
     };
-    let on = vec![On::Jira];
+    let on = vec![On::Jira, On::Plugins];
     resource::named_for_view(cx, scope, key, BOARD_DATA_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::BoardData {
-                account_id: account_id.clone(),
+                source: source.clone(),
                 board: board.clone(),
-                fallback_jql: fallback_jql.clone(),
+                fallback_query: fallback_query.clone(),
             },
             |view| match view {
                 JiraView::BoardData(data) => Some(*data),
@@ -170,12 +200,17 @@ pub fn board_data(
     })
 }
 
-enum Prepared {
+struct Prepared {
+    info: TrackerInfo,
+    op: PreparedOp,
+}
+
+enum PreparedOp {
     Transition {
         key: String,
         summary: String,
         from: String,
-        transition_id: String,
+        to: String,
         to_status: String,
     },
     Comment {
@@ -198,28 +233,40 @@ enum Prepared {
     },
 }
 
-fn prepare_act(core: &AppState, act: &JiraAct) -> Result<Prepared, String> {
-    if jira::list_accounts(core).is_empty() {
-        return Err("No Jira account configured. Connect one in Settings › Accounts.".into());
+fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Prepared, String> {
+    if tracker::sources(core, ws).is_empty() {
+        return Err(
+            "No Jira account or tracker plugin configured. Connect one in Settings › Accounts or Plugins."
+                .into(),
+        );
     }
     match act {
-        JiraAct::Transition { key, to } => {
+        TrackerAct::Transition { key, to } => {
             let key = key.trim();
             if key.is_empty() {
                 return Err("Issue key cannot be empty.".into());
             }
-            let issue = jira::get_issue(core, None, key).map_err(|e| e.to_string())?;
-            let list = jira::transitions(core, None, &issue.key).map_err(|e| e.to_string())?;
-            let tr = jira::resolve_transition(&list, to).map_err(|e| e.to_string())?;
-            Ok(Prepared::Transition {
-                key: issue.key,
-                summary: issue.summary,
-                from: issue.status,
-                transition_id: tr.id.clone(),
-                to_status: tr.to_status.clone(),
+            let (info, detail) =
+                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            let tr =
+                tracker::resolve_transition(&detail.transitions, to).map_err(|e| e.to_string())?;
+            let target = if info.source.is_jira() {
+                tr.id.clone()
+            } else {
+                tr.to_status.clone()
+            };
+            Ok(Prepared {
+                info,
+                op: PreparedOp::Transition {
+                    key: detail.issue.key,
+                    summary: detail.issue.summary,
+                    from: detail.issue.status,
+                    to: target,
+                    to_status: tr.to_status.clone(),
+                },
             })
         }
-        JiraAct::Comment { key, body } => {
+        TrackerAct::Comment { key, body } => {
             let key = key.trim();
             if key.is_empty() {
                 return Err("Issue key cannot be empty.".into());
@@ -227,28 +274,36 @@ fn prepare_act(core: &AppState, act: &JiraAct) -> Result<Prepared, String> {
             if body.trim().is_empty() {
                 return Err("Comment body cannot be empty.".into());
             }
-            let issue = jira::get_issue(core, None, key).map_err(|e| e.to_string())?;
-            Ok(Prepared::Comment {
-                key: issue.key,
-                summary: issue.summary,
-                status: issue.status,
-                body: body.clone(),
+            let (info, detail) =
+                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            Ok(Prepared {
+                info,
+                op: PreparedOp::Comment {
+                    key: detail.issue.key,
+                    summary: detail.issue.summary,
+                    status: detail.issue.status,
+                    body: body.clone(),
+                },
             })
         }
-        JiraAct::Assign { key, assignee } => {
+        TrackerAct::Assign { key, assignee } => {
             let key = key.trim();
             if key.is_empty() {
                 return Err("Issue key cannot be empty.".into());
             }
-            let issue = jira::get_issue(core, None, key).map_err(|e| e.to_string())?;
-            Ok(Prepared::Assign {
-                key: issue.key,
-                summary: issue.summary,
-                status: issue.status,
-                assignee: *assignee,
+            let (info, detail) =
+                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            Ok(Prepared {
+                info,
+                op: PreparedOp::Assign {
+                    key: detail.issue.key,
+                    summary: detail.issue.summary,
+                    status: detail.issue.status,
+                    assignee: *assignee,
+                },
             })
         }
-        JiraAct::Create {
+        TrackerAct::Create {
             project,
             issue_type,
             summary,
@@ -259,19 +314,29 @@ fn prepare_act(core: &AppState, act: &JiraAct) -> Result<Prepared, String> {
             if project.is_empty() || issue_type.is_empty() || summary.is_empty() {
                 return Err("Project, type, and summary are required.".into());
             }
-            Ok(Prepared::Create {
-                project: project.to_string(),
-                issue_type: issue_type.to_string(),
-                summary: summary.to_string(),
-                description: description.clone(),
+            let info =
+                tracker::source_for_project(core, ws, None, project).map_err(|e| e.to_string())?;
+            Ok(Prepared {
+                info,
+                op: PreparedOp::Create {
+                    project: project.to_string(),
+                    issue_type: issue_type.to_string(),
+                    summary: summary.to_string(),
+                    description: description.clone(),
+                },
             })
         }
     }
 }
 
 fn act_card(prepared: &Prepared) -> Tool {
-    let (title, input) = match prepared {
-        Prepared::Transition {
+    let tracker_name = if prepared.info.source.is_jira() {
+        "Jira"
+    } else {
+        prepared.info.label.as_str()
+    };
+    let (title, input) = match &prepared.op {
+        PreparedOp::Transition {
             key,
             summary,
             from,
@@ -280,6 +345,7 @@ fn act_card(prepared: &Prepared) -> Tool {
         } => (
             format!("Transition {key} to {to_status}"),
             json!({
+                "tracker": tracker_name,
                 "op": "transition",
                 "key": key,
                 "summary": summary,
@@ -287,18 +353,19 @@ fn act_card(prepared: &Prepared) -> Tool {
                 "to": to_status,
             }),
         ),
-        Prepared::Comment {
+        PreparedOp::Comment {
             key, summary, body, ..
         } => (
             format!("Comment on {key}"),
             json!({
+                "tracker": tracker_name,
                 "op": "comment",
                 "key": key,
                 "summary": summary,
                 "body": body,
             }),
         ),
-        Prepared::Assign {
+        PreparedOp::Assign {
             key,
             summary,
             assignee,
@@ -309,13 +376,14 @@ fn act_card(prepared: &Prepared) -> Tool {
                 Assignee::None => format!("Unassign {key}"),
             },
             json!({
+                "tracker": tracker_name,
                 "op": "assign",
                 "key": key,
                 "summary": summary,
                 "assignee": assignee,
             }),
         ),
-        Prepared::Create {
+        PreparedOp::Create {
             project,
             issue_type,
             summary,
@@ -323,6 +391,7 @@ fn act_card(prepared: &Prepared) -> Tool {
         } => (
             format!("Create {issue_type} in {project}"),
             json!({
+                "tracker": tracker_name,
                 "op": "create",
                 "project": project,
                 "type": issue_type,
@@ -340,52 +409,64 @@ fn act_card(prepared: &Prepared) -> Tool {
     }
 }
 
-fn apply_act(core: &AppState, prepared: Prepared) -> Result<(String, String), String> {
-    match prepared {
-        Prepared::Transition {
-            key,
-            transition_id,
-            to_status,
-            ..
+fn apply_act(
+    core: &AppState,
+    ws: Option<&str>,
+    prepared: Prepared,
+) -> Result<(String, String), String> {
+    let provider = tracker::open(core, ws, &prepared.info.source).map_err(|e| e.to_string())?;
+    match prepared.op {
+        PreparedOp::Transition {
+            key, to, to_status, ..
         } => {
-            jira::transition_issue(core, None, &key, &transition_id).map_err(|e| e.to_string())?;
-            let status = jira::get_issue(core, None, &key)
-                .map(|i| i.status)
-                .unwrap_or(to_status);
+            let moved = provider.transition(&key, &to).map_err(|e| e.to_string())?;
+            let status = if moved.status.is_empty() {
+                to_status
+            } else {
+                moved.status
+            };
             Ok((key, status))
         }
-        Prepared::Comment {
+        PreparedOp::Comment {
             key, status, body, ..
         } => {
-            jira::add_comment(core, None, &key, &body).map_err(|e| e.to_string())?;
+            provider.comment(&key, &body).map_err(|e| e.to_string())?;
             Ok((key, status))
         }
-        Prepared::Assign {
+        PreparedOp::Assign {
             key,
             status,
             assignee,
             ..
         } => {
-            jira::assign(core, None, &key, assignee).map_err(|e| e.to_string())?;
+            provider.assign(&key, assignee).map_err(|e| e.to_string())?;
             Ok((key, status))
         }
-        Prepared::Create {
+        PreparedOp::Create {
             project,
             issue_type,
             summary,
             description,
         } => {
-            let key = jira::create_issue(core, None, &project, &issue_type, &summary, &description)
+            let created = provider
+                .create(&tracker::CreateIssue {
+                    project,
+                    issue_type,
+                    summary,
+                    description,
+                })
                 .map_err(|e| e.to_string())?;
-            let status = jira::get_issue(core, None, &key)
-                .map(|i| i.status)
-                .unwrap_or_default();
-            Ok((key, status))
+            Ok((created.key, created.status))
         }
     }
 }
 
-pub(crate) fn act(cx: &mut App, me: Entity<Session>, act: JiraAct) -> Task<Result<Value, String>> {
+pub(crate) fn act(
+    cx: &mut App,
+    me: Entity<Session>,
+    act: TrackerAct,
+    as_jira_alias: bool,
+) -> Task<Result<Value, String>> {
     let (at, scope) = {
         let s = me.read(cx);
         let Some(at) = s.turn_at() else {
@@ -394,8 +475,12 @@ pub(crate) fn act(cx: &mut App, me: Entity<Session>, act: JiraAct) -> Task<Resul
         (at, s.workspace().clone())
     };
     let core = crate::core(cx).clone();
+    let workspace = scope.workspace.clone();
     let preview_act = act.clone();
-    let prepared = blocking::run(cx, move || prepare_act(&core, &preview_act));
+    let prepared = blocking::run(cx, move || {
+        let ws = (!workspace.is_empty()).then_some(workspace.as_str());
+        prepare_act(&core, ws, &preview_act)
+    });
     cx.spawn(async move |cx| {
         let prepared = prepared.await?;
         let (said, answer) = oneshot::channel();
@@ -418,7 +503,11 @@ pub(crate) fn act(cx: &mut App, me: Entity<Session>, act: JiraAct) -> Task<Resul
                 return Err(CANCELLED.to_string());
             }
             let core = crate::core(cx).clone();
-            Ok(blocking::run(cx, move || apply_act(&core, prepared)))
+            let ws = scope.workspace.clone();
+            Ok(blocking::run(cx, move || {
+                let ws = (!ws.is_empty()).then_some(ws.as_str());
+                apply_act(&core, ws, prepared)
+            }))
         })?;
         let (key, status) = run.await?;
         cx.update(|cx| {
@@ -427,7 +516,12 @@ pub(crate) fn act(cx: &mut App, me: Entity<Session>, act: JiraAct) -> Task<Resul
                 &scope,
                 [On::Jira, On::JiraIssue(key.clone())].into_iter().collect(),
             );
-            me.update(cx, |s, cx| s.acted(Act::Jira(act), cx));
+            let recorded = if as_jira_alias {
+                Act::Jira(act)
+            } else {
+                Act::Tracker(act)
+            };
+            me.update(cx, |s, cx| s.acted(recorded, cx));
         });
         Ok(json!({ "key": key, "status": status }))
     })
@@ -435,10 +529,13 @@ pub(crate) fn act(cx: &mut App, me: Entity<Session>, act: JiraAct) -> Task<Resul
 
 #[cfg(test)]
 mod tests {
+    use std::env::consts::EXE_SUFFIX;
+    use std::fs;
     use std::sync::Arc;
 
     use detached_core::git::testutil::Sandbox;
     use detached_core::jira::{JiraAccountInput, JiraFlavor};
+    use detached_core::plugins;
     use detached_forge_fake::Forge;
     use gpui::TestAppContext;
 
@@ -447,6 +544,30 @@ mod tests {
     use crate::resource::Interest;
     use crate::wait_until;
     use crate::workspace::Workspace;
+
+    fn install_tracker_plugin(
+        core: &AppState,
+        dir_root: &std::path::Path,
+        scope: &plugins::Scope,
+        id: &str,
+        prefix: &str,
+        tag: &str,
+    ) {
+        let dir = dir_root.join(format!("plugin-{id}-{tag}"));
+        fs::create_dir_all(&dir).unwrap();
+        let bin = format!("fake_tracker{EXE_SUFFIX}");
+        fs::copy(detached_core::testutil::fake_tracker(), dir.join(&bin)).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!(
+                "detached = 2\nid = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\", \"--prefix\", \"{prefix}\", \"--tag\", \"{tag}\"]\n"
+            ),
+        )
+        .unwrap();
+        let installed = plugins::install(core, &dir, scope).unwrap();
+        plugins::set_on(core, &installed, true).unwrap();
+        plugins::accept(core, &installed).unwrap();
+    }
 
     #[gpui::test]
     fn caches_issue_resource_and_refreshes_on_transition(cx: &mut TestAppContext) {
@@ -464,6 +585,9 @@ mod tests {
             },
         )
         .unwrap();
+        let cloud_src = TrackerSource::Jira {
+            account_id: cloud.id.clone(),
+        };
         let Sandbox { dir: _dir, state } = sb;
         cx.update(|cx| crate::init(Arc::new(state), cx));
         wait_until(cx, crate::settings::loaded);
@@ -472,8 +596,8 @@ mod tests {
         let projects = cx.update(|cx| Interest::new(super::projects(cx, scope.clone()), cx));
         wait_until(cx, |cx| projects.read(cx).value.is_some());
         let map = cx.read(|cx| projects.read(cx).value.clone().unwrap());
-        assert_eq!(map.get("DET"), Some(&cloud.id));
-        assert_eq!(map.get("OPS"), Some(&cloud.id));
+        assert_eq!(map.get("DET"), Some(&cloud_src));
+        assert_eq!(map.get("OPS"), Some(&cloud_src));
 
         let issue = cx.update(|cx| {
             Interest::new(super::issue(cx, scope.clone(), None, "DET-101".into()), cx)
@@ -493,9 +617,9 @@ mod tests {
             scope.edit_jira(
                 cx,
                 JiraEdit::Transition {
-                    account_id: None,
+                    source: None,
                     key: "DET-101".into(),
-                    transition_id: to_review,
+                    to: to_review,
                 },
             )
         });
@@ -510,7 +634,10 @@ mod tests {
         });
 
         let boards_res = cx.update(|cx| {
-            Interest::new(super::boards(cx, scope.clone(), Some(cloud.id.clone())), cx)
+            Interest::new(
+                super::boards(cx, scope.clone(), Some(cloud_src.clone())),
+                cx,
+            )
         });
         wait_until(cx, |cx| boards_res.read(cx).value.is_some());
         let loaded_boards = cx.read(|cx| boards_res.read(cx).value.clone().unwrap());
@@ -522,7 +649,7 @@ mod tests {
                 super::board_data(
                     cx,
                     scope.clone(),
-                    Some(cloud.id.clone()),
+                    Some(cloud_src.clone()),
                     Some(loaded_boards.boards[0].clone()),
                     String::new(),
                 ),
@@ -535,25 +662,119 @@ mod tests {
         assert_eq!(data.issues[0].status, "In Review");
     }
 
+    #[gpui::test]
+    fn kernel_projects_apply_workspace_plugin_over_global_plugin_over_jira(
+        cx: &mut TestAppContext,
+    ) {
+        let sb = Sandbox::new();
+        let forge = Forge::start().unwrap();
+        let cloud = jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: forge.jira_cloud(),
+                email: "dev@example.com".into(),
+                label: "Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+        let ws_id = sb.state.save_workspace("Work".into(), None).unwrap();
+        install_tracker_plugin(
+            &sb.state,
+            sb.dir.path(),
+            &plugins::Scope::Global,
+            "global-tracker",
+            "DET",
+            "global",
+        );
+        install_tracker_plugin(
+            &sb.state,
+            sb.dir.path(),
+            &plugins::Scope::Workspace(ws_id.clone()),
+            "ws-tracker",
+            "DET",
+            "ws",
+        );
+        install_tracker_plugin(
+            &sb.state,
+            sb.dir.path(),
+            &plugins::Scope::Global,
+            "linear",
+            "ENG",
+            "linear",
+        );
+
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, crate::settings::loaded);
+
+        let scope = Scope::local(ws_id.clone());
+        let projects = cx.update(|cx| Interest::new(super::projects(cx, scope.clone()), cx));
+        wait_until(cx, |cx| projects.read(cx).value.is_some());
+        let map = cx.read(|cx| projects.read(cx).value.clone().unwrap());
+        assert_eq!(
+            map.get("DET"),
+            Some(&TrackerSource::Plugin {
+                scope: plugins::Scope::Workspace(ws_id),
+                id: "ws-tracker".into(),
+            })
+        );
+        assert_eq!(
+            map.get("ENG"),
+            Some(&TrackerSource::Plugin {
+                scope: plugins::Scope::Global,
+                id: "linear".into(),
+            })
+        );
+        assert_eq!(
+            map.get("OPS"),
+            Some(&TrackerSource::Jira {
+                account_id: cloud.id,
+            })
+        );
+
+        let issue = cx
+            .update(|cx| Interest::new(super::issue(cx, scope.clone(), None, "DET-1".into()), cx));
+        wait_until(cx, |cx| issue.read(cx).value.is_some());
+        let detail = cx.read(|cx| issue.read(cx).value.clone().unwrap());
+        assert!(
+            detail.issue.summary.contains("[ws]"),
+            "{}",
+            detail.issue.summary
+        );
+    }
+
     #[test]
     fn jira_act_without_account_returns_clear_error_and_card_includes_fields() {
         let sb = Sandbox::new();
         let err = prepare_act(
             &sb.state,
-            &JiraAct::Transition {
+            None,
+            &TrackerAct::Transition {
                 key: "DET-101".into(),
                 to: "Done".into(),
             },
         )
         .err()
         .unwrap();
-        assert!(err.contains("No Jira account configured"), "{err}");
+        assert!(err.contains("No Jira account"), "{err}");
 
-        let comment_card = act_card(&Prepared::Comment {
-            key: "DET-101".into(),
-            summary: "Fix login".into(),
-            status: "In Progress".into(),
-            body: "Opened MR !9".into(),
+        let jira_info = TrackerInfo {
+            source: TrackerSource::Jira {
+                account_id: "j1".into(),
+            },
+            label: "Cloud".into(),
+        };
+        let comment_card = act_card(&Prepared {
+            info: jira_info.clone(),
+            op: PreparedOp::Comment {
+                key: "DET-101".into(),
+                summary: "Fix login".into(),
+                status: "In Progress".into(),
+                body: "Opened MR !9".into(),
+            },
         });
         let input = comment_card.input.unwrap();
         assert_eq!(input["op"], "comment");
@@ -561,11 +782,14 @@ mod tests {
         assert_eq!(input["summary"], "Fix login");
         assert_eq!(input["body"], "Opened MR !9");
 
-        let create_card = act_card(&Prepared::Create {
-            project: "DET".into(),
-            issue_type: "Bug".into(),
-            summary: "Crash".into(),
-            description: "Repro steps".into(),
+        let create_card = act_card(&Prepared {
+            info: jira_info,
+            op: PreparedOp::Create {
+                project: "DET".into(),
+                issue_type: "Bug".into(),
+                summary: "Crash".into(),
+                description: "Repro steps".into(),
+            },
         });
         let input = create_card.input.unwrap();
         assert_eq!(input["op"], "create");
