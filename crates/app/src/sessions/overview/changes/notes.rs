@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
 use detached_core::types::DiffSide as PatchSide;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    div,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    WeakEntity, Window, div,
 };
 use kernel::activity::Activity;
 use kernel::diff_notes::{Anchor, Note};
@@ -48,6 +49,7 @@ impl WorkingChanges {
         });
         DiffOptions {
             on_add,
+            hide_header: true,
             ..Default::default()
         }
     }
@@ -256,6 +258,7 @@ impl WorkingChanges {
                     room::notes_choose_max(),
                     cx,
                 )
+                .h(segment::height())
                 .test_support(),
                 w,
                 cx,
@@ -346,70 +349,102 @@ impl WorkingChanges {
                     files.push(&note.anchor.doc);
                 }
             }
-            let place = match files.as_slice() {
+            let (place, place_tip) = match files.as_slice() {
                 [doc] => {
                     let repo = Workspace::get(cx).name_of(&doc.repo);
                     let lines = notes.iter().map(|n| format!("L{}", n.anchor.line));
-                    format!(
+                    let s = format!(
                         "{repo}/{} ({})",
                         doc.path,
                         lines.collect::<Vec<_>>().join(", ")
-                    )
+                    );
+                    (s.clone(), SharedString::from(s))
                 }
-                _ => format!("{} files", files.len()),
+                _ => {
+                    let detail = files
+                        .iter()
+                        .map(|doc| {
+                            format!("{}/{}", Workspace::get(cx).name_of(&doc.repo), doc.path)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (format!("{} files", files.len()), SharedString::from(detail))
+                }
             };
+            let toggle_tip = place_tip.clone();
             div()
                 .flex()
-                .flex_wrap()
+                .min_w_0()
                 .items_center()
                 .gap(space::SM)
-                .child(
-                    div()
-                        .id("room.notes.place")
-                        .test_support()
-                        .aria_label(place.clone())
-                        .w_full()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono(cx))
-                        .text_size(text::label())
-                        .text_color(theme(cx).muted)
-                        .child(place),
-                )
                 .child(ui::signal_dot(Signal::Wait, cx))
                 .child(
                     ui::quiet_button("room.notes.toggle", label.clone(), cx)
                         .test_support()
+                        .h(segment::height())
                         .px(space::XS)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme(cx).fg)
                         .aria_label(label)
+                        .aria_description(toggle_tip.clone())
                         .aria_expanded(self.notes_open)
+                        .tooltip(move |w, cx| {
+                            let tip = toggle_tip.clone();
+                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                .build(w, cx)
+                        })
                         .on_hint_click(cx.listener(|this, _, _, cx| {
                             this.notes_open = !this.notes_open;
                             cx.notify();
                         })),
                 )
                 .child(
-                    ui::quiet_button("room.notes.clear", format!("Clear {count} {noun}"), cx)
+                    div()
+                        .id("room.notes.place")
                         .test_support()
-                        .on_hint_click(cx.listener(|this, _, _, cx| {
-                            if let Some(review) = &this.review {
-                                this.notes_undo = Some(review.notes(cx));
-                                review.clear(cx);
-                                this.notes_open = false;
-                                this.annotate(cx);
-                                cx.notify();
-                            }
-                        })),
+                        .aria_label(place.clone())
+                        .aria_description(place_tip.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono(cx))
+                        .text_size(text::label())
+                        .text_color(theme(cx).muted)
+                        .tooltip(move |w, cx| {
+                            let tip = place_tip.clone();
+                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                .build(w, cx)
+                        })
+                        .child(place),
+                )
+                .child(
+                    ui::titled(
+                        ui::quiet_button("room.notes.clear", "Clear", cx)
+                            .h(segment::height())
+                            .px(space::XS),
+                        format!("Clear {count} {noun}"),
+                    )
+                    .test_support()
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
+                        if let Some(review) = &this.review {
+                            this.notes_undo = Some(review.notes(cx));
+                            review.clear(cx);
+                            this.notes_open = false;
+                            this.annotate(cx);
+                            cx.notify();
+                        }
+                    })),
                 )
                 .children(picker)
                 .child(
-                    ui::titled(ui::primary_button("room.notes.send", send, cx), aria)
-                        .test_support()
-                        .on_hint_click(cx.listener(move |this, _, w, cx| {
-                            this.send_review(destination.clone(), w, cx)
-                        })),
+                    ui::titled(
+                        ui::primary_button("room.notes.send", send, cx).h(segment::height()),
+                        aria,
+                    )
+                    .test_support()
+                    .on_hint_click(cx.listener(move |this, _, w, cx| {
+                        this.send_review(destination.clone(), w, cx)
+                    })),
                 )
         });
         Some(
@@ -419,7 +454,7 @@ impl WorkingChanges {
                 .flex_col()
                 .gap(space::SM)
                 .px(space::LG)
-                .py(space::SM)
+                .py(space::XS)
                 .border_t_1()
                 .border_color(theme(cx).line)
                 .bg(theme(cx).card)
@@ -470,79 +505,110 @@ impl NoteCard {
         let resolved = at.clone();
         let place = if checkout {
             let repo = Workspace::get(cx).name_of(&at.doc.repo);
-            format!(" · {repo} · {}", at.location())
+            format!("{repo} · {}", at.location())
         } else {
-            format!(" · line {} · queued for batch", at.line)
+            format!("L{}", at.line)
+        };
+        let tip: SharedString = if checkout {
+            format!("Diff Note #{} · {place}", self.n).into()
+        } else {
+            format!("Diff Note #{} · {}", self.n, at.location()).into()
+        };
+        let action = |id: &'static str, label: &'static str| {
+            ui::quiet_button(id, label, cx)
+                .test_support()
+                .flex_none()
+                .h(room::chip())
+                .px(space::XS)
+                .text_size(text::label())
+                .opacity(0.)
+                .group_hover(ui::HOVER, |s| s.opacity(1.))
+                .focus_visible(|s| s.opacity(1.).shadow(vec![ui::marker(cx)]))
         };
         div()
+            .group(ui::HOVER)
             .flex()
             .flex_col()
             .min_w_0()
-            .gap(space::XS)
+            .gap(space::XXS)
             .px(space::SM)
-            .py(space::SM)
+            .py(space::XS)
             .rounded(radius::ITEM)
             .bg(t.card)
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .min_w_0()
                     .items_center()
-                    .gap(space::XS)
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(ui::signal_dot(Signal::Wait, cx))
+                    .justify_between()
+                    .gap(space::SM)
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child(format!("Diff Note #{}", self.n)),
+                            .id(if checkout {
+                                ("room.note.listMeta", self.n)
+                            } else {
+                                ("room.note.meta", self.n)
+                            })
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(space::XS)
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .tooltip(move |w, cx| {
+                                let tip = tip.clone();
+                                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                    .build(w, cx)
+                            })
+                            .child(ui::signal_dot(Signal::Wait, cx))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .child(format!("#{}", self.n)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(mono(cx))
+                                    .child(format!("· {place}")),
+                            ),
                     )
                     .child(
-                        ui::quiet_button("room.note.edit", "Edit", cx)
-                            .test_support()
+                        div()
+                            .flex()
                             .flex_none()
-                            .h(segment::height())
-                            .px(space::XS)
-                            .text_size(text::label())
-                            .on_hint_click(move |_, w, cx| {
-                                edit.update(cx, |this, cx| this.edit_note(at.clone(), w, cx))
-                                    .ok();
-                            }),
-                    )
-                    .child(
-                        ui::quiet_button("room.note.resolve", "Resolve", cx)
-                            .test_support()
-                            .flex_none()
-                            .h(segment::height())
-                            .px(space::XS)
-                            .text_size(text::label())
-                            .on_hint_click(move |_, _, cx| {
-                                resolve
-                                    .update(cx, |this, cx| {
-                                        let editing = this
-                                            .draft
-                                            .as_ref()
-                                            .is_some_and(|draft| draft.anchor == resolved);
-                                        if let Some(review) = &this.review
-                                            && !editing
-                                        {
-                                            review.resolve(&resolved, cx);
-                                            this.annotate(cx);
-                                            cx.notify();
-                                        }
-                                    })
-                                    .ok();
-                            }),
+                            .items_center()
+                            .gap(space::XXS)
+                            .child(action("room.note.edit", "Edit").on_hint_click(
+                                move |_, w, cx| {
+                                    edit.update(cx, |this, cx| this.edit_note(at.clone(), w, cx))
+                                        .ok();
+                                },
+                            ))
+                            .child(action("room.note.resolve", "Resolve").on_hint_click(
+                                move |_, _, cx| {
+                                    resolve
+                                        .update(cx, |this, cx| {
+                                            let editing = this
+                                                .draft
+                                                .as_ref()
+                                                .is_some_and(|draft| draft.anchor == resolved);
+                                            if let Some(review) = &this.review
+                                                && !editing
+                                            {
+                                                review.resolve(&resolved, cx);
+                                                this.annotate(cx);
+                                                cx.notify();
+                                            }
+                                        })
+                                        .ok();
+                                },
+                            )),
                     ),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(place),
             )
             .child(
                 div()
@@ -562,7 +628,7 @@ impl Render for NoteCard {
             .w_full()
             .min_w_0()
             .px(space::XS)
-            .py(space::XS)
+            .py(space::XXS)
             .child(self.body(false, cx).id("room.note.card").test_support())
     }
 }

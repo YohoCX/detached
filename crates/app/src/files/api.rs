@@ -52,6 +52,8 @@ pub struct DiffOptions {
     pub on_add: Option<OnAdd>,
     /// The lines that get a "+"; None allows every line.
     pub commentable: Option<Rc<dyn Fn(DiffSide, u32) -> bool>>,
+    /// Omit `viewer.header`; the caller embeds `DiffView::controls` in its own bar.
+    pub hide_header: bool,
 }
 
 /// Where a markdown text's relative links and images resolve.

@@ -4,16 +4,16 @@ use std::rc::Rc;
 
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, DiffSide as PatchSide, FileDiff};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffHunkSeparator,
     DiffLinePosition, DiffMode, DiffState,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, AppContext, Context, ElementId, Entity, EntityId, Focusable, InteractiveElement,
+    App, AppContext, Context, Div, ElementId, Entity, EntityId, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::api::{Annotation, DiffDoc, DiffOptions, DiffSide, OnAdd, Side};
@@ -59,6 +59,7 @@ pub struct DiffView {
     doc: DiffDoc,
     scope: Scope,
     side_by_side: Option<bool>,
+    hide_header: bool,
     review_narrow: Option<bool>,
     review_split: Option<bool>,
     annotations: Vec<Annotation>,
@@ -143,6 +144,7 @@ impl DiffView {
             doc,
             scope,
             side_by_side: options.side_by_side,
+            hide_header: options.hide_header,
             review_narrow: None,
             review_split: None,
             annotations: options.annotations,
@@ -345,6 +347,7 @@ impl DiffView {
                 cx,
             );
         });
+        cx.notify();
     }
 
     fn path(&self, cx: &App) -> Option<SharedString> {
@@ -416,47 +419,44 @@ impl DiffView {
         self.state.read(cx).mode() == DiffMode::Split
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn controls(&self, weak: WeakEntity<Self>, compact: bool, cx: &App) -> Option<Div> {
+        if !matches!(self.body, Body::Diff | Body::Loading) {
+            return None;
+        }
         let t = theme(cx);
-        let d = &self.doc;
-        let pill: SharedString = format!("{} ↔ {}", side_name(&d.left), side_name(&d.right)).into();
-        let tip = |label: &'static str, id: &'static str| {
-            move |window: &mut Window, cx: &mut App| {
-                let tip: SharedString = format!("{label} {}", keymap::chord_for_in(id, window, cx))
-                    .trim_end()
-                    .to_string()
-                    .into();
-                Tooltip::new(tip).build(window, cx)
-            }
-        };
         let positions = starts(&self.changes);
         let n = positions.len();
         let loading = matches!(self.body, Body::Loading);
         let can_step = !loading && n > 0;
         let button = |id: &'static str, icon, label, forward| {
-            let button = ui::icon_button(id, icon, cx)
-                .role(gpui_kit::Role::Button)
-                .aria_label(label)
-                .tooltip(tip(label, id))
+            let weak = weak.clone();
+            let button = ui::titled_action(ui::icon_button(id, icon, cx), label, id)
+                .when(compact, |b| {
+                    b.h(ui::theme::segment::height())
+                        .min_w(ui::theme::segment::height())
+                        .px(ui::space::XS)
+                })
                 .when(can_step, |button| {
-                    button
-                        .tab_index(0)
-                        .on_hint_click(cx.listener(move |this, _, _, cx| {
-                            this.step(forward, cx);
-                        }))
+                    button.tab_index(0).on_hint_click(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.step(forward, cx)).ok();
+                    })
                 })
                 .when(!can_step, |button| button.opacity(0.5));
             ui::disabled(button, !can_step).test_support()
         };
         let seg = self.side_by_side.is_none().then(|| {
-            let this = cx.weak_entity();
-            let options = [(true, "Side-by-side"), (false, "Unified")];
+            let weak = weak.clone();
+            let options = if compact {
+                [(true, "Split"), (false, "Unified")]
+            } else {
+                [(true, "Side-by-side"), (false, "Unified")]
+            };
             ui::segmented(
                 "diff.mode",
                 &options,
                 self.split(cx),
                 move |on, _, cx| {
-                    this.update(cx, |v, cx| {
+                    weak.update(cx, |v, cx| {
                         if v.review_narrow.is_some() {
                             v.set_review_split(Some(on), cx);
                         } else {
@@ -474,13 +474,61 @@ impl DiffView {
         let current = self
             .at
             .and_then(|at| positions.iter().position(|p| *p == at));
-        let count = match (loading, n, current) {
-            (true, _, _) => "Loading…".into(),
-            (false, 0, _) => "No changes".into(),
-            (false, _, Some(i)) => format!("{} of {n}", i + 1),
-            (false, 1, _) => "1 change".into(),
-            (false, _, _) => format!("{n} changes"),
+        let (full, short): (String, String) = match (loading, n, current) {
+            (true, _, _) => ("Loading…".into(), "…".into()),
+            (false, 0, _) => ("No changes".into(), "0".into()),
+            (false, _, Some(i)) => (format!("{} of {n}", i + 1), format!("{}/{n}", i + 1)),
+            (false, 1, _) => ("1 change".into(), "1".into()),
+            (false, _, _) => (format!("{n} changes"), format!("{n}")),
         };
+        let count = if compact {
+            let tip: SharedString = full.clone().into();
+            div()
+                .id("diff.count")
+                .test_support()
+                .aria_label(SharedString::from(full))
+                .flex_none()
+                .font_family(ui::theme::mono(cx))
+                .whitespace_nowrap()
+                .text_size(text::label())
+                .text_color(t.muted)
+                .tooltip(move |w, cx| {
+                    let tip = tip.clone();
+                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
+                })
+                .child(short)
+                .into_any_element()
+        } else {
+            ui::metric(full.clone(), ui::theme::files::diff_count_min(), cx)
+                .id("diff.count")
+                .test_support()
+                .aria_label(SharedString::from(full))
+                .text_right()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .into_any_element()
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(if compact {
+                    ui::space::XS
+                } else {
+                    ui::space::MD
+                })
+                .child(count)
+                .child(button("diff.prev", Icon::Up, "Previous change", false))
+                .child(button("diff.next", Icon::Next, "Next change", true))
+                .children(seg),
+        )
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = theme(cx);
+        let d = &self.doc;
+        let pill: SharedString = format!("{} ↔ {}", side_name(&d.left), side_name(&d.right)).into();
         let name = Workspace::get(cx).name_of_in(self.scope.id(), &d.repo);
         // A checkout outside the scope's list would show its absolute path.
         let repo = match name == d.repo {
@@ -511,30 +559,11 @@ impl DiffView {
             .tooltip(move |window, cx| Tooltip::new(pill_tip.clone()).build(window, cx))
             .child(pill)
             .into_any_element();
-        viewer::header(&d.path, repo, Some(pill), cx).when(
-            matches!(self.body, Body::Diff | Body::Loading),
-            |h| {
-                h.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(ui::space::MD)
-                        .child(
-                            ui::metric(count.clone(), ui::theme::files::diff_count_min(), cx)
-                                .id("diff.count")
-                                .test_support()
-                                .aria_label(SharedString::from(count))
-                                .text_right()
-                                .text_size(text::small())
-                                .text_color(t.muted),
-                        )
-                        .child(button("diff.prev", Icon::Up, "Previous change", false))
-                        .child(button("diff.next", Icon::Next, "Next change", true))
-                        .children(seg),
-                )
-            },
-        )
+        viewer::header(&d.path, repo, Some(pill), cx).children(self.controls(
+            cx.weak_entity(),
+            false,
+            cx,
+        ))
     }
 
     fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -697,7 +726,7 @@ impl Render for DiffView {
             .flex()
             .flex_col()
             .size_full()
-            .child(self.header(cx))
+            .when(!self.hide_header, |d| d.child(self.header(cx)))
             .when(matches!(self.body, Body::Conflict), |d| {
                 d.child(viewer::conflict_bar(cx))
             })
