@@ -214,9 +214,9 @@ fn scaled_layout_tokens_and_settings_controls_hold_at_130_percent(cx: &mut TestA
     });
     cx.update(|_, _| {
         assert_eq!(theme::rail::time(), px(34.) * 1.3);
-        assert_eq!(theme::chat::inline(), px(640.) * 1.3);
-        assert_eq!(theme::chat::week(), px(720.) * 1.3);
-        assert_eq!(theme::chat::five_hour(), px(816.) * 1.3);
+        assert_eq!(theme::chat::inline(), px(420.) * 1.3);
+        assert_eq!(theme::chat::week(), px(500.) * 1.3);
+        assert_eq!(theme::chat::five_hour(), px(600.) * 1.3);
         assert_eq!(theme::chat::menu(), px(280.) * 1.3);
         assert_eq!(theme::control::signal_pill_max(), px(220.) * 1.3);
         assert_eq!(theme::control::machine_pill_max(), px(160.) * 1.3);

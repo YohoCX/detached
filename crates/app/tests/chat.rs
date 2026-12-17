@@ -683,40 +683,33 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
     say(cx, "hello");
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
     wait_until(cx, |cx| {
-        label(cx, "chat.provider").as_deref() == Some("Claude Max")
-    });
-    wait_until(cx, |cx| {
         cx.settings(|s| {
             let preset = Preset::read(s);
-            preset.providers["claude"].account.as_ref().unwrap().plan == "Claude Max"
+            preset.providers["claude"]
+                .account
+                .as_ref()
+                .is_some_and(|a| a.plan == "Claude Max")
         })
     });
-    wait_until(cx, |cx| label(cx, "chat.limit.Week").is_some());
     wait_for_item(cx, "said hello");
     idle(cx);
-    let track = cx.update(|w, _| w.within("chat.limit.Week").try_find("chat.meter.fill"));
-    assert!(track.is_none(), "the bar's Week is text alone");
-    assert_eq!(label(cx, "chat.limit.5h").as_deref(), Some("5h 66% left"));
-    cx.click("chat.more");
-    assert!(description(cx, "chat.more.limit.5h").is_some_and(|tip| tip.contains("Resets in")));
-    assert_eq!(
-        label(cx, "chat.limit.Week").as_deref(),
-        Some("Week 83% left")
-    );
-    assert!(description(cx, "chat.more.limit.Week").is_some_and(|tip| tip.contains("Resets in")));
-    cx.press("escape");
-
-    // Narrower, Week leaves the bar before Model does and shows in More with its track.
-    cx.simulate_resize(size(px(800.), px(900.)));
-    wait_until(cx, |cx| cx.find("chat.limit.Week").is_none());
+    // Locked provider leaves the bar; healthy limits stay in More and the left rail.
+    assert!(cx.find("chat.provider").is_none());
+    assert!(cx.find("chat.limit.Week").is_none());
     assert!(cx.find("chat.limit.5h").is_none());
-    assert!(cx.find("chat.model").is_some());
     cx.click("chat.more");
+    wait_until(cx, |cx| label(cx, "chat.limit.Week").is_some());
+    assert_eq!(
+        label(cx, "chat.more.provider").as_deref(),
+        Some("Claude Max")
+    );
     assert_eq!(label(cx, "chat.limit.5h").as_deref(), Some("5h 66% left"));
+    assert!(description(cx, "chat.limit.5h").is_some_and(|tip| tip.contains("Resets in")));
     assert_eq!(
         label(cx, "chat.limit.Week").as_deref(),
         Some("Week 83% left")
     );
+    assert!(description(cx, "chat.limit.Week").is_some_and(|tip| tip.contains("Resets in")));
     let fill = cx.update(|w, _| {
         w.within("chat.limit.Week")
             .find("chat.meter.fill")
@@ -727,6 +720,41 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
     assert!(
         (fill - px(48. * 0.83)).abs() < px(1.),
         "fill width: {fill:?}"
+    );
+    cx.press("escape");
+    cx.click("chat.send");
+
+    // Low limits (<= 10% left) surface inline in the bar and move into More when narrow.
+    let low_limits = json!({
+        "five_hour": {"utilization": 92, "resets_at": "2099-01-01T00:00:00Z"},
+        "seven_day": {"utilization": 94, "resets_at": "2099-01-03T00:00:00Z"},
+    });
+    fake(
+        &cx.sb,
+        json!({"account": {"subscriptionType": "max"}, "rate_limits": low_limits}),
+    );
+    new_chat(cx);
+    say(cx, "low");
+    wait_for_item(cx, "said low");
+    idle(cx);
+    wait_until(cx, |cx| label(cx, "chat.limit.Week").is_some());
+    let track = cx.update(|w, _| w.within("chat.limit.Week").try_find("chat.meter.fill"));
+    assert!(track.is_none(), "the bar's Week is text alone");
+    assert_eq!(label(cx, "chat.limit.5h").as_deref(), Some("5h 8% left"));
+    cx.click("chat.more");
+    assert!(description(cx, "chat.more.limit.5h").is_some_and(|tip| tip.contains("Resets in")));
+    assert!(description(cx, "chat.more.limit.Week").is_some_and(|tip| tip.contains("Resets in")));
+    cx.press("escape");
+
+    cx.simulate_resize(size(px(580.), px(900.)));
+    wait_until(cx, |cx| cx.find("chat.limit.Week").is_none());
+    assert!(cx.find("chat.limit.5h").is_none());
+    assert!(cx.find("chat.model").is_some());
+    cx.click("chat.more");
+    assert_eq!(label(cx, "chat.limit.5h").as_deref(), Some("5h 8% left"));
+    assert_eq!(
+        label(cx, "chat.limit.Week").as_deref(),
+        Some("Week 6% left")
     );
     cx.press("escape");
     cx.click("chat.send");
@@ -786,14 +814,27 @@ fn the_provider_menu_is_anchored_lists_disabled_agents_and_locks_after_send(
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     assert!(cx.find("chat.provider.pick").is_none());
-    assert_eq!(label(cx, "chat.name").as_deref(), Some(CLAUDE.name));
+    assert!(cx.find("chat.name").is_none());
+    cx.update(|w, cx| w.hover("chat.model", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text().contains(CLAUDE.name)),
+            "locked provider stays in model tooltip"
+        );
+    });
 }
 
 #[gpui_kit::test]
 fn the_pickers_are_titled_and_send_stays_in_the_card_at_any_width(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
         warm(sb);
-        let limits = json!({"seven_day": {"utilization": 17}});
+        let limits = json!({"seven_day": {"utilization": 92}});
         fake(sb, json!({"rate_limits": limits}));
     });
     cx.simulate_resize(size(px(1400.), px(900.)));
@@ -810,8 +851,8 @@ fn the_pickers_are_titled_and_send_stays_in_the_card_at_any_width(cx: &mut TestA
     idle(cx);
     for (width, week, model) in [
         (1400., true, true),
-        (800., false, true),
-        (700., false, false),
+        (580., false, true),
+        (480., false, false),
     ] {
         cx.simulate_resize(size(px(width), px(900.)));
         wait_until(cx, |cx| {
@@ -908,7 +949,7 @@ fn the_composer_stays_with_its_content_in_empty_and_active_chats(cx: &mut TestAp
         last.bottom() <= composer.top()
     });
     check_widths(cx);
-    for id in ["chat.provider", "chat.mode", "chat.more", "chat.send"] {
+    for id in ["chat.mode", "chat.more", "chat.send"] {
         let button = cx.find(id).unwrap();
         assert!(button.visible(), "{id}");
         assert!(button.bounds().right() <= composer.right(), "{id}");
@@ -946,6 +987,12 @@ fn a_narrow_composer_moves_model_and_effort_into_more(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1400.), px(900.)));
     wait_until(cx, |cx| cx.find("chat.model").is_some());
     cx.simulate_resize(size(px(700.), px(800.)));
+    settle(cx);
+    assert!(
+        cx.find("chat.model").is_some(),
+        "compact composer keeps Model inline at 700px"
+    );
+    cx.simulate_resize(size(px(560.), px(800.)));
     wait_until(cx, |cx| cx.find("chat.model").is_none());
     for id in ["chat.provider.pick", "chat.mode", "chat.send"] {
         assert!(cx.find(id).unwrap().visible(), "{id}");
@@ -3210,7 +3257,11 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     };
     let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
     assert_eq!(owner.1, session);
-    assert_eq!(label(cx, "chat.checkout").as_deref(), Some("Topic"));
+    assert!(
+        cx.find("chat.checkout").is_none(),
+        "redundant checkout row hides when matching the active session name"
+    );
+    assert!(description(cx, "doc.chat").is_some_and(|tip| tip.contains("Topic")));
     cx.click("tab.chats");
     wait_until(cx, |cx| {
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Adopted worktree history")
@@ -4421,14 +4472,12 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
     wait_for_item(cx, "ok");
     idle(cx);
     wait_until(cx, |cx| {
-        label(cx, "chat.limit.Week").as_deref() == Some("Week 53% left")
-            && label(cx, "chat.limit.5h").as_deref() == Some("5h 69% left")
-    });
-    wait_until(cx, |cx| {
         label(cx, "rail.limit.antigravity.5h").as_deref() == Some("Antigravity · 5-hour 69% left")
             && label(cx, "rail.limit.antigravity.Week").as_deref()
                 == Some("Antigravity · Week 53% left")
     });
+    assert!(cx.find("chat.limit.Week").is_none());
+    assert!(cx.find("chat.limit.5h").is_none());
     assert_eq!(
         label(cx, ("chat.group", 1usize)).as_deref(),
         Some("2 actions · Plan, Read")
@@ -4439,7 +4488,12 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
     assert!(cx.find(("chat.tool.open", read_idx)).is_some());
     cx.click("chat.more");
     assert!(menu_item(cx, "Continue in terminal").is_some());
-    assert!(description(cx, "chat.more.limit.Week").is_some_and(|tip| tip.contains("Resets in")));
+    assert_eq!(
+        label(cx, "chat.limit.Week").as_deref(),
+        Some("Week 53% left")
+    );
+    assert_eq!(label(cx, "chat.limit.5h").as_deref(), Some("5h 69% left"));
+    assert!(description(cx, "chat.limit.Week").is_some_and(|tip| tip.contains("Resets in")));
     assert_eq!(
         label(cx, "chat.limit.Claude and GPT models").as_deref(),
         Some("Claude and GPT models 75% left")
@@ -4467,8 +4521,8 @@ fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut 
             json!({
                 "status": "SUCCESS",
                 "clientModelConfigs": [
-                    {"label": "Gemini 4 Hydrogen", "quotaInfo": {"remainingFraction": 0.9}},
-                    {"label": "Gemini 4 Neon", "quotaInfo": {"remainingFraction": 0.4}}
+                    {"label": "Gemini 4 Hydrogen", "quotaInfo": {"remainingFraction": 0.09}},
+                    {"label": "Gemini 4 Neon", "quotaInfo": {"remainingFraction": 0.08}}
                 ]
             })
             .to_string(),
@@ -4503,18 +4557,18 @@ fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut 
     wait_for_item(cx, "hi");
     idle(cx);
     wait_until(cx, |cx| {
-        label(cx, "chat.limit.Gemini 4 Neon").as_deref() == Some("Gemini 4 Neon 40% left")
+        label(cx, "chat.limit.Gemini 4 Neon").as_deref() == Some("Gemini 4 Neon 8% left")
     });
     assert!(cx.find("chat.limit.Gemini 4 Hydrogen").is_none());
 
-    // When no quota matches the active model, fall back to the first model quota.
+    // When no low quota matches the active model, fall back to the first low model quota.
     let _ = std::fs::remove_file(cx.sb.state.data_dir.join("limits.json"));
     std::fs::write(
         home.join("fake-usage.json"),
         json!({
             "status": "SUCCESS",
             "clientModelConfigs": [
-                {"label": "Gemini 3.1 Pro (High)", "quotaInfo": {"remainingFraction": 0.6}},
+                {"label": "Gemini 3.1 Pro (High)", "quotaInfo": {"remainingFraction": 0.06}},
                 {"label": "Gemini 3.1 Flash", "quotaInfo": {"remainingFraction": 0.85}}
             ]
         })
@@ -4526,7 +4580,7 @@ fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut 
     idle(cx);
     wait_until(cx, |cx| {
         label(cx, "chat.limit.Gemini 3.1 Pro (High)").as_deref()
-            == Some("Gemini 3.1 Pro (High) 60% left")
+            == Some("Gemini 3.1 Pro (High) 6% left")
     });
     assert!(cx.find("chat.limit.Gemini 3.1 Flash").is_none());
     assert!(
@@ -4539,7 +4593,7 @@ fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut 
     );
 
     // Narrower than `bar_base + effort_min + limit_model`: hides inline while Model stays, moving to More.
-    cx.simulate_resize(size(px(900.), px(900.)));
+    cx.simulate_resize(size(px(620.), px(900.)));
     wait_until(cx, |cx| {
         cx.find("chat.limit.Gemini 3.1 Pro (High)").is_none()
     });
@@ -4547,7 +4601,7 @@ fn antigravity_composer_fallback_limit_prefers_active_model_then_first(cx: &mut 
     cx.click("chat.more");
     assert_eq!(
         label(cx, "chat.limit.Gemini 3.1 Pro (High)").as_deref(),
-        Some("Gemini 3.1 Pro (High) 60% left")
+        Some("Gemini 3.1 Pro (High) 6% left")
     );
     cx.press("escape");
 }
@@ -5933,7 +5987,7 @@ fn context_indicator_warns_at_85_percent_alerts_more_when_narrow_and_end_shows_t
     });
     assert!(cx.find("chat.more.alert").is_none());
 
-    cx.simulate_resize(size(px(700.), px(800.)));
+    cx.simulate_resize(size(px(480.), px(800.)));
     wait_until(cx, |cx| cx.find("chat.ctx").is_none());
     assert!(cx.find("chat.more.alert").is_some());
 }
@@ -5955,7 +6009,7 @@ fn hidden_quota_at_90_percent_alerts_more_button(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("chat.limit.5h").is_some());
     assert!(cx.find("chat.more.alert").is_none());
 
-    cx.simulate_resize(size(px(800.), px(900.)));
+    cx.simulate_resize(size(px(580.), px(900.)));
     wait_until(cx, |cx| cx.find("chat.limit.5h").is_none());
     assert!(cx.find("chat.more.alert").is_some());
 }
@@ -6028,7 +6082,7 @@ fn chat_stop_shortcut_empty_escape_queue_steer_labels_and_queue_enter_save(
 
     cx.press("secondary-a");
     cx.press("backspace");
-    assert!(cx.find("chat.workers.open").is_some());
+    assert!(cx.find("chat.workers.open").is_none());
     assert!(cx.find("chat.workers").is_none());
 
     cx.click("chat.composer");
@@ -6672,7 +6726,7 @@ fn more_menu_usage_and_stale_quota_stay_inside_menu_at_130_text(cx: &mut TestApp
         });
         fake(sb, json!({"context": context, "rate_limits": null}));
     });
-    cx.simulate_resize(size(px(900.), px(800.)));
+    cx.simulate_resize(size(px(700.), px(800.)));
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
@@ -7587,7 +7641,8 @@ fn approval_with_200_line_command_question_card_and_composer_stay_reachable_at_7
 
     // Tall multi-option question card keeps header and Skip/Next inside chat.items.
     say(cx, "question two");
-    let q = index_of(cx, &format!("{} asks", CLAUDE.name));
+    wait_for_item(cx, "waiting");
+    let q = index_of(cx, "waiting");
     let solo = cx.sb.solo().display().to_string();
     cx.update(|_, cx| {
         let session = chat::find(&solo, 0, cx)
@@ -7880,4 +7935,268 @@ fn reveal_is_absent_in_a_remote_chat(cx: &mut TestAppContext) {
     app.press("secondary-shift-r");
     settle(app);
     assert!(recorded.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn idle_chat_omits_footer_gap_and_floats_working_inside_transcript(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, &format!("say {}last", "line\n".repeat(60)));
+    wait_for_item(cx, "last");
+    idle(cx);
+
+    // No always-on workers header above chat.items and no empty footer stack above composer.
+    let chat_bounds = cx.find("chat").unwrap().bounds();
+    let items_bounds = cx.find("chat.items").unwrap().bounds();
+    let composer_bounds = cx.find("chat.composer").unwrap().bounds();
+    let input_bounds = cx.find("chat.input").unwrap().bounds();
+    assert!(
+        (items_bounds.top() - chat_bounds.top()).abs() <= px(1.),
+        "transcript starts at top of chat panel without workers header: {items_bounds:?} vs {chat_bounds:?}"
+    );
+    assert!(cx.find("chat.working").is_none());
+    assert!(
+        cx.find("chat.composer.stack").is_none(),
+        "idle chat omits empty footer stack"
+    );
+    assert!(
+        input_bounds.top() - items_bounds.bottom() <= ui::theme::chat::PAD + px(1.),
+        "no idle footer gap above composer: {items_bounds:?} vs {input_bounds:?}"
+    );
+
+    say(cx, HANG);
+    working(cx);
+    let last_idx = items(cx).len() - 1;
+    let last_bounds = cx.find(("chat.item", last_idx)).unwrap().bounds();
+    let working_bounds = cx.find("chat.working").unwrap().bounds();
+    let items_busy = cx.find("chat.items").unwrap().bounds();
+    let composer_busy = cx.find("chat.composer").unwrap().bounds();
+    assert_eq!(items_busy.bottom(), items_bounds.bottom());
+    assert_eq!(composer_busy.top(), composer_bounds.top());
+    assert!(
+        working_bounds.top() >= items_busy.top() && working_bounds.bottom() <= items_busy.bottom(),
+        "working overlay floats inside chat.items: {working_bounds:?} vs {items_busy:?}"
+    );
+    assert!(
+        last_bounds.bottom() <= working_bounds.top(),
+        "last transcript row clears floating working pill: {last_bounds:?} vs {working_bounds:?}"
+    );
+
+    // Removed-queue toast stacks below chat.working without colliding.
+    say(cx, "steer");
+    wait_until(cx, |cx| cx.find("chat.queue.steering").is_some());
+    say(cx, "queued");
+    wait_until(cx, |cx| cx.find("chat.queue.0").is_some());
+    cx.click("chat.queue.0.remove");
+    wait_until(cx, |cx| cx.find("chat.queue.removed").is_some());
+    let working_with_toast = cx.find("chat.working").unwrap().bounds();
+    let toast_bounds = cx.find("chat.queue.removed").unwrap().bounds();
+    assert!(
+        working_with_toast.bottom() <= toast_bounds.top(),
+        "working pill clears removed-queue toast: {working_with_toast:?} vs {toast_bounds:?}"
+    );
+
+    // At narrow pane width, chat.working and chat.latest stay disjoint.
+    cx.simulate_resize(size(px(460.), px(900.)));
+    cx.update(|w, cx| {
+        w.scroll(
+            "chat.items",
+            ScrollDelta::Pixels(point(px(0.), px(4000.))),
+            cx,
+        );
+    });
+    wait_until(cx, |cx| cx.find("chat.latest").is_some());
+    let working_narrow = cx.find("chat.working").unwrap().bounds();
+    let latest_narrow = cx.find("chat.latest").unwrap().bounds();
+    assert!(
+        working_narrow.right() <= latest_narrow.left(),
+        "working pill does not overlap latest pill on narrow pane: {working_narrow:?} vs {latest_narrow:?}"
+    );
+
+    cx.click("chat.stop");
+    idle(cx);
+}
+
+#[gpui_kit::test]
+fn composer_bar_omits_prefix_words_compacts_ctx_and_moves_details_to_tooltips(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_seeded(cx, |sb| {
+        warm(sb);
+        let context = json!({
+            "totalTokens": 12300,
+            "maxTokens": 200000,
+            "categories": [{"name": "Messages", "tokens": 12300}]
+        });
+        let account = json!({"apiProvider": "firstParty", "subscriptionType": "max"});
+        fake(sb, json!({"account": account, "context": context}));
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    wait_until(cx, |cx| cx.find("chat.ctx").is_some());
+
+    // Prefix words (Model, Effort, Permissions) are not rendered visibly; ctx renders compact %.
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let drawn = texts(w);
+        for (id, prefix) in [
+            ("chat.model", "Model"),
+            ("chat.effort", "Effort"),
+            ("chat.mode", "Permissions"),
+        ] {
+            let elem = gpui_kit::ElementId::from(id);
+            let shown: Vec<_> = drawn
+                .iter()
+                .filter(|t| t.path().contains(&elem))
+                .map(|t| t.text())
+                .collect();
+            assert!(!shown.is_empty(), "{id} renders its value");
+            assert!(
+                !shown.contains(&prefix),
+                "{id} must not render static prefix {prefix:?}: {shown:?}"
+            );
+        }
+        let ctx_id = gpui_kit::ElementId::from("chat.ctx");
+        let ctx_texts: Vec<_> = drawn
+            .iter()
+            .filter(|t| t.path().contains(&ctx_id))
+            .map(|t| t.text())
+            .collect();
+        assert_eq!(ctx_texts, ["6%"]);
+    });
+
+    // Hovering chat.ctx reveals full token counts; hovering chat.model reveals locked provider & plan.
+    cx.update(|w, cx| w.hover("chat.ctx", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text().contains("12.3k / 200.0k (6%)")),
+            "chat.ctx tooltip carries full token counts"
+        );
+    });
+
+    cx.update(|w, cx| w.hover("chat.model", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w).iter().any(|t| {
+                t.visible() && t.text().contains(CLAUDE.name) && t.text().contains("Claude Max")
+            }),
+            "chat.model tooltip carries locked provider and account plan"
+        );
+    });
+
+    // Hovering chat.more.provider inside chat.more carries the full locked provider line.
+    cx.click("chat.more");
+    wait_until(cx, |cx| cx.find("chat.more.provider").is_some());
+    cx.update(|w, cx| w.hover("chat.more.provider", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w).iter().any(|t| {
+                t.visible() && t.text().contains(CLAUDE.name) && t.text().contains("Claude Max")
+            }),
+            "chat.more.provider tooltip carries locked provider and account plan"
+        );
+    });
+    cx.press("escape");
+}
+
+#[gpui_kit::test]
+fn workers_action_hides_in_main_moves_to_more_when_empty_and_checkout_hides_when_redundant(
+    cx: &mut TestAppContext,
+) {
+    let mut session = String::new();
+    let mut checkout = String::new();
+    let cx = &mut open_seeded(cx, |sb| {
+        let linked = sb.root().join("topic-worktree");
+        checkout = linked.display().to_string();
+        sb.git(&sb.solo(), &["worktree", "add", "-b", "topic", &checkout]);
+        let workspace = &sb.state.get_settings().workspaces[0].id;
+        session =
+            detached_core::sessions::adopt(&sb.state, workspace, "Topic", &[checkout.clone()])
+                .unwrap()
+                .id;
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+
+    // Main checkouts: no inline Workers button and no Workers item in chat.more.
+    assert!(cx.find("chat.workers.open").is_none());
+    cx.click("chat.more");
+    assert!(menu_item(cx, "Workers").is_none());
+    cx.press("escape");
+
+    // Tab-only mission: no inline Workers button and no Workers item in chat.more.
+    cx.press("secondary-n");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
+    });
+    assert!(cx.find("chat.workers.open").is_none());
+    cx.click("chat.more");
+    assert!(menu_item(cx, "Workers").is_none());
+    cx.press("escape");
+
+    // Named session with 0 workers: no inline Workers button, reachable via chat.more; checkout row hidden.
+    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    new_chat(cx);
+    assert!(cx.find("chat.workers.open").is_none());
+    assert!(cx.find("chat.checkout").is_none());
+    cx.click("chat.more");
+    assert!(menu_item(cx, "Workers").is_some());
+    cx.press("escape");
+
+    // In ChatOnly, checkout row reappears with full path in its tooltip.
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.chatOnly"));
+    wait_until(cx, |cx| cx.find("chat.checkout").is_some());
+    assert_eq!(label(cx, "chat.checkout").as_deref(), Some("Topic"));
+    cx.update(|w, cx| w.hover("chat.checkout", cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text().contains(&session)),
+            "chat.checkout tooltip carries its full path"
+        );
+    });
+
+    // Named session with a worker: inline when wide, moves to chat.more as "Workers (1)" when narrow.
+    let work = json!({"action": "work", "args": {"repo": checkout, "brief": "Tidy readme"}});
+    let proposal = json!({"action": "mission", "args": {
+        "brief": mission_fixture(&[work]),
+        "requestApproval": true
+    }});
+    say(cx, &format!("act {proposal}"));
+    let approval = index_of(cx, "Approve mission scope");
+    cx.click(("chat.allow", approval));
+    wait_for_item(cx, r#""stage":"AGREED""#);
+    idle(cx);
+    wait_until(cx, |cx| {
+        label(cx, "chat.workers.open").as_deref() == Some("Workers 1")
+    });
+
+    cx.simulate_resize(size(px(380.), px(900.)));
+    wait_until(cx, |cx| cx.find("chat.workers.open").is_none());
+    cx.click("chat.more");
+    assert!(
+        menu_item(cx, "Workers (1)").is_some(),
+        "narrow named session moves Workers (1) into chat.more"
+    );
+    cx.press("escape");
 }

@@ -649,15 +649,15 @@ pub mod chat {
     pub const CONVERSATION: Pixels = px(820.);
     pub const PROSE: Pixels = px(760.);
     pub fn inline() -> Pixels {
-        super::scale(px(640.))
+        super::scale(px(420.))
     }
 
     pub fn week() -> Pixels {
-        super::scale(px(720.))
+        super::scale(px(500.))
     }
 
     pub fn five_hour() -> Pixels {
-        super::scale(px(816.))
+        super::scale(px(600.))
     }
 
     pub fn menu() -> Pixels {
@@ -688,15 +688,19 @@ pub mod chat {
     }
 
     pub fn ctx_min() -> Pixels {
-        super::scale(px(152.))
+        super::scale(px(40.))
     }
 
     pub fn bar_base() -> Pixels {
-        super::scale(px(490.))
+        super::scale(px(330.))
+    }
+
+    pub fn provider_min() -> Pixels {
+        super::scale(px(110.))
     }
 
     pub fn effort_min() -> Pixels {
-        super::scale(px(110.))
+        super::scale(px(76.))
     }
 
     pub fn limit_week() -> Pixels {
