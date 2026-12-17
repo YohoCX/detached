@@ -1,17 +1,23 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::common::*;
+use detached_app::chat;
 use detached_core::council::record::{Disposition, End, Event, Gate, Record, Started, Subject};
 use detached_core::council::run;
 use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
+use detached_core::processes::{self, Definition};
 use detached_core::sessions;
 use detached_forge_fake::{Job, Pipeline, Status};
+use gpui_kit::base::test_support::texts;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::Level;
 use kernel::calls::{CouncilAction, CouncilRef};
 use kernel::doc::Doc;
 use kernel::waiting::Waiting;
+use ui::theme::rail;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
@@ -218,7 +224,11 @@ fn dismiss_removes_event_and_stays_dismissed_after_reload(cx: &mut TestAppContex
             .is_some_and(|l| l.contains("Council review of api (feat-dismiss): 1 finding"))
     });
 
-    app.click(("right.event.dismiss", 0usize));
+    hover_click(
+        app,
+        ("right.event", 0usize),
+        ("right.event.dismiss", 0usize),
+    );
     wait_until(app, |cx| {
         cx.find(("right.event", 0usize)).is_none() && cx.find("right.empty").is_some()
     });
@@ -341,7 +351,11 @@ fn clear_removes_only_read_events_and_old_logs_fold_while_open_findings_stay(
         label(cx, ("right.event", 0usize))
             .is_some_and(|l| l.contains("Council review of api (stale-branch): 1 finding"))
     });
-    app.click(("right.event.dismiss", 0usize));
+    hover_click(
+        app,
+        ("right.event", 0usize),
+        ("right.event.dismiss", 0usize),
+    );
     wait_until(app, |cx| cx.find(("right.event", 0usize)).is_none());
 
     // An old log event (> 3 days) folds under All.
@@ -480,13 +494,21 @@ fn worktree_council_runs_do_not_duplicate_and_open_owning_checkout(cx: &mut Test
 
     // Return to Overview (where the right rail is open) and dismiss each run.
     app.click("rail.overview");
-    app.click(("right.event.dismiss", 0usize));
+    hover_click(
+        app,
+        ("right.event", 0usize),
+        ("right.event.dismiss", 0usize),
+    );
     wait_until(app, |cx| {
         label(cx, ("right.event", 0usize))
             .is_some_and(|l| l.contains("Council review of api (removed-branch): 1 finding"))
             && cx.find(("right.event", 1usize)).is_none()
     });
-    app.click(("right.event.dismiss", 0usize));
+    hover_click(
+        app,
+        ("right.event", 0usize),
+        ("right.event.dismiss", 0usize),
+    );
     wait_until(app, |cx| {
         cx.find(("right.event", 0usize)).is_none() && cx.find("right.empty").is_some()
     });
@@ -568,6 +590,21 @@ fn old_failing_latest_pipeline_stays_visible_while_superseded_or_green_folds(
         label(cx, ("right.event", 0usize)).is_some_and(|l| l.contains("CI failed · #5100"))
     });
     assert!(app.find("right.empty").is_none());
+    assert_eq!(
+        app.find(("right.event", 0usize))
+            .unwrap()
+            .bounds()
+            .size
+            .height,
+        rail::row()
+    );
+    let ci_tips = hover_tooltip(&mut app, ("right.event", 0usize));
+    assert!(
+        ci_tips
+            .iter()
+            .any(|t| t.contains("gitlab") && t.contains("Click to inspect failure log")),
+        "CI event tooltip must carry repo and action hint: {ci_tips:?}"
+    );
 
     // A newer green pipeline supersedes #5100: the old failure now folds under All.
     let green_5102 = Pipeline {
@@ -644,5 +681,259 @@ fn old_failing_latest_pipeline_stays_visible_while_superseded_or_green_folds(
     wait_until(&mut app, |cx| {
         cx.find(("right.event", 0usize)).is_none()
             && label(cx, "right.empty").is_some_and(|l| !l.contains("older under All"))
+    });
+}
+
+fn hover_tooltip(app: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
+    let id = id.into();
+    app.update(|w, cx| w.hover(id, cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w)
+            .into_iter()
+            .filter(|t| t.visible() && t.path().contains(&"tooltip-popup".into()))
+            .map(|t| t.text().to_owned())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn right_rail_hides_empty_working_and_processes_sections(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        processes::save(
+            &sb.state,
+            &r,
+            &Definition {
+                name: "serve".into(),
+                command: if cfg!(windows) {
+                    "ping -n 60 127.0.0.1 >NUL".into()
+                } else {
+                    "sleep 60".into()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+
+    app.click("rail.overview");
+    app.click("title.rightRail");
+    assert!(app.find("right.events").is_some_and(|e| e.visible()));
+    assert!(app.find("right.empty").is_some_and(|e| e.visible()));
+    assert!(app.find("right.working").is_none());
+    assert!(app.find("right.processes").is_none());
+
+    app.update(|_, cx| kernel::proc::start(cx, &repo_path, "serve", false).detach());
+    wait_until(app, |cx| cx.find("right.processes").is_some());
+    assert!(app.find("right.working").is_none());
+
+    app.update(|_, cx| chat::ask(repo_path.clone(), "wait never".into(), cx));
+    wait_until(app, |cx| cx.find("doc.chat").is_some());
+    app.click("rail.overview");
+    wait_until(app, |cx| cx.find("right.working").is_some());
+
+    hover_click(app, ("right.turn", 0usize), ("right.stop", 0usize));
+    wait_until(app, |cx| cx.find("right.working").is_none());
+
+    app.update(|_, cx| kernel::proc::stop(cx, &repo_path, "serve", false).detach());
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            kernel::proc::get(cx, &repo_path, "serve").is_some_and(|p| !p.read(cx).running())
+        })
+    });
+}
+
+fn hover_click(
+    app: &mut VisualTestContext,
+    row: impl Into<ElementId>,
+    button: impl Into<ElementId>,
+) {
+    let (row, button) = (row.into(), button.into());
+    app.update(|w, cx| {
+        w.hover(row, cx);
+        w.click(button, cx);
+    });
+    settle(app);
+}
+
+fn tab_to(app: &mut VisualTestContext, id: impl Into<ElementId>, what: &str) {
+    let id = id.into();
+    let mut visited = Vec::new();
+    while app.find(id.clone()).unwrap().focused() != Some(true) {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(!visited.contains(&focus), "Tab must reach {what}");
+        visited.push(focus);
+        app.press("tab");
+    }
+}
+
+#[gpui_kit::test]
+fn right_rail_rows_stay_one_line_and_show_details_on_hover(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "connect-application");
+        claude(sb, &detached_core::testutil::claude::fake());
+        processes::save(
+            &sb.state,
+            &r,
+            &Definition {
+                name: "serve".into(),
+                command: if cfg!(windows) {
+                    "ping -n 60 127.0.0.1 >NUL".into()
+                } else {
+                    "sleep 60".into()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+
+    app.click("rail.overview");
+    app.click("title.rightRail");
+
+    let long_msg = "Council finding architecture-1 — src/modules/connect-application/application/services/register-connect-vendor.ts:23 HTTP status codes redeclared across layers";
+    app.activity(|a, cx| a.record(Level::Warn, long_msg, cx));
+    wait_until(app, |cx| cx.find(("right.event", 0usize)).is_some());
+    assert_eq!(
+        app.find(("right.event", 0usize))
+            .unwrap()
+            .bounds()
+            .size
+            .height,
+        rail::row()
+    );
+    app.update(|w, cx| {
+        w.hover("rail.overview", cx);
+        assert!(
+            !w.find(("right.event.dismiss", 0usize)).visible(),
+            "event dismiss stays hidden at rest"
+        );
+        w.hover(("right.event", 0usize), cx);
+        assert!(
+            w.find(("right.event.dismiss", 0usize)).visible(),
+            "event dismiss appears on row hover"
+        );
+        w.hover("rail.overview", cx);
+    });
+    assert!(!app.find(("right.event.dismiss", 0usize)).unwrap().visible());
+    tab_to(app, ("right.event.dismiss", 0usize), "event dismiss");
+    assert!(
+        app.find(("right.event.dismiss", 0usize)).unwrap().visible(),
+        "event dismiss becomes visible on keyboard focus"
+    );
+    let event_tips = hover_tooltip(app, ("right.event", 0usize));
+    assert!(
+        event_tips.iter().any(|t| {
+            t.contains(long_msg)
+                && t.contains("Needs attention — warning")
+                && t.contains("Click to inspect warning details")
+        }),
+        "event tooltip must carry full text, severity and action hint: {event_tips:?}"
+    );
+
+    app.update(|_, cx| kernel::proc::start(cx, &repo_path, "serve", false).detach());
+    wait_until(app, |cx| {
+        cx.find(("right.proc", 0usize)).is_some()
+            && cx.update(|_, cx| {
+                kernel::proc::get(cx, &repo_path, "serve").is_some_and(|p| p.read(cx).running())
+            })
+    });
+    assert_eq!(
+        app.find(("right.proc", 0usize))
+            .unwrap()
+            .bounds()
+            .size
+            .height,
+        rail::row()
+    );
+    assert!(app.find(("right.proc.log", 0usize)).is_none());
+    app.update(|w, cx| {
+        w.hover("rail.overview", cx);
+        w.render_frame(cx);
+        let row = w.find(("right.proc", 0usize)).bounds();
+        let state = texts(w)
+            .into_iter()
+            .find(|t| {
+                t.visible()
+                    && t.path().contains(&ElementId::from(("right.proc", 0usize)))
+                    && matches!(t.text(), "· starting" | "· running" | "· ready")
+            })
+            .expect("process state must stay visible beside a long repo name");
+        assert!(state.bounds().right() <= row.right());
+    });
+    tab_to(app, ("right.proc", 0usize), "process row");
+    let proc_tips = hover_tooltip(app, ("right.proc", 0usize));
+    assert!(
+        proc_tips.iter().any(|t| {
+            t.contains("serve")
+                && t.contains("connect-application")
+                && t.contains("Click to open log")
+        }),
+        "process tooltip must carry name, repo and open-log hint: {proc_tips:?}"
+    );
+
+    app.update(|_, cx| chat::ask(repo_path.clone(), "wait ask-gate; ask".into(), cx));
+    wait_until(app, |cx| cx.find("doc.chat").is_some());
+    std::fs::write(app.sb.path("claude/ask-gate"), "").unwrap();
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&repo_path, 0, cx)
+                .is_some_and(|c| c.read(cx).state(cx) == chat::State::Waiting)
+        })
+    });
+    app.click("rail.overview");
+    wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_some());
+    assert_eq!(
+        app.find(("right.turn", 0usize))
+            .unwrap()
+            .bounds()
+            .size
+            .height,
+        rail::row()
+    );
+    app.update(|w, cx| {
+        w.hover("rail.overview", cx);
+        assert!(
+            !w.find(("right.stop", 0usize)).visible(),
+            "turn stop stays hidden at rest"
+        );
+        w.hover(("right.turn", 0usize), cx);
+        assert!(
+            w.find(("right.stop", 0usize)).visible(),
+            "turn stop appears on row hover"
+        );
+        w.hover("rail.overview", cx);
+    });
+    assert!(!app.find(("right.stop", 0usize)).unwrap().visible());
+    tab_to(app, ("right.stop", 0usize), "turn stop");
+    assert!(
+        app.find(("right.stop", 0usize)).unwrap().visible(),
+        "turn stop becomes visible on keyboard focus"
+    );
+    let turn_tips = hover_tooltip(app, ("right.turn.open", 0usize));
+    assert!(
+        turn_tips
+            .iter()
+            .any(|t| t.contains("Write notes.txt") && t.contains("Main checkouts")),
+        "turn tooltip must carry command detail and session/model meta: {turn_tips:?}"
+    );
+
+    hover_click(app, ("right.turn", 0usize), ("right.stop", 0usize));
+    wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_none());
+
+    app.update(|_, cx| kernel::proc::stop(cx, &repo_path, "serve", false).detach());
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            kernel::proc::get(cx, &repo_path, "serve").is_some_and(|p| !p.read(cx).running())
+        })
     });
 }

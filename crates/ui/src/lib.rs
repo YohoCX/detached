@@ -38,7 +38,7 @@ use gpui_kit::{
     transparent_black,
 };
 
-pub use agent_resources::agent_resources_slot;
+pub use agent_resources::{agent_resources_label, agent_resources_slot};
 pub use anchors::anchor;
 pub use chat_title::chat_title;
 pub use chip::chip;

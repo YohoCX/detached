@@ -6,6 +6,7 @@ use detached_app::chat;
 use detached_core::host::{SendAct, WatchAct};
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, point, px, size};
 use kernel::doc::Doc;
@@ -186,10 +187,28 @@ fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
     app.click("rail.overview");
     app.click("title.rightRail");
     wait_until(app, |cx| {
-        label(cx, ("right.turn.resources", 0usize))
+        cx.find(("right.turn", 0usize))
+            .and_then(|e| e.description().map(String::from))
             .is_some_and(|s| s.contains("CPU ") && s.contains("Memory "))
     });
-    app.click(("right.stop", 0usize));
+    app.update(|w, cx| w.hover(("right.turn.open", 0usize), cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text().contains("CPU ")
+                && t.text().contains("Memory ")
+        }));
+    });
+    app.update(|w, cx| {
+        w.hover(("right.turn", 0usize), cx);
+        w.click(("right.stop", 0usize), cx);
+    });
+    settle(app);
     wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_none());
     app.click(room);
     assert!(app.find("room.agent.resources").is_none());

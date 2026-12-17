@@ -8,7 +8,7 @@ use kernel::session::resources::Usage;
 
 use super::{text, theme};
 
-fn agent_resources(id: impl Into<ElementId>, usage: Usage, cx: &App) -> impl IntoElement {
+pub fn agent_resources_label(usage: Usage) -> String {
     let bytes = usage.process.memory_bytes;
     let memory = if bytes == 0 && usage.process.partial {
         "unavailable".into()
@@ -25,10 +25,14 @@ fn agent_resources(id: impl Into<ElementId>, usage: Usage, cx: &App) -> impl Int
     } else {
         ""
     };
-    let label = match usage.process.cpu_percent {
+    match usage.process.cpu_percent {
         Some(cpu) => format!("{partial}{shared}CPU {cpu}% · Memory {memory}"),
         None => format!("{partial}{shared}Memory {memory}"),
-    };
+    }
+}
+
+fn agent_resources(id: impl Into<ElementId>, usage: Usage, cx: &App) -> impl IntoElement {
+    let label = agent_resources_label(usage);
     let tip = match (usage.shared, usage.process.partial) {
         (true, true) => {
             "Shared adapter process tree · Some processes or CPU counters were unavailable"
@@ -64,4 +68,48 @@ pub fn agent_resources_slot(
         .min_w_0()
         .overflow_hidden()
         .children(usage.map(|u| agent_resources(id, u, cx)))
+}
+
+#[cfg(test)]
+mod tests {
+    use detached_core::os::ProcessUsage;
+    use kernel::session::resources::Usage;
+
+    use super::agent_resources_label;
+
+    #[test]
+    fn formats_cpu_memory_and_flags() {
+        let usage = Usage {
+            process: ProcessUsage {
+                cpu_percent: Some(42),
+                memory_bytes: 64 << 20,
+                partial: false,
+            },
+            shared: false,
+        };
+        assert_eq!(agent_resources_label(usage), "CPU 42% · Memory 64 MiB");
+
+        let partial_shared = Usage {
+            process: ProcessUsage {
+                cpu_percent: None,
+                memory_bytes: 0,
+                partial: true,
+            },
+            shared: true,
+        };
+        assert_eq!(
+            agent_resources_label(partial_shared),
+            "Partial · Shared · Memory unavailable"
+        );
+
+        let gib = Usage {
+            process: ProcessUsage {
+                cpu_percent: Some(12),
+                memory_bytes: 3 << 29,
+                partial: false,
+            },
+            shared: false,
+        };
+        assert_eq!(agent_resources_label(gib), "CPU 12% · Memory 1.5 GiB");
+    }
 }
