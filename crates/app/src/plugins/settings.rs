@@ -623,6 +623,7 @@ impl Page {
                     "worktree provider",
                 ),
                 (usize::from(p.manifest.mcp.is_some()), "MCP server"),
+                (usize::from(p.manifest.docs.is_some()), "docs provider"),
             ];
             let mut about = vec![p.manifest.description.clone(), p.manifest.version.clone()];
             about.extend(

@@ -627,6 +627,14 @@ impl ChatView {
         self.composer_changed(cx);
     }
 
+    pub(crate) fn attach_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        let mut chip = Attached::restored(part);
+        chip.source = None;
+        self.attached.push(chip);
+        self.focus(window, cx);
+        self.composer_changed(cx);
+    }
+
     /// A paste of more than 20 lines or 2000 characters.
     fn is_long(text: &str) -> bool {
         text.lines().count() > 20 || text.chars().count() > 2000

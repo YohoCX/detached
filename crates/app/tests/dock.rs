@@ -834,6 +834,12 @@ fn every_registered_kind_has_a_registered_category(cx: &mut TestAppContext) {
             tab: "table".into(),
             cwd: "/r".into(),
         },
+        Doc::ExternalDoc {
+            workspace: "test".into(),
+            provider: "wiki".into(),
+            id: "doc_1".into(),
+            title: "Guide".into(),
+        },
     ];
     cx.update(|_, cx| {
         let known = ["docs", "chats", "code"];

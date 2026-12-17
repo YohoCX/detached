@@ -600,6 +600,7 @@ impl TabGroupRenderer for Group {
                         let icon = match &tab.read(cx).doc {
                             kernel::doc::Doc::Chat { .. } => Icon::Chat,
                             kernel::doc::Doc::File(_) | kernel::doc::Doc::Loose(_) => Icon::File,
+                            kernel::doc::Doc::ExternalDoc { .. } => Icon::Book,
                             kernel::doc::Doc::Diff(_) => Icon::Changes,
                             kernel::doc::Doc::Mr { .. } => Icon::Mr,
                             kernel::doc::Doc::Log { .. } => Icon::Branch,

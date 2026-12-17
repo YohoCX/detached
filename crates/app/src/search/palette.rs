@@ -23,7 +23,8 @@ gpui_kit::actions!(
         PaletteMoveDown,
         PaletteMoveUp,
         NextSection,
-        PrevSection
+        PrevSection,
+        AttachExternalDoc
     ]
 );
 
@@ -71,9 +72,15 @@ enum Item {
         name: String,
         path: String,
     },
+    SectionHeader(String),
+    ExternalDoc(detached_core::ext_docs::DocHit),
 }
 
 impl Item {
+    fn selectable(&self) -> bool {
+        !matches!(self, Item::SectionHeader(_))
+    }
+
     fn chat_key(&self, cx: &App) -> Option<history::ChatKey> {
         match self {
             Item::Chat(_, _, chat) => Some(history::ChatKey::new(chat, cx)),
@@ -95,7 +102,9 @@ impl Item {
             | Item::Archived(_, title)
             | Item::Tab(title, _)
             | Item::Chat(title, ..)
-            | Item::Waiting(title, _) => title,
+            | Item::Waiting(title, _)
+            | Item::SectionHeader(title) => title,
+            Item::ExternalDoc(hit) => &hit.title,
         }
     }
 }
@@ -152,6 +161,10 @@ pub struct Palette {
     branches: Vec<Item>,
     branch_repos: Vec<String>,
     load: Option<Task<()>>,
+    ext_docs: Vec<detached_core::ext_docs::ProviderHits>,
+    ext_docs_asked: Option<String>,
+    ext_docs_seq: u64,
+    ext_docs_load: Option<Task<()>>,
     mr: Option<MrSearch>,
     scroll: UniformListScrollHandle,
     /// A move to the same place (content scrolled under a resting pointer) does not select.
@@ -184,6 +197,7 @@ impl Palette {
                         this.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
                     }
                     this.search(cx);
+                    this.search_ext_docs(cx);
                     this.search_mr(cx);
                     cx.notify();
                 }
@@ -200,6 +214,8 @@ impl Palette {
             KeyBinding::new("tab", NextSection, Some("PaletteSections > Input")),
             KeyBinding::new("shift-tab", PrevSection, Some("PaletteSections")),
             KeyBinding::new("shift-tab", PrevSection, Some("PaletteSections > Input")),
+            KeyBinding::new("alt-enter", AttachExternalDoc, Some("Palette")),
+            KeyBinding::new("alt-enter", AttachExternalDoc, Some("Palette > Input")),
         ]);
         let mut reg = |id, group, mode: Mode| {
             actions::register(cx, id, mode.title(), group, move |_, cx| open(mode, cx))
@@ -242,6 +258,10 @@ impl Palette {
             branches: vec![],
             branch_repos: vec![],
             load: None,
+            ext_docs: vec![],
+            ext_docs_asked: None,
+            ext_docs_seq: 0,
+            ext_docs_load: None,
             mr: None,
             scroll: UniformListScrollHandle::new(),
             mouse: None,
@@ -277,6 +297,7 @@ impl Palette {
                 self.branches.clear();
                 self.branch_repos.clear();
                 self.load = None;
+                self.clear_ext_docs();
                 self.scroll = UniformListScrollHandle::new();
             }
             self.mode = mode;
@@ -317,6 +338,7 @@ impl Palette {
             self.branch_repos.clear();
             self.branches.clear();
             self.load = None;
+            self.clear_ext_docs();
             self.mr = None;
             self.sel = 0;
         }
@@ -354,6 +376,7 @@ impl Palette {
                 .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         }
         self.search(cx);
+        self.search_ext_docs(cx);
         self.search_mr(cx);
         self.load_branches(cx);
         cx.notify();
@@ -478,6 +501,111 @@ impl Palette {
             })
             .ok();
         }));
+    }
+
+    fn clear_ext_docs(&mut self) {
+        self.ext_docs.clear();
+        self.ext_docs_asked = None;
+        self.ext_docs_seq += 1;
+        self.ext_docs_load = None;
+    }
+
+    fn ext_docs_active(&self) -> bool {
+        self.mode == Some(Mode::Everywhere)
+            || (self.mode == Some(Mode::Action) && self.section == 0)
+    }
+
+    fn search_ext_docs(&mut self, cx: &mut Context<Self>) {
+        if !self.ext_docs_active() {
+            self.clear_ext_docs();
+            return;
+        }
+        let query = self.input.read(cx).value().trim().to_owned();
+        if query.is_empty() {
+            self.clear_ext_docs();
+            return;
+        }
+        if let Some(all) = kernel::plugins::loaded(cx, &self.scope)
+            && !all.iter().any(|p| {
+                !p.shadowed
+                    && p.state == detached_core::plugins::State::On
+                    && p.manifest.docs.is_some()
+            })
+        {
+            self.clear_ext_docs();
+            return;
+        }
+        if self.ext_docs_asked.as_deref() == Some(query.as_str()) {
+            return;
+        }
+        self.ext_docs_asked = Some(query.clone());
+        self.ext_docs_seq += 1;
+        let seq = self.ext_docs_seq;
+        let scope = Workspace::get(cx).scope().clone();
+        let scope_id = self.scope.clone();
+        self.ext_docs_load = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let task = cx.update(|cx| scope.search_ext_docs(cx, query, None, 5));
+            let found: Vec<_> = task
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|g| !g.hits.is_empty())
+                .collect();
+            _ = this.update(cx, |this, cx| {
+                if this.ext_docs_seq == seq && this.scope == scope_id {
+                    this.ext_docs = found;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn append_ext_docs(&self, rows: &mut Vec<Row>) {
+        for group in &self.ext_docs {
+            if group.hits.is_empty() {
+                continue;
+            }
+            rows.push(Row {
+                item: Item::SectionHeader(group.provider_name.clone()),
+                indices: vec![],
+            });
+            for hit in &group.hits {
+                rows.push(Row {
+                    item: Item::ExternalDoc(hit.clone()),
+                    indices: vec![],
+                });
+            }
+        }
+    }
+
+    fn attach_doc(
+        &mut self,
+        hit: detached_core::ext_docs::DocHit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if Workspace::get(cx).scope().id() != &self.scope {
+            return;
+        }
+        let scope = Workspace::get(cx).scope().clone();
+        self.return_focus = None;
+        close(cx);
+        crate::plugins::attach_ext_doc_hit(scope, hit, window, cx);
+    }
+
+    fn attach_selected_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(window, cx);
+        let sel = resolve_sel(&rows, self.sel);
+        if let Some(Row {
+            item: Item::ExternalDoc(hit),
+            ..
+        }) = rows.into_iter().nth(sel)
+        {
+            self.attach_doc(hit, window, cx);
+        }
     }
 
     fn search_mr(&mut self, cx: &mut Context<Self>) {
@@ -645,6 +773,7 @@ impl Palette {
         self.section = (self.section as isize + delta).rem_euclid(count as isize) as usize;
         self.sel = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.search_ext_docs(cx);
         cx.notify();
     }
 
@@ -668,17 +797,25 @@ impl Palette {
                     .or_else(|| sections.first())
                     .map(|(_, items)| items.as_slice())
                     .unwrap_or(&[]);
-                hits(items, &query)
+                let mut rows = hits(items, &query);
+                if self.mode == Some(Mode::Action) && self.section == 0 && !query.trim().is_empty()
+                {
+                    self.append_ext_docs(&mut rows);
+                }
+                rows
             }
             Some(Mode::Everywhere) if !query.is_empty() => {
                 let branches = hits(&self.branches, &query).into_iter().take(10);
                 let actions = actions(false).into_iter().take(10);
-                self.files
+                let mut rows: Vec<Row> = self
+                    .files
                     .iter()
                     .cloned()
                     .chain(branches)
                     .chain(actions)
-                    .collect()
+                    .collect();
+                self.append_ext_docs(&mut rows);
+                rows
             }
             Some(Mode::Tabs) => {
                 let items: Vec<_> = crate::dock::focused_tabs(cx)
@@ -847,8 +984,23 @@ impl Palette {
     }
 
     fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
-        let n = self.rows(window, cx).len().max(1) as isize;
-        self.sel = (self.sel as isize + by).rem_euclid(n) as usize;
+        let rows = self.rows(window, cx);
+        let n = rows.len();
+        if n == 0 {
+            return;
+        }
+        let dir = if by < 0 { -1isize } else { 1 };
+        let steps = by.unsigned_abs().max(1);
+        let mut cur = resolve_sel(&rows, self.sel);
+        for _ in 0..steps {
+            for _ in 0..n {
+                cur = (cur as isize + dir).rem_euclid(n as isize) as usize;
+                if rows[cur].item.selectable() {
+                    break;
+                }
+            }
+        }
+        self.sel = cur;
         self.history_selection = None;
         self.scroll
             .scroll_to_item(self.sel, ScrollStrategy::Nearest);
@@ -856,7 +1008,8 @@ impl Palette {
     }
 
     fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows(window, cx).into_iter().nth(i) else {
+        let rows = self.rows(window, cx);
+        let Some(row) = rows.into_iter().nth(i).filter(|r| r.item.selectable()) else {
             return;
         };
         self.choose_item(row.item, window, cx);
@@ -969,6 +1122,10 @@ impl Palette {
             Item::Branch { repo, target, .. } => {
                 repos::checkout(cx, &repo, target).detach();
             }
+            Item::ExternalDoc(hit) => {
+                crate::plugins::open_ext_doc(hit, window, cx);
+            }
+            Item::SectionHeader(_) => {}
         }
     }
 
@@ -978,8 +1135,25 @@ impl Palette {
         row: &Row,
         mixed_history_roles: Option<bool>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> gpui_kit::AnyElement {
         let t = theme(cx);
+        if let Item::SectionHeader(title) = &row.item {
+            return div()
+                .id(("palette.group", i))
+                .test_support()
+                .aria_label(title.clone())
+                .w_full()
+                .h(theme::scale(ROW))
+                .px(space::MD)
+                .flex()
+                .items_center()
+                .when(i > 0, |d| d.border_t_1().border_color(t.line))
+                .text_size(text::small())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.muted)
+                .child(title.clone())
+                .into_any_element();
+        }
         let chat_row = matches!(
             row.item,
             Item::Chat(..)
@@ -1021,6 +1195,8 @@ impl Palette {
             Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::NewSession { .. } => (String::new(), false),
             Item::Action(a, on) => (keymap::chord_for_context(a.id, self.from_terminal, cx), !on),
+            Item::ExternalDoc(hit) => (hit.collection.clone().unwrap_or_default(), false),
+            Item::SectionHeader(_) => (String::new(), false),
             Item::DockApp { action, .. } => (
                 action
                     .filter(|id| {
@@ -1247,6 +1423,30 @@ impl Palette {
                         .text_color(t.muted)
                         .child(detail),
                 ),
+            Item::ExternalDoc(hit) => {
+                let attach_hit = hit.clone();
+                base.child(icon(Icon::Book))
+                    .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
+                    .child(small.child(detail))
+                    .child(
+                        ui::titled(
+                            ui::icon_button(
+                                ("palette.doc.attach", i),
+                                Icon::Chat.size(theme::control::SMALL_ICON),
+                                cx,
+                            ),
+                            "Attach to chat (Alt+Enter)",
+                        )
+                        .test_support()
+                        .on_hint_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.attach_doc(attach_hit.clone(), window, cx);
+                                cx.stop_propagation();
+                            },
+                        )),
+                    )
+            }
+            Item::SectionHeader(_) => unreachable!(),
             Item::Action(..) | Item::DockApp { .. } => base
                 .when(off, |d| {
                     d.tooltip(|w, cx| Tooltip::new("Unavailable in this view").build(w, cx))
@@ -1270,8 +1470,20 @@ impl Palette {
                     )
                 }),
         };
-        ui::disabled(row, off).test_support()
+        ui::disabled(row, off).test_support().into_any_element()
     }
+}
+
+fn resolve_sel(rows: &[Row], sel: usize) -> usize {
+    if rows.get(sel).is_some_and(|r| r.item.selectable()) {
+        return sel;
+    }
+    rows.iter()
+        .enumerate()
+        .skip(sel)
+        .chain(rows.iter().enumerate().take(sel))
+        .find_map(|(i, r)| r.item.selectable().then_some(i))
+        .unwrap_or(0)
 }
 
 fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
@@ -1411,6 +1623,7 @@ impl Render for Palette {
         let t = theme(cx);
         let repo_scope = cx.global::<Search>().scope.clone();
         let rows = self.rows(window, cx);
+        self.sel = resolve_sel(&rows, self.sel);
         let scoped = self.in_chat_history(cx);
         if scoped {
             self.restore_history_selection(&rows, window, cx);
@@ -1492,6 +1705,9 @@ impl Render for Palette {
             && rows
                 .get(self.sel)
                 .is_some_and(|r| matches!(r.item, Item::Action(_, false)));
+        let selected_doc = rows
+            .get(self.sel)
+            .is_some_and(|r| matches!(r.item, Item::ExternalDoc(_)));
         let list = uniform_list(
             "palette.list",
             n,
@@ -1553,6 +1769,7 @@ impl Render for Palette {
                             this.section = i;
                             this.sel = 0;
                             this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            this.search_ext_docs(cx);
                             this.input.update(cx, |s, cx| s.focus(window, cx));
                             cx.notify();
                         }))
@@ -1626,6 +1843,10 @@ impl Render for Palette {
                 this.step_section(-1, w, cx);
                 cx.stop_propagation();
             }))
+            .on_action(cx.listener(|this, _: &AttachExternalDoc, w, cx| {
+                this.attach_selected_doc(w, cx);
+                cx.stop_propagation();
+            }))
             .capture_action(cx.listener(|this, jump: &actions::JumpRecent, w, cx| {
                 this.choose(jump.0, w, cx);
                 cx.stop_propagation();
@@ -1685,7 +1906,8 @@ impl Render for Palette {
                 }
             })
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                this.choose(this.sel, window, cx);
+                let sel = resolve_sel(&this.rows(window, cx), this.sel);
+                this.choose(sel, window, cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, w, cx| {
@@ -1729,6 +1951,8 @@ impl Render for Palette {
             .when(has_actions, |d| {
                 let hint = if selected_off {
                     "Unavailable in this view"
+                } else if selected_doc {
+                    "Enter to open · Alt+Enter to attach to chat"
                 } else {
                     ""
                 };

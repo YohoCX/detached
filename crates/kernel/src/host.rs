@@ -48,6 +48,8 @@ pub struct Identity {
     pub repos: Option<Vec<RepoInfo>>,
     /// The chat's own repo when single-repo.
     pub repo: Option<String>,
+    /// Whether this identity may reach plugins (never for Council participants or untrusted roles).
+    pub plugins: bool,
 }
 
 /// What a participant reads of its run: its own findings, and in verify the one it judges.
@@ -76,6 +78,7 @@ impl Identity {
             workset: None,
             repos: None,
             repo: None,
+            plugins: true,
         }
     }
 
@@ -90,6 +93,7 @@ impl Identity {
             workset: None,
             repos: None,
             repo: None,
+            plugins: false,
         }
     }
 
@@ -116,6 +120,7 @@ impl Identity {
             Kind::Verifier | Kind::Untrusted => Identity::subject(repo, None),
             Kind::Draft => Identity {
                 repos: Some(vec![]),
+                plugins: false,
                 ..Identity::owner()
             },
         }
@@ -448,6 +453,12 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
     } else {
         vec![]
     };
+    let allow_plugins = who.plugins
+        && who.subject.is_none()
+        && who.council.is_none()
+        && !who.can.contains(&"report_step");
+    let plugins_ws =
+        allow_plugins.then(|| (!scope.workspace.is_empty()).then(|| scope.workspace.clone()));
     Snap {
         repos,
         knowledge,
@@ -468,6 +479,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
         gate_logs: who.subject.is_none(),
+        plugins_ws,
     }
 }
 

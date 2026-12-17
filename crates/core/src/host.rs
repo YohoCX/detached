@@ -743,7 +743,7 @@ fn tools(role: Role) -> Value {
     );
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, Jira issues (`jiraIssue`, \
-         `jiraSearch`), skills, docs and defined processes with their logs, the agent sessions, \
+         `jiraSearch`), external docs plugins (`externalDocs`, `externalDoc`), skills, docs and defined processes with their logs, the agent sessions, \
          and this session's `inbox` and `group`. \
          Use `inboxPage` for large queues and reports. \
          A repo's `docs(query)` routes module docs by their index and searches plans and decisions \

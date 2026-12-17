@@ -13,8 +13,8 @@ The host tools behind an agent: who asks (`Identity`), `detached_read` queries o
 assembly and `gate`. The session's tools and `detached-cli q` share this path; `core::host` wraps it for MCP.
 
 ## Public API
-- `Identity { subject, can, council, session, workset, repos, repo }` — the caller's subject, allowed acts,
-  Council corner (`Scope`), session id (inbox, group), named session, repo scope and chat repo.
+- `Identity { subject, can, council, session, workset, repos, repo, plugins }` — the caller's subject, allowed acts,
+  Council corner (`Scope`), session id (inbox, group), named session, repo scope, chat repo and plugin access.
 - `Identity::repos_in(scope, cx)` — the repos visible to `self` in `scope`, falling back to `workspace.repos_in(scope)`.
 - `Identity::owner()` — the workspace, no acts. `subject(repo, mr)` — that repo and MR alone; may
   `report_finding`, `report_verdict`, `done` (verifier and untrusted sessions).
@@ -31,7 +31,9 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    for `owner`, the chat's sole repo for single-repo agent chats, `null` in multi-repo chats), statuses as
    loaded, sessions, inbox, group and Councils (with `repo` and `councils(repo)` filter); no MRs, skills, docs or processes yet.
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
-   through `RESOLVERS` (including `jiraIssue(key)` and `jiraSearch(jql, limit)` via `detached_core::jira`). A field lacking data records a `Need` and is `null` with an error.
+   through `RESOLVERS` (including `jiraIssue(key)` and `jiraSearch(jql, limit)` via `detached_core::jira`,
+   and `externalDocs(query, provider, limit)` / `externalDoc(provider, id)` via `detached_core::ext_docs`,
+   returning empty/null for Council participants, untrusted, verifier, draft and step roles). A field lacking data records a `Need` and is `null` with an error.
 3. With needs, `hold` takes one `Interest` per distinct need (`forge::mrs` open or all,
    `skills::get`, `docs::get`, `proc::definitions`) and triggers `invalidate::status_in` once per
    repo for `Need::Status`, polling every `FRAME` until `ready` or 10 s.

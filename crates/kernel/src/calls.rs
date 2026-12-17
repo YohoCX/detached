@@ -163,6 +163,15 @@ pub enum Call {
         id: String,
     },
     TestPluginMcp(crate::plugins::InstallRef),
+    PluginExtDocsSearch {
+        query: String,
+        provider: Option<String>,
+        limit: usize,
+    },
+    PluginExtDocGet {
+        provider: String,
+        id: String,
+    },
     EnvOverrides {
         checkout: String,
     },
@@ -386,6 +395,8 @@ impl Call {
             | Self::PluginActionPreview { .. }
             | Self::PluginSecrets { .. }
             | Self::TestPluginMcp(_)
+            | Self::PluginExtDocsSearch { .. }
+            | Self::PluginExtDocGet { .. }
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -1461,6 +1472,8 @@ pub(crate) enum Reply {
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
     PluginSecrets(Vec<String>),
     PluginMcpTools(Vec<detached_core::plugins::mcp::ToolInfo>),
+    PluginExtDocsSearch(Vec<detached_core::ext_docs::ProviderHits>),
+    PluginExtDocGet(Box<detached_core::ext_docs::ExternalDoc>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
@@ -2074,6 +2087,21 @@ fn dispatch(
                 }
                 Call::TestPluginMcp(install) => {
                     crate::plugins::test_mcp(&core, &workspace, install, &cancel)
+                }
+                Call::PluginExtDocsSearch {
+                    query,
+                    provider,
+                    limit,
+                } => crate::plugins::search_ext_docs(
+                    &core,
+                    &workspace,
+                    &query,
+                    provider.as_deref(),
+                    limit,
+                    &cancel,
+                ),
+                Call::PluginExtDocGet { provider, id } => {
+                    crate::plugins::get_ext_doc(&core, &workspace, &provider, &id, &cancel)
                 }
                 Call::EnvOverrides { checkout } => {
                     detached_core::secrets::overrides(&core, checkout.as_ref())

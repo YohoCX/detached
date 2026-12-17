@@ -1,9 +1,12 @@
+mod ext_doc;
 mod settings;
 mod tab;
 
+use detached_core::ext_docs::DocHit;
 use detached_core::plugins::{Plugin, State};
 use gpui_kit::{App, Window};
 use kernel::activity::Activity;
+use kernel::calls::Scope;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
@@ -12,6 +15,7 @@ use crate::{dock, shell};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "plugin", tab::Docs);
+    dock::register_doc(cx, "external-doc", ext_doc::Docs);
     crate::settings::register_page(
         cx,
         "plugins",
@@ -79,4 +83,41 @@ fn open(plugin: &str, tab: &str, window: &mut Window, cx: &mut App) {
 
 fn say(message: String, error: bool, cx: &mut App) {
     Activity::global(cx).update(cx, |a, cx| a.say(message, error, cx));
+}
+
+pub(crate) fn open_ext_doc(hit: DocHit, window: &mut Window, cx: &mut App) {
+    if !crate::sessions::provision::dismiss_new(cx) {
+        return;
+    }
+    let workspace = Workspace::get(cx).scope().id().workspace.clone();
+    shell::enter_session(window, cx);
+    dock::open_doc(
+        kernel::doc::Doc::ExternalDoc {
+            workspace,
+            provider: hit.provider,
+            id: hit.id,
+            title: hit.title,
+        },
+        true,
+        window,
+        cx,
+    );
+}
+
+pub(crate) fn attach_ext_doc_hit(scope: Scope, hit: DocHit, window: &mut Window, cx: &mut App) {
+    let fetch = scope.get_ext_doc(cx, hit.provider, hit.id);
+    window
+        .spawn(cx, async move |cx| {
+            let result = fetch.await;
+            let _ = cx.update(|window, cx| {
+                if Workspace::get(cx).scope().id() != scope.id() {
+                    return;
+                }
+                match result {
+                    Ok(doc) => crate::chat::attach_external_doc(doc, window, cx),
+                    Err(e) => say(e.to_string(), true, cx),
+                }
+            });
+        })
+        .detach();
 }

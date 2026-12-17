@@ -1,12 +1,16 @@
 # Outline plugin
 
-Connects Detached's agents to an [Outline](https://www.getoutline.com/) wiki through
-[`mcp-outline`](https://pypi.org/project/mcp-outline/) (`uvx mcp-outline==1.11.0`), so agents can
-search documents, read documents and list collections.
+Connects Detached's agents and command palette to an [Outline](https://www.getoutline.com/) wiki
+through [`mcp-outline`](https://pypi.org/project/mcp-outline/) (`uvx mcp-outline==1.11.0`) for MCP
+agent tools and a small stdlib-only `[docs]` provider (`docs_provider.py`, speaking `docs/search`
+and `docs/get` against Outline's `documents.search` and `documents.info` APIs). `mcp-outline` only
+speaks MCP `tools/*`, so `[docs]` runs its own lightweight script using the same `OUTLINE_API_KEY`
+and `OUTLINE_API_URL` secrets.
 
 ## Prerequisites
 
-- [`uv`](https://docs.astral.sh/uv/) (`uvx` on `PATH`)
+- [`uv`](https://docs.astral.sh/uv/) (`uvx` on `PATH`) for the `[mcp]` server
+- `python3` on `PATH` for the `[docs]` provider (stdlib only, no extra packages)
 - An Outline API key (in Outline: **Settings › API Keys**)
 
 ## Install
@@ -26,3 +30,10 @@ documents, listing collections, comments, drafts and archives). Read tools adver
 `readOnlyHint: true` and run immediately. Remove or widen `tools` if you also want writing tools;
 writing tools ask for confirmation unless the chat is in Auto or Full mode, and destructive tools
 always ask.
+
+## External docs provider
+
+With `[docs]` enabled, Search Everywhere / Find Action shows Outline hits after local results
+(Enter opens the page read-only as Markdown; Alt+Enter or the Attach button attaches it to the chat
+composer as a context chip), and trusted agent chats can query `externalDocs` and `externalDoc`
+through `detached_read`.

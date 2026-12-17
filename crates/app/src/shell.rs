@@ -451,6 +451,13 @@ pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
     shell(window, cx).map(|s| s.read(cx).view)
 }
 
+pub(crate) fn active_chat_only(window: &Window, cx: &App) -> Option<Entity<chat::ChatView>> {
+    let s = shell(window, cx)?.read(cx);
+    (s.view == ShellView::ChatOnly)
+        .then(|| s.chat_only.as_ref().map(|(_, v)| v.clone()))
+        .flatten()
+}
+
 pub(crate) fn active_view(cx: &App) -> Option<ShellView> {
     cx.try_global::<ActiveShellView>().map(|v| v.0)
 }

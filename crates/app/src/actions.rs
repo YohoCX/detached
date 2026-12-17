@@ -146,6 +146,7 @@ pub const ACTIONS: &[Action] = &[
     a("tour.welcome", "Show welcome tour", Group::View),
     a("tour.whatsNew", "What's new", Group::View),
     a("panel.jira", "Jira", Group::View),
+    a("extDoc.attach", "Attach Document to Chat", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

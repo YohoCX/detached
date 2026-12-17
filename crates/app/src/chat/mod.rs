@@ -1832,6 +1832,72 @@ pub(crate) fn ensure_session_chat(cx: &mut App) -> Option<(String, u32, Entity<C
     fresh_session_chat(cx)
 }
 
+fn ext_doc_filename(title: &str, id: &str) -> String {
+    const MAX_BYTES: usize = 120;
+    let sanitize = |raw: &str| {
+        let mut cleaned = String::new();
+        for c in raw
+            .trim_matches(|c: char| c.is_whitespace() || c == '.')
+            .chars()
+        {
+            let c = if c.is_control()
+                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '-'
+            } else {
+                c
+            };
+            if cleaned.len() + c.len_utf8() > MAX_BYTES {
+                break;
+            }
+            cleaned.push(c);
+        }
+        cleaned
+            .trim_matches(|c: char| c.is_whitespace() || c == '.')
+            .to_owned()
+    };
+    let stem = [title, id]
+        .into_iter()
+        .map(sanitize)
+        .find(|s| !s.is_empty())
+        .unwrap_or_else(|| "document".into());
+    format!("{stem}.md")
+}
+
+/// Attaches an external plugin document as a prompt context chip to the active or session chat.
+pub(crate) fn attach_external_doc(
+    doc: detached_core::ext_docs::ExternalDoc,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut text = String::new();
+    if let Some(url) = &doc.url {
+        text.push_str(&format!("<!-- Source: {} ({url}) -->\n", doc.provider_name));
+    }
+    text.push_str(&doc.markdown);
+    let part = detached_core::backend::Part::File {
+        path: PathBuf::from(ext_doc_filename(&doc.title, &doc.id)),
+        text: Some(text),
+    };
+    let view = if let Some(view) = crate::shell::active_chat_only(window, cx) {
+        Some(view)
+    } else {
+        let target = match Workspace::get(cx).shown() {
+            Some(Doc::Chat { repo, n }) => Some((repo.clone(), *n)),
+            _ => ensure_session_chat(cx).map(|(repo, n, _)| (repo, n)),
+        };
+        target.and_then(|(repo, n)| {
+            dock::open_doc_view(Doc::Chat { repo, n }, window, cx)?
+                .downcast::<view::ChatView>()
+                .ok()
+        })
+    };
+    match view {
+        Some(view) => view.update(cx, |v, cx| v.attach_part(part, window, cx)),
+        None => say("Open a repository or session chat first", cx),
+    }
+}
+
 fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
     let w = Workspace::get(cx);
     let Some(workspace) = w.id() else {
@@ -2213,5 +2279,29 @@ fn alert_completion(chat: &Entity<Chat>, failed: bool, cx: &mut App) {
     notify_chat("chat", chat, format!("{name} {title}"), body, cx);
     if let Some(w) = crate::shell::main_window(cx) {
         w.update(cx, |_, w, _| w.request_attention()).ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ext_doc_filename;
+
+    #[test]
+    fn ext_doc_filename_sanitizes_illegal_chars_fallbacks_and_length() {
+        assert_eq!(
+            ext_doc_filename("API Rate Limits", "id"),
+            "API Rate Limits.md"
+        );
+        assert_eq!(
+            ext_doc_filename("RFC: Auth/Rotation? *\"<>|\n\0", "id"),
+            "RFC- Auth-Rotation- -------.md"
+        );
+        assert_eq!(ext_doc_filename("   ", "space/doc:42"), "space-doc-42.md");
+        assert_eq!(ext_doc_filename("...", " . "), "document.md");
+        assert_eq!(ext_doc_filename("Title. . ", "id"), "Title.md");
+        let long = format!("{}.tail", "a".repeat(119));
+        let bounded = ext_doc_filename(&long, "id");
+        assert_eq!(bounded, format!("{}.md", "a".repeat(119)));
+        assert!(bounded.len() <= 123);
     }
 }
