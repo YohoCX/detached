@@ -190,6 +190,16 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
     let core = crate::core(cx).clone();
     let scope = scope.clone();
     let workspace = scope.workspace.clone();
+    let transitioned = match &edit {
+        JiraEdit::Transition { source, key, to } => {
+            let account_id = match source {
+                Some(TrackerSource::Jira { account_id }) => Some(account_id.clone()),
+                _ => None,
+            };
+            Some((account_id, key.clone(), to.clone()))
+        }
+        _ => None,
+    };
     let invalidations: Vec<On> = match &edit {
         JiraEdit::SaveAccount(_) | JiraEdit::RemoveAccount(_) => vec![On::Jira],
         JiraEdit::Transition { key, .. } => vec![On::Jira, On::JiraIssue(key.clone())],
@@ -222,9 +232,20 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
     });
     cx.spawn(async move |cx| {
         let result = done.await;
-        if result.is_ok() && !invalidations.is_empty() {
+        if result.is_ok() {
             cx.update(|cx| {
-                invalidate::publish(cx, &scope, invalidations.into_iter().collect());
+                if let Some((account_id, key, transition_id)) = transitioned {
+                    crate::hooks::issue_transitioned(
+                        &scope.workspace,
+                        &key,
+                        &transition_id,
+                        account_id.as_deref(),
+                        cx,
+                    );
+                }
+                if !invalidations.is_empty() {
+                    invalidate::publish(cx, &scope, invalidations.into_iter().collect());
+                }
             });
         }
         result

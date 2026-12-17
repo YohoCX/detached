@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use detached_core::error::{Error, Result};
@@ -27,6 +28,7 @@ pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page {
         ws,
         list: Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
+        logs: HashMap::new(),
         scope,
         source: None,
         path: cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path on host")),
@@ -87,6 +89,7 @@ struct Page {
     list: Interest<Vec<Plugin>>,
     secrets: Option<SecretsForm>,
     tested: Option<TestResult>,
+    logs: HashMap<(Scope, String), Interest<Vec<String>>>,
     busy: bool,
     error: Option<String>,
 }
@@ -397,12 +400,13 @@ impl Page {
                     if *applied {
                         p.update = None;
                         if let Some((plugin_scope, id, removed)) = clear_for {
-                            if removed
-                                && p.secrets.as_ref().is_some_and(|s| {
+                            if removed {
+                                p.logs.remove(&(plugin_scope.clone(), id.clone()));
+                                if p.secrets.as_ref().is_some_and(|s| {
                                     s.plugin_scope == plugin_scope && s.plugin_id == id
-                                })
-                            {
-                                p.secrets = None;
+                                }) {
+                                    p.secrets = None;
+                                }
                             }
                             if p.tested.as_ref().is_some_and(|t| {
                                 t.plugin_scope == plugin_scope && t.plugin_id == id
@@ -443,23 +447,31 @@ impl Page {
         } else {
             "the host"
         };
+        let scope_label = match plugin.scope {
+            Scope::Global => "global",
+            Scope::Workspace(_) => "workspace",
+        };
         let detail = if commands.is_empty() {
             format!(
-                "{} ({}) provides agent skills on {machine}. Review its files before allowing agents to load them.",
+                "{} ({scope_label}) provides agent skills on {machine}. Review its files before allowing agents to load them.",
                 plugin.manifest.id,
-                match plugin.scope {
-                    Scope::Global => "global",
-                    Scope::Workspace(_) => "workspace",
-                },
             )
         } else {
+            let hooks = if plugin.manifest.hooks.is_empty() {
+                String::new()
+            } else {
+                let list = plugin
+                    .manifest
+                    .hooks
+                    .iter()
+                    .map(|h| format!("{}: {}", h.id, h.on.join(", ")))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("\n\nHooks:\n{list}")
+            };
             format!(
-                "{} ({}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}\n\nPrograms on PATH can change independently of these files.",
+                "{} ({scope_label}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}{hooks}\n\nPrograms on PATH can change independently of these files.",
                 plugin.manifest.id,
-                match plugin.scope {
-                    Scope::Global => "global",
-                    Scope::Workspace(_) => "workspace",
-                },
             )
         };
         let prompt = page.update_in(cx, |p, w, cx| {
@@ -1038,6 +1050,7 @@ impl Page {
                 ),
                 (usize::from(p.manifest.tracker.is_some()), "issue tracker"),
                 (usize::from(p.manifest.mcp.is_some()), "MCP server"),
+                (p.manifest.hooks.len(), "hook"),
             ];
             let mut about = vec![p.manifest.description.clone(), p.manifest.version.clone()];
             about.extend(
@@ -1205,6 +1218,32 @@ impl Page {
                     .into_any_element(),
                 );
             }
+            let log_key = (p.scope.clone(), p.manifest.id.clone());
+            let showing_log = self.logs.contains_key(&log_key);
+            if !p.manifest.hooks.is_empty() || showing_log {
+                let key = log_key.clone();
+                actions.push(
+                    button(
+                        id("logs"),
+                        if showing_log { "Hide logs" } else { "Logs" },
+                        !self.busy,
+                        cx,
+                        move |page, _, cx| {
+                            if page.logs.remove(&key).is_none() {
+                                let res = kernel::plugins::log(
+                                    cx,
+                                    page.scope.clone(),
+                                    key.0.clone(),
+                                    key.1.clone(),
+                                );
+                                page.logs.insert(key.clone(), Interest::view(res, cx));
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .into_any_element(),
+                );
+            }
             let mut block = div().flex().flex_col().min_w_0().child(row);
             if let Some(git) = &p.git {
                 let mut src = format!("{} · {} ({})", git.url, git.rev, short(&git.commit));
@@ -1224,6 +1263,65 @@ impl Page {
                 );
             }
             let mut entry = item_actions(block, actions);
+            if !p.manifest.hooks.is_empty() {
+                let hooks = div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .px(space::LG)
+                    .pb(space::MD)
+                    .children(p.manifest.hooks.iter().map(|h| {
+                        let mut label = format!("{} · {}", h.id, h.on.join(", "));
+                        if !h.branches.is_empty() {
+                            label.push_str(&format!(" ({})", h.branches.join(", ")));
+                        }
+                        labeled(
+                            SharedString::from(format!("plugins.hook.{}.{}", p.manifest.id, h.id)),
+                            label,
+                        )
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                    }));
+                entry = entry.child(hooks);
+            }
+            if let Some(log) = self.logs.get(&log_key) {
+                let log = log.read(cx);
+                let mut box_ = div()
+                    .mx(space::LG)
+                    .mb(space::MD)
+                    .p(space::SM)
+                    .rounded(radius::ITEM)
+                    .bg(t.code_block_bg)
+                    .border_1()
+                    .border_color(t.line)
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .font_family(theme::mono(cx))
+                    .text_size(text::small())
+                    .text_color(t.muted);
+                if let Some(err) = &log.error {
+                    box_ = box_.child(div().text_color(t.error).child(err.clone()));
+                } else if log.loading() && log.value.is_none() {
+                    box_ = box_.child("Loading…");
+                } else {
+                    let lines = log.value.as_deref().unwrap_or(&[]);
+                    if lines.is_empty() {
+                        box_ = box_.child(labeled(
+                            SharedString::from(format!("plugins.log.{}.empty", p.manifest.id)),
+                            "No hook runs yet",
+                        ));
+                    } else {
+                        for (i, line) in lines.iter().rev().take(20).enumerate() {
+                            box_ = box_.child(labeled(
+                                SharedString::from(format!("plugins.log.{}.{i}", p.manifest.id)),
+                                line.clone(),
+                            ));
+                        }
+                    }
+                }
+                entry = entry.child(box_);
+            }
             if let Some((u_scope, u_id, view)) = &self.update
                 && u_scope == &p.scope
                 && u_id == &p.manifest.id

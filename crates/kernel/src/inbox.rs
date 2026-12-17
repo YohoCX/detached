@@ -48,6 +48,7 @@ pub const HELD: &str = "New messages wait: this group's woken turns are held aft
 pub(crate) enum Wake {
     Retry,
     Message,
+    Plugin,
     Watch,
     Report,
 }
@@ -907,6 +908,29 @@ pub(crate) fn untrack_council(cx: &App, run: String) {
     save_in_background(cx, done);
 }
 
+pub(crate) fn deliver_plugin(
+    cx: &App,
+    plugin_id: &str,
+    to: String,
+    text: String,
+) -> Task<Result<()>> {
+    deliver(
+        cx,
+        to,
+        Wake::Plugin,
+        Message {
+            id: backend::random(),
+            from: format!("plugin:{plugin_id}"),
+            text,
+            reply_to: None,
+            read: false,
+            read_bytes: 0,
+            report: false,
+            worker: None,
+        },
+    )
+}
+
 fn deliver(cx: &App, to: String, why: Wake, message: Message) -> Task<Result<()>> {
     deliver_checked(cx, to, why, message, None)
 }
@@ -1142,7 +1166,7 @@ pub(crate) fn spend(cx: &mut App, id: &str, why: Wake, mode: backend::Mode) -> b
 }
 
 pub(crate) fn counts(why: Wake, mode: backend::Mode) -> bool {
-    why == Wake::Message
+    matches!(why, Wake::Message | Wake::Plugin)
         || (why == Wake::Watch && !matches!(mode, backend::Mode::Auto | backend::Mode::Full))
 }
 

@@ -151,6 +151,13 @@ pub fn fake_mcp() -> PathBuf {
         .clone()
 }
 
+/// Builds `fake_hook` once and returns its executable.
+pub fn fake_hook() -> PathBuf {
+    static FAKE: OnceLock<PathBuf> = OnceLock::new();
+    FAKE.get_or_init(|| bin("detached-core", "fake_hook"))
+        .clone()
+}
+
 /// Whether `pid` runs, a zombie counting as gone.
 pub fn alive(pid: u32) -> bool {
     if cfg!(windows) {

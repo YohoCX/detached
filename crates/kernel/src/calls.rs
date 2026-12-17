@@ -152,6 +152,10 @@ pub enum Call {
         repo: Option<String>,
     },
     Plugins,
+    PluginLog {
+        scope: detached_core::plugins::Scope,
+        id: String,
+    },
     PluginRows(crate::plugins::TabRef),
     PluginActionPreview {
         tab: crate::plugins::TabRef,
@@ -387,6 +391,7 @@ impl Call {
             | Self::ReadSettings { .. }
             | Self::Skills { .. }
             | Self::Plugins
+            | Self::PluginLog { .. }
             | Self::PluginRows(_)
             | Self::PluginActionPreview { .. }
             | Self::PluginSecrets { .. }
@@ -1464,6 +1469,7 @@ pub(crate) enum Reply {
     SettingsPage(Box<SettingsPage>),
     Skills(detached_core::skills::Skills),
     Plugins(Vec<detached_core::plugins::Plugin>),
+    PluginLog(Vec<String>),
     PluginRows(Vec<detached_core::plugins::Row>),
     PluginActionPreview(crate::plugins::CommandPreview),
     PluginActionOutput(crate::plugins::ActionResult),
@@ -1825,9 +1831,16 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::EditFinish(edit) => {
             let core = crate::core(cx).clone();
             let workspace = scope.workspace.clone();
-            blocking::run(cx, move || {
+            let done = blocking::run(cx, move || {
                 detached_core::sessions::finish::edit(&core, &workspace, edit)
-                    .map(Reply::FinishRecord)
+            });
+            let ws = scope.workspace.clone();
+            cx.spawn(async move |cx| {
+                let record = done.await?;
+                if record.completed.is_some() {
+                    cx.update(|cx| crate::hooks::finish_completed(&ws, &record, cx));
+                }
+                Ok(Reply::FinishRecord(record))
             })
         }
         Call::StopFinishAgent {
@@ -2017,7 +2030,22 @@ fn dispatch(
         )),
         _ => None,
     };
+    let forge_obs = match &call {
+        Call::Forge {
+            repo,
+            read: forge::ForgeRead::Mrs(filter),
+        } => Some((repo.clone(), Some(filter.clone()))),
+        Call::Forge {
+            repo,
+            read:
+                forge::ForgeRead::Pipelines { .. }
+                | forge::ForgeRead::CurrentMr
+                | forge::ForgeRead::Mr(_),
+        } => Some((repo.clone(), None)),
+        _ => None,
+    };
     let workspace = scope.workspace.clone();
+    let forge_ws = workspace.clone();
     let done = blocking::run(cx, move || {
         let result = if cancel.load(Ordering::SeqCst) {
             Err(Error::Cancelled)
@@ -2091,6 +2119,9 @@ fn dispatch(
                         .map(Reply::Skills)
                 }
                 Call::Plugins => crate::plugins::read(&core, &workspace),
+                Call::PluginLog { scope, id } => {
+                    crate::plugins::read_log(&core, &workspace, scope, &id)
+                }
                 Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),
                 Call::PluginActionPreview { tab, action, row } => {
                     crate::plugins::preview(&core, &workspace, tab, action, row)
@@ -2185,6 +2216,19 @@ fn dispatch(
             result.unwrap_or_else(Reply::from)
         }
     });
+    let done = if let Some((repo, filter)) = forge_obs {
+        cx.spawn(async move |cx| {
+            let reply = done.await;
+            if let Reply::Forge(view) = &reply {
+                cx.update(|cx| {
+                    crate::hooks::observe_forge(&forge_ws, &repo, filter.as_ref(), view, cx)
+                });
+            }
+            reply
+        })
+    } else {
+        done
+    };
     (op, rx.chain(stream::once(done)))
 }
 

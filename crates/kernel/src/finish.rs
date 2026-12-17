@@ -207,6 +207,17 @@ pub(crate) fn finish_session(
             }
         };
         cx.update(|cx| {
+            let repo = outcome.set.members.first().map(|m| m.repo.as_str());
+            let session_id = me.read(cx).id.clone();
+            crate::hooks::session_finished(
+                &ws,
+                repo,
+                session_id.as_deref(),
+                Some(&outcome.set.id),
+                Some("finished"),
+                None,
+                cx,
+            );
             me.update(cx, |s, cx| s.end_after_turn(cx));
             workset::publish(&scope, Some(&outcome.set), cx);
             let ended = matches!(me.read(cx).state, State::Ended(_));

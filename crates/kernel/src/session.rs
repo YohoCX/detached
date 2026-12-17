@@ -1893,6 +1893,17 @@ impl Session {
     /// prompt sent.
     fn ready(&mut self, cx: &mut Context<Self>) {
         (self.state, self.history) = (State::Idle, self.items.len());
+        if self.workspace.is_local() && self.who.council.is_none() {
+            crate::hooks::session_started(
+                &self.workspace.workspace,
+                &self.spec.repo,
+                self.id.as_deref(),
+                self.who.workset.as_ref().map(|(_, id)| id.as_str()),
+                self.spec.provider.id,
+                self.is_worker(),
+                cx,
+            );
+        }
         for setting in std::mem::take(&mut self.picked) {
             let _ = self.set(setting);
         }
@@ -3167,11 +3178,33 @@ impl Session {
         }
         self.interrupt_run(cx);
         self._watch.clear();
+        let finishing = self.finishing;
         self.ending = None;
         self.finishing = false;
         self.tasks.clear();
         self.hibernation = None;
+        let reason = match &end {
+            End::Closed => Some("closed"),
+            End::Failed(_) => Some("failed"),
+            End::Crashed(_) => Some("crashed"),
+            _ => None,
+        };
         self.state = State::Ended(end);
+        if self.workspace.is_local()
+            && self.who.council.is_none()
+            && !finishing
+            && let Some(reason) = reason
+        {
+            crate::hooks::session_finished(
+                &self.workspace.workspace,
+                Some(&self.spec.repo),
+                self.id.as_deref(),
+                self.who.workset.as_ref().map(|(_, id)| id.as_str()),
+                Some(reason),
+                None,
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -3868,6 +3901,18 @@ impl Session {
             .clone()
             .or_else(|| tool.kind.clone())
             .unwrap_or_default();
+        if self.workspace.is_local() && self.who.council.is_none() {
+            crate::hooks::session_waiting(
+                &self.workspace.workspace,
+                &self.spec.repo,
+                self.id.as_deref(),
+                self.who.workset.as_ref().map(|(_, id)| id.as_str()),
+                id,
+                &title,
+                question,
+                cx,
+            );
+        }
         waiting::ask_added(cx, id.to_owned(), &self.spec.repo, title, question);
     }
 
