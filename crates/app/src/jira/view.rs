@@ -2,13 +2,13 @@
 
 use detached_core::jira::DEFAULT_JQL;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Enter as InputEnter, Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
@@ -520,20 +520,24 @@ impl JiraView {
     }
 
     fn sync_markdown(&mut self, issue: &Issue, cx: &mut Context<Self>) {
-        let desc_key = format!("{}\0{}", issue.key, issue.description);
-        if self
-            .description_md
-            .as_ref()
-            .is_none_or(|(k, _)| k != &desc_key)
-        {
-            let body = issue.description.clone();
-            let opts = MarkdownOptions {
-                breaks: true,
-                escape_html: true,
-                ..MarkdownOptions::default()
-            };
-            let md = cx.new(|cx| Markdown::new(body, opts, cx));
-            self.description_md = Some((desc_key, md));
+        if issue.description.trim().is_empty() {
+            self.description_md = None;
+        } else {
+            let desc_key = format!("{}\0{}", issue.key, issue.description);
+            if self
+                .description_md
+                .as_ref()
+                .is_none_or(|(k, _)| k != &desc_key)
+            {
+                let body = issue.description.clone();
+                let opts = MarkdownOptions {
+                    breaks: true,
+                    escape_html: true,
+                    ..MarkdownOptions::default()
+                };
+                let md = cx.new(|cx| Markdown::new(body, opts, cx));
+                self.description_md = Some((desc_key, md));
+            }
         }
         let wanted: Vec<(String, String)> = issue
             .comments
@@ -754,18 +758,34 @@ impl JiraView {
             if let Some(a) = &issue.assignee {
                 meta_parts.push(a.clone());
             }
+            let tip = SharedString::from(if meta_parts.is_empty() {
+                format!("{} · {}", issue.key, issue.summary)
+            } else {
+                format!(
+                    "{} · {} — {}",
+                    issue.key,
+                    issue.summary,
+                    meta_parts.join(" · ")
+                )
+            });
             let aria = format!("{} {} ({})", issue.key, issue.summary, issue.status);
             ui::row(("jira.row", i), is_selected, cx)
                 .test_support()
                 .role(Role::ListItem)
                 .aria_label(aria)
+                .aria_description(tip.clone())
                 .aria_selected(is_selected)
+                .tooltip(move |window, cx| {
+                    let tip = tip.clone();
+                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                        .build(window, cx)
+                })
                 .flex_col()
                 .items_stretch()
                 .gap(space::XXS)
                 .mx(space::SM)
                 .mb(space::XXS)
-                .py(space::SM)
+                .py(space::XS)
                 .on_hint_click(cx.listener(move |this, _, _, cx| {
                     this.watch_detail(key.clone(), cx);
                 }))
@@ -813,34 +833,12 @@ impl JiraView {
                         .text_color(t.fg)
                         .child(issue.summary.clone()),
                 )
-                .when(!meta_parts.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::label())
-                            .text_color(t.muted)
-                            .child(meta_parts.join(" · ")),
-                    )
-                })
         });
 
         let page_len = page.issues.len() as u32;
         let next_cursor = page.next_cursor.clone();
         let has_prev = !self.page_history.is_empty();
         let has_next = next_cursor.is_some();
-        let showing = match page.total {
-            Some(total) => format!(
-                "{}–{} of {total}",
-                self.page_offset + 1,
-                self.page_offset as usize + page.issues.len(),
-            ),
-            None => format!(
-                "{}–{}",
-                self.page_offset + 1,
-                self.page_offset as usize + page.issues.len(),
-            ),
-        };
         div()
             .flex()
             .flex_col()
@@ -856,22 +854,36 @@ impl JiraView {
                     .py(space::SM)
                     .children(rows),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .px(space::MD)
-                    .py(space::SM)
-                    .border_t_1()
-                    .border_color(t.line)
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(showing)
-                    .when(has_prev || has_next, |d| {
-                        d.child(
+            .when(has_prev || has_next, |d| {
+                let showing = match page.total {
+                    Some(total) => format!(
+                        "{}–{} of {total}",
+                        self.page_offset + 1,
+                        self.page_offset as usize + page.issues.len(),
+                    ),
+                    None => format!(
+                        "{}–{}",
+                        self.page_offset + 1,
+                        self.page_offset as usize + page.issues.len(),
+                    ),
+                };
+                d.child(
+                    div()
+                        .id("jira.pager")
+                        .test_support()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .px(space::MD)
+                        .py(space::SM)
+                        .border_t_1()
+                        .border_color(t.line)
+                        .text_size(text::label())
+                        .text_color(t.muted)
+                        .child(showing)
+                        .child(
                             div()
                                 .flex()
                                 .items_center()
@@ -905,9 +917,9 @@ impl JiraView {
                                             })),
                                     )
                                 }),
-                        )
-                    }),
-            )
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -1118,22 +1130,17 @@ impl JiraView {
                             .on_hint_click(move |_, _, cx| open_in_browser(url.clone(), cx)),
                     ),
             )
-            .child(
-                div()
-                    .id("jira.detail.description")
-                    .test_support()
-                    .pt(space::MD)
-                    .border_t_1()
-                    .border_color(t.line)
-                    .child(match desc_md {
-                        Some(md) if !issue.description.trim().is_empty() => md.into_any_element(),
-                        _ => div()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child("No description.")
-                            .into_any_element(),
-                    }),
-            )
+            .when_some(desc_md, |d, md| {
+                d.child(
+                    div()
+                        .id("jira.detail.description")
+                        .test_support()
+                        .pt(space::MD)
+                        .border_t_1()
+                        .border_color(t.line)
+                        .child(md),
+                )
+            })
             .when(!comment_views.is_empty(), |d| {
                 d.child(
                     div()
@@ -1256,15 +1263,20 @@ impl Render for JiraView {
                 .min_h_0()
                 .min_w_0()
                 .child(
-                    div()
-                        .w(ui::theme::room::LEFT)
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .min_h_0()
-                        .border_r_1()
-                        .border_color(t.line)
-                        .child(list),
+                    ui::pane(
+                        "jira.list",
+                        ui::Edge::Right,
+                        f32::from(ui::theme::room::LEFT),
+                        200.,
+                        640.,
+                    )
+                    .named("Issues list divider")
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .border_r_1()
+                    .border_color(t.line)
+                    .child(list),
                 )
                 .child(detail)
                 .into_any_element()

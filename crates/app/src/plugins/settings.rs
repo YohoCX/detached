@@ -1776,23 +1776,6 @@ impl Page {
             }
             rows.push(entry.into_any_element());
         }
-        if rows.is_empty() {
-            rows.push(
-                item(
-                    muted(
-                        if loading {
-                            "Loading…"
-                        } else {
-                            "No plugins installed"
-                        },
-                        cx,
-                    ),
-                    None,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
         let (add_id, git_id, dev_id, section_id) = match scope {
             Scope::Global => (
                 "plugins.add.global",
@@ -1809,40 +1792,107 @@ impl Page {
         };
         let add_scope = scope.clone();
         let git_scope = scope.clone();
-        let footer = div()
+        let empty_note = if loading {
+            "Loading…"
+        } else {
+            "No plugins installed"
+        };
+        let header = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(space::SM)
-            .child(button(
-                add_id,
-                "Add a plugin…",
-                !self.busy,
-                cx,
-                move |p, w, cx| p.change(Change::Add(add_scope.clone()), w, cx),
-            ))
-            .child(button(
-                git_id,
-                "Add from Git…",
-                !self.busy,
-                cx,
-                move |p, w, cx| p.open_git(git_scope.clone(), w, cx),
-            ))
-            .children(self.scope.id().is_local().then(|| {
-                let dev_scope = scope.clone();
-                button(
-                    dev_id,
-                    "Add dev plugin…",
-                    !self.busy,
-                    cx,
-                    move |p, w, cx| p.change(Change::AddDev(dev_scope.clone()), w, cx),
-                )
-            }));
-        rows.push(item(footer, None, cx).into_any_element());
-        card(Some(title), None, rows, cx)
+            .px(space::XXS)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap(space::SM)
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child(title.to_string()),
+                    )
+                    .when(rows.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .child(empty_note),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::XS)
+                    .ml_auto()
+                    .child(section_action(
+                        add_id,
+                        "Add…",
+                        "Add a plugin from a folder",
+                        !self.busy,
+                        cx,
+                        move |p, w, cx| p.change(Change::Add(add_scope.clone()), w, cx),
+                    ))
+                    .child(section_action(
+                        git_id,
+                        "From Git…",
+                        "Add a plugin from a Git repository",
+                        !self.busy,
+                        cx,
+                        move |p, w, cx| p.open_git(git_scope.clone(), w, cx),
+                    ))
+                    .children(self.scope.id().is_local().then(|| {
+                        let dev_scope = scope.clone();
+                        section_action(
+                            dev_id,
+                            "Dev…",
+                            "Link a local dev plugin folder",
+                            !self.busy,
+                            cx,
+                            move |p, w, cx| p.change(Change::AddDev(dev_scope.clone()), w, cx),
+                        )
+                    })),
+            );
+        if rows.is_empty() {
+            return header
+                .id(section_id)
+                .test_support()
+                .aria_label(format!("{title} · {empty_note}"))
+                .into_any_element();
+        }
+        div()
             .id(section_id)
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .child(header)
+            .child(card(None, None, rows, cx))
             .into_any_element()
     }
+}
+
+fn section_action(
+    id: &'static str,
+    label: &'static str,
+    tip: &'static str,
+    enabled: bool,
+    cx: &Context<Page>,
+    click: impl Fn(&mut Page, &mut Window, &mut Context<Page>) + 'static,
+) -> AnyElement {
+    let b = ui::titled(ui::quiet_button(id, label, cx), tip).map(|b| match enabled {
+        true => b.on_hint_click(cx.listener(move |p, _, w, cx| click(p, w, cx))),
+        false => b.opacity(0.5),
+    });
+    ui::disabled(b, !enabled).test_support().into_any_element()
 }
 
 fn plugin_title(p: &Plugin) -> &str {
