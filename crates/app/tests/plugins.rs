@@ -414,6 +414,7 @@ fn plugin_actions_wrap_in_subrow_within_page_at_130_percent(cx: &mut TestAppCont
         "plugins.disable.local-postgres",
         "plugins.update.local-postgres",
         "plugins.remove.local-postgres",
+        "plugins.logs.local-postgres",
         "plugins.folder.local-postgres",
     ] {
         let b = app.find(id).unwrap().bounds();
@@ -1421,9 +1422,11 @@ run = ["pg-dev", "hook"]
         Some("red-ci · pipeline.failed, mr.merged (main, release/*)")
     );
     app.click("plugins.logs.ci-hook");
-    wait_until(&mut app, |cx| cx.find("plugins.log.ci-hook.0").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find(("plugin.log.line", 0usize)).is_some()
+    });
     let line = app
-        .find("plugins.log.ci-hook.0")
+        .find(("plugin.log.line", 0usize))
         .unwrap()
         .label()
         .unwrap()
@@ -1435,4 +1438,111 @@ run = ["pg-dev", "hook"]
             && line.contains("42ms"),
         "{line}"
     );
+}
+
+#[gpui_kit::test]
+fn plugin_logs_button_opens_following_log_tab_and_dev_mode_shows_badge(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let bin = sb.path("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::copy(
+            detached_core::testutil::fake_mcp(),
+            bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+        let old = sb.state.env().path.clone();
+        sb.state.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
+        let dev = sb.path("my-dev-plugin");
+        fs::create_dir(&dev).unwrap();
+        fs::write(
+            dev.join("plugin.toml"),
+            r#"detached = 2
+id = "dev-demo"
+name = "Dev Demo"
+
+[mcp]
+run = ["fake-mcp"]
+
+[[secrets]]
+name = "DEV_SECRET"
+title = "Dev secret"
+required = false
+"#,
+        )
+        .unwrap();
+    });
+
+    let secret = "dev-secret-998877";
+    detached_core::secrets::save_plugin(
+        &app.sb.state,
+        &detached_core::plugins::Scope::Global,
+        "dev-demo",
+        &[("DEV_SECRET".into(), Some(secret.into()))],
+    )
+    .unwrap();
+
+    let dev_dir = app.sb.path("my-dev-plugin");
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| cx.find("plugins.add_dev.global").is_some());
+    app.click("plugins.add_dev.global");
+    wait_until(&mut app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![dev_dir]));
+
+    // Dev mode links immediately without a consent prompt, shows DEV badge, hides Update.
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.dev.dev-demo").is_some()
+            && cx.find("plugins.logs.dev-demo").is_some()
+            && cx.find("plugins.test.dev-demo").is_some()
+    });
+    assert!(!cx.has_pending_prompt());
+    assert!(app.find("plugins.update.dev-demo").is_none());
+
+    // Start the MCP server via Test so log entries exist, then open the Logs tab.
+    app.click("plugins.test.dev-demo");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.tool.dev-demo.read_item").is_some()
+    });
+    app.click("plugins.logs.dev-demo");
+    wait_until(&mut app, |cx| {
+        cx.find("plugin.log").is_some()
+            && cx.find("plugin.log.dev").is_some()
+            && cx.find("plugin.log.following").is_some()
+            && log_has(cx, "fake_mcp ready")
+    });
+
+    // Trigger a redacted stderr line while the tab is open and verify it follows automatically.
+    app.update(|_, cx| kernel::invalidate::watch(cx));
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| kernel::invalidate::watching(cx))
+    });
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    let plugin = detached_core::plugins::list(&core, None)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.manifest.id == "dev-demo")
+        .unwrap();
+    detached_core::plugins::mcp::call_tool(
+        &core,
+        &plugin,
+        "read_item",
+        json!({"key": "stderr_env:DEV_SECRET"}),
+        &detached_core::state::Cancel::default(),
+    )
+    .unwrap();
+    wait_until(&mut app, |cx| log_has(cx, "leaked: [redacted]"));
+    assert!(!log_has(&mut app, secret));
+}
+
+fn log_has(cx: &mut gpui_kit::VisualTestContext, needle: &str) -> bool {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        (0usize..64)
+            .map_while(|i| w.try_find(("plugin.log.line", i)))
+            .any(|e| e.label().is_some_and(|l| l.contains(needle)))
+    })
 }

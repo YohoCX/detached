@@ -59,7 +59,6 @@ pub const ALLOWED: &[&str] = &[
 /// How long an adapter gets to exit once its stdin closes, before a kill.
 pub const GRACE: Duration = Duration::from_secs(5);
 const TAIL: usize = 4000;
-const MAX_STDERR_LOG: u64 = 1 << 20;
 
 /// `ALLOWED` and `extra`, each only when `get` has it.
 pub fn env(extra: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<(String, OsString)> {
@@ -238,6 +237,8 @@ pub struct Spec {
     pub temporary_dir: Option<Arc<tempfile::TempDir>>,
 }
 
+pub type StderrSink = Box<dyn FnMut(&[u8]) + Send>;
+
 /// Released after the process is reaped.
 pub type ExitGuard = Arc<dyn Send + Sync>;
 
@@ -261,14 +262,14 @@ impl Proc {
         Self::start(spec, Self::command(spec), None, None, None, None, vec![])
     }
 
-    pub fn spawn_logged(spec: &Spec, log: PathBuf, redact: Vec<String>) -> Result<Proc> {
+    pub fn spawn_logged(spec: &Spec, redact: Vec<String>, on_stderr: StderrSink) -> Result<Proc> {
         Self::start(
             spec,
             Self::command(spec),
             None,
             None,
             None,
-            Some(log),
+            Some(on_stderr),
             redact,
         )
     }
@@ -316,7 +317,7 @@ impl Proc {
         _control: Option<io::PipeWriter>,
         exit_guard: Option<ExitGuard>,
         temp: Option<AgentTemp>,
-        log: Option<PathBuf>,
+        on_stderr: Option<StderrSink>,
         redact: Vec<String>,
     ) -> Result<Proc> {
         cmd.current_dir(&spec.cwd)
@@ -340,29 +341,10 @@ impl Proc {
         if let Some(mut pipe) = child.stderr.take() {
             let tail = stderr.clone();
             thread::spawn(move || {
-                use std::io::Write;
-                let mut file = log.and_then(|path| {
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let truncate = std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_STDERR_LOG);
-                    std::fs::OpenOptions::new()
-                        .create(true)
-                        .write(true)
-                        .append(!truncate)
-                        .truncate(truncate)
-                        .open(&path)
-                        .ok()
-                });
-                let mut written = 0u64;
+                let mut sink = on_stderr;
                 let mut emit = |bytes: &[u8]| {
-                    if let Some(f) = file.as_mut()
-                        && written < MAX_STDERR_LOG
-                    {
-                        let take = (bytes.len() as u64).min(MAX_STDERR_LOG - written) as usize;
-                        if f.write_all(&bytes[..take]).is_ok() {
-                            written += take as u64;
-                        }
+                    if let Some(sink) = sink.as_mut() {
+                        sink(bytes);
                     }
                     let mut t = tail.lock().unwrap();
                     t.extend_from_slice(bytes);

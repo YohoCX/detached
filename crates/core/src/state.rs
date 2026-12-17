@@ -32,6 +32,8 @@ pub struct AppState {
     pub(crate) limits_lock: Mutex<()>,
     pub(crate) sandbox_probe: Mutex<()>,
     pub(crate) plugin_mcp: crate::plugins::mcp::Pool,
+    pub(crate) plugin_dev: crate::plugins::DevRegistry,
+    pub(crate) plugin_logs: crate::plugins::log::Locks,
 }
 
 impl AppState {
@@ -72,6 +74,8 @@ impl AppState {
             limits_lock: Default::default(),
             sandbox_probe: Default::default(),
             plugin_mcp: Default::default(),
+            plugin_dev: Default::default(),
+            plugin_logs: Default::default(),
         }
     }
 

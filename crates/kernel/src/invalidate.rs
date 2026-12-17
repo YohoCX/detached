@@ -611,6 +611,7 @@ struct Watched {
     targets: HashMap<String, HashSet<StatusKey>>,
     worktrees: BTreeSet<String>,
     files: BTreeMap<String, HashSet<ScopeId>>,
+    dirs: BTreeSet<String>,
 }
 
 impl Watched {
@@ -676,6 +677,7 @@ impl Watched {
                 }
             }
         }
+        plan.dirs = crate::plugins::dev_dirs(cx);
         plan
     }
 }
@@ -685,7 +687,7 @@ struct Watch {
     applied: Option<Watched>,
     busy: bool,
     errors: HashSet<String>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Global for Watch {}
@@ -710,12 +712,14 @@ pub fn watch(cx: &mut App) {
         },
     );
     let interests = cx.observe_global::<Interests>(follow);
+    cx.default_global::<crate::plugins::DevDirs>();
+    let dev_dirs = cx.observe_global::<crate::plugins::DevDirs>(follow);
     cx.set_global(Watch {
         watcher: Arc::new(watcher),
         applied: None,
         busy: false,
         errors: HashSet::new(),
-        _subscriptions: [workspace, projection, interests],
+        _subscriptions: [workspace, projection, interests, dev_dirs],
     });
     follow(cx);
     crate::spawn(cx, async move |cx| {
@@ -747,7 +751,8 @@ fn follow(cx: &mut App) {
     let repos: Vec<_> = want.repos.values().cloned().collect();
     let paths: Vec<_> = want.worktrees.iter().cloned().collect();
     let files = want.files.keys().cloned().collect();
-    let set = blocking::run(cx, move || watcher.set_with_files(&repos, &paths, &files));
+    let dirs = want.dirs.clone();
+    let set = blocking::run(cx, move || watcher.set_all(&repos, &paths, &files, &dirs));
     crate::spawn(cx, async move |cx| {
         set.await;
         cx.update(|cx| {
@@ -825,6 +830,9 @@ fn changed(cx: &mut App, b: Batch) {
                 publish(cx, scope, [On::File(path.clone())].into());
             }
         }
+    }
+    if !b.dirs.is_empty() {
+        crate::plugins::dev_changed(cx, b.dirs);
     }
 }
 

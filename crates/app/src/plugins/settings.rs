@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use detached_core::error::{Error, Result};
@@ -7,7 +6,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, AsyncWindowContext, Context, Entity, FontWeight,
-    IntoElement, ParentElement, PathPromptOptions, PromptLevel, SharedString,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, PromptLevel, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div,
 };
 use kernel::blocking;
@@ -28,7 +27,6 @@ pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page {
         ws,
         list: Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
-        logs: HashMap::new(),
         scope,
         source: None,
         path: cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path on host")),
@@ -89,7 +87,6 @@ struct Page {
     list: Interest<Vec<Plugin>>,
     secrets: Option<SecretsForm>,
     tested: Option<TestResult>,
-    logs: HashMap<(Scope, String), Interest<Vec<String>>>,
     busy: bool,
     error: Option<String>,
 }
@@ -97,6 +94,7 @@ struct Page {
 #[derive(Clone)]
 enum Change {
     Add(Scope),
+    AddDev(Scope),
     Update(Plugin),
     Enable(Plugin),
     Disable(Plugin),
@@ -299,7 +297,11 @@ impl Page {
         };
         cx.spawn_in(window, async move |page, cx| {
             let result: Result<bool> = async {
-                let pick = folder.is_none() && matches!(change, Change::Add(_) | Change::Update(_));
+                let pick = folder.is_none()
+                    && matches!(
+                        change,
+                        Change::Add(_) | Change::AddDev(_) | Change::Update(_)
+                    );
                 let folder = if pick {
                     let picked = page
                         .update(cx, |_, cx| {
@@ -324,7 +326,9 @@ impl Page {
                 } else {
                     folder
                 };
-                if let Change::Remove(p) = &change {
+                if let Change::Remove(p) = &change
+                    && !p.dev
+                {
                     let title = format!("Remove {}?", p.manifest.id);
                     let detail = format!(
                         "Detached deletes its installed copy at {}.",
@@ -375,6 +379,7 @@ impl Page {
                 }
                 let edit = match change {
                     Change::Add(scope) => Edit::Add(scope, folder.ok_or(Error::Cancelled)?),
+                    Change::AddDev(scope) => Edit::AddDev(scope, folder.ok_or(Error::Cancelled)?),
                     Change::Update(p) => Edit::Update((&p).into(), folder.ok_or(Error::Cancelled)?),
                     Change::Enable(p) => Edit::Enable((&p).into(), true),
                     Change::Disable(p) => Edit::Enable((&p).into(), false),
@@ -400,13 +405,12 @@ impl Page {
                     if *applied {
                         p.update = None;
                         if let Some((plugin_scope, id, removed)) = clear_for {
-                            if removed {
-                                p.logs.remove(&(plugin_scope.clone(), id.clone()));
-                                if p.secrets.as_ref().is_some_and(|s| {
+                            if removed
+                                && p.secrets.as_ref().is_some_and(|s| {
                                     s.plugin_scope == plugin_scope && s.plugin_id == id
-                                }) {
-                                    p.secrets = None;
-                                }
+                                })
+                            {
+                                p.secrets = None;
                             }
                             if p.tested.as_ref().is_some_and(|t| {
                                 t.plugin_scope == plugin_scope && t.plugin_id == id
@@ -643,25 +647,6 @@ impl Page {
         })
         .detach();
         cx.notify();
-    }
-
-    fn open_log(&self, p: &Plugin, cx: &mut Context<Self>) {
-        let path =
-            detached_core::plugins::mcp::log_path(kernel::core(cx), &p.scope, &p.manifest.id);
-        let task = blocking::run(cx, move || {
-            if !path.exists() {
-                return Err(Error::Other(
-                    "No MCP log yet. Run Test or use a tool first.".into(),
-                ));
-            }
-            detached_core::os::open_path(&path)
-        });
-        cx.spawn(async move |_, cx| {
-            if let Err(e) = task.await {
-                cx.update(|cx| super::say(e.to_string(), true, cx));
-            }
-        })
-        .detach();
     }
 
     fn secrets_card(&self, form: &SecretsForm, cx: &Context<Self>) -> AnyElement {
@@ -1069,8 +1054,20 @@ impl Page {
                 about.push("Overridden in this workspace".into());
             }
             let title = plugin_title(p).to_owned();
+            let heading = div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .min_w_0()
+                .child(div().min_w_0().truncate().child(title))
+                .children(p.dev.then(|| {
+                    ui::badge("DEV", ui::theme(cx).wait, cx)
+                        .id(id("dev"))
+                        .aria_label("DEV")
+                        .test_support()
+                }));
             let row = item(
-                div().min_w_0().truncate().child(title),
+                heading,
                 Some(
                     about
                         .into_iter()
@@ -1116,7 +1113,7 @@ impl Page {
                     )
                     .into_any_element(),
                 );
-            } else {
+            } else if !p.dev {
                 let p_upd = p.clone();
                 actions.push(
                     button(
@@ -1185,11 +1182,11 @@ impl Page {
                     .into_any_element(),
                 );
             }
-            if self.scope.id().is_local() && p.manifest.mcp.is_some() {
+            {
                 let p = p.clone();
                 actions.push(
-                    button(id("log"), "Open log", !self.busy, cx, move |page, _, cx| {
-                        page.open_log(&p, cx);
+                    button(id("logs"), "Logs", !self.busy, cx, move |_, window, cx| {
+                        super::open_logs(&p, window, cx);
                     })
                     .into_any_element(),
                 );
@@ -1213,32 +1210,6 @@ impl Page {
                                 }
                             })
                             .detach();
-                        },
-                    )
-                    .into_any_element(),
-                );
-            }
-            let log_key = (p.scope.clone(), p.manifest.id.clone());
-            let showing_log = self.logs.contains_key(&log_key);
-            if !p.manifest.hooks.is_empty() || showing_log {
-                let key = log_key.clone();
-                actions.push(
-                    button(
-                        id("logs"),
-                        if showing_log { "Hide logs" } else { "Logs" },
-                        !self.busy,
-                        cx,
-                        move |page, _, cx| {
-                            if page.logs.remove(&key).is_none() {
-                                let res = kernel::plugins::log(
-                                    cx,
-                                    page.scope.clone(),
-                                    key.0.clone(),
-                                    key.1.clone(),
-                                );
-                                page.logs.insert(key.clone(), Interest::view(res, cx));
-                            }
-                            cx.notify();
                         },
                     )
                     .into_any_element(),
@@ -1284,44 +1255,6 @@ impl Page {
                     }));
                 entry = entry.child(hooks);
             }
-            if let Some(log) = self.logs.get(&log_key) {
-                let log = log.read(cx);
-                let mut box_ = div()
-                    .mx(space::LG)
-                    .mb(space::MD)
-                    .p(space::SM)
-                    .rounded(radius::ITEM)
-                    .bg(t.code_block_bg)
-                    .border_1()
-                    .border_color(t.line)
-                    .flex()
-                    .flex_col()
-                    .gap(space::XXS)
-                    .font_family(theme::mono(cx))
-                    .text_size(text::small())
-                    .text_color(t.muted);
-                if let Some(err) = &log.error {
-                    box_ = box_.child(div().text_color(t.error).child(err.clone()));
-                } else if log.loading() && log.value.is_none() {
-                    box_ = box_.child("Loading…");
-                } else {
-                    let lines = log.value.as_deref().unwrap_or(&[]);
-                    if lines.is_empty() {
-                        box_ = box_.child(labeled(
-                            SharedString::from(format!("plugins.log.{}.empty", p.manifest.id)),
-                            "No hook runs yet",
-                        ));
-                    } else {
-                        for (i, line) in lines.iter().rev().take(20).enumerate() {
-                            box_ = box_.child(labeled(
-                                SharedString::from(format!("plugins.log.{}.{i}", p.manifest.id)),
-                                line.clone(),
-                            ));
-                        }
-                    }
-                }
-                entry = entry.child(box_);
-            }
             if let Some((u_scope, u_id, view)) = &self.update
                 && u_scope == &p.scope
                 && u_id == &p.manifest.id
@@ -1347,37 +1280,50 @@ impl Page {
                 .into_any_element(),
             );
         }
-        let (id, git_id) = match scope {
-            Scope::Global => ("plugins.add.global", "plugins.addGit.global"),
-            Scope::Workspace(_) => ("plugins.add.workspace", "plugins.addGit.workspace"),
+        let (add_id, git_id, dev_id) = match scope {
+            Scope::Global => (
+                "plugins.add.global",
+                "plugins.addGit.global",
+                "plugins.add_dev.global",
+            ),
+            Scope::Workspace(_) => (
+                "plugins.add.workspace",
+                "plugins.addGit.workspace",
+                "plugins.add_dev.workspace",
+            ),
         };
         let add_scope = scope.clone();
-        rows.push(
-            item(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(button(
-                        id,
-                        "Add a plugin…",
-                        !self.busy,
-                        cx,
-                        move |p, w, cx| p.change(Change::Add(add_scope.clone()), w, cx),
-                    ))
-                    .child(button(
-                        git_id,
-                        "Add from Git…",
-                        !self.busy,
-                        cx,
-                        move |p, w, cx| p.open_git(scope.clone(), w, cx),
-                    )),
-                None,
+        let git_scope = scope.clone();
+        let footer = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::SM)
+            .child(button(
+                add_id,
+                "Add a plugin…",
+                !self.busy,
                 cx,
-            )
-            .into_any_element(),
-        );
+                move |p, w, cx| p.change(Change::Add(add_scope.clone()), w, cx),
+            ))
+            .child(button(
+                git_id,
+                "Add from Git…",
+                !self.busy,
+                cx,
+                move |p, w, cx| p.open_git(git_scope.clone(), w, cx),
+            ))
+            .children(self.scope.id().is_local().then(|| {
+                let dev_scope = scope.clone();
+                button(
+                    dev_id,
+                    "Add dev plugin…",
+                    !self.busy,
+                    cx,
+                    move |p, w, cx| p.change(Change::AddDev(dev_scope.clone()), w, cx),
+                )
+            }));
+        rows.push(item(footer, None, cx).into_any_element());
         card(Some(title), None, rows, cx).into_any_element()
     }
 }

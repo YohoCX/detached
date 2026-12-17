@@ -56,6 +56,8 @@ pub enum Ask {
     Open(Vec<PathBuf>),
     /// Show or activate the window on the launcher's display; answered to any local process.
     Show(DisplayEnv),
+    /// Link a local dev plugin folder in memory; answered to same-user local processes.
+    PluginDev(PathBuf),
     #[cfg(unix)]
     Recovery(Recovery),
 }
@@ -298,9 +300,13 @@ fn answer(conn: sys::Conn, tab: Option<u64>, handle: &Handler) {
         });
     let reply = match (tab, ask) {
         #[cfg(unix)]
-        (_, Ok(ask @ Ask::Recovery(_))) => recovery_peer(sys::peer_uid(&conn))
-            .and_then(|()| handle(None, ask))
-            .map_err(|e| e.to_string()),
+        (_, Ok(ask @ (Ask::Recovery(_) | Ask::PluginDev(_)))) => {
+            recovery_peer(sys::peer_uid(&conn))
+                .and_then(|()| handle(None, ask))
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(unix))]
+        (_, Ok(ask @ Ask::PluginDev(_))) => handle(tab, ask).map_err(|e| e.to_string()),
         (Some(_), Ok(ask)) | (None, Ok(ask @ (Ask::Open(_) | Ask::Show(_)))) => {
             handle(tab, ask).map_err(|e| e.to_string())
         }
@@ -1148,6 +1154,10 @@ mod tests {
             .unwrap();
         client.join().unwrap().unwrap();
         assert_eq!(seen.lock().unwrap().take(), Some(Ask::Show(env)));
+        let dev_dir = dir.path().join("my-plugin");
+        let got = ask(&path, &Ask::PluginDev(dev_dir.clone())).unwrap();
+        assert_eq!(got, Value::Null);
+        assert_eq!(seen.lock().unwrap().take(), Some(Ask::PluginDev(dev_dir)));
         drop(server);
 
         let bound = rebind(&path);

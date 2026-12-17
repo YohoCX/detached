@@ -2,6 +2,7 @@
 checked: 2026-12-17
 covers:
   - crates/core/src/plugins.rs
+  - crates/core/src/plugins/log.rs
   - crates/core/src/plugins/mcp.rs
   - crates/core/src/plugins/check.rs
   - crates/core/src/git/worktree.rs
@@ -17,9 +18,11 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - `Manifest` — `plugin.toml`: `detached = 1 | 2`, `id`, `name`, optional `tabs`, `actions`,
   `schedules`, `worktree`, `themes`; `detached = 2` also adds `[mcp]` (`run`, optional `prefix` ≤
   16, `tools`, `always_confirm`) and `[[secrets]]` (with optional `default`).
+- `plugins::log` — per-`(scope, id)` 256 KB ring log under `cache_dir/plugins` recording MCP stderr,
+  command runs (argv, exit, duration), hook runs, dev reloads and errors with plugin secret values
+  redacted.
 - `plugins::mcp` — one stdio MCP process per `(scope, id)`, disk-cached `tools/list` under
-  `cache_dir/plugin-mcp` keyed by scope, id and plugin hash, 36-char `<prefix>__<tool>` cap, and
-  redacted stderr logs.
+  `cache_dir/plugin-mcp` keyed by scope, id and plugin hash, 36-char `<prefix>__<tool>` cap.
 - `plugins::check` — headless authoring tools used by `detached-cli` without a window or config dir:
   - `scaffold(parent, id, template)` (`detached-cli plugin new <id> --template <mcp|table>`): writes
     a ready plugin folder (`plugin.toml`, stdlib-only Python script with `{plugin_dir}`, `README.md`).
@@ -33,10 +36,14 @@ resolves the commands their tabs and worktree recipes run. The UI side is
     runs the `[mcp]` server in a cleaned `DETACHED_*`-free env with secret defaults and `--env`
     overrides, validates `initialize` and `tools/list` (or one `tools/call`), prints latency and
     redacted stderr (`--hook` reports that `[[hooks]]` is not on this branch yet).
-- `list(state, ws)` — global installs plus the workspace's, with `State` (`Off`, `On`, `Consent`,
-  `Broken`) and `shadowed`; `active(state, ws, id)` — the unshadowed install of an id.
-- `install(state, from, scope)` copies a folder in the off state; `update` replaces the copy of the
-  same id and keeps its entry; `set_on`, `accept` (the listed hash), `remove` (the copy only).
+- `list(state, ws)` — global installs plus the workspace's (including in-memory `dev` links), with
+  `State` (`Off`, `On`, `Consent`, `Broken`), `shadowed` and `dev`; `active(state, ws, id)` — the
+  unshadowed install of an id.
+- `install(state, from, scope)` copies a folder in the off state; `add_dev(state, from, scope)`
+  links a local folder in memory only (not copied, never persisted, active without consent prompts);
+  `dev_dirs` / `reload_dev` watch and reload dev plugins and restart running MCP servers; `update`
+  replaces the copy of the same id and keeps its entry; `set_on`, `accept` (the listed hash),
+  `remove` (unlinks dev plugins without deleting disk files; deletes copies for installs).
 - `provider(state, ws)` — the worktree provider; `Plugin::provider()` / `Provider::load(state)`
   record and reload the one a session used.
 - `spec`, `with_spec`, `execute(…, confirmed, cancel)` — resolve and spawn a `Cmd` after the

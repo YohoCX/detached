@@ -18,7 +18,6 @@ use detached_core::owner::{
 };
 use detached_core::plugins::check::{self as plugin_check, Template, TestOptions};
 use detached_core::state::Cancel;
-#[cfg(unix)]
 use detached_core::store::Tiers;
 #[cfg(unix)]
 use kernel::remote::devices::{Devices, InviteStatus, Reply};
@@ -29,11 +28,13 @@ const USAGE: &str = "usage: detached-cli q <query>
        detached-cli plugin new <id> --template <mcp|table>
        detached-cli plugin check [dir]
        detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json>] [--hook <event>]
+       detached-cli plugin dev <dir>
        detached-cli --version";
 
 const PLUGIN_USAGE: &str = "usage: detached-cli plugin new <id> --template <mcp|table>
        detached-cli plugin check [dir]
-       detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json>] [--hook <event>]";
+       detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json>] [--hook <event>]
+       detached-cli plugin dev <dir>";
 
 #[cfg(unix)]
 const RECOVERY_USAGE: &str = "       detached-cli events --follow [--after <epoch:seq>]
@@ -143,6 +144,23 @@ fn ask(ask: Ask) -> Result<Value> {
     let socket =
         std::env::var_os(owner::SOCKET_VAR).ok_or_else(|| Error::Other(owner::REFUSED.into()))?;
     owner::ask(&PathBuf::from(socket), &ask)
+}
+
+fn plugin_dev(dir: &str) -> Result<ExitCode> {
+    let dir = detached_core::os::canonical(Path::new(dir))?;
+    let socket = match std::env::var_os(owner::SOCKET_VAR) {
+        Some(path) => PathBuf::from(path),
+        None => owner::socket(&Tiers::detect()?.data),
+    };
+    let value = owner::ask(&socket, &Ask::PluginDev(dir))?;
+    let id = value["id"].as_str().unwrap_or_default();
+    let name = value["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id);
+    let path = value["dir"].as_str().unwrap_or_default();
+    println!("Linked dev plugin {name} ({id}) from {path}.");
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(unix)]
@@ -360,7 +378,7 @@ fn run(profile: &str, cmd: &str, args: &[&str]) -> Result<ExitCode> {
 
 fn plugin_cmd(args: &[&str]) -> ExitCode {
     match args {
-        ["--help"] | ["-h"] | ["new" | "check" | "test", "--help" | "-h"] => {
+        ["--help"] | ["-h"] | ["new" | "check" | "test" | "dev", "--help" | "-h"] => {
             println!("{PLUGIN_USAGE}\n{}", plugin_check::SKIPPED_TEMPLATES_NOTE);
             ExitCode::SUCCESS
         }
@@ -368,6 +386,10 @@ fn plugin_cmd(args: &[&str]) -> ExitCode {
         ["check"] => plugin_check_cmd(Path::new(".")),
         ["check", dir] if !dir.starts_with('-') => plugin_check_cmd(Path::new(dir)),
         ["test", rest @ ..] => plugin_test(rest),
+        ["dev", dir] if !dir.starts_with('-') => plugin_dev(dir).unwrap_or_else(|e| {
+            _ = std::io::stderr().write_all(format!("detached-cli: {e}\n").as_bytes());
+            ExitCode::FAILURE
+        }),
         _ => {
             eprintln!("{PLUGIN_USAGE}\n{}", plugin_check::SKIPPED_TEMPLATES_NOTE);
             ExitCode::from(2)

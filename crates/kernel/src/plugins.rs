@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -15,14 +15,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Level, Notice, ToastAction};
 use crate::blocking;
-use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
+use crate::calls::{
+    Call, HostedPty, Machine, Reply, Scope, ScopeId, WriteOutcome, invalid, written,
+};
 use crate::pty::{self, Ptys};
-use crate::resource::{self, On, Policy, Resource, When};
+use crate::resource::{self, Input, On, Policy, Resource, When};
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
 const LIST: &str = "plugins";
 
+#[derive(Default)]
+pub(crate) struct DevDirs(BTreeSet<String>);
+
+impl Global for DevDirs {}
+
+pub(crate) fn dev_dirs(cx: &App) -> BTreeSet<String> {
+    cx.try_global::<DevDirs>()
+        .map_or_else(BTreeSet::new, |d| d.0.clone())
+}
+
+fn sync_dev_dirs(dirs: BTreeSet<String>, cx: &mut App) {
+    if dev_dirs(cx) != dirs {
+        cx.set_global(DevDirs(dirs));
+    }
+}
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
     resource::named(
         cx,
@@ -68,7 +85,9 @@ impl From<&Plugin> for InstallRef {
 
 impl InstallRef {
     fn matches(&self, plugin: &Plugin) -> bool {
-        self.scope == plugin.scope && self.id == plugin.manifest.id && self.hash == plugin.hash
+        self.scope == plugin.scope
+            && self.id == plugin.manifest.id
+            && (plugin.dev || self.hash == plugin.hash)
     }
 
     fn changed(&self) -> Error {
@@ -94,6 +113,7 @@ pub enum Edit {
         rev: String,
         subdir: Option<String>,
     },
+    AddDev(plugins::Scope, PathBuf),
     Update(InstallRef, PathBuf),
     UpdateGit {
         target: InstallRef,
@@ -185,38 +205,6 @@ fn workspace_id(workspace: &str) -> Option<&str> {
     (!workspace.is_empty()).then_some(workspace)
 }
 
-pub fn log(
-    cx: &mut App,
-    scope: Scope,
-    plugin_scope: plugins::Scope,
-    id: String,
-) -> Entity<Resource<Vec<String>>> {
-    let key = format!("plugin-log:{plugin_scope:?}:{id}");
-    resource::named_for_view(
-        cx,
-        scope,
-        key,
-        Policy {
-            fresh_for: None,
-            poll: None,
-        },
-        vec![On::PluginLog, On::Plugins],
-        move |scope, cx| {
-            scope.query(
-                cx,
-                Call::PluginLog {
-                    scope: plugin_scope.clone(),
-                    id: id.clone(),
-                },
-                |reply| match reply {
-                    Reply::PluginLog(lines) => Ok(lines),
-                    _ => Err(invalid()),
-                },
-            )
-        },
-    )
-}
-
 pub fn rows(
     cx: &mut App,
     scope: Scope,
@@ -253,8 +241,41 @@ pub fn rows(
     )
 }
 
+pub fn log(
+    cx: &mut App,
+    scope: Scope,
+    plugin_scope: plugins::Scope,
+    id: String,
+) -> Entity<Resource<String>> {
+    let key = format!("plugin-log:{plugin_scope:?}:{id}");
+    let mut on = vec![On::PluginLog, On::Plugins];
+    if scope.id().is_local() {
+        on.push(On::File(
+            plugins::log::path(crate::core(cx), &plugin_scope, &id)
+                .display()
+                .to_string(),
+        ));
+    }
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: None,
+            poll: Some((Duration::from_secs(1), |_| true)),
+        },
+        on,
+        move |scope, cx| scope.plugin_log(cx, plugin_scope.clone(), id.clone()),
+    )
+}
+
 impl Scope {
     pub fn edit_plugin(&self, cx: &App, edit: Edit) -> Task<Result<Option<Plugin>>> {
+        if matches!(edit, Edit::AddDev(..)) && !self.id().is_local() {
+            return Task::ready(Err(Error::Other(
+                "Dev plugins are only available on this machine".into(),
+            )));
+        }
         self.edit(cx, Call::EditPlugin(edit), |reply| match reply {
             Reply::PluginConsent(plugin) => Ok(plugin.map(|plugin| *plugin)),
             _ => Err(invalid()),
@@ -268,6 +289,13 @@ impl Scope {
     ) -> Task<Result<Option<GitUpdate>>> {
         self.query(cx, Call::CheckPluginUpdate(target), |reply| match reply {
             Reply::PluginUpdate(update) => Ok(update.map(|update| *update)),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn plugin_log(&self, cx: &App, scope: plugins::Scope, id: String) -> Task<Result<String>> {
+        self.query(cx, Call::PluginLog { scope, id }, |reply| match reply {
+            Reply::PluginLog(text) => Ok(text),
             _ => Err(invalid()),
         })
     }
@@ -394,14 +422,29 @@ struct Hosted(Arc<Mutex<Vec<HostedRun>>>);
 
 impl Global for Hosted {}
 
-pub(crate) fn change(edit: Edit, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+pub(crate) fn change(
+    edit: Edit,
+    scope: &ScopeId,
+    remote: bool,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    if matches!(edit, Edit::AddDev(..)) && (remote || !scope.is_local()) {
+        return Task::ready(Err(Error::Other(
+            "Dev plugins are only available on this machine".into(),
+        )));
+    }
     let stop = match &edit {
         Edit::Enable(t, false)
         | Edit::Remove(t)
         | Edit::Update(t, _)
         | Edit::UpdateGit { target: t, .. } => Some((t.scope.clone(), t.id.clone())),
-        Edit::Add(_, _) | Edit::AddGit { .. } | Edit::Enable(_, true) | Edit::Approve(_) => None,
+        Edit::Add(_, _)
+        | Edit::AddDev(_, _)
+        | Edit::AddGit { .. }
+        | Edit::Enable(_, true)
+        | Edit::Approve(_) => None,
     };
+    let core = crate::core(cx).clone();
     let workspace = scope.workspace.clone();
     let ptys = Ptys::get(cx);
     let hosted = cx.default_global::<Hosted>().clone();
@@ -476,7 +519,7 @@ pub(crate) fn change(edit: Edit, scope: &ScopeId, cx: &mut App) -> Task<Result<R
             })
         }
         edit => {
-            let core = crate::core(cx).clone();
+            let core = core.clone();
             blocking::run(cx, move || {
                 let mut runs = hosted.0.lock().unwrap();
                 let reply = apply_edit(&core, &workspace, edit);
@@ -487,14 +530,17 @@ pub(crate) fn change(edit: Edit, scope: &ScopeId, cx: &mut App) -> Task<Result<R
     };
     cx.spawn(async move |cx| {
         let reply = task.await;
-        if reply.is_ok() {
-            cx.update(|cx| {
+        let dirs = plugins::dev_dirs(&core);
+        cx.update(|cx| {
+            sync_dev_dirs(dirs, cx);
+            if reply.is_ok() {
                 if let Some((scope, id)) = stop {
                     stop_plugin_schedules(&scope, &id, cx);
                 }
                 sync_schedules(true, cx);
-            });
-        }
+                resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+            }
+        });
         reply
     })
 }
@@ -586,6 +632,7 @@ struct Schedules {
 impl Global for Schedules {}
 
 pub(crate) fn init(cx: &mut App) {
+    cx.default_global::<DevDirs>();
     cx.set_global(Schedules::default());
     cx.observe(&Settings::global(cx), |_, cx| sync_schedules(false, cx))
         .detach();
@@ -625,7 +672,7 @@ fn sync_schedules(force: bool, cx: &mut App) {
     if !cx.has_global::<Schedules>() {
         return;
     }
-    let enabled = plugins::any_enabled(Settings::get(cx));
+    let enabled = plugins::any_enabled(Settings::get(cx)) || !dev_dirs(cx).is_empty();
     let schedules = cx.global_mut::<Schedules>();
     if schedules.stopped
         || (!force && !enabled && schedules.active.is_empty() && !schedules.syncing)
@@ -934,6 +981,42 @@ fn plugin_notice(n: plugins::PluginNotice, fallback_title: &str) -> Notice {
     }
 }
 
+/// Links a local dev plugin directly in memory and arms directory watching (for the owner socket).
+pub fn add_dev_local(cx: &mut App, scope: plugins::Scope, dir: PathBuf) -> Task<Result<Plugin>> {
+    let core = crate::core(cx).clone();
+    let run = blocking::run(cx, move || {
+        if !dir.is_absolute() {
+            return Err(Error::Other("Choose an absolute folder path".into()));
+        }
+        let plugin = plugins::add_dev(&core, &dir, &scope)?;
+        let dirs = plugins::dev_dirs(&core);
+        Ok((plugin, dirs))
+    });
+    cx.spawn(async move |cx| {
+        let (plugin, dirs) = run.await?;
+        cx.update(|cx| {
+            sync_dev_dirs(dirs, cx);
+            sync_schedules(true, cx);
+            resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+        });
+        Ok(plugin)
+    })
+}
+
+pub(crate) fn dev_changed(cx: &mut App, dirs: BTreeSet<String>) {
+    let core = crate::core(cx).clone();
+    let run = blocking::run(cx, move || plugins::reload_dev(&core, &dirs));
+    crate::spawn(cx, async move |cx| {
+        if run.await {
+            cx.update(|cx| {
+                sync_schedules(true, cx);
+                resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+            });
+        }
+    })
+    .detach();
+}
+
 pub(crate) fn open_tui(tab: TabRef, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
     let workspace = scope.workspace.clone();
@@ -955,7 +1038,7 @@ pub(crate) fn open_tui(tab: TabRef, scope: &ScopeId, cx: &mut App) -> Task<Resul
 }
 
 fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
-    if let Edit::Add(_, folder) | Edit::Update(_, folder) = &edit
+    if let Edit::Add(_, folder) | Edit::AddDev(_, folder) | Edit::Update(_, folder) = &edit
         && !folder.is_absolute()
     {
         return Err(Error::Other("Choose an absolute folder path".into()));
@@ -965,6 +1048,10 @@ fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
             let plugin = plugins::install(core, &folder, &within_workspace(workspace, scope)?)?;
             plugins::set_on(core, &plugin, true)?;
             plugin
+        }
+        Edit::AddDev(scope, folder) => {
+            plugins::add_dev(core, &folder, &within_workspace(workspace, scope)?)?;
+            return Ok(Reply::PluginConsent(None));
         }
         Edit::Update(target, folder) => {
             let plugin = current_plugin(core, workspace, &target)?;
@@ -993,20 +1080,6 @@ pub(crate) fn read(core: &AppState, workspace: &str) -> Result<Reply> {
     plugins::list(core, workspace_id(workspace)).map(Reply::Plugins)
 }
 
-pub(crate) fn read_log(
-    core: &AppState,
-    workspace: &str,
-    scope: plugins::Scope,
-    id: &str,
-) -> Result<Reply> {
-    if let plugins::Scope::Workspace(ws) = &scope
-        && ws != workspace
-    {
-        return Err(invalid());
-    }
-    plugins::read_log(core, &scope, id).map(Reply::PluginLog)
-}
-
 pub(crate) fn read_secrets(
     core: &AppState,
     workspace: &str,
@@ -1019,6 +1092,20 @@ pub(crate) fn read_secrets(
         return Err(invalid());
     }
     detached_core::secrets::plugin_names(core, &scope, id).map(Reply::PluginSecrets)
+}
+
+pub(crate) fn read_log(
+    core: &AppState,
+    workspace: &str,
+    scope: plugins::Scope,
+    id: &str,
+) -> Result<Reply> {
+    if let plugins::Scope::Workspace(ws) = &scope
+        && ws != workspace
+    {
+        return Err(invalid());
+    }
+    plugins::log::read(core, &scope, id).map(Reply::PluginLog)
 }
 
 pub(crate) fn save_secrets(
@@ -1848,5 +1935,153 @@ run = ["pg-dev", "sleep"]
             !detached_core::testutil::alive(pid),
             "quit shutdown must wait until running schedule child is killed"
         );
+    }
+
+    #[gpui::test]
+    fn a_dev_plugin_reloads_and_restarts_mcp_when_manifest_changes(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::env::consts::EXE_SUFFIX;
+
+        let Sandbox { dir, state } = Sandbox::new();
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::copy(
+            detached_core::testutil::fake_mcp(),
+            bin.join(format!("fake-mcp{EXE_SUFFIX}")),
+        )
+        .unwrap();
+        state.env.write().unwrap().path = bin.display().to_string();
+
+        let dev_dir = dir.path().join("local-dev-folder");
+        fs::create_dir(&dev_dir).unwrap();
+        fs::write(
+            dev_dir.join("plugin.toml"),
+            "detached = 2\nid = \"dev-mcp\"\nname = \"Dev V1\"\n[mcp]\nrun = [\"fake-mcp\"]\n",
+        )
+        .unwrap();
+
+        let core = Arc::new(state);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            crate::init(core.clone(), cx);
+            crate::invalidate::watch(cx);
+        });
+        let held = cx.update(|cx| {
+            let r = list(cx, Scope::local(String::new()));
+            Interest::new(r, cx)
+        });
+        let linked = cx.update(|cx| add_dev_local(cx, plugins::Scope::Global, dev_dir.clone()));
+        let plugin = cx.foreground_executor().block_test(linked).unwrap();
+        assert!(plugin.dev);
+        assert_eq!(plugin.state, State::On);
+
+        crate::wait_until(cx, |cx| {
+            crate::invalidate::watching(cx)
+                && held
+                    .read(cx)
+                    .value
+                    .as_deref()
+                    .is_some_and(|all| all.iter().any(|p| p.manifest.name == "Dev V1" && p.dev))
+        });
+
+        let cancel = detached_core::state::Cancel::default();
+        let pid1: u32 =
+            plugins::mcp::call_tool(&core, &plugin, "read_item", json!({"key": "pid"}), &cancel)
+                .unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+
+        // Update plugin.toml on disk: watcher reloads manifest and restarts the running MCP server.
+        fs::write(
+            dev_dir.join("plugin.toml"),
+            "detached = 2\nid = \"dev-mcp\"\nname = \"Dev V2\"\n[mcp]\nrun = [\"fake-mcp\"]\ntools = [\"read_item\"]\n",
+        )
+        .unwrap();
+
+        crate::wait_watched(cx, |cx| {
+            held.read(cx).value.as_deref().is_some_and(|all| {
+                all.iter()
+                    .any(|p| p.manifest.name == "Dev V2" && p.state == State::On && p.dev)
+            })
+        });
+
+        let updated = cx.read(|cx| {
+            held.read(cx)
+                .value
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|p| p.manifest.id == "dev-mcp")
+                .unwrap()
+                .clone()
+        });
+        let pid2: u32 =
+            plugins::mcp::call_tool(&core, &updated, "read_item", json!({"key": "pid"}), &cancel)
+                .unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+        assert_ne!(
+            pid2, pid1,
+            "MCP server must restart after dev manifest change"
+        );
+        assert!(
+            plugins::mcp::call_tool(
+                &core,
+                &updated,
+                "write_item",
+                json!({"key": "k", "value": "v"}),
+                &cancel,
+            )
+            .is_err(),
+            "updated tools allowlist must take effect"
+        );
+    }
+
+    #[gpui::test]
+    fn a_remote_peer_cannot_add_a_dev_plugin(cx: &mut TestAppContext) {
+        use crate::remote::{LinkState, Remote};
+        use crate::workspace::Workspace;
+
+        let _client = crate::boot(cx);
+        let host = cx.new_app();
+        let sandbox = Sandbox::new();
+        let source = sandbox.path("dev-source");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("plugin.toml"),
+            "detached = 2\nid = \"remote-dev\"\nname = \"Remote Dev\"\n",
+        )
+        .unwrap();
+        let Sandbox { dir: _dir, state } = sandbox;
+        let host_core = Arc::new(state);
+        host.update(|cx| crate::init(host_core.clone(), cx));
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let remote = host
+            .read(|server| cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx)));
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let foreground = cx.foreground_executor().clone();
+
+        let client_guard = cx.update(|cx| {
+            scope.edit_plugin(cx, Edit::AddDev(plugins::Scope::Global, source.clone()))
+        });
+        assert!(foreground.block_test(client_guard).is_err());
+
+        // Send the wire call directly to exercise the host's remote guard.
+        let host_guard = cx.update(|cx| {
+            scope.edit(
+                cx,
+                Call::EditPlugin(Edit::AddDev(plugins::Scope::Global, source)),
+                |_| Ok(()),
+            )
+        });
+        let err = foreground.block_test(host_guard).unwrap_err();
+        assert!(err.to_string().contains("this machine"), "{err}");
+        assert!(plugins::dev_dirs(&host_core).is_empty());
+        assert!(plugins::list(&host_core, None).unwrap().is_empty());
     }
 }
