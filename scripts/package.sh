@@ -43,6 +43,8 @@ version=0.11.8
 rm -rf "$out"
 # From crates/app: the packager looks for config files under the working directory.
 package() { (cd crates/app && cargo packager --release -o "$out" "$@"); }
+# rustc 1.100's thin LTO drops symbols the plugin log's closure needs from detached-cli's link.
+cli() { cargo rustc --locked --release -p detached-app "$@" --bin detached-cli -- -C lto=off; }
 
 case "$(uname -s)" in
 Darwin)
@@ -57,7 +59,7 @@ Darwin)
   arch=arm64
   rustup target add $target
   # One binary at a time: each LTO link peaks near 6 GB, more than a CI runner holds twice.
-  cargo build --locked --release -p detached-app --target "$target" --bin detached-cli
+  cli --target "$target"
   cargo build --locked --release -p detached-app --target "$target" --bin detached
   package --target "$target" -f app
   mkdir "$out/$arch"
@@ -76,12 +78,14 @@ Darwin)
   ditto -c -k --keepParent "$out/$arch/detached.dSYM" "$out/Detached-macos-$arch-dSYM.zip"
   ;;
 MINGW* | MSYS* | CYGWIN*)
-  cargo build --release -p detached-app
+  cargo build --release -p detached-app --bin detached
+  cli
   package -f nsis
   mv "$out"/*-setup.exe "$out/Detached-windows-x64-setup.exe"
   ;;
 *)
-  cargo build --locked --release -p detached-app
+  cargo build --locked --release -p detached-app --bin detached
+  cli
   # appimagetool rejects an AppRun others cannot execute; the packager downloads it as 0764.
   tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
   mkdir -p "$tools"
