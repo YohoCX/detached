@@ -11,11 +11,12 @@ use detached_core::sessions::MAIN;
 use detached_core::types::{
     Content, Job, MergeRequest, MrState, Pipeline, PipelineStatus, RepoInfo, Side, Stage,
 };
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    div, prelude::FluentBuilder,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{FileData, FileSource, Machine, PreviewDocs};
 use kernel::council::{self, live};
@@ -514,22 +515,53 @@ impl CouncilState {
                     .as_ref()
                     .map_or_else(|| row.label.to_string(), |(t, _)| t.clone());
                 let seats = live_info.map_or(0, |(_, n)| n);
+                let title_tip = SharedString::from(title.clone());
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::SM)
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap(space::SM)
-                            .child(ui::signal_dot(Signal::Pulse, cx))
                             .child(
                                 div()
-                                    .text_size(text::title())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.fg)
-                                    .child(title),
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .child(ui::signal_dot(Signal::Pulse, cx))
+                                    .child(
+                                        div()
+                                            .id("room.council.liveTitle")
+                                            .test_support()
+                                            .min_w_0()
+                                            .truncate()
+                                            .tooltip(move |w, cx| {
+                                                let tip = title_tip.clone();
+                                                Tooltip::element(move |_, _| {
+                                                    tip.clone().test_text(tip.clone())
+                                                })
+                                                .build(w, cx)
+                                            })
+                                            .text_size(text::title())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.fg)
+                                            .child(title),
+                                    ),
+                            )
+                            .child(
+                                ui::primary_button("room.council.openLive", "Open run", cx)
+                                    .test_support()
+                                    .flex_none()
+                                    .h(segment::height())
+                                    .on_hint_click(move |_, window, cx| {
+                                        ui::overlay::close(window, cx);
+                                        dock::open_doc(doc.clone(), true, window, cx);
+                                    }),
                             ),
                     )
                     .child(
@@ -541,16 +573,6 @@ impl CouncilState {
                                 Workspace::get(cx).name_of(repo),
                                 if seats == 1 { "seat" } else { "seats" }
                             )),
-                    )
-                    .child(
-                        div().child(
-                            ui::primary_button("room.council.openLive", "Open run", cx)
-                                .test_support()
-                                .on_hint_click(move |_, window, cx| {
-                                    ui::overlay::close(window, cx);
-                                    dock::open_doc(doc.clone(), true, window, cx);
-                                }),
-                        ),
                     )
                     .into_any_element()
             }
@@ -577,13 +599,44 @@ impl CouncilState {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::SM)
                     .child(
                         div()
-                            .text_size(text::title())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child(row.label.clone()),
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(space::SM)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(text::title())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .child(row.label.clone()),
+                            )
+                            .child(
+                                ui::primary_button(
+                                    "room.council.openFinding",
+                                    "Inspect finding",
+                                    cx,
+                                )
+                                .test_support()
+                                .flex_none()
+                                .h(segment::height())
+                                .on_hint_click(
+                                    move |_, window, cx| {
+                                        ui::overlay::close(window, cx);
+                                        app_council::show_finding(
+                                            &r_repo,
+                                            &r_task,
+                                            &r_round,
+                                            Some(&r_id),
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            ),
                     )
                     .when_some(found, |d, f| {
                         let loc = format!("{}:{}", f.finding.file, f.finding.line);
@@ -597,7 +650,7 @@ impl CouncilState {
                         .when(!f.finding.quote.is_empty(), |d| {
                             d.child(
                                 ui::card_inset(div(), cx)
-                                    .p(space::MD)
+                                    .p(space::SM)
                                     .font_family(mono(cx))
                                     .text_size(text::small())
                                     .text_color(t.fg)
@@ -614,7 +667,7 @@ impl CouncilState {
                         .when_some(f.finding.fix, |d, fix| {
                             d.child(
                                 ui::card_inset(div(), cx)
-                                    .p(space::MD)
+                                    .p(space::SM)
                                     .font_family(mono(cx))
                                     .text_size(text::small())
                                     .text_color(t.muted)
@@ -622,22 +675,6 @@ impl CouncilState {
                             )
                         })
                     })
-                    .child(
-                        div().child(
-                            ui::primary_button("room.council.openFinding", "Inspect finding", cx)
-                                .test_support()
-                                .on_hint_click(move |_, window, cx| {
-                                    ui::overlay::close(window, cx);
-                                    app_council::show_finding(
-                                        &r_repo,
-                                        &r_task,
-                                        &r_round,
-                                        Some(&r_id),
-                                        cx,
-                                    );
-                                }),
-                        ),
-                    )
                     .into_any_element()
             }
             _ => div().into_any_element(),
@@ -866,7 +903,6 @@ impl CiState {
         if !any_total {
             return Vec::new();
         }
-        let multi = repos.len() > 1;
         let mut rows = Vec::new();
         for repo in repos {
             let total = self.total_pipelines(&repo.path, cx);
@@ -903,14 +939,9 @@ impl CiState {
                 let drill_stages = stages.clone();
                 let drill_repo = repo.path.clone();
                 let drill_project = p.project.clone();
-                let detail = if multi {
-                    format!("{} · {}", repo.name, forge::name(&p.status))
-                } else {
-                    forge::name(&p.status)
-                };
                 let mut row = Row::new(format!("#{} · {}", p.id, p.ref_))
                     .id(format!("pipeline\0{}\0{}", repo.path, p.id))
-                    .detail(detail)
+                    .detail(forge::name(&p.status))
                     .meta(p.source.clone())
                     .search(format!("{} {} {}", repo.name, p.ref_, p.id))
                     .signal(pipeline_signal(&p.status))
@@ -985,16 +1016,10 @@ impl CiState {
                 } else {
                     format!("{shown} of {total} pipelines shown")
                 });
-                let toggle_label = if show_all {
-                    "Show main & current"
-                } else {
-                    "Show all pipelines"
-                };
-                let state = cx.entity();
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::SM)
                     .child(
                         div()
                             .text_size(text::title())
@@ -1009,17 +1034,6 @@ impl CiState {
                             .text_color(t.muted)
                             .child(meta.join(" · ")),
                     )
-                    .when(total > shown || show_all, |d| {
-                        d.child(
-                            div().child(
-                                ui::button("room.ci.detailShowAll", toggle_label, cx)
-                                    .test_support()
-                                    .on_hint_click(move |_, _, cx| {
-                                        state.update(cx, |s, cx| s.toggle_show_all(cx));
-                                    }),
-                            ),
-                        )
-                    })
                     .into_any_element()
             }
             Some("pipeline") => {
@@ -1040,61 +1054,120 @@ impl CiState {
                 let stages = self.stages_for(repo, pid, cx);
                 let repo_name = Workspace::get(cx).name_of(repo).to_string();
                 let short_sha = p.sha.get(..8).unwrap_or(&p.sha).to_string();
+                let job_row = |stage_name: &str, inline_stage: bool, job: Job| {
+                    let doc = Doc::Job {
+                        repo: repo.to_owned(),
+                        project: p.project.clone(),
+                        pipeline: Some(pid),
+                        id: job.id,
+                        name: job.name.clone(),
+                    };
+                    let status = forge::name(&job.status);
+                    let dur = forge::took(job.duration);
+                    let tip = SharedString::from(if dur.is_empty() {
+                        format!("{stage_name} / {} · {status}", job.name)
+                    } else {
+                        format!("{stage_name} / {} · {status} · {dur}", job.name)
+                    });
+                    let show_stage = inline_stage && !stage_name.eq_ignore_ascii_case(&job.name);
+                    let show_status = job.status != PipelineStatus::Success;
+                    let stage_label = stage_name.to_owned();
+                    let status_color = if job.status == PipelineStatus::Failed {
+                        t.fail
+                    } else {
+                        t.muted
+                    };
+                    ui::row(("room.ci.job", job.id), false, cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(tip.clone())
+                        .tooltip(move |w, cx| {
+                            let tip = tip.clone();
+                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                .build(w, cx)
+                        })
+                        .h(room_size::row())
+                        .gap(space::SM)
+                        .on_hint_click(move |_, window, cx| {
+                            ui::overlay::close(window, cx);
+                            dock::open_doc(doc.clone(), true, window, cx);
+                        })
+                        .child(ui::signal_dot(pipeline_signal(&job.status), cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(space::XS)
+                                .overflow_hidden()
+                                .when(show_stage, |d| {
+                                    let prefix = SharedString::from(format!("{stage_label} /"));
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(text::small())
+                                            .text_color(t.muted)
+                                            .child(prefix.clone().test_text(prefix)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text::small())
+                                        .text_color(t.fg)
+                                        .child(job.name),
+                                ),
+                        )
+                        .when(show_status, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(text::label())
+                                    .text_color(status_color)
+                                    .child(status.clone().test_text(status)),
+                            )
+                        })
+                        .when(!dur.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .font_family(mono(cx))
+                                    .text_size(text::label())
+                                    .text_color(t.muted)
+                                    .child(dur),
+                            )
+                        })
+                        .into_any_element()
+                };
                 let stage_els: Vec<AnyElement> = stages
                     .into_iter()
-                    .map(|stage| {
+                    .map(|mut stage| {
+                        if stage.jobs.len() == 1 {
+                            let job = stage.jobs.remove(0);
+                            return job_row(&stage.name, true, job);
+                        }
+                        let stage_name = stage.name;
                         let job_els: Vec<AnyElement> = stage
                             .jobs
                             .into_iter()
-                            .map(|job| {
-                                let doc = Doc::Job {
-                                    repo: repo.to_owned(),
-                                    project: p.project.clone(),
-                                    pipeline: Some(pid),
-                                    id: job.id,
-                                    name: job.name.clone(),
-                                };
-                                ui::card_button(("room.ci.job", job.id), cx)
-                                    .test_support()
-                                    .w_full()
-                                    .gap(space::SM)
-                                    .px(space::MD)
-                                    .py(space::XS)
-                                    .on_hint_click(move |_, window, cx| {
-                                        ui::overlay::close(window, cx);
-                                        dock::open_doc(doc.clone(), true, window, cx);
-                                    })
-                                    .child(ui::signal_dot(pipeline_signal(&job.status), cx))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(text::small())
-                                            .text_color(t.fg)
-                                            .child(job.name),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(text::label())
-                                            .text_color(t.muted)
-                                            .child(forge::name(&job.status)),
-                                    )
-                                    .into_any_element()
-                            })
+                            .map(|job| job_row(&stage_name, false, job))
                             .collect();
                         div()
                             .flex()
                             .flex_col()
-                            .gap(space::XS)
-                            .child(
+                            .gap(space::XXS)
+                            .pt(space::XS)
+                            .child({
+                                let heading = SharedString::from(stage_name.to_uppercase());
                                 div()
+                                    .px(space::SM)
                                     .text_size(text::label())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.muted)
-                                    .child(stage.name.to_uppercase()),
-                            )
+                                    .child(heading.clone().test_text(heading))
+                            })
                             .children(job_els)
                             .into_any_element()
                     })
@@ -1102,7 +1175,7 @@ impl CiState {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::SM)
                     .child(
                         div()
                             .flex()
@@ -1128,7 +1201,7 @@ impl CiState {
                                 forge::name(&p.status)
                             )),
                     )
-                    .children(stage_els)
+                    .child(div().flex().flex_col().gap(space::XXS).children(stage_els))
                     .into_any_element()
             }
             _ => div().into_any_element(),
@@ -1496,7 +1569,6 @@ impl ProcessesState {
                     .unwrap_or_default();
                 let (act_repo, act_name) = (repo.to_owned(), name.to_owned());
                 let (log_repo, log_name) = (repo.to_owned(), name.to_owned());
-                let tab_repo = repo.to_owned();
                 let (signal, state_text, detail_text, repo_name) = match found {
                     Some(p) => (p.signal, p.state_text, p.detail, p.repo_name),
                     None => (
@@ -1576,22 +1648,95 @@ impl ProcessesState {
                     Some(col) => format!("{repo_name} · {state_text} · {col} · {detail_text}"),
                     None => format!("{repo_name} · {state_text} · {detail_text}"),
                 };
+                let name_tip = SharedString::from(name.to_owned());
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::SM)
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
+                            .justify_between()
                             .gap(space::SM)
-                            .child(ui::signal_dot(signal, cx))
                             .child(
                                 div()
-                                    .text_size(text::title())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.fg)
-                                    .child(name.to_owned()),
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .child(ui::signal_dot(signal, cx))
+                                    .child(
+                                        div()
+                                            .id("room.proc.title")
+                                            .test_support()
+                                            .min_w_0()
+                                            .truncate()
+                                            .tooltip(move |w, cx| {
+                                                let tip = name_tip.clone();
+                                                Tooltip::element(move |_, _| {
+                                                    tip.clone().test_text(tip.clone())
+                                                })
+                                                .build(w, cx)
+                                            })
+                                            .text_size(text::title())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.fg)
+                                            .child(name.to_owned()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(space::XS)
+                                    .child(if running {
+                                        ui::quiet_button("room.proc.stop", "Stop", cx)
+                                            .test_support()
+                                            .h(segment::height())
+                                            .on_hint_click(move |_, _, cx| {
+                                                processes::control(
+                                                    &scope,
+                                                    act_repo.clone(),
+                                                    act_name.clone(),
+                                                    ProcOp::Stop,
+                                                    cx,
+                                                );
+                                            })
+                                            .into_any_element()
+                                    } else {
+                                        ui::primary_button("room.proc.start", "Start", cx)
+                                            .test_support()
+                                            .h(segment::height())
+                                            .on_hint_click(move |_, _, cx| {
+                                                processes::control(
+                                                    &scope,
+                                                    act_repo.clone(),
+                                                    act_name.clone(),
+                                                    ProcOp::Start,
+                                                    cx,
+                                                );
+                                            })
+                                            .into_any_element()
+                                    })
+                                    .children(port_button)
+                                    .child(
+                                        ui::quiet_button("room.proc.log", "Log", cx)
+                                            .test_support()
+                                            .h(segment::height())
+                                            .on_hint_click(move |_, window, cx| {
+                                                ui::overlay::close(window, cx);
+                                                processes::show_run(
+                                                    log_repo.clone(),
+                                                    log_name.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                    ),
                             ),
                     )
                     .child(
@@ -1601,77 +1746,10 @@ impl ProcessesState {
                             .text_color(t.muted)
                             .child(meta_line),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(if running {
-                                ui::quiet_button("room.proc.stop", "Stop", cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .on_hint_click(move |_, _, cx| {
-                                        processes::control(
-                                            &scope,
-                                            act_repo.clone(),
-                                            act_name.clone(),
-                                            ProcOp::Stop,
-                                            cx,
-                                        );
-                                    })
-                                    .into_any_element()
-                            } else {
-                                ui::primary_button("room.proc.start", "Start", cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .on_hint_click(move |_, _, cx| {
-                                        processes::control(
-                                            &scope,
-                                            act_repo.clone(),
-                                            act_name.clone(),
-                                            ProcOp::Start,
-                                            cx,
-                                        );
-                                    })
-                                    .into_any_element()
-                            })
-                            .children(port_button)
-                            .child(
-                                ui::quiet_button("room.proc.log", "Log", cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .on_hint_click(move |_, window, cx| {
-                                        ui::overlay::close(window, cx);
-                                        processes::show_run(
-                                            log_repo.clone(),
-                                            log_name.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                            )
-                            .child(
-                                ui::quiet_button("room.processes.manage", "Open Processes…", cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .on_hint_click(move |_, window, cx| {
-                                        ui::overlay::close(window, cx);
-                                        dock::open_doc(
-                                            Doc::Process {
-                                                repo: tab_repo.clone(),
-                                            },
-                                            true,
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                            ),
-                    )
                     .when(!log_lines.is_empty(), |d| {
                         d.child(
                             ui::card_inset(div(), cx)
-                                .p(space::MD)
+                                .p(space::SM)
                                 .flex()
                                 .flex_col()
                                 .gap(space::XXS)
@@ -1695,47 +1773,68 @@ impl ProcessesState {
                     left: Side::Head,
                     right: Side::Worktree,
                 };
+                let path_tip = SharedString::from(path.to_owned());
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::SM)
                     .child(
                         div()
-                            .font_family(mono(cx))
-                            .text_size(text::title())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child(path.to_owned()),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(space::SM)
+                            .child(
+                                div()
+                                    .id("room.file.title")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .tooltip(move |w, cx| {
+                                        let tip = path_tip.clone();
+                                        Tooltip::element(move |_, _| {
+                                            tip.clone().test_text(tip.clone())
+                                        })
+                                        .build(w, cx)
+                                    })
+                                    .font_family(mono(cx))
+                                    .text_size(text::title())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .child(path.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(space::XS)
+                                    .child(
+                                        ui::primary_button("room.file.open", "Open file", cx)
+                                            .test_support()
+                                            .h(segment::height())
+                                            .on_hint_click(move |_, window, cx| {
+                                                open_source(&open_repo, &open_path, window, cx);
+                                            }),
+                                    )
+                                    .child(
+                                        ui::quiet_button("room.file.diff", "Show diff", cx)
+                                            .test_support()
+                                            .h(segment::height())
+                                            .on_hint_click(move |_, window, cx| {
+                                                ui::overlay::close(window, cx);
+                                                show_diff(cx, diff.clone(), true);
+                                            }),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
                             .text_size(text::small())
                             .text_color(t.muted)
                             .child(Workspace::get(cx).name_of(repo).to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                ui::primary_button("room.file.open", "Open file", cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .on_hint_click(move |_, window, cx| {
-                                        open_source(&open_repo, &open_path, window, cx);
-                                    }),
-                            )
-                            .child(
-                                ui::quiet_button("room.file.diff", "Show diff", cx)
-                                    .test_support()
-                                    .h(segment::height())
-                                    .on_hint_click(move |_, window, cx| {
-                                        ui::overlay::close(window, cx);
-                                        show_diff(cx, diff.clone(), true);
-                                    }),
-                            ),
                     )
                     .into_any_element()
             }

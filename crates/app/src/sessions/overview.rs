@@ -38,7 +38,7 @@ use crate::{actions, chat, search, shell, util};
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
 use ui::theme::{mono, room as room_size, segment};
-use ui::{self, GAP, Signal, radius, space, text, theme, tree};
+use ui::{self, Signal, radius, space, text, theme, tree};
 
 use activity::OverviewActivity;
 
@@ -236,7 +236,7 @@ impl NamedOverview {
 impl Render for Overview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if Workspace::get(cx).session_id() == MAIN {
-            let body = self.checkouts(cx);
+            let body = self.checkouts(window, cx);
             div()
                 .id("session.overview")
                 .test_support()
@@ -244,7 +244,7 @@ impl Render for Overview {
                 .min_w_0()
                 .overflow_y_scroll()
                 .text_size(text::heading())
-                .p(GAP * 2.)
+                .p(space::LG)
                 .child(body)
         } else {
             let body = self.session(window, cx);
@@ -438,6 +438,9 @@ impl Overview {
         let commits = room::session_commits(&repos, named.activity.monitors(), cx);
         let findings_count =
             room::session_council_finding_count(&repos, &session_id, named.activity.monitors(), cx);
+        let commits_el = named
+            .details_open
+            .then(|| room::commits_section(&commits, repos.len() > 1, window, cx));
 
         let mut changed_count = 0usize;
         let mut docs_count = 0usize;
@@ -717,7 +720,7 @@ impl Overview {
                     &named.expanded_chats,
                     cx,
                 ))
-                .child(room::commits_section(&commits, repos.len() > 1, cx))
+                .children(commits_el)
             });
 
         let left_body = div()
@@ -1003,6 +1006,38 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
                     )
                 }),
         )
+}
+
+struct ActionFocus {
+    handle: FocusHandle,
+    _subs: [Subscription; 2],
+}
+
+pub(super) fn action_focus(
+    key: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (FocusHandle, bool) {
+    let state = window.use_keyed_state(key.into(), cx, |window, cx| {
+        let handle = cx.focus_handle().tab_index(0).tab_stop(true);
+        let subs = [
+            cx.on_focus_in(&handle, window, |_, window, cx| {
+                window.refresh();
+                cx.notify();
+            }),
+            cx.on_focus_out(&handle, window, |_, _, window, cx| {
+                window.refresh();
+                cx.notify();
+            }),
+        ];
+        ActionFocus {
+            handle,
+            _subs: subs,
+        }
+    });
+    let handle = state.read(cx).handle.clone();
+    let focused = handle.is_focused(window);
+    (handle, focused)
 }
 
 pub(super) fn section_label<L: Into<SharedString>>(

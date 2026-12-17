@@ -9,7 +9,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, PromptLevel, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    Styled, Subscription, Task, Window, div, prelude::FluentBuilder, relative,
 };
 use kernel::activity::Activity;
 use kernel::calls::{ChatAction, CouncilAction, ScopeId};
@@ -26,10 +26,9 @@ use crate::chat::board::{self, Card, CardKind, Lane};
 use crate::shell::popups::{NoteOpen, QuickLookItem, ask_sheet, open_quick_look};
 use crate::{chat, dock, keymap, util};
 use ui::key_hints::HintClick;
-use ui::theme::{mono, room as room_size, segment};
+use ui::theme::{mono, room as room_size};
 use ui::{self, Signal, radius, space, text, theme, tree};
 
-const DONE_LIMIT: usize = 6;
 const LANES: [Lane; 4] = [Lane::Planned, Lane::Working, Lane::NeedsYou, Lane::Done];
 
 #[derive(Default)]
@@ -96,8 +95,8 @@ impl Snapshot {
             .cloned()
             .collect();
         let done_total = lanes[3].len();
-        if !state.done_expanded && lanes[3].len() > DONE_LIMIT {
-            lanes[3].truncate(DONE_LIMIT);
+        if !state.done_expanded {
+            lanes[3].clear();
         }
         Self {
             conductors,
@@ -1721,28 +1720,54 @@ pub(super) fn board_view(
             )
     });
 
-    let lane_views: Vec<AnyElement> = LANES
-        .iter()
-        .enumerate()
-        .map(|(li, lane)| {
-            render_lane(
+    let mut active_lanes = Vec::new();
+    let mut empty_pills = Vec::new();
+    for (li, lane) in LANES[..3].iter().enumerate() {
+        if snap.lanes[li].is_empty() {
+            empty_pills.push(render_empty_pill(*lane, cx));
+        } else {
+            active_lanes.push(render_lane(
                 li + 1,
                 *lane,
                 &snap.lanes[li],
-                if *lane == Lane::Done {
-                    snap.done_total
-                } else {
-                    snap.lanes[li].len()
-                },
                 selected,
                 snap.multi_conductor,
                 stacked,
-                done_expanded,
                 now,
                 cx,
-            )
-        })
-        .collect();
+            ));
+        }
+    }
+    if snap.done_total == 0 {
+        empty_pills.push(render_empty_pill(Lane::Done, cx));
+    }
+
+    let empty_strip = (!empty_pills.is_empty()
+        && (!stacked || (active_lanes.is_empty() && snap.done_total == 0)))
+        .then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .min_w_0()
+                .items_center()
+                .gap(space::XS)
+                .children(empty_pills)
+        });
+
+    let done_section = (snap.done_total > 0).then(|| {
+        render_done_section(
+            &snap.lanes[3],
+            snap.done_total,
+            selected,
+            snap.multi_conductor,
+            stacked,
+            done_expanded,
+            active_lanes.is_empty(),
+            now,
+            cx,
+        )
+    });
 
     let lanes_container = if stacked {
         div()
@@ -1754,18 +1779,34 @@ pub(super) fn board_view(
             .when(!narrow, |d| d.flex_1().min_h_0().overflow_y_scroll())
             .p(space::MD)
             .gap(space::MD)
-            .children(lane_views)
+            .children(empty_strip)
+            .children(active_lanes)
+            .children(done_section)
     } else {
+        let has_active = !active_lanes.is_empty();
         div()
             .id("room.board.lanes")
             .test_support()
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .p(space::MD)
-            .gap(space::MD)
-            .children(lane_views)
+            .gap(space::SM)
+            .children(empty_strip)
+            .when(has_active, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .gap(space::MD)
+                        .children(active_lanes),
+                )
+            })
+            .children(done_section)
     };
 
     let board_this = cx.weak_entity();
@@ -1797,42 +1838,62 @@ pub(super) fn board_view(
         .into_any_element()
 }
 
+fn lane_meta(lane: Lane) -> (&'static str, &'static str, Signal) {
+    match lane {
+        Lane::Planned => ("room.board.lane.planned", "Planned", Signal::Neutral),
+        Lane::Working => ("room.board.lane.working", "Working", Signal::Pulse),
+        Lane::NeedsYou => ("room.board.lane.needsYou", "Needs you", Signal::Wait),
+        Lane::Done => ("room.board.lane.done", "Done", Signal::Ready),
+    }
+}
+
+fn render_empty_pill(lane: Lane, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let (id, title, _) = lane_meta(lane);
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(format!("{title} · 0"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::XS)
+        .px(space::SM)
+        .py(space::XXS)
+        .rounded(radius::ITEM)
+        .bg(t.card_inset)
+        .child(ui::signal_dot(Signal::Neutral, cx))
+        .child(
+            div()
+                .text_size(text::label())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.muted)
+                .child(title.to_uppercase()),
+        )
+        .child(
+            div()
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child("0"),
+        )
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_lane(
     lane_num: usize,
     lane: Lane,
     cards: &[Card],
-    total: usize,
     selected: Option<(usize, usize)>,
     multi_conductor: bool,
     stacked: bool,
-    done_expanded: bool,
     now: i64,
     cx: &Context<Overview>,
 ) -> AnyElement {
     let t = theme(cx);
-    let (id, title, signal) = match lane {
-        Lane::Planned => ("room.board.lane.planned", "Planned", Signal::Neutral),
-        Lane::Working => ("room.board.lane.working", "Working", Signal::Pulse),
-        Lane::NeedsYou => ("room.board.lane.needsYou", "Needs you", Signal::Wait),
-        Lane::Done => ("room.board.lane.done", "Done", Signal::Ready),
-    };
-    let extra_done = (lane == Lane::Done && total > DONE_LIMIT).then(|| {
-        let label = if done_expanded {
-            "Show fewer (o)".into()
-        } else {
-            format!("+{} more (o)", total - cards.len())
-        };
-        ui::quiet_button("room.board.done.more", label, cx)
-            .test_support()
-            .h(segment::height())
-            .on_hint_click(cx.listener(|this, _, _, cx| {
-                if let Some(named) = this.named.as_mut() {
-                    named.board.done_expanded = !named.board.done_expanded;
-                    cx.notify();
-                }
-            }))
-    });
+    let (id, title, signal) = lane_meta(lane);
+    let total = cards.len();
 
     let header = div()
         .flex()
@@ -1848,10 +1909,7 @@ fn render_lane(
                 .min_w_0()
                 .items_center()
                 .gap(space::XS)
-                .child(ui::signal_dot(
-                    if total > 0 { signal } else { Signal::Neutral },
-                    cx,
-                ))
+                .child(ui::signal_dot(signal, cx))
                 .child(
                     div()
                         .min_w_0()
@@ -1881,6 +1939,7 @@ fn render_lane(
                 card,
                 selected == Some((lane_num, idx)),
                 multi_conductor,
+                false,
                 now,
                 cx,
             )
@@ -1892,20 +1951,9 @@ fn render_lane(
         .flex()
         .flex_col()
         .min_w_0()
-        .gap(space::SM)
+        .gap(space::XS)
         .when(!stacked, |d| d.flex_1().min_h_0().overflow_y_scroll())
-        .when(items.is_empty(), |d| {
-            d.child(
-                div()
-                    .px(space::SM)
-                    .py(space::XS)
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child("—"),
-            )
-        })
-        .children(items)
-        .children(extra_done);
+        .children(items);
 
     div()
         .id(id)
@@ -1914,7 +1962,7 @@ fn render_lane(
         .flex()
         .flex_col()
         .min_w_0()
-        .gap(space::SM)
+        .gap(space::XS)
         .when(!stacked, |d| {
             d.flex_1()
                 .min_h_0()
@@ -1927,17 +1975,139 @@ fn render_lane(
         .into_any_element()
 }
 
-fn render_card(
-    lane_num: usize,
-    idx: usize,
-    card: &Card,
-    is_selected: bool,
+#[allow(clippy::too_many_arguments)]
+fn render_done_section(
+    cards: &[Card],
+    total: usize,
+    selected: Option<(usize, usize)>,
     multi_conductor: bool,
+    stacked: bool,
+    expanded: bool,
+    fill: bool,
     now: i64,
     cx: &Context<Overview>,
 ) -> AnyElement {
     let t = theme(cx);
-    let key = card.key.clone();
+    let (id, title, signal) = lane_meta(Lane::Done);
+    let label = format!("Done · {total} (o)");
+    let toggle = ui::pressable("room.board.done.more")
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_expanded(expanded)
+        .w_full()
+        .min_w_0()
+        .justify_between()
+        .gap(space::XS)
+        .px(space::SM)
+        .py(space::XS)
+        .rounded(radius::ITEM)
+        .hover(|s| s.bg(t.hover))
+        .on_hint_click(cx.listener(|this, _, _, cx| {
+            if let Some(named) = this.named.as_mut() {
+                named.board.done_expanded = !named.board.done_expanded;
+                cx.notify();
+            }
+        }))
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(space::XS)
+                .child(tree::chevron(expanded))
+                .child(ui::signal_dot(signal, cx))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::label())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child(title.to_uppercase()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::XS)
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(format!("{total} · o")),
+        );
+
+    let items: Vec<AnyElement> = cards
+        .iter()
+        .enumerate()
+        .map(|(idx, card)| {
+            render_card(
+                4,
+                idx,
+                card,
+                selected == Some((4, idx)),
+                multi_conductor,
+                true,
+                now,
+                cx,
+            )
+        })
+        .collect();
+
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(format!("{title} · {total}"))
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(space::XS)
+        .rounded(radius::ITEM)
+        .bg(t.card_inset)
+        .when(!expanded, |d| d.flex_none())
+        .when(expanded && !stacked && fill, |d| d.flex_1().min_h_0())
+        .when(expanded && !stacked && !fill, |d| {
+            d.flex_initial().min_h_0().max_h(relative(0.45))
+        })
+        .child(toggle)
+        .when(expanded, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("{id}.list")))
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap(space::XXS)
+                    .px(space::XS)
+                    .pb(space::XS)
+                    .when(!stacked, |d| d.flex_1().min_h_0().overflow_y_scroll())
+                    .children(items),
+            )
+        })
+        .into_any_element()
+}
+
+struct CardParts {
+    glyph: &'static str,
+    glyph_color: gpui_kit::Hsla,
+    kind_badge: Option<String>,
+    detail: String,
+    age: Option<String>,
+    tooltip: String,
+    conductor_chip: Option<AnyElement>,
+}
+
+fn card_parts(
+    card: &Card,
+    multi_conductor: bool,
+    one_line: bool,
+    now: i64,
+    cx: &Context<Overview>,
+) -> CardParts {
+    let t = theme(cx);
+    let key = &card.key;
     let (glyph, glyph_color) = match card.lane {
         Lane::Planned => ("□", t.muted),
         Lane::Working => ("▣", t.accent),
@@ -1975,17 +2145,34 @@ fn render_card(
         .detail_shown
         .clone()
         .unwrap_or_else(|| detail_full.clone());
+    let age = card
+        .started
+        .map(|started_ms| util::age((now - started_ms / 1000).max(0)));
+
     let mut meta_parts = Vec::new();
+    if let Some(badge) = &kind_badge {
+        meta_parts.push(badge.clone());
+    }
     if let Some(repo) = &card.repo {
         meta_parts.push(repo.clone());
     }
-    if let Some(started_ms) = card.started {
-        meta_parts.push(util::age((now - started_ms / 1000).max(0)));
+    if let Some(age) = &age {
+        meta_parts.push(age.clone());
     }
     if card.tokens > 0 {
         meta_parts.push(format_tokens(card.tokens));
     }
-    let meta = meta_parts.join(" · ");
+    if let Some(cid) = &card.conductor {
+        meta_parts.push(format!("Conductor: {}", chat::name_of(cid, cx)));
+    }
+    let mut tip_lines = vec![card.title.clone()];
+    if !detail_full.is_empty() {
+        tip_lines.push(detail_full);
+    }
+    if !meta_parts.is_empty() {
+        tip_lines.push(meta_parts.join(" · "));
+    }
+    let tooltip = tip_lines.join("\n");
 
     let conductor_chip = multi_conductor
         .then_some(card.conductor.as_ref())
@@ -1993,16 +2180,17 @@ fn render_card(
         .map(|cid| {
             let name = chat::name_of(cid, cx);
             let filter_id = cid.clone();
-            ui::pressable(SharedString::from(format!(
+            ui::pressable_shrink(SharedString::from(format!(
                 "room.board.card.conductor.{key}"
             )))
             .test_support()
             .role(Role::Button)
             .aria_label(name.clone())
+            .max_w(relative(0.4))
             .px(space::XS)
             .py(space::XXS)
             .rounded(radius::BADGE)
-            .bg(t.card_inset)
+            .bg(if one_line { t.card } else { t.card_inset })
             .text_size(text::label())
             .text_color(t.muted)
             .hover(|s| s.bg(t.hover).text_color(t.fg))
@@ -2014,36 +2202,111 @@ fn render_card(
                 }
             }))
             .child(div().min_w_0().truncate().child(name))
+            .into_any_element()
         });
 
-    let title_tip = card.title.clone();
-    let status_tip = detail_full;
+    CardParts {
+        glyph,
+        glyph_color,
+        kind_badge,
+        detail,
+        age,
+        tooltip,
+        conductor_chip,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_card(
+    lane_num: usize,
+    idx: usize,
+    card: &Card,
+    is_selected: bool,
+    multi_conductor: bool,
+    one_line: bool,
+    now: i64,
+    cx: &Context<Overview>,
+) -> AnyElement {
+    let t = theme(cx);
+    let key = card.key.clone();
+    let parts = card_parts(card, multi_conductor, one_line, now, cx);
+    let tip = SharedString::from(parts.tooltip);
     let click_key = key.clone();
     let click_chat = card.conversation.clone();
     let click_kind = card.kind.clone();
     let click_ql = card.report.is_some().then(|| card_quick_look(card, cx));
 
-    ui::card(div(), cx)
+    let glyph = div()
+        .flex_none()
+        .text_size(text::small())
+        .text_color(parts.glyph_color)
+        .child(parts.glyph);
+    let title = div()
+        .id(SharedString::from(format!("room.board.card.title.{key}")))
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(text::small())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.fg)
+        .child(card.title.clone());
+    let status = div()
+        .id(SharedString::from(format!("room.board.card.status.{key}")))
+        .test_support()
+        .min_w_0()
+        .truncate()
+        .text_size(text::label())
+        .text_color(if card.lane == Lane::NeedsYou {
+            t.wait
+        } else {
+            t.muted
+        })
+        .when(one_line, |d| d.flex_initial().max_w(relative(0.4)))
+        .when(!one_line, |d| d.flex_1())
+        .child(parts.detail.clone());
+    let age = parts.age.map(|age| {
+        div()
+            .flex_none()
+            .font_family(mono(cx))
+            .text_size(text::label())
+            .text_color(t.muted)
+            .child(age)
+    });
+
+    let base = if one_line {
+        div().rounded(radius::ITEM).items_center().gap(space::SM)
+    } else {
+        ui::card(div(), cx)
+            .flex_col()
+            .overflow_hidden()
+            .gap(space::XXS)
+    };
+    let hover_bg = if one_line { t.hover } else { t.card_hover };
+
+    let el = base
         .id(SharedString::from(format!("room.board.card.{key}")))
         .test_support()
         .role(Role::Button)
         .tab_index(0)
         .aria_label(card.title.clone())
-        .aria_description(detail.clone())
+        .aria_description(parts.detail)
         .aria_selected(is_selected)
+        .tooltip(move |w, cx| {
+            let tip = tip.clone();
+            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
+        })
         .flex()
-        .flex_col()
         .flex_none()
         .w_full()
         .min_w_0()
-        .overflow_hidden()
-        .gap(space::XS)
-        .p(space::SM)
+        .px(space::SM)
+        .py(space::XS)
         .cursor_pointer()
         .when(is_selected, |d| {
             d.bg(t.selected).shadow(vec![ui::marker(cx)])
         })
-        .when(!is_selected, |d| d.hover(|s| s.bg(t.card_hover)))
+        .when(!is_selected, |d| d.hover(move |s| s.bg(hover_bg)))
         .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
         .on_hint_click(cx.listener(move |this, _, window, cx| {
             if let Some(named) = this.named.as_mut() {
@@ -2060,87 +2323,48 @@ fn render_card(
                 window,
                 cx,
             );
-        }))
+        }));
+    let el = if one_line {
+        el.child(glyph)
+            .child(title)
+            .child(status)
+            .children(age)
+            .children(parts.conductor_chip)
+    } else {
+        el.child(
+            div()
+                .flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(space::XS)
+                .child(glyph)
+                .child(title)
+                .when_some(parts.kind_badge, |d, badge| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .child(badge),
+                    )
+                })
+                .children(age),
+        )
         .child(
             div()
                 .flex()
                 .w_full()
                 .min_w_0()
-                .items_start()
+                .items_center()
+                .justify_between()
                 .gap(space::XS)
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(text::small())
-                        .text_color(glyph_color)
-                        .child(glyph),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("room.board.card.title.{key}")))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(text::small())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.fg)
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .tooltip(move |w, cx| Tooltip::new(title_tip.clone()).build(w, cx))
-                        .child(card.title.clone()),
-                ),
+                .child(status)
+                .children(parts.conductor_chip),
         )
-        .when_some(kind_badge, |d, badge| {
-            d.child(
-                div()
-                    .font_family(mono(cx))
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(badge),
-            )
-        })
-        .child(
-            div()
-                .id(SharedString::from(format!("room.board.card.status.{key}")))
-                .test_support()
-                .w_full()
-                .min_w_0()
-                .text_size(text::label())
-                .text_color(if card.lane == Lane::NeedsYou {
-                    t.wait
-                } else {
-                    t.muted
-                })
-                .line_clamp(2)
-                .text_ellipsis()
-                .tooltip(move |w, cx| Tooltip::new(status_tip.clone()).build(w, cx))
-                .child(detail),
-        )
-        .when(!meta.is_empty() || conductor_chip.is_some(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::XS)
-                    .when(!meta.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(meta),
-                        )
-                    })
-                    .children(conductor_chip),
-            )
-        })
-        .into_any_element()
+    };
+    el.into_any_element()
 }
 
 fn format_tokens(n: u64) -> String {

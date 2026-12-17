@@ -452,6 +452,19 @@ fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestA
     });
 
     app.click("rail.session.main");
+    app.update(|w, cx| w.hover("overview.repositories", cx));
+    assert!(!app.find(("overview.log", ix)).unwrap().visible());
+    let mut visited = Vec::new();
+    while !app.find(("overview.log", ix)).unwrap().visible() {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(
+            !visited.contains(&focus),
+            "Tab must reveal checkout hover actions without mouse hover"
+        );
+        visited.push(focus);
+        app.press("tab");
+    }
+
     choose(app, "overview.switch", "Switch branch");
     wait_until(app, |app| app.find("branches.picker.filter").is_some());
     assert_eq!(
@@ -530,9 +543,27 @@ fn the_overview_keeps_checkout_problems_visible_and_folds_only_verified_clean_on
         .bounds()
         .size
         .height;
+    assert!(cx.find(("overview.sync", dirty)).is_none());
+    let dirty_upstream = cx.find(("overview.upstream", dirty)).unwrap();
+    let dirty_log = cx.find(("overview.log", dirty)).unwrap().bounds();
+    assert!(
+        dirty_upstream.bounds().right() > dirty_log.left()
+            && dirty_log.size.height >= ui::theme::control::height() - px(1.),
+        "upstream reclaims the actions column and hover slot keeps row height: up={:?} log={dirty_log:?}",
+        dirty_upstream.bounds()
+    );
+    assert_eq!(dirty_upstream.label(), Some("origin/main"));
     assert_eq!(
-        label(cx, ("overview.sync", dirty)).as_deref(),
+        dirty_upstream.description(),
         Some("Up to date with origin/main")
+    );
+    cx.update(|w, cx| w.hover(("overview.upstream", dirty), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    settle(cx);
+    assert!(
+        painted(cx, "Up to date with origin/main").is_some(),
+        "upstream tooltip should carry moved sync status"
     );
     let top =
         |cx: &mut VisualTestContext, i| cx.find(("overview.repository", i)).unwrap().bounds().top();
@@ -551,6 +582,13 @@ fn the_overview_keeps_checkout_problems_visible_and_folds_only_verified_clean_on
         Some("origin/main")
     );
     assert!(label(cx, ("overview.sync", gone)).unwrap().contains("gone"));
+    let gone_sync = cx.find(("overview.sync", gone)).unwrap().bounds();
+    let gone_up = cx.find(("overview.upstream", gone)).unwrap().bounds();
+    assert!(
+        (gone_sync.top() - gone_up.top()).abs() <= px(4.)
+            && gone_sync.right() <= gone_up.left() + px(1.),
+        "sync and upstream share one line: sync={gone_sync:?} up={gone_up:?}"
+    );
 
     cx.simulate_resize(size(px(400.), px(900.)));
     wait_until(cx, |cx| cx.find("overview.column.local").is_none());
