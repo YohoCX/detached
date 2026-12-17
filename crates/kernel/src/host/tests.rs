@@ -2384,3 +2384,133 @@ fn external_docs_resolve_for_chats_and_are_hidden_from_council_and_untrusted(
         assert!(r["data"]["externalDoc"].is_null());
     }
 }
+
+#[gpui::test]
+fn plugin_playbooks_list_and_resolve_for_trusted_sessions_only_and_lose_to_repo(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::plugins;
+    use detached_core::store::{Kind as StoreKind, RepoStore};
+
+    let (dir, _forge, a, _) = boot(cx);
+    let core = cx.read(|cx| crate::core(cx).clone());
+
+    let src = dir.path().join("team-conventions");
+    std::fs::create_dir_all(src.join("playbooks")).unwrap();
+    std::fs::write(
+        src.join("plugin.toml"),
+        "detached = 2\nid = \"team-conventions\"\nname = \"Team Conventions\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("playbooks/incident.md"),
+        "# Incident\nPlugin incident steps.",
+    )
+    .unwrap();
+    let p = plugins::install(&core, &src, &plugins::Scope::Global).unwrap();
+    plugins::set_on(&core, &p, true).unwrap();
+    plugins::accept(&core, &p).unwrap();
+
+    let mission = Identity {
+        can: &["mission", "assemble"],
+        repos: Some(vec![]),
+        ..Identity::owner()
+    };
+    for (label, who) in [
+        ("chat", Identity::of(Kind::Chat, &a)),
+        ("mission", mission),
+        ("worker", Identity::fix()),
+    ] {
+        let listed = ask(cx, &who, "{ playbooks { name source plugin title } }");
+        assert!(listed.get("errors").is_none(), "{label}: {listed}");
+        let rows = listed["data"]["playbooks"].as_array().unwrap();
+        assert!(
+            rows.contains(&json!({
+                "name": "team-conventions:incident",
+                "source": "PLUGIN",
+                "plugin": "Team Conventions",
+                "title": "Incident",
+            })),
+            "{label}: {listed}"
+        );
+        let read = ask(
+            cx,
+            &who,
+            r#"{ playbook(name: "team-conventions:incident") }"#,
+        );
+        assert!(read.get("errors").is_none(), "{label}: {read}");
+        assert!(
+            read["data"]["playbook"]
+                .as_str()
+                .unwrap()
+                .contains("Plugin incident steps."),
+            "{label}: {read}"
+        );
+    }
+
+    let council = Identity::participant(
+        &a,
+        Scope {
+            run: "r1".into(),
+            participant: "p1".into(),
+            finding: None,
+        },
+        &["report_finding", "done"],
+    );
+    for (label, who) in [
+        ("verifier", Identity::of(Kind::Verifier, &a)),
+        ("untrusted", Identity::of(Kind::Untrusted, &a)),
+        ("draft", Identity::of(Kind::Draft, &a)),
+        ("council", council),
+    ] {
+        let listed = ask(cx, &who, "{ playbooks { name source plugin } }");
+        assert!(listed.get("errors").is_none(), "{label}: {listed}");
+        assert!(
+            !listed["data"]["playbooks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "team-conventions:incident"),
+            "{label}: {listed}"
+        );
+        let read = ask(
+            cx,
+            &who,
+            r#"{ playbook(name: "team-conventions:incident") }"#,
+        );
+        assert!(read.get("errors").is_some(), "{label}: {read}");
+    }
+
+    let store = RepoStore::open(&core, std::path::Path::new(&a)).unwrap();
+    let files = [(
+        std::path::PathBuf::from("incident.md"),
+        b"# Repo Incident\nRepo override steps.".to_vec(),
+    )]
+    .into();
+    store
+        .write(&core, StoreKind::Playbooks, "team-conventions", &files)
+        .unwrap();
+    let chat = Identity::of(Kind::Chat, &a);
+    let q = format!(
+        r#"{{ playbooks(repo: {a:?}) {{ name source plugin title }} playbook(name: "team-conventions:incident", repo: {a:?}) }}"#
+    );
+    let out = ask(cx, &chat, &q);
+    assert!(out.get("errors").is_none(), "{out}");
+    assert!(
+        out["data"]["playbook"]
+            .as_str()
+            .unwrap()
+            .contains("Repo override steps."),
+        "{out}"
+    );
+    let rows = out["data"]["playbooks"].as_array().unwrap();
+    assert!(
+        rows.contains(&json!({
+            "name": "team-conventions:incident",
+            "source": "LOCAL",
+            "plugin": null,
+            "title": "Repo Incident",
+        })),
+        "{out}"
+    );
+}

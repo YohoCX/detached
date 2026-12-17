@@ -18,10 +18,11 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 
 ## Public API
 - `Manifest` — `plugin.toml`: `detached = 1 | 2`, `id`, `name`, optional `tabs`, `actions`,
-  `schedules`, `worktree`, `themes`; `detached = 2` also adds `[mcp]` (`run`, optional `prefix` ≤
-  16, `tools`, `always_confirm`, `exposure = "direct" | "search"`, `binary.<target>` with `url`,
-  `sha256`, `size`), `[docs]` (optional `run` sharing `[mcp]` when omitted or matching),
-  `[[secrets]]` (with optional `default`), and `[[hooks]]`.
+  `schedules`, `worktree`, `themes`, `settings` (`[[settings]]`: `key`, `title`,
+  `kind = "string" | "bool" | "enum"`, `options`, `default`); `detached = 2` also adds `[mcp]`
+  (`run`, optional `prefix` ≤ 16, `tools`, `always_confirm`, `exposure = "direct" | "search"`,
+  `binary.<target>` with `url`, `sha256`, `size`), `[docs]` (optional `run` sharing `[mcp]` when
+  omitted or matching), `[[secrets]]` (with optional `default`), and `[[hooks]]`.
 - `plugins::log` — per-`(scope, id)` 256 KB ring log under `cache_dir/plugins` recording MCP/docs
   stderr, command runs (argv, exit, duration), hook runs, dev reloads and errors with plugin secret
   values redacted.
@@ -49,13 +50,15 @@ resolves the commands their tabs and worktree recipes run. The UI side is
     overrides, validates `initialize` and `tools/list` (or one `tools/call`), prints latency and
     redacted stderr (`--hook` reports that `[[hooks]]` is not on this branch yet).
 - `list(state, ws)` — global installs plus the workspace's (including in-memory `dev` links), with
-  `State` (`Off`, `On`, `Consent`, `Broken`), `shadowed` and `dev`; `active(state, ws, id)` — the
-  unshadowed install of an id.
+  `State` (`Off`, `On`, `Consent`, `Broken`), `shadowed`, `dev`, and saved `settings`;
+  `active(state, ws, id)` — the unshadowed install of an id.
 - `install(state, from, scope)` copies a folder in the off state; `add_dev(state, from, scope)`
   links a local folder in memory only (not copied, never persisted, active without consent prompts);
   `dev_dirs` / `reload_dev` watch and reload dev plugins and restart running MCP servers; `update`
-  replaces the copy of the same id and keeps its entry; `set_on`, `accept` (the listed hash),
-  `remove` (unlinks dev plugins without deleting disk files; deletes copies for installs).
+  replaces the copy of the same id and keeps its entry; `set_on`, `set_setting`, `accept` (the
+  listed hash), `remove` (unlinks dev plugins without deleting disk files; deletes copies for
+  installs).
+- `setting_env(state, scope, manifest)` — `PLUGIN_OPT_<UPPER_KEY>` pairs for a plugin's declared settings.
 - `provider(state, ws)` — the worktree provider; `Plugin::provider()` / `Provider::load(state)`
   record and reload the one a session used.
 - `spec`, `with_spec`, `execute(…, confirmed, cancel)` — resolve and spawn a `Cmd` after the
@@ -85,8 +88,11 @@ resolves the commands their tabs and worktree recipes run. The UI side is
    copy) and `removes` (text shown at cleanup). With `profile`, install's stdout must be a JSON
    object of strings, saved as encrypted checkout overrides for that profile.
 8. `themes` are paths in the folder; enabled global installs add them to Appearance.
-9. `skills/<name>/SKILL.md` (with sibling files) contributes `Source::Plugin` skills once the
-   plugin is enabled and consented ([decision](../../../decisions/2026-12-17-plugin-skills.md)).
+9. `skills/<name>/SKILL.md` (with sibling files) contributes `Source::Plugin` skills and
+   `playbooks/<name>.md` contributes `<plugin-id>:<name>` mission playbooks once the plugin is
+   enabled and consented ([decision](../../../decisions/2026-12-17-plugin-skills.md)).
+10. `[[settings]]` values persist in the plugin's `settings` map inside the `plugins` block of
+    `settings.json` and reach every command and server of that plugin as `PLUGIN_OPT_<UPPER_KEY>`.
 
 ## Gotchas
 - Consent covers the copied files only; programs found on PATH can change on their own.

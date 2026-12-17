@@ -84,6 +84,8 @@ pub struct Manifest {
     pub secrets: Vec<Secret>,
     #[serde(default)]
     pub hooks: Vec<Hook>,
+    #[serde(default)]
+    pub settings: Vec<SettingDef>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -190,6 +192,109 @@ impl Hook {
         self.on.iter().any(|e| e == event)
             && (self.branches.is_empty()
                 || branch.is_some_and(|b| self.branches.iter().any(|g| glob_match(g, b))))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingDef {
+    pub key: String,
+    pub title: String,
+    pub kind: SettingKind,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub default: Option<SettingValue>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingKind {
+    String,
+    Bool,
+    Enum,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SettingValue {
+    Bool(bool),
+    String(String),
+}
+
+impl SettingValue {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::String(s) => s,
+            Self::Bool(true) => "true",
+            Self::Bool(false) => "false",
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            Self::String(_) => None,
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        match value {
+            Value::Bool(b) => Some(Self::Bool(*b)),
+            Value::String(s) => Some(Self::String(s.clone())),
+            _ => None,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Bool(b) => Value::Bool(*b),
+            Self::String(s) => Value::String(s.clone()),
+        }
+    }
+}
+
+fn setting_values(raw: &BTreeMap<String, Value>) -> BTreeMap<String, SettingValue> {
+    raw.iter()
+        .filter_map(|(k, v)| Some((k.clone(), SettingValue::from_json(v)?)))
+        .collect()
+}
+
+impl SettingDef {
+    pub fn env_key(&self) -> String {
+        format!("PLUGIN_OPT_{}", self.key.to_ascii_uppercase())
+    }
+
+    pub fn default_value(&self) -> SettingValue {
+        if let Some(d) = &self.default
+            && self.accepts(d)
+        {
+            return d.clone();
+        }
+        match self.kind {
+            SettingKind::String => SettingValue::String(String::new()),
+            SettingKind::Bool => SettingValue::Bool(false),
+            SettingKind::Enum => {
+                SettingValue::String(self.options.first().cloned().unwrap_or_default())
+            }
+        }
+    }
+
+    pub fn accepts(&self, value: &SettingValue) -> bool {
+        match (self.kind, value) {
+            (SettingKind::String, SettingValue::String(_)) => true,
+            (SettingKind::Bool, SettingValue::Bool(_)) => true,
+            (SettingKind::Enum, SettingValue::String(s)) => self.options.contains(s),
+            _ => false,
+        }
+    }
+
+    pub fn resolve(&self, saved: &BTreeMap<String, SettingValue>) -> SettingValue {
+        saved
+            .get(&self.key)
+            .filter(|v| self.accepts(v))
+            .cloned()
+            .unwrap_or_else(|| self.default_value())
     }
 }
 
@@ -360,6 +465,8 @@ pub struct Plugin {
     /// Installed or updated from the signed catalog.
     #[serde(default)]
     pub from_catalog: bool,
+    #[serde(default)]
+    pub settings: BTreeMap<String, SettingValue>,
 }
 
 #[derive(Default)]
@@ -371,6 +478,7 @@ struct DevEntry {
     on: bool,
     hash: String,
     error: Option<String>,
+    settings: BTreeMap<String, SettingValue>,
 }
 
 impl DevRegistry {
@@ -393,6 +501,16 @@ impl DevRegistry {
         let mut map = self.0.lock().unwrap();
         if let Some(entry) = map.get_mut(&(scope.clone(), id.to_owned())) {
             entry.on = on;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_setting(&self, scope: &Scope, id: &str, key: String, value: SettingValue) -> bool {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(&(scope.clone(), id.to_owned())) {
+            entry.settings.insert(key, value);
             true
         } else {
             false
@@ -460,6 +578,8 @@ struct Entry {
     hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<Source>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    settings: BTreeMap<String, Value>,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
 }
@@ -548,6 +668,10 @@ impl Plugin {
 
     pub fn mcp_prefix(&self) -> &str {
         self.manifest.mcp_prefix()
+    }
+
+    pub fn setting_value(&self, def: &SettingDef) -> SettingValue {
+        def.resolve(&self.settings)
     }
 }
 
@@ -737,6 +861,7 @@ pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
                 on: true,
                 hash: hash.clone(),
                 error: None,
+                settings: BTreeMap::new(),
             },
         );
     }
@@ -759,6 +884,7 @@ pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
         git: None,
         dev: true,
         from_catalog: false,
+        settings: BTreeMap::new(),
     })
 }
 
@@ -823,6 +949,7 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
                         git: None,
                         dev: true,
                         from_catalog: false,
+                        settings: prev.settings,
                     };
                     match mcp::test(state, &plugin, &Cancel::default()) {
                         Ok(tools) => log::line(
@@ -954,6 +1081,76 @@ pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn set_setting(state: &AppState, p: &Plugin, key: &str, value: SettingValue) -> Result<()> {
+    if let Some(dev) = state.plugin_dev.get(&p.scope, &p.manifest.id) {
+        let lock = state.locks.get(&dev.dir);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (m, _) = load_dev(&dev.dir, &p.manifest.id)?;
+        let def = m
+            .settings
+            .iter()
+            .find(|s| s.key == key)
+            .ok_or_else(|| other(format!("{} has no setting {key}", m.name)))?;
+        if !def.accepts(&value) {
+            return Err(other(format!("Invalid value for setting {key}")));
+        }
+        if !state
+            .plugin_dev
+            .set_setting(&p.scope, &m.id, key.into(), value)
+        {
+            return Err(other("Dev plugin is no longer linked"));
+        }
+        state.plugin_rpc.stop(&p.scope, &m.id);
+        state.plugin_mcp.stop(&p.scope, &m.id);
+        return Ok(());
+    }
+    if p.dev {
+        return Err(other("Dev plugin is no longer linked"));
+    }
+    let id = {
+        let settings = crate::sessions::lock(state)?;
+        let dir = home(state, p)?;
+        let lock = state.locks.get(&dir);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (m, _, _) = load(&dir)?;
+        let def = m
+            .settings
+            .iter()
+            .find(|s| s.key == key)
+            .ok_or_else(|| other(format!("{} has no setting {key}", m.name)))?;
+        if !def.accepts(&value) {
+            return Err(other(format!("Invalid value for setting {key}")));
+        }
+        change(&settings, &p.scope, &m.id, |e| {
+            e.get_or_insert_default()
+                .settings
+                .insert(key.into(), value.to_json());
+        })?;
+        m.id
+    };
+    state.plugin_rpc.stop(&p.scope, &id);
+    state.plugin_mcp.stop(&p.scope, &id);
+    Ok(())
+}
+
+/// `PLUGIN_OPT_<KEY>` pairs for every declared setting of `manifest` in `scope`.
+pub fn setting_env(state: &AppState, scope: &Scope, manifest: &Manifest) -> Vec<(String, String)> {
+    let saved = match state.plugin_dev.get(scope, &manifest.id) {
+        Some(dev) => dev.settings,
+        None => setting_values(&entry(state, scope, &manifest.id).settings),
+    };
+    setting_env_from(&manifest.settings, &saved)
+}
+
+fn setting_env_from(
+    defs: &[SettingDef],
+    saved: &BTreeMap<String, SettingValue>,
+) -> Vec<(String, String)> {
+    defs.iter()
+        .map(|def| (def.env_key(), def.resolve(saved).as_str().to_owned()))
+        .collect()
+}
+
 /// Deletes the copy and its entry; the folder it came from stays.
 pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
     if state.plugin_dev.remove(&p.scope, &p.manifest.id) {
@@ -1040,7 +1237,7 @@ pub(super) fn docs_spec(
 }
 
 pub(super) fn verify_docs(state: &AppState, p: &Plugin) -> Result<()> {
-    with_verified(state, p, |_, m| {
+    with_verified(state, p, |_, m, _| {
         let has = m
             .docs
             .as_ref()
@@ -1053,7 +1250,7 @@ pub(super) fn verify_docs(state: &AppState, p: &Plugin) -> Result<()> {
 }
 
 pub(super) fn verify_mcp(state: &AppState, p: &Plugin) -> Result<()> {
-    with_verified(state, p, |_, m| {
+    with_verified(state, p, |_, m, _| {
         if m.mcp.is_none() {
             return Err(other(format!("{} has no such command", m.name)));
         }
@@ -1064,23 +1261,23 @@ pub(super) fn verify_mcp(state: &AppState, p: &Plugin) -> Result<()> {
 fn with_verified<T>(
     state: &AppState,
     p: &Plugin,
-    f: impl FnOnce(PathBuf, Manifest) -> Result<T>,
+    f: impl FnOnce(PathBuf, Manifest, BTreeMap<String, SettingValue>) -> Result<T>,
 ) -> Result<T> {
     if let Some(dev) = state.plugin_dev.get(&p.scope, &p.manifest.id) {
         let lock = state.locks.get(&dev.dir);
-        let _guard = lock.lock().unwrap();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let (m, _) = load_dev(&dev.dir, &p.manifest.id)?;
         if !dev.on {
             return Err(other(format!("{} is off", m.name)));
         }
-        return f(dev.dir, m);
+        return f(dev.dir, m, dev.settings);
     }
     if p.dev {
         return Err(other(format!("{} is no longer linked", p.manifest.id)));
     }
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let (m, hash, _) = load(&dir)?;
     let entry = entry(state, &p.scope, &m.id);
     if !entry.on {
@@ -1089,7 +1286,7 @@ fn with_verified<T>(
     if entry.hash.as_ref() != Some(&hash) || p.hash != hash {
         return Err(other(format!("{} changed: review it first", m.name)));
     }
-    f(dir, m)
+    f(dir, m, setting_values(&entry.settings))
 }
 
 fn with_spec_inner<T>(
@@ -1112,7 +1309,7 @@ fn with_spec_inner<T>(
         },
     }
     let mut start = Some(start);
-    let ready = with_verified(state, p, |dir, m| {
+    let ready = with_verified(state, p, |dir, m, saved| {
         let none = || other(format!("{} has no such command", m.name));
         let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
         let plugin_dir = dir.to_string_lossy();
@@ -1154,7 +1351,7 @@ fn with_spec_inner<T>(
         };
         let argv = argv.ok_or_else(none)?;
         let daemon = matches!(cmd, Cmd::Mcp | Cmd::Docs);
-        let mut env = env(state, matches!(cmd, Cmd::Tui(_)));
+        let mut env = env(state, matches!(cmd, Cmd::Tui(_)), &m.settings, &saved);
         let mut redact = Vec::new();
         if daemon && !m.secrets.is_empty() {
             let stored = crate::secrets::plugin_values(state, &p.scope, &m.id)?;
@@ -1576,6 +1773,7 @@ fn dev_plugin(scope: &Scope, id: &str, entry: &DevEntry) -> Plugin {
         git: None,
         dev: true,
         from_catalog: false,
+        settings: entry.settings.clone(),
     }
 }
 
@@ -1624,6 +1822,7 @@ fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
         },
         dev: false,
         from_catalog: matches!(&entry.source, Some(Source::Folder(s)) if s == catalog::CATALOG_SOURCE),
+        settings: setting_values(&entry.settings),
     }
 }
 
@@ -1839,6 +2038,59 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             return Err(other(format!("{} contains a NUL byte.", secret.name)));
         }
     }
+    let mut keys = BTreeSet::new();
+    for s in &m.settings {
+        setting_key(&s.key)?;
+        if !keys.insert(&s.key) {
+            return Err(other(format!("Two settings are {}", s.key)));
+        }
+        if s.title.trim().is_empty() {
+            return Err(other(format!("Setting {} needs a title", s.key)));
+        }
+        match s.kind {
+            SettingKind::String => {
+                if !s.options.is_empty() {
+                    return Err(other(format!("Setting {} cannot have options", s.key)));
+                }
+                if matches!(s.default, Some(SettingValue::Bool(_))) {
+                    return Err(other(format!("Setting {} default must be a string", s.key)));
+                }
+            }
+            SettingKind::Bool => {
+                if !s.options.is_empty() {
+                    return Err(other(format!("Setting {} cannot have options", s.key)));
+                }
+                if matches!(s.default, Some(SettingValue::String(_))) {
+                    return Err(other(format!(
+                        "Setting {} default must be a boolean",
+                        s.key
+                    )));
+                }
+            }
+            SettingKind::Enum => {
+                if s.options.is_empty() {
+                    return Err(other(format!("Setting {} needs options", s.key)));
+                }
+                let mut opts = BTreeSet::new();
+                for o in &s.options {
+                    if o.is_empty() {
+                        return Err(other(format!("Setting {} has an empty option", s.key)));
+                    }
+                    if !opts.insert(o) {
+                        return Err(other(format!("Setting {} repeats option {o}", s.key)));
+                    }
+                }
+                if let Some(d) = &s.default
+                    && !s.accepts(d)
+                {
+                    return Err(other(format!(
+                        "Setting {} default must be one of its options",
+                        s.key
+                    )));
+                }
+            }
+        }
+    }
     if let Some(mcp) = &m.mcp {
         if let Some(prefix) = &mcp.prefix
             && (!valid(prefix) || prefix.len() > mcp::MAX_PREFIX)
@@ -2042,6 +2294,19 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+pub(crate) fn setting_key(k: &str) -> Result<()> {
+    let mut bytes = k.bytes();
+    let ok = (1..=40).contains(&k.len())
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    match ok {
+        true => Ok(()),
+        false => Err(other(format!(
+            "{k:?} is not a setting key: a-z, 0-9 and _, starting with a-z, at most 40"
+        ))),
+    }
+}
+
 pub(crate) fn id(id: &str) -> Result<()> {
     match valid(id) {
         true => Ok(()),
@@ -2051,7 +2316,7 @@ pub(crate) fn id(id: &str) -> Result<()> {
     }
 }
 
-fn valid(id: &str) -> bool {
+pub(crate) fn valid(id: &str) -> bool {
     let char = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
     (1..=40).contains(&id.len()) && id.bytes().all(char)
 }
@@ -2181,9 +2446,14 @@ fn context_lookup<'a>(
     }
 }
 
-/// What a defined process gets, the login env and core's, without any `DETACHED_*`; a TUI also
-/// gets the terminal's `TERM` and `COLORTERM`.
-fn env(state: &AppState, tui: bool) -> Vec<(String, OsString)> {
+/// What a defined process gets, the login env and core's, without any `DETACHED_*`, plus
+/// `PLUGIN_OPT_<KEY>` for declared settings; a TUI also gets `TERM` and `COLORTERM`.
+fn env(
+    state: &AppState,
+    tui: bool,
+    defs: &[SettingDef],
+    saved: &BTreeMap<String, SettingValue>,
+) -> Vec<(String, OsString)> {
     let env = state.env();
     // Windows' names are case-blind: one spelling each, or the last of two would win.
     let key = |k: String| {
@@ -2215,6 +2485,9 @@ fn env(state: &AppState, tui: bool) -> Vec<(String, OsString)> {
         all.insert("NODEFAULTCURRENTDIRECTORYINEXEPATH".into(), "1".into());
     }
     all.retain(|k, _| !k.to_ascii_uppercase().starts_with("DETACHED_"));
+    for (k, v) in setting_env_from(defs, saved) {
+        all.insert(key(k), v.into());
+    }
     all.into_iter().collect()
 }
 
@@ -2352,6 +2625,7 @@ mod tests {
             docs: None,
             secrets: vec![],
             hooks: vec![],
+            settings: vec![],
             themes: vec!["themes/dusk.json".into()],
             actions: vec![],
             schedules: vec![],
@@ -3845,5 +4119,200 @@ source = ["pg-dev", "args", "updated"]
             &[],
         ));
         assert!(bad.contains("direct") && bad.contains("search"), "{bad}");
+    }
+
+    #[test]
+    fn declarative_settings_validate_persist_and_reach_command_env() {
+        let head2 = "detached = 2\nid = \"cfg\"\nname = \"Cfg\"\n";
+        for (bad, why) in [
+            (
+                format!(
+                    "{head2}[[settings]]\nkey = \"Bad-Key\"\ntitle = \"T\"\nkind = \"string\"\n"
+                ),
+                "not a setting key",
+            ),
+            (
+                format!(
+                    "{head2}[[settings]]\nkey = \"k\"\ntitle = \"A\"\nkind = \"string\"\n\
+                     [[settings]]\nkey = \"k\"\ntitle = \"B\"\nkind = \"bool\"\n"
+                ),
+                "Two settings are k",
+            ),
+            (
+                format!("{head2}[[settings]]\nkey = \"k\"\ntitle = \" \"\nkind = \"string\"\n"),
+                "needs a title",
+            ),
+            (
+                format!(
+                    "{head2}[[settings]]\nkey = \"k\"\ntitle = \"T\"\nkind = \"string\"\noptions = [\"a\"]\n"
+                ),
+                "cannot have options",
+            ),
+            (
+                format!(
+                    "{head2}[[settings]]\nkey = \"k\"\ntitle = \"T\"\nkind = \"string\"\ndefault = true\n"
+                ),
+                "must be a string",
+            ),
+            (
+                format!(
+                    "{head2}[[settings]]\nkey = \"k\"\ntitle = \"T\"\nkind = \"bool\"\ndefault = \"yes\"\n"
+                ),
+                "must be a boolean",
+            ),
+            (
+                format!("{head2}[[settings]]\nkey = \"k\"\ntitle = \"T\"\nkind = \"enum\"\n"),
+                "needs options",
+            ),
+            (
+                format!(
+                    "{head2}[[settings]]\nkey = \"k\"\ntitle = \"T\"\nkind = \"enum\"\noptions = [\"a\", \"a\"]\n"
+                ),
+                "repeats option a",
+            ),
+            (
+                format!(
+                    "{head2}[[settings]]\nkey = \"k\"\ntitle = \"T\"\nkind = \"enum\"\noptions = [\"a\"]\ndefault = \"b\"\n"
+                ),
+                "one of its options",
+            ),
+        ] {
+            let got = err(parse(&bad, &[]));
+            assert!(got.contains(why), "{bad}\n{got}");
+        }
+
+        let sb = sandbox();
+        let src = sb.path("src/cfg");
+        put(
+            &src.join("plugin.toml"),
+            r#"detached = 2
+id = "cfg"
+name = "Cfg"
+
+[[settings]]
+key = "default_query"
+title = "Default filter"
+kind = "string"
+default = "assignee:me"
+
+[[settings]]
+key = "strict"
+title = "Strict mode"
+kind = "bool"
+default = false
+
+[[settings]]
+key = "format"
+title = "Format"
+kind = "enum"
+options = ["compact", "json"]
+default = "compact"
+
+[[tabs]]
+id = "env"
+title = "Env"
+source = ["pg-dev", "env", "--values"]
+"#,
+        );
+        let p = ready(&sb, &src);
+        let read_env = |p: &Plugin| -> BTreeMap<String, String> {
+            let out = go(&sb, p, Cmd::Source("env")).unwrap().success().unwrap();
+            serde_json::from_slice(&out).unwrap()
+        };
+        let envs = read_env(&p);
+        assert_eq!(
+            envs.get("PLUGIN_OPT_DEFAULT_QUERY").map(String::as_str),
+            Some("assignee:me")
+        );
+        assert_eq!(
+            envs.get("PLUGIN_OPT_STRICT").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            envs.get("PLUGIN_OPT_FORMAT").map(String::as_str),
+            Some("compact")
+        );
+
+        assert!(set_setting(&sb.state, &p, "missing", SettingValue::Bool(true)).is_err());
+        assert!(set_setting(&sb.state, &p, "strict", SettingValue::String("true".into())).is_err());
+        assert!(set_setting(&sb.state, &p, "format", SettingValue::String("xml".into())).is_err());
+
+        set_setting(
+            &sb.state,
+            &p,
+            "default_query",
+            SettingValue::String("state:open".into()),
+        )
+        .unwrap();
+        set_setting(&sb.state, &p, "strict", SettingValue::Bool(true)).unwrap();
+        set_setting(&sb.state, &p, "format", SettingValue::String("json".into())).unwrap();
+
+        assert_eq!(
+            block(&sb)["global"]["cfg"]["settings"],
+            json!({
+                "default_query": "state:open",
+                "format": "json",
+                "strict": true
+            })
+        );
+        let reloaded = find(&sb, None, &Scope::Global, "cfg");
+        let envs = read_env(&reloaded);
+        assert_eq!(
+            envs.get("PLUGIN_OPT_DEFAULT_QUERY").map(String::as_str),
+            Some("state:open")
+        );
+        assert_eq!(
+            envs.get("PLUGIN_OPT_STRICT").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            envs.get("PLUGIN_OPT_FORMAT").map(String::as_str),
+            Some("json")
+        );
+        assert_eq!(
+            setting_env(&sb.state, &Scope::Global, &reloaded.manifest),
+            vec![
+                ("PLUGIN_OPT_DEFAULT_QUERY".into(), "state:open".into()),
+                ("PLUGIN_OPT_STRICT".into(), "true".into()),
+                ("PLUGIN_OPT_FORMAT".into(), "json".into()),
+            ]
+        );
+
+        // Stale or invalid persisted setting falls back to default.
+        let mut raw = block(&sb);
+        raw["global"]["cfg"]["settings"]["format"] = json!("removed-option");
+        sb.state.set_block(BLOCK, &raw).unwrap();
+        let fallback = find(&sb, None, &Scope::Global, "cfg");
+        assert_eq!(
+            read_env(&fallback)
+                .get("PLUGIN_OPT_FORMAT")
+                .map(String::as_str),
+            Some("compact")
+        );
+
+        // Unknown JSON value types from newer builds survive saves untouched and don't break loading.
+        let mut raw = block(&sb);
+        raw["global"]["cfg"]["settings"]["future_count"] = json!(42);
+        raw["global"]["cfg"]["settings"]["future_list"] = json!(["a", "b"]);
+        sb.state.set_block(BLOCK, &raw).unwrap();
+        let with_unknown = find(&sb, None, &Scope::Global, "cfg");
+        assert_eq!(with_unknown.state, State::On);
+        set_setting(
+            &sb.state,
+            &with_unknown,
+            "strict",
+            SettingValue::Bool(false),
+        )
+        .unwrap();
+        let after = block(&sb);
+        assert_eq!(after["global"]["cfg"]["settings"]["strict"], json!(false));
+        assert_eq!(
+            after["global"]["cfg"]["settings"]["future_count"],
+            json!(42)
+        );
+        assert_eq!(
+            after["global"]["cfg"]["settings"]["future_list"],
+            json!(["a", "b"])
+        );
     }
 }

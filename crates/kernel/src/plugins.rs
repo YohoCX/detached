@@ -143,6 +143,7 @@ pub enum Edit {
     Enable(InstallRef, bool),
     Remove(InstallRef),
     Approve(InstallRef),
+    SetSetting(InstallRef, String, plugins::SettingValue),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -508,7 +509,8 @@ pub(crate) fn change(
         | Edit::AddGit { .. }
         | Edit::InstallCatalog(..)
         | Edit::Enable(_, true)
-        | Edit::Approve(_) => None,
+        | Edit::Approve(_)
+        | Edit::SetSetting(..) => None,
     };
     let core = crate::core(cx).clone();
     let workspace = scope.workspace.clone();
@@ -1176,6 +1178,15 @@ fn apply_edit(
             return Ok(Reply::PluginConsent(None));
         }
         Edit::AddGit { .. } | Edit::UpdateGit { .. } => unreachable!(),
+        Edit::SetSetting(target, key, value) => {
+            plugins::set_setting(
+                core,
+                &current_plugin(core, workspace, &target)?,
+                &key,
+                value,
+            )?;
+            return Ok(Reply::PluginConsent(None));
+        }
     };
     consent_reply(core, workspace, &plugin)
 }

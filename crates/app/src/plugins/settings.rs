@@ -1,15 +1,22 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use detached_core::adapters;
 use detached_core::error::{Error, Result};
 use detached_core::plugins::catalog::{Catalog, Version};
-use detached_core::plugins::{GitUpdate, Plugin, Scope, Secret, SectionDiff, State, mcp::ToolInfo};
+use detached_core::plugins::{
+    GitUpdate, Plugin, Scope, Secret, SectionDiff, SettingDef, SettingKind, SettingValue, State,
+    mcp::ToolInfo,
+};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::IndexPath;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, AsyncWindowContext, Context, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, PromptLevel, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kernel::calls::{Machine, Scope as Route};
@@ -18,8 +25,10 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
+use ui::key_hints::HintClick;
 use ui::page::{
-    button, card, error, heading, item, item_actions, labeled, layout, muted, primary, tag,
+    Opt, Pick, button, card, error, heading, item, item_actions, labeled, layout, muted, primary,
+    select, tag, toggle,
 };
 use ui::{radius, space, text, theme};
 
@@ -54,6 +63,7 @@ pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
             catalog_open: false,
             catalog_loading: false,
             catalog_error: None,
+            controls: HashMap::new(),
             busy: false,
             error: None,
         }
@@ -98,6 +108,46 @@ enum UpdateView {
     Available(Box<(Plugin, GitUpdate)>),
 }
 
+type SettingKey = (Option<String>, String, String);
+
+enum Control {
+    Text {
+        input: Entity<InputState>,
+        synced: Option<String>,
+        saved: String,
+        pending: usize,
+        _sub: Subscription,
+    },
+    Enum {
+        pick: Pick<String>,
+        options: Vec<String>,
+        synced: Option<String>,
+        saved: String,
+        pending: usize,
+        _sub: Subscription,
+    },
+}
+
+impl Control {
+    fn state_mut(&mut self) -> (&mut Option<String>, &mut usize) {
+        match self {
+            Self::Text {
+                synced, pending, ..
+            }
+            | Self::Enum {
+                synced, pending, ..
+            } => (synced, pending),
+        }
+    }
+}
+
+fn scope_key(scope: &Scope) -> Option<String> {
+    match scope {
+        Scope::Global => None,
+        Scope::Workspace(ws) => Some(ws.clone()),
+    }
+}
+
 struct Page {
     scope: Route,
     source: Option<Change>,
@@ -112,6 +162,7 @@ struct Page {
     catalog_open: bool,
     catalog_loading: bool,
     catalog_error: Option<String>,
+    controls: HashMap<SettingKey, Control>,
     busy: bool,
     error: Option<String>,
 }
@@ -484,7 +535,7 @@ impl Page {
             }
         }
         let title = if commands.is_empty() {
-            format!("Allow {}'s skills?", plugin.manifest.name)
+            format!("Allow {}'s skills and playbooks?", plugin.manifest.name)
         } else {
             format!("Allow {} to run code?", plugin.manifest.name)
         };
@@ -499,7 +550,7 @@ impl Page {
         };
         let detail = if commands.is_empty() {
             format!(
-                "{} ({scope_label}) provides agent skills on {machine}. Review its files before allowing agents to load them.",
+                "{} ({scope_label}) provides agent skills or playbooks on {machine}. Review its files before allowing agents to load them.",
                 plugin.manifest.id,
             )
         } else {
@@ -1182,12 +1233,270 @@ impl Page {
         card(Some("Catalog"), None, rows, cx).into_any_element()
     }
 
-    fn section(&self, title: &str, scope: Scope, cx: &Context<Self>) -> AnyElement {
+    fn sync_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let plugins = self.list.read(cx).value.clone().unwrap_or_default();
+        let mut active = HashSet::new();
+        for p in &plugins {
+            if matches!(p.state, State::Broken(_)) {
+                continue;
+            }
+            let sk = scope_key(&p.scope);
+            for def in &p.manifest.settings {
+                let key = (sk.clone(), p.manifest.id.clone(), def.key.clone());
+                let val = p.setting_value(def);
+                match def.kind {
+                    SettingKind::Bool => {}
+                    SettingKind::String => {
+                        active.insert(key.clone());
+                        let text = val.as_str().to_string();
+                        if let Some(Control::Text {
+                            input,
+                            synced,
+                            saved,
+                            pending,
+                            ..
+                        }) = self.controls.get_mut(&key)
+                        {
+                            if *pending == 0 && synced.as_deref() != Some(text.as_str()) {
+                                *synced = Some(text.clone());
+                                if *saved != text {
+                                    *saved = text.clone();
+                                    input.update(cx, |s, cx| s.set_value(text, window, cx));
+                                }
+                            }
+                        } else {
+                            let input = cx
+                                .new(|cx| InputState::new(window, cx).default_value(text.clone()));
+                            let sub_key = key.clone();
+                            let _sub = cx.subscribe_in(
+                                &input,
+                                window,
+                                move |page, input, e: &InputEvent, _, cx| {
+                                    if !matches!(
+                                        e,
+                                        InputEvent::PressEnter { .. } | InputEvent::Blur
+                                    ) {
+                                        return;
+                                    }
+                                    let next = input.read(cx).value().to_string();
+                                    if let Some(Control::Text { saved, .. }) =
+                                        page.controls.get_mut(&sub_key)
+                                        && *saved != next
+                                    {
+                                        *saved = next.clone();
+                                        page.save_setting(&sub_key, SettingValue::String(next), cx);
+                                    }
+                                },
+                            );
+                            self.controls.insert(
+                                key,
+                                Control::Text {
+                                    input,
+                                    synced: Some(text.clone()),
+                                    saved: text,
+                                    pending: 0,
+                                    _sub,
+                                },
+                            );
+                        }
+                    }
+                    SettingKind::Enum => {
+                        active.insert(key.clone());
+                        let chosen = val.as_str().to_string();
+                        let opts = |options: &[String]| -> Vec<Opt<String>> {
+                            options
+                                .iter()
+                                .map(|o| Opt(o.clone(), o.clone().into()))
+                                .collect()
+                        };
+                        let at = def.options.iter().position(|o| o == &chosen).unwrap_or(0);
+                        if let Some(Control::Enum {
+                            pick,
+                            options,
+                            synced,
+                            saved,
+                            pending,
+                            ..
+                        }) = self.controls.get_mut(&key)
+                        {
+                            if *options != def.options {
+                                *options = def.options.clone();
+                                *synced = Some(chosen.clone());
+                                *saved = chosen;
+                                let items = opts(&def.options);
+                                pick.update(cx, |s, cx| {
+                                    s.set_items(items, window, cx);
+                                    s.set_selected_index(Some(IndexPath::new(at)), window, cx);
+                                });
+                            } else if *pending == 0 && synced.as_deref() != Some(chosen.as_str()) {
+                                *synced = Some(chosen.clone());
+                                if *saved != chosen {
+                                    *saved = chosen;
+                                    pick.update(cx, |s, cx| {
+                                        s.set_selected_index(Some(IndexPath::new(at)), window, cx);
+                                    });
+                                }
+                            }
+                        } else {
+                            let items = opts(&def.options);
+                            let pick = cx.new(|cx| {
+                                SelectState::new(items, Some(IndexPath::new(at)), window, cx)
+                            });
+                            let sub_key = key.clone();
+                            let _sub = cx.subscribe(
+                                &pick,
+                                move |page, _, e: &SelectEvent<Vec<Opt<String>>>, cx| {
+                                    let SelectEvent::Confirm(Some(next)) = e else {
+                                        return;
+                                    };
+                                    if let Some(Control::Enum { saved, .. }) =
+                                        page.controls.get_mut(&sub_key)
+                                        && *saved != *next
+                                    {
+                                        *saved = next.clone();
+                                        page.save_setting(
+                                            &sub_key,
+                                            SettingValue::String(next.clone()),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            );
+                            self.controls.insert(
+                                key,
+                                Control::Enum {
+                                    pick,
+                                    options: def.options.clone(),
+                                    synced: Some(chosen.clone()),
+                                    saved: chosen,
+                                    pending: 0,
+                                    _sub,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.controls.retain(|k, _| active.contains(k));
+    }
+
+    fn save_setting(&mut self, key: &SettingKey, value: SettingValue, cx: &mut Context<Self>) {
+        let plugin = self
+            .list
+            .read(cx)
+            .value
+            .iter()
+            .flatten()
+            .find(|p| scope_key(&p.scope) == key.0 && p.manifest.id == key.1)
+            .cloned();
+        let Some(plugin) = plugin else {
+            if let Some(control) = self.controls.get_mut(key) {
+                *control.state_mut().0 = None;
+            }
+            return;
+        };
+        if let Some(control) = self.controls.get_mut(key) {
+            *control.state_mut().1 += 1;
+        }
+        let key = key.clone();
+        let task = self
+            .scope
+            .edit_plugin(cx, Edit::SetSetting((&plugin).into(), key.2.clone(), value));
+        cx.spawn(async move |page, cx| {
+            let result = task.await;
+            let _ = page.update(cx, |p, cx| {
+                if let Some(control) = p.controls.get_mut(&key) {
+                    let (synced, pending) = control.state_mut();
+                    *pending = pending.saturating_sub(1);
+                    if result.is_err() && *pending == 0 {
+                        *synced = None;
+                    }
+                }
+                p.error = result.err().map(|e| e.to_string());
+                p.list.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn setting_row(
+        &self,
+        plugin: &Plugin,
+        def: &SettingDef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope_tag = match plugin.scope {
+            Scope::Global => "global",
+            Scope::Workspace(_) => "workspace",
+        };
+        let el_id = SharedString::from(format!(
+            "plugins.setting.{scope_tag}.{}.{}",
+            plugin.manifest.id, def.key
+        ));
+        let key = (
+            scope_key(&plugin.scope),
+            plugin.manifest.id.clone(),
+            def.key.clone(),
+        );
+        let label = div().min_w_0().truncate().child(def.title.clone());
+        match def.kind {
+            SettingKind::Bool => {
+                let on = plugin.setting_value(def).as_bool().unwrap_or(false);
+                let switch =
+                    toggle(el_id, on, def.title.clone(), window, cx).when(!self.busy, |t| {
+                        t.on_hint_click(cx.listener(move |page, _, _, cx| {
+                            page.save_setting(&key, SettingValue::Bool(!on), cx);
+                        }))
+                    });
+                item(label, None, cx).child(switch).into_any_element()
+            }
+            SettingKind::String => {
+                let control = self.controls.get(&key).and_then(|c| match c {
+                    Control::Text { input, .. } => {
+                        Some(div().w(ui::TAB_TITLE).child(ui::input(input, cx).id(el_id)))
+                    }
+                    _ => None,
+                });
+                item(label, None, cx).children(control).into_any_element()
+            }
+            SettingKind::Enum => {
+                let control = self.controls.get(&key).and_then(|c| match c {
+                    Control::Enum { pick, .. } => {
+                        Some(div().w(ui::TAB_TITLE).child(select(pick, el_id, cx)))
+                    }
+                    _ => None,
+                });
+                item(label, None, cx).children(control).into_any_element()
+            }
+        }
+    }
+
+    fn section(
+        &self,
+        title: &str,
+        scope: Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
-        let list = self.list.read(cx);
+        let (loading, plugins) = {
+            let list = self.list.read(cx);
+            (
+                list.loading(),
+                list.value
+                    .iter()
+                    .flatten()
+                    .filter(|p| p.scope == scope)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        };
         let app = adapters::app_version();
         let mut rows = Vec::new();
-        for p in list.value.iter().flatten().filter(|p| p.scope == scope) {
+        for p in &plugins {
             let id = |what: &str| SharedString::from(format!("plugins.{what}.{}", p.manifest.id));
             let update = self.catalog.as_ref().and_then(|c| c.update_for(p, &app));
             let parts = [
@@ -1460,13 +1769,18 @@ impl Page {
             {
                 entry = entry.child(self.update_panel(&id, view, cx));
             }
+            if !matches!(p.state, State::Broken(_)) {
+                for def in &p.manifest.settings {
+                    entry = entry.child(self.setting_row(p, def, window, cx));
+                }
+            }
             rows.push(entry.into_any_element());
         }
         if rows.is_empty() {
             rows.push(
                 item(
                     muted(
-                        if list.loading() {
+                        if loading {
                             "Loading…"
                         } else {
                             "No plugins installed"
@@ -1479,16 +1793,18 @@ impl Page {
                 .into_any_element(),
             );
         }
-        let (add_id, git_id, dev_id) = match scope {
+        let (add_id, git_id, dev_id, section_id) = match scope {
             Scope::Global => (
                 "plugins.add.global",
                 "plugins.addGit.global",
                 "plugins.add_dev.global",
+                "plugins.section.global",
             ),
             Scope::Workspace(_) => (
                 "plugins.add.workspace",
                 "plugins.addGit.workspace",
                 "plugins.add_dev.workspace",
+                "plugins.section.workspace",
             ),
         };
         let add_scope = scope.clone();
@@ -1523,7 +1839,9 @@ impl Page {
                 )
             }));
         rows.push(item(footer, None, cx).into_any_element());
-        card(Some(title), None, rows, cx).into_any_element()
+        card(Some(title), None, rows, cx)
+            .id(section_id)
+            .into_any_element()
     }
 }
 
@@ -1548,7 +1866,8 @@ fn secret_placeholder(secret: &Secret, saved: bool) -> String {
 }
 
 impl gpui_kit::Render for Page {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_controls(window, cx);
         let browse = button(
             "plugins.catalog.browse",
             if self.catalog_open {
@@ -1601,15 +1920,12 @@ impl gpui_kit::Render for Page {
             .children(self.secrets.as_ref().map(|f| self.secrets_card(f, cx)))
             .children(self.tested.as_ref().map(|r| self.tested_card(r, cx)))
             .children(self.git.as_ref().map(|form| self.git_form(form, cx)))
-            .child(self.section("Global", Scope::Global, cx))
+            .child(self.section("Global", Scope::Global, window, cx))
             .children(self.ws.as_ref().map(|ws| {
-                self.section(
-                    Settings::in_scope(cx, self.scope.id())
-                        .and_then(|s| s.workspaces.iter().find(|w| &w.id == ws))
-                        .map_or("This workspace", |w| w.name.as_str()),
-                    Scope::Workspace(ws.clone()),
-                    cx,
-                )
+                let ws_title = Settings::in_scope(cx, self.scope.id())
+                    .and_then(|s| s.workspaces.iter().find(|w| &w.id == ws))
+                    .map_or_else(|| "This workspace".to_string(), |w| w.name.clone());
+                self.section(&ws_title, Scope::Workspace(ws.clone()), window, cx)
             }))
             .children(
                 self.error

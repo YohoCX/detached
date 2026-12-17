@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use super::mcp::{self, Server, ToolInfo};
 use super::{
-    HOOK_EVENTS, MAX, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, bare, check_runner,
-    expand_plugin_dir, id, inside, manifest, other, program, valid,
+    HOOK_EVENTS, MAX, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, SettingKind, SettingValue, bare,
+    check_runner, expand_plugin_dir, id, inside, manifest, other, program, setting_key, valid,
 };
 use crate::error::Result;
 use crate::proc;
@@ -438,6 +438,7 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "docs",
         "secrets",
         "hooks",
+        "settings",
     ];
     const MCP: &[&str] = &["run", "prefix", "tools", "always_confirm", "binary"];
     const DOCS: &[&str] = &["run"];
@@ -462,6 +463,7 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
     const TRACKER: &[&str] = &["run"];
     const SECRET: &[&str] = &["name", "title", "description", "required", "default"];
     const HOOK: &[&str] = &["id", "on", "branches", "run"];
+    const SETTING: &[&str] = &["key", "title", "kind", "options", "default"];
 
     strip_unknown(table, "", ROOT, problems);
     if let Some(toml::Value::Table(mcp)) = table.get_mut("mcp") {
@@ -523,6 +525,13 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         for (i, item) in hooks.iter_mut().enumerate() {
             if let toml::Value::Table(hook) = item {
                 strip_unknown(hook, &format!("hooks[{i}]"), HOOK, problems);
+            }
+        }
+    }
+    if let Some(toml::Value::Array(settings)) = table.get_mut("settings") {
+        for (i, item) in settings.iter_mut().enumerate() {
+            if let toml::Value::Table(s) = item {
+                strip_unknown(s, &format!("settings[{i}]"), SETTING, problems);
             }
         }
     }
@@ -805,6 +814,95 @@ fn validate_manifest(m: &Manifest, files: &Files, links: &Links, problems: &mut 
                 format!("{sk}.default"),
                 format!("{} contains a NUL byte.", secret.name),
             );
+        }
+    }
+
+    let mut setting_keys = BTreeSet::new();
+    for (i, s) in m.settings.iter().enumerate() {
+        let sk = format!("settings[{i}]");
+        if let Err(e) = setting_key(&s.key) {
+            push(problems, format!("{sk}.key"), e.to_string());
+        } else if !setting_keys.insert(&s.key) {
+            push(
+                problems,
+                format!("{sk}.key"),
+                format!("Two settings are {}", s.key),
+            );
+        }
+        if s.title.trim().is_empty() {
+            push(
+                problems,
+                format!("{sk}.title"),
+                format!("Setting {} needs a title", s.key),
+            );
+        }
+        match s.kind {
+            SettingKind::String => {
+                if !s.options.is_empty() {
+                    push(
+                        problems,
+                        format!("{sk}.options"),
+                        format!("Setting {} cannot have options", s.key),
+                    );
+                }
+                if matches!(s.default, Some(SettingValue::Bool(_))) {
+                    push(
+                        problems,
+                        format!("{sk}.default"),
+                        format!("Setting {} default must be a string", s.key),
+                    );
+                }
+            }
+            SettingKind::Bool => {
+                if !s.options.is_empty() {
+                    push(
+                        problems,
+                        format!("{sk}.options"),
+                        format!("Setting {} cannot have options", s.key),
+                    );
+                }
+                if matches!(s.default, Some(SettingValue::String(_))) {
+                    push(
+                        problems,
+                        format!("{sk}.default"),
+                        format!("Setting {} default must be a boolean", s.key),
+                    );
+                }
+            }
+            SettingKind::Enum => {
+                if s.options.is_empty() {
+                    push(
+                        problems,
+                        format!("{sk}.options"),
+                        format!("Setting {} needs options", s.key),
+                    );
+                }
+                let mut opts = BTreeSet::new();
+                for o in &s.options {
+                    if o.is_empty() {
+                        push(
+                            problems,
+                            format!("{sk}.options"),
+                            format!("Setting {} has an empty option", s.key),
+                        );
+                    } else if !opts.insert(o) {
+                        push(
+                            problems,
+                            format!("{sk}.options"),
+                            format!("Setting {} repeats option {o}", s.key),
+                        );
+                    }
+                }
+                if let Some(d) = &s.default
+                    && !s.accepts(d)
+                {
+                    push(
+                        problems,
+                        format!("{sk}.default"),
+                        format!("Setting {} default must be one of its options", s.key),
+                    );
+                }
+            }
         }
     }
 
@@ -1228,6 +1326,9 @@ fn test_env(manifest: &Manifest, extra: &[(String, String)]) -> Result<TestEnv> 
             )));
         }
         overrides.insert(norm(k), v.clone());
+    }
+    for def in &manifest.settings {
+        all.insert(norm(&def.env_key()), def.default_value().as_str().into());
     }
     for (k, v) in &overrides {
         all.insert(k.clone(), v.into());

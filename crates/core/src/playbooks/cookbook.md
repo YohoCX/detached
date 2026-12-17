@@ -112,10 +112,13 @@ Omit `query` to list every active skill; read any listed file with `file(path: "
 { schema }
 ```
 ```graphql
+{ playbooks { name source plugin title } }
+```
+```graphql
 { playbook(name: "cookbook") }
 ```
-Playbooks: `conductor`, `work`, `brainstorm`, `plan-review`, `loop`, `cookbook`. Add `repo: "<checkout path>"`
-for the repo's accepted override.
+Playbooks: `conductor`, `work`, `brainstorm`, `plan-review`, `loop`, `cookbook`, plus enabled plugin
+playbooks named `<plugin-id>:<name>`. Add `repo: "<checkout path>"` for the repo's accepted override.
 
 ## Processes and checks
 

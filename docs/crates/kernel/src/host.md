@@ -32,7 +32,9 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    for `owner`, the chat's sole repo for single-repo agent chats, `null` in multi-repo chats), statuses as
    loaded, sessions, inbox, group and Councils (with `repo` and `councils(repo)` filter); no MRs, skills, docs or processes yet.
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
-   through `RESOLVERS` (including `trackerIssue(key, tracker)` with `transitions`, `trackerSearch(query, tracker, limit)`,
+   through `RESOLVERS` (including `playbooks(repo)` and `playbook(name, repo)` — with plugin
+   playbooks visible only when `who.allows_plugin_skills()` and plugin access hold,
+   `trackerIssue(key, tracker)` with `transitions`, `trackerSearch(query, tracker, limit)`,
    and `trackerProjects` with `issueTypes`, plus `jiraIssue`/`jiraSearch`/`jiraProjects` aliases via `detached_core::tracker`,
    `externalDocs(query, provider, limit)` / `externalDoc(provider, id)` via `detached_core::ext_docs`
    (returning empty/null for Council participants, untrusted, verifier, draft and step roles),

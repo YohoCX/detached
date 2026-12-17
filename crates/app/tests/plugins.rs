@@ -2038,3 +2038,174 @@ fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
             == Some("1/2")
     });
 }
+
+#[gpui_kit::test]
+fn plugin_settings_edit_persist_and_reach_command_env(cx: &mut TestAppContext) {
+    use detached_core::plugins::{self, Cmd, Scope, SettingValue};
+    use detached_core::state::Cancel;
+    use std::collections::BTreeMap;
+
+    let mut app = open_app_with(cx, |sb| {
+        fixture(sb);
+        let plugin = sb.path("configurable");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(
+            plugin.join("plugin.toml"),
+            r#"detached = 2
+id = "configurable"
+name = "Configurable"
+
+[[settings]]
+key = "query"
+title = "Default query"
+kind = "string"
+default = "open"
+
+[[settings]]
+key = "strict"
+title = "Strict mode"
+kind = "bool"
+default = false
+
+[[settings]]
+key = "format"
+title = "Output format"
+kind = "enum"
+options = ["compact", "json"]
+default = "compact"
+
+[[tabs]]
+id = "env"
+title = "Env"
+source = ["pg-dev", "env", "--values"]
+"#,
+        )
+        .unwrap();
+        let installed = plugins::install(&sb.state, &plugin, &Scope::Global).unwrap();
+        plugins::set_on(&sb.state, &installed, true).unwrap();
+        plugins::accept(&sb.state, &installed).unwrap();
+        // Also install in the workspace scope to verify scoped control IDs and toggle state.
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let ws_installed = plugins::install(&sb.state, &plugin, &Scope::Workspace(ws)).unwrap();
+        plugins::set_on(&sb.state, &ws_installed, true).unwrap();
+        plugins::accept(&sb.state, &ws_installed).unwrap();
+    });
+
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.setting.global.configurable.query")
+            .is_some()
+            && cx
+                .find("plugins.setting.global.configurable.strict")
+                .is_some()
+            && cx
+                .find("plugins.setting.global.configurable.format")
+                .is_some()
+            && cx
+                .find("plugins.setting.workspace.configurable.strict")
+                .is_some()
+    });
+    assert_eq!(
+        app.find("plugins.setting.global.configurable.strict")
+            .unwrap()
+            .checked(),
+        Some(false)
+    );
+    assert_eq!(
+        app.find("plugins.setting.workspace.configurable.strict")
+            .unwrap()
+            .checked(),
+        Some(false)
+    );
+
+    app.click("plugins.setting.global.configurable.strict");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.setting.global.configurable.strict")
+            .is_some_and(|e| e.checked() == Some(true))
+            && cx
+                .find("plugins.setting.workspace.configurable.strict")
+                .is_some_and(|e| e.checked() == Some(false))
+    });
+
+    app.click("plugins.setting.global.configurable.format");
+    wait_until(&mut app, |cx| cx.find("option:json").is_some());
+    app.click("option:json");
+
+    app.click("plugins.setting.global.configurable.query");
+    app.input(" status:active");
+    app.press("enter");
+
+    let persisted = |state: &detached_core::state::AppState| {
+        plugins::list(state, None)
+            .ok()
+            .and_then(|all| {
+                all.into_iter()
+                    .find(|p| p.scope == Scope::Global && p.manifest.id == "configurable")
+            })
+            .is_some_and(|p| {
+                p.settings.get("strict") == Some(&SettingValue::Bool(true))
+                    && p.settings.get("format") == Some(&SettingValue::String("json".into()))
+                    && p.settings
+                        .get("query")
+                        .is_some_and(|v| v.as_str().contains("status:active"))
+            })
+    };
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| persisted(kernel::core(cx)))
+    });
+
+    // Close and reopen Settings to prove all persisted values reload into the controls.
+    app.update(|_, cx| detached_app::settings::close(cx));
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.setting.global.configurable.strict")
+            .is_some_and(|e| e.checked() == Some(true))
+            && cx
+                .find("plugins.setting.workspace.configurable.strict")
+                .is_some_and(|e| e.checked() == Some(false))
+            && cx
+                .find("plugins.setting.global.configurable.format")
+                .is_some_and(|e| e.value() == Some("json"))
+            && cx
+                .find("plugins.setting.global.configurable.query")
+                .is_some_and(|e| e.value().is_some_and(|v| v.contains("status:active")))
+    });
+
+    let core = app.update(|_, cx| kernel::core(cx).clone());
+    // Also reload settings.json from disk to prove the edits persisted across restarts.
+    let disk = detached_core::state::AppState::new(
+        app.sb.state.config_dir.clone(),
+        detached_core::settings::Settings::load(&app.sb.state.config_dir),
+        app.sb.state.env(),
+        app.sb.state.tokens.clone(),
+    );
+    assert!(persisted(&disk));
+
+    let p = plugins::active(&core, None, "configurable").unwrap();
+    let out = plugins::execute(
+        &core,
+        &p,
+        Cmd::Source("env"),
+        app.sb.dir.path(),
+        None,
+        &Cancel::default(),
+    )
+    .unwrap()
+    .success()
+    .unwrap();
+    let envs: BTreeMap<String, String> = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        envs.get("PLUGIN_OPT_STRICT").map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(
+        envs.get("PLUGIN_OPT_FORMAT").map(String::as_str),
+        Some("json")
+    );
+    assert!(
+        envs.get("PLUGIN_OPT_QUERY")
+            .is_some_and(|v| v.contains("status:active")),
+        "{:?}",
+        envs.get("PLUGIN_OPT_QUERY")
+    );
+}

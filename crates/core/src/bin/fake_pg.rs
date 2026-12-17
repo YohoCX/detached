@@ -58,6 +58,17 @@ fn main() {
             }
         }
         Some("args") => print!("{}", json!(args[1..])),
+        Some("env") if args.get(1).map(String::as_str) == Some("--values") => print!(
+            "{}",
+            json!(
+                std::env::vars_os()
+                    .map(|(k, v)| (
+                        k.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    ))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            )
+        ),
         Some("env") => print!(
             "{}",
             json!(

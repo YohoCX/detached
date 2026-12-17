@@ -371,13 +371,13 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         held.map(|(_, open, i)| (*open, listed(cx, i, who)))
             .collect()
     };
-    let allow_plugins = who.allows_plugin_skills();
+    let allow_plugin_skills = who.allows_plugin_skills();
     let skills = |path: Option<&str>| {
         let (_, i) = held.skills.iter().find(|(r, _)| r.as_deref() == path)?;
         let r = i.loaded(cx)?;
         Some(match (&r.error, &r.value) {
             (Some(e), _) => Err(e.clone()),
-            (None, Some(s)) if allow_plugins => Ok(s.active().cloned().collect()),
+            (None, Some(s)) if allow_plugin_skills => Ok(s.active().cloned().collect()),
             (None, Some(s)) => Ok(s
                 .without_plugins()
                 .into_iter()
@@ -535,6 +535,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
         workspace: (!scope.workspace.is_empty()).then(|| scope.workspace.clone()),
+        allow_plugins: allow_plugin_skills && allow_plugins,
         gate_logs: who.subject.is_none(),
         skills: session_skills,
         subject_mr: who.subject.as_ref().map(|s| s.mr),

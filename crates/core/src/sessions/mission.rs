@@ -291,20 +291,42 @@ fn update(
     Ok(mission)
 }
 
+fn check_playbook(core: &AppState, owner: &(String, String), name: &str) -> Result<()> {
+    let invalid = || {
+        Error::Other(
+            "Select work, brainstorm, plan-review, loop, or an available plugin or repo playbook."
+                .into(),
+        )
+    };
+    if matches!(name, "cookbook" | "conductor") {
+        return Err(invalid());
+    }
+    if matches!(name, "work" | "brainstorm" | "plan-review" | "loop")
+        || crate::playbooks::resolve(name, Some(core), None, Some(&owner.0), true).is_ok()
+        || core.list_repos(&owner.0).iter().any(|repo| {
+            crate::playbooks::resolve(
+                name,
+                Some(core),
+                Some(std::path::Path::new(&repo.path)),
+                Some(&owner.0),
+                false,
+            )
+            .is_ok()
+        })
+    {
+        return Ok(());
+    }
+    Err(invalid())
+}
+
 pub fn propose(core: &AppState, owner: &(String, String), brief: Brief) -> Result<Mission> {
     if serde_json::to_vec(&brief)?.len() > 32 * 1024 {
         return Err(Error::Other(
             "Keep the whole mission brief under 32 KiB.".into(),
         ));
     }
-    if brief
-        .playbook
-        .as_deref()
-        .is_some_and(|p| !matches!(p, "work" | "brainstorm" | "plan-review" | "loop"))
-    {
-        return Err(Error::Other(
-            "Select work, brainstorm, plan-review or loop.".into(),
-        ));
+    if let Some(p) = brief.playbook.as_deref() {
+        check_playbook(core, owner, p)?;
     }
     update(core, owner, |mission| {
         if mission.brief == brief {
@@ -478,5 +500,60 @@ mod tests {
         let _unsaved = reserve_launch(&sb.state, &owner, 1, &second).unwrap();
         assert_eq!(launched(&sb.state, &owner, 1).unwrap(), vec![first]);
         assert!(launched(&sb.state, &owner, 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn propose_accepts_plugin_and_repo_playbooks_and_rejects_conductor_or_unknown() {
+        let sb = Sandbox::new();
+        let (workspace, set) = super::super::new_mission(&sb.state, None).unwrap();
+        let owner = (workspace.clone(), set.id);
+        let brief = |playbook: &str| Brief {
+            playbook: Some(playbook.into()),
+            ..Brief::default()
+        };
+
+        assert!(propose(&sb.state, &owner, brief("work")).is_ok());
+        assert!(propose(&sb.state, &owner, brief("cookbook")).is_err());
+        assert!(propose(&sb.state, &owner, brief("conductor")).is_err());
+        assert!(propose(&sb.state, &owner, brief("missing")).is_err());
+        assert!(propose(&sb.state, &owner, brief("team-conventions:incident")).is_err());
+
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/plugins/team-conventions")
+            .canonicalize()
+            .unwrap();
+        let installed =
+            crate::plugins::install(&sb.state, &example, &crate::plugins::Scope::Global).unwrap();
+        crate::plugins::set_on(&sb.state, &installed, true).unwrap();
+        // Still pending consent.
+        assert!(propose(&sb.state, &owner, brief("team-conventions:incident")).is_err());
+        let pending =
+            crate::plugins::active(&sb.state, Some(&workspace), "team-conventions").unwrap();
+        crate::plugins::accept(&sb.state, &pending).unwrap();
+
+        let saved = propose(&sb.state, &owner, brief("team-conventions:incident")).unwrap();
+        assert_eq!(
+            saved.brief.playbook.as_deref(),
+            Some("team-conventions:incident")
+        );
+
+        let repo = sb.path("repo");
+        fs::create_dir(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.state
+            .add_folder(Some(workspace), repo.display().to_string())
+            .unwrap();
+        let store = crate::store::RepoStore::open(&sb.state, &repo).unwrap();
+        let local = [(Default::default(), b"# Release\nCut a release.".to_vec())].into();
+        store
+            .write(
+                &sb.state,
+                crate::store::Kind::Playbooks,
+                "release.md",
+                &local,
+            )
+            .unwrap();
+        let saved = propose(&sb.state, &owner, brief("release")).unwrap();
+        assert_eq!(saved.brief.playbook.as_deref(), Some("release"));
     }
 }
