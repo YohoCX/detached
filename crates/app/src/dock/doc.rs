@@ -48,6 +48,8 @@ pub trait DocKind {
     }
     /// The tab came forward.
     fn activated(&self, _: &AnyView, _: &mut Window, _: &mut App) {}
+    /// Whether the mounted view is currently visible on screen.
+    fn set_visible(&self, _: &AnyView, _: bool, _: &mut App) {}
     /// The control that receives keyboard input when the dock focuses a mounted tab.
     fn input_focus(&self, _: &AnyView, _: &App) -> Option<FocusHandle> {
         None
@@ -167,6 +169,7 @@ impl DocTab {
             let view = view.clone();
             window.defer(cx, move |w, cx| kind.activated(&view, w, cx));
         }
+        window.defer(cx, |_, cx| super::sync_chat_visibility(cx));
         view
     }
 
@@ -291,6 +294,10 @@ impl DocTab {
 
     pub fn tip(&self, cx: &App) -> Option<SharedString> {
         self.kind.tip(&self.doc, cx)
+    }
+
+    pub(super) fn kind(&self) -> Rc<dyn DocKind> {
+        self.kind.clone()
     }
 
     pub(crate) fn archived(&self) -> bool {

@@ -85,7 +85,6 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     agents::init(cx);
     waiting::init(cx);
     keep_awake::init(cx);
-    plugins::init(cx);
     session::init(cx);
     chat::init(cx);
     inbox::init(cx);
@@ -93,6 +92,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     invalidate::init(cx);
     workspace::init(cx);
     autofetch::init(cx);
+    plugins::init(cx);
     session::plan_loop::recover(cx);
 }
 

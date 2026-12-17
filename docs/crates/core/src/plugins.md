@@ -13,9 +13,9 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 [app plugins](../../app/src/plugins.md).
 
 ## Public API
-- `Manifest` — `plugin.toml`: `detached = 1` (`id`, `name`, optional `tabs`, `actions`, `worktree`,
-  `themes`), or `detached = 2` (adds `[mcp]` with `run`, optional `prefix` ≤ 16, `tools`,
-  `always_confirm` and `[[secrets]]` with optional `default`).
+- `Manifest` — `plugin.toml`: `detached = 1 | 2`, `id`, `name`, optional `tabs`, `actions`,
+  `schedules`, `worktree`, `themes`; `detached = 2` also adds `[mcp]` (`run`, optional `prefix` ≤
+  16, `tools`, `always_confirm`) and `[[secrets]]` (with optional `default`).
 - `plugins::mcp` — one stdio MCP process per `(scope, id)`, disk-cached `tools/list` under
   `cache_dir/plugin-mcp` keyed by scope, id and plugin hash, 36-char `<prefix>__<tool>` cap, and
   redacted stderr logs.
@@ -27,28 +27,32 @@ resolves the commands their tabs and worktree recipes run. The UI side is
   record and reload the one a session used.
 - `spec`, `with_spec`, `execute(…, confirmed, cancel)` — resolve and spawn a `Cmd` after the
   consent check; `run(spec, cancel)` collects output; `rows`/`rows_for` parse a tab's source;
-  `resolve_context` reads git branch/head for global actions; `parse_notice` parses `{"notice": ...}` stdout.
+  `resolve_context` reads git branch/head for global actions; `parse_notice` reads optional
+  `{"notice": …}` JSON from stdout.
 
 ## Flow
 1. A global install lives in `config/plugins/<id>`, a workspace one in
    `data/workspaces/<ws>/plugins/<id>`; a workspace install shadows the global one of its id.
    On/accepted-hash state is the `plugins` block of `settings.json`.
 2. A `[[tabs]]` entry has `id`, `title`, and exactly one of `source` or `tui` (argv). A source
-   prints a JSON array of objects shown through `columns` (`[key, label]`); a TUI runs on a PTY
-   and has no columns or actions.
-3. `[[tabs.actions]]` has `id`, `title`, `run` and optional `confirm`. The selected row fills
+   prints a JSON array of objects shown through `columns` (`[key, label]`), with optional
+   `detail` (markdown field), `url` (row URL field) and `poll_secs` (`>= 10`); a TUI runs on a PTY
+   and has none of those fields.
+3. `[[schedules]]` entries have `id`, `every_secs` (`>= 60`) and `run` (argv), counted as commands
+   for hash consent and validation.
+4. `[[tabs.actions]]` has `id`, `title`, `run` and optional `confirm`. The selected row fills
    `{key}` in arguments and the confirmation; a missing or non-scalar value refuses the command.
-4. `with_spec` rereads the manifest, refuses an install that is off or whose files differ from the
+5. `with_spec` rereads the manifest, refuses an install that is off or whose files differ from the
    accepted hash, and resolves argv[0]; `execute` also refuses when the confirmed program or args
    changed since the user confirmed.
-5. Worktrees (`git::worktree::select_recipe`): the repo's own accepted recipe wins; otherwise the
+6. Worktrees (`git::worktree::select_recipe`): the repo's own accepted recipe wins; otherwise the
    first provider by id in the workspace, then among global ones. The session records its
    `Provider` for retries and removal.
-6. `[worktree]` has `install` and `teardown` argv, optional `base`, `copies` (ignored files to
+7. `[worktree]` has `install` and `teardown` argv, optional `base`, `copies` (ignored files to
    copy) and `removes` (text shown at cleanup). With `profile`, install's stdout must be a JSON
    object of strings, saved as encrypted checkout overrides for that profile.
-7. `themes` are paths in the folder; enabled global installs add them to Appearance.
-8. `skills/<name>/SKILL.md` (with sibling files) contributes `Source::Plugin` skills once the
+8. `themes` are paths in the folder; enabled global installs add them to Appearance.
+9. `skills/<name>/SKILL.md` (with sibling files) contributes `Source::Plugin` skills once the
    plugin is enabled and consented ([decision](../../../decisions/2026-12-17-plugin-skills.md)).
 
 ## Gotchas
@@ -67,7 +71,8 @@ resolves the commands their tabs and worktree recipes run. The UI side is
   `plugin:global:<id>` / `plugin:ws:<ws>:<id>` (redacted from its stderr log and deleted on remove).
 
 ## Tests
-- `crates/core/src/plugins.rs`: manifest parsing, install/update/remove, scopes and shadowing,
+- `crates/core/src/plugins.rs`: manifest parsing (including v2 `detail`/`url`/`poll_secs` and
+  `[[schedules]]` validation/consent), `parse_notice`, install/update/remove, scopes and shadowing,
   consent (`a_command_runs_only_while_its_files_are_the_accepted_ones`), argv filling, PATH and env.
 - `crates/core/src/sessions/tests.rs`: `mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal`.
 - Run: `cargo test -p detached-core plugins`.

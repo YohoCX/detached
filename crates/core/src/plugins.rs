@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::proc::{self, Proc};
+use crate::settings::Settings;
 use crate::state::{AppState, Cancel};
 use crate::store::{self, Files, Links};
 
@@ -35,6 +36,8 @@ pub const BLOCK: &str = "plugins";
 /// The most a plugin's folder holds, and a command prints.
 const MAX: u64 = 8 << 20;
 const TICK: Duration = Duration::from_millis(50);
+pub const MIN_POLL_SECS: u64 = 10;
+pub const MIN_SCHEDULE_SECS: u64 = 60;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +55,8 @@ pub struct Manifest {
     pub tabs: Vec<Tab>,
     #[serde(default)]
     pub actions: Vec<GlobalAction>,
+    #[serde(default)]
+    pub schedules: Vec<Schedule>,
     pub worktree: Option<Worktree>,
     #[serde(default)]
     pub tracker: Option<DaemonDef>,
@@ -123,6 +128,20 @@ pub struct Tab {
     #[serde(default)]
     pub actions: Vec<Action>,
     pub tui: Option<Vec<String>>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub poll_secs: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Schedule {
+    pub id: String,
+    pub every_secs: u64,
+    pub run: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -166,6 +185,7 @@ pub struct ActionContext {
 pub enum NoticeLevel {
     #[default]
     Info,
+    #[serde(alias = "warning")]
     Warn,
     Error,
 }
@@ -190,6 +210,7 @@ impl Manifest {
             .flat_map(|t| (t.source.iter().chain(&t.tui)).chain(t.actions.iter().map(|a| &a.run)))
             .chain(self.actions.iter().map(|a| &a.run))
             .chain(self.worktree.iter().flat_map(|w| [&w.install, &w.teardown]))
+            .chain(self.schedules.iter().map(|s| &s.run))
             .chain(self.tracker.iter().filter_map(|t| t.run.as_ref()))
             .chain(self.mcp.iter().map(|m| &m.run))
     }
@@ -234,13 +255,14 @@ pub struct Plugin {
 
 pub type Row = serde_json::Map<String, Value>;
 
-/// A tab's source or TUI by tab id, or an action by tab and action id, with the selected row.
+/// A tab's source or TUI by tab id, an action by tab and action id, or a schedule by id.
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd<'a> {
     Source(&'a str),
     Action(&'a str, &'a str, Option<&'a Row>),
     GlobalAction(&'a str, &'a ActionContext),
     Tui(&'a str),
+    Schedule(&'a str),
     Install,
     Teardown,
     Tracker,
@@ -292,6 +314,15 @@ impl Block {
             Scope::Workspace(ws) => self.workspaces.entry(ws.clone()).or_default(),
         }
     }
+}
+
+pub fn any_enabled(settings: &Settings) -> bool {
+    settings.block::<Block>(BLOCK).is_some_and(|b| {
+        b.global
+            .values()
+            .chain(b.workspaces.values().flat_map(|m| m.values()))
+            .any(|e| e.on)
+    })
 }
 
 /// The global plugins and, when `ws` is a workspace, its own.
@@ -419,14 +450,16 @@ struct NoticeEnvelope {
     notice: PluginNotice,
 }
 
+/// Parses an optional `{"notice": ...}` JSON object from stdout.
 pub fn parse_notice(stdout: &[u8]) -> Option<PluginNotice> {
     let text = std::str::from_utf8(stdout).ok()?.trim();
     if !text.starts_with('{') {
         return None;
     }
-    serde_json::from_str::<NoticeEnvelope>(text)
-        .ok()
-        .map(|e| e.notice)
+    let notice = serde_json::from_str::<NoticeEnvelope>(text).ok()?.notice;
+    let has_text = !notice.title.trim().is_empty()
+        || notice.body.as_deref().is_some_and(|b| !b.trim().is_empty());
+    has_text.then_some(notice)
 }
 
 pub fn rows(
@@ -682,6 +715,11 @@ fn with_spec_inner<T>(
             .find(|x| x.id == a)
             .map(|a| fill(&a.run, context_lookup(ctx, &dir)))
             .transpose()?,
+        Cmd::Schedule(s) => m
+            .schedules
+            .iter()
+            .find(|x| x.id == s)
+            .map(|x| x.run.clone()),
         Cmd::Install => m.worktree.map(|w| w.install),
         Cmd::Teardown => m.worktree.map(|w| w.teardown),
         Cmd::Tracker => m.tracker.and_then(|t| t.run),
@@ -988,9 +1026,29 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         if t.source.is_some() == t.tui.is_some() {
             return Err(other(format!("Tab {} needs one of source and tui", t.id)));
         }
-        if t.tui.is_some() && !(t.columns.is_empty() && t.actions.is_empty()) {
+        if t.tui.is_some()
+            && !(t.columns.is_empty()
+                && t.actions.is_empty()
+                && t.detail.is_none()
+                && t.url.is_none()
+                && t.poll_secs.is_none())
+        {
             return Err(other(format!(
-                "Tab {}: a TUI has no columns or actions",
+                "Tab {}: a TUI has no columns, actions, detail, url or poll_secs",
+                t.id
+            )));
+        }
+        if t.detail.as_deref().is_some_and(|f| f.trim().is_empty()) {
+            return Err(other(format!("Tab {}: detail field cannot be empty", t.id)));
+        }
+        if t.url.as_deref().is_some_and(|f| f.trim().is_empty()) {
+            return Err(other(format!("Tab {}: url field cannot be empty", t.id)));
+        }
+        if let Some(secs) = t.poll_secs
+            && secs < MIN_POLL_SECS
+        {
+            return Err(other(format!(
+                "Tab {}: poll_secs must be at least {MIN_POLL_SECS}",
                 t.id
             )));
         }
@@ -1010,6 +1068,19 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         }
         if tabs.contains(&a.id) {
             return Err(other(format!("Action {} has the same id as a tab", a.id)));
+        }
+    }
+    let mut schedules = BTreeSet::new();
+    for s in &m.schedules {
+        id(&s.id)?;
+        if !schedules.insert(&s.id) {
+            return Err(other(format!("Two schedules are {}", s.id)));
+        }
+        if s.every_secs < MIN_SCHEDULE_SECS {
+            return Err(other(format!(
+                "Schedule {}: every_secs must be at least {MIN_SCHEDULE_SECS}",
+                s.id
+            )));
         }
     }
     for argv in m.commands() {
@@ -1518,6 +1589,7 @@ mod tests {
             secrets: vec![],
             themes: vec!["themes/dusk.json".into()],
             actions: vec![],
+            schedules: vec![],
             tabs: vec![
                 Tab {
                     id: "databases".into(),
@@ -1530,6 +1602,9 @@ mod tests {
                     ],
                     actions: vec![drop],
                     tui: None,
+                    detail: None,
+                    url: None,
+                    poll_secs: None,
                 },
                 Tab {
                     id: "psql".into(),
@@ -1538,6 +1613,9 @@ mod tests {
                     columns: vec![],
                     actions: vec![],
                     tui: Some(vec!["psql".into()]),
+                    detail: None,
+                    url: None,
+                    poll_secs: None,
                 },
             ],
         };
@@ -1612,6 +1690,130 @@ mod tests {
         }
         let program = format!("{HEAD}{}", tab("t", &format!("source = [\"{up}\"]")));
         assert!(parse(&program, &[up]).is_ok());
+    }
+
+    #[test]
+    fn v2_tab_fields_and_schedules_parse_validate_and_require_consent() {
+        let toml = r#"
+detached = 2
+id = "ops"
+name = "Ops"
+
+[[tabs]]
+id = "alerts"
+title = "Alerts"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Alert"]]
+detail = "notes"
+url = "link"
+poll_secs = 15
+
+[[schedules]]
+id = "check"
+every_secs = 60
+run = ["pg-dev", "args", "ok"]
+"#;
+        let m = parse(toml, &[]).unwrap();
+        assert_eq!(m.detached, 2);
+        assert_eq!(m.tabs[0].detail.as_deref(), Some("notes"));
+        assert_eq!(m.tabs[0].url.as_deref(), Some("link"));
+        assert_eq!(m.tabs[0].poll_secs, Some(15));
+        assert_eq!(
+            m.schedules,
+            vec![Schedule {
+                id: "check".into(),
+                every_secs: 60,
+                run: ["pg-dev", "args", "ok"].map(String::from).into(),
+            }]
+        );
+        assert_eq!(m.commands().count(), 2);
+
+        let v2 = "detached = 2\nid = \"p\"\nname = \"P\"\n";
+        let tab = |body: &str| format!("{v2}[[tabs]]\nid = \"t\"\ntitle = \"T\"\n{body}\n");
+        let sched = |id: &str, every: u64, run: &str| {
+            format!("[[schedules]]\nid = \"{id}\"\nevery_secs = {every}\nrun = {run}\n")
+        };
+        let refused = [
+            (
+                tab("source = [\"a\"]\npoll_secs = 9"),
+                "poll_secs must be at least 10",
+            ),
+            (tab("source = [\"a\"]\ndetail = \" \""), "detail field"),
+            (tab("source = [\"a\"]\nurl = \"\""), "url field"),
+            (
+                tab("tui = [\"a\"]\ndetail = \"body\""),
+                "a TUI has no columns",
+            ),
+            (tab("tui = [\"a\"]\nurl = \"link\""), "a TUI has no columns"),
+            (tab("tui = [\"a\"]\npoll_secs = 10"), "a TUI has no columns"),
+            (
+                format!("{v2}{}", sched("s", 59, "[\"a\"]")),
+                "every_secs must be at least 60",
+            ),
+            (
+                format!(
+                    "{v2}{}{}",
+                    sched("s", 60, "[\"a\"]"),
+                    sched("s", 60, "[\"b\"]")
+                ),
+                "Two schedules are s",
+            ),
+            (
+                format!("{v2}{}", sched("Bad", 60, "[\"a\"]")),
+                "\"Bad\" is not an id",
+            ),
+            (
+                format!("{v2}{}", sched("s", 60, "[]")),
+                "A command is empty",
+            ),
+        ];
+        for (input, why) in refused {
+            let got = err(parse(&input, &[]));
+            assert!(got.contains(why), "{input}\n{got}");
+        }
+
+        let sb = sandbox();
+        assert!(!any_enabled(&sb.state.get_settings()));
+        let dir = folder(
+            &sb,
+            "sched-only",
+            "[[schedules]]\nid = \"ping\"\nevery_secs = 60\nrun = [\"pg-dev\", \"args\", \"hi\"]\n",
+        );
+        let p = install(&sb.state, &dir, &Scope::Global).unwrap();
+        assert!(!any_enabled(&sb.state.get_settings()));
+        set_on(&sb.state, &p, true).unwrap();
+        assert!(any_enabled(&sb.state.get_settings()));
+        let pending = find(&sb, None, &Scope::Global, "sched-only");
+        assert_eq!(pending.state, State::Consent);
+        assert!(go(&sb, &pending, Cmd::Schedule("ping")).is_err());
+        accept(&sb.state, &pending).unwrap();
+        let active = find(&sb, None, &Scope::Global, "sched-only");
+        assert_eq!(active.state, State::On);
+        let out = go(&sb, &active, Cmd::Schedule("ping")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            json!(["hi"])
+        );
+        set_on(&sb.state, &active, false).unwrap();
+        assert!(!any_enabled(&sb.state.get_settings()));
+    }
+
+    #[test]
+    fn parse_notice_reads_optional_json_notices_from_stdout() {
+        let ok = br#"{"notice":{"level":"warn","title":"CI failed","body":"job test","url":"https://ci.example/1"}}"#;
+        assert_eq!(
+            parse_notice(ok),
+            Some(PluginNotice {
+                level: NoticeLevel::Warn,
+                title: "CI failed".into(),
+                body: Some("job test".into()),
+                url: Some("https://ci.example/1".into()),
+            })
+        );
+        assert_eq!(parse_notice(b""), None);
+        assert_eq!(parse_notice(b"plain output\n"), None);
+        assert_eq!(parse_notice(br#"{"other": 1}"#), None);
+        assert_eq!(parse_notice(br#"{"notice":{"title":"   "}}"#), None);
     }
 
     #[cfg(windows)]

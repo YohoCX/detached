@@ -680,6 +680,21 @@ pub fn revoke(state: &AppState, path: &str) -> Result<()> {
 pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     std::io::Write::write_all(&mut tmp, bytes)?;
+    // On Windows, replacing a file fails transiently while a reader or scanner holds it open.
+    for delay in [5, 10, 20, 40, 80, 160, 160, 160] {
+        match tmp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e)
+                if cfg!(windows)
+                    && (e.error.kind() == std::io::ErrorKind::PermissionDenied
+                        || e.error.raw_os_error() == Some(32)) =>
+            {
+                tmp = e.file;
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            Err(e) => return Err(e.error.into()),
+        }
+    }
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }

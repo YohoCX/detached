@@ -11,7 +11,11 @@ pub use tabs::tabs_of;
 pub(crate) use tabs::{CATEGORIES, close_terminal, unmount_where};
 
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::dock::{
@@ -1078,6 +1082,7 @@ pub(crate) fn set_chat_visibility(visibility: ChatVisibility, cx: &mut App) {
 
 pub(crate) fn sync_chat_visibility(cx: &mut App) {
     let mut shown = vec![];
+    let mut visible_tabs = HashSet::new();
     let visibility = cx
         .try_global::<Layouts>()
         .filter(|layouts| layouts.visible)
@@ -1097,14 +1102,29 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
                 .get(selected)
                 .and_then(|id| area.panel(*id))
                 .and_then(|p| p.view().downcast::<DocTab>().ok())
-                && let Doc::Chat { repo, n } = &tab.read(cx).doc
                 && !tab.read(cx).archived()
             {
-                shown.push((repo.clone(), *n));
+                visible_tabs.insert(tab.entity_id());
+                if let Doc::Chat { repo, n } = &tab.read(cx).doc {
+                    shown.push((repo.clone(), *n));
+                }
             }
         }
     }
     crate::chat::visibility(&shown, cx);
+    let mounted: Vec<_> = areas(cx)
+        .into_iter()
+        .flat_map(|area| docs(area.read(cx)))
+        .filter_map(|(_, tab)| {
+            let t = tab.read(cx);
+            let view = t.view.clone()?;
+            let visible = !t.archived() && visible_tabs.contains(&tab.entity_id());
+            Some((t.kind(), view, visible))
+        })
+        .collect();
+    for (kind, view, visible) in mounted {
+        kind.set_visible(&view, visible, cx);
+    }
 }
 
 pub(crate) fn switchable_tabs(cx: &App, skip_recent: bool) -> Vec<(PanelId, String)> {
