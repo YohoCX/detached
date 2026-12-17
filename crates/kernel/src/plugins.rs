@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
-use detached_core::plugins::{self, Cmd, Plugin, Row, State};
+use detached_core::plugins::{self, Cmd, GitUpdate, Plugin, Row, State};
 use detached_core::proc::Spec;
-use detached_core::state::AppState;
+use detached_core::state::{AppState, Cancel};
 use gpui::{App, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 
@@ -99,7 +100,18 @@ impl InstallRef {
 #[derive(Serialize, Deserialize)]
 pub enum Edit {
     Add(plugins::Scope, PathBuf),
+    AddGit {
+        scope: plugins::Scope,
+        url: String,
+        rev: String,
+        subdir: Option<String>,
+    },
     Update(InstallRef, PathBuf),
+    UpdateGit {
+        target: InstallRef,
+        rev: String,
+        commit: String,
+    },
     Enable(InstallRef, bool),
     Remove(InstallRef),
     Approve(InstallRef),
@@ -218,6 +230,17 @@ impl Scope {
     pub fn edit_plugin(&self, cx: &App, edit: Edit) -> Task<Result<Option<Plugin>>> {
         self.edit(cx, Call::EditPlugin(edit), |reply| match reply {
             Reply::PluginConsent(plugin) => Ok(plugin.map(|plugin| *plugin)),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn check_plugin_update(
+        &self,
+        cx: &App,
+        target: InstallRef,
+    ) -> Task<Result<Option<GitUpdate>>> {
+        self.query(cx, Call::CheckPluginUpdate(target), |reply| match reply {
+            Reply::PluginUpdate(update) => Ok(update.map(|update| *update)),
             _ => Err(invalid()),
         })
     }
@@ -345,44 +368,142 @@ struct Hosted(Arc<Mutex<Vec<HostedRun>>>);
 impl Global for Hosted {}
 
 pub(crate) fn change(edit: Edit, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
-    let core = crate::core(cx).clone();
     let workspace = scope.workspace.clone();
     let ptys = Ptys::get(cx);
     let hosted = cx.default_global::<Hosted>().clone();
-    blocking::run(cx, move || {
-        let mut runs = hosted.0.lock().unwrap();
-        let reply = apply_edit(&core, &workspace, edit);
-        let mut listings = HashMap::new();
-        runs.retain(|run| {
-            let HostedRun {
-                workspace,
-                install,
-                id,
-            } = run;
-            if ptys.cwd(id.as_u64()).is_none() {
-                return false;
-            }
-            let keep = listings
-                .entry(workspace.clone())
-                .or_insert_with(|| plugins::list(&core, workspace_id(workspace)))
-                .as_ref()
-                .ok()
-                .is_none_or(|all| {
-                    all.iter().any(|p| {
-                        !p.shadowed
-                            && p.scope == install.scope
-                            && p.manifest.id == install.id
-                            && (p.state == State::Consent
-                                || p.state == State::On && install.matches(p))
+    match edit {
+        Edit::AddGit {
+            scope: install_scope,
+            url,
+            rev,
+            subdir,
+        } => Activity::global(cx).update(cx, |activity, cx| {
+            activity.run_op_in(
+                scope.clone(),
+                "",
+                "Install plugin",
+                move |core, op, _| {
+                    core.op(op, |cancel| {
+                        let install_scope = within_workspace(&workspace, install_scope)?;
+                        let staged =
+                            plugins::fetch_git(core, &url, &rev, subdir.as_deref(), cancel)?;
+                        let mut runs = hosted.0.lock().unwrap();
+                        let reply = (|| {
+                            if cancel.load(Ordering::SeqCst) {
+                                return Err(Error::Cancelled);
+                            }
+                            let plugin = staged.install(core, &install_scope)?;
+                            plugins::set_on(core, &plugin, true)?;
+                            consent_reply(core, &workspace, &plugin)
+                        })();
+                        retain_hosted(core, &ptys, &mut runs);
+                        reply
                     })
-                });
-            if !keep {
-                let _ = ptys.close(workspace, *id);
-            }
-            keep
+                },
+                cx,
+            )
+        }),
+        Edit::UpdateGit {
+            target,
+            rev,
+            commit,
+        } => {
+            let label = format!("Update {}", target.id);
+            Activity::global(cx).update(cx, |activity, cx| {
+                activity.run_op_in(
+                    scope.clone(),
+                    "",
+                    &label,
+                    move |core, op, _| {
+                        core.op(op, |cancel| {
+                            let plugin = current_plugin(core, &workspace, &target)?;
+                            let staged = plugins::fetch_git_update(
+                                core,
+                                &plugin,
+                                &rev,
+                                Some(&commit),
+                                cancel,
+                            )?;
+                            let mut runs = hosted.0.lock().unwrap();
+                            let reply = (|| {
+                                if cancel.load(Ordering::SeqCst) {
+                                    return Err(Error::Cancelled);
+                                }
+                                let plugin = current_plugin(core, &workspace, &target)?;
+                                let updated = staged.replace(core, &plugin)?;
+                                consent_reply(core, &workspace, &updated)
+                            })();
+                            retain_hosted(core, &ptys, &mut runs);
+                            reply
+                        })
+                    },
+                    cx,
+                )
+            })
+        }
+        edit => {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || {
+                let mut runs = hosted.0.lock().unwrap();
+                let reply = apply_edit(&core, &workspace, edit);
+                retain_hosted(&core, &ptys, &mut runs);
+                reply
+            })
+        }
+    }
+}
+
+fn retain_hosted(core: &AppState, ptys: &Ptys, runs: &mut Vec<HostedRun>) {
+    let mut listings = HashMap::new();
+    runs.retain(|run| {
+        let HostedRun {
+            workspace,
+            install,
+            id,
+        } = run;
+        if ptys.cwd(id.as_u64()).is_none() {
+            return false;
+        }
+        let keep = listings
+            .entry(workspace.clone())
+            .or_insert_with(|| plugins::list(core, workspace_id(workspace)))
+            .as_ref()
+            .ok()
+            .is_none_or(|all| {
+                all.iter()
+                    .any(|p| !p.shadowed && p.state == State::On && install.matches(p))
+            });
+        if !keep {
+            let _ = ptys.close(workspace, *id);
+        }
+        keep
+    });
+}
+
+fn within_workspace(workspace: &str, scope: plugins::Scope) -> Result<plugins::Scope> {
+    match scope {
+        plugins::Scope::Workspace(ws) if ws != workspace => Err(invalid()),
+        scope => Ok(scope),
+    }
+}
+
+fn current_plugin(core: &AppState, workspace: &str, target: &InstallRef) -> Result<Plugin> {
+    within_workspace(workspace, target.scope.clone())?;
+    plugins::list(core, workspace_id(workspace))?
+        .into_iter()
+        .find(|p| target.matches(p))
+        .ok_or_else(|| target.changed())
+}
+
+fn consent_reply(core: &AppState, workspace: &str, plugin: &Plugin) -> Result<Reply> {
+    let needs_review = plugins::list(core, workspace_id(workspace))?
+        .into_iter()
+        .find(|now| {
+            now.scope == plugin.scope
+                && now.manifest.id == plugin.manifest.id
+                && now.state == State::Consent
         });
-        reply
-    })
+    Ok(Reply::PluginConsent(needs_review.map(Box::new)))
 }
 
 pub(crate) fn open_tui(tab: TabRef, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
@@ -411,50 +532,33 @@ fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
     {
         return Err(Error::Other("Choose an absolute folder path".into()));
     }
-    let within = |scope| match scope {
-        plugins::Scope::Workspace(ws) if ws != workspace => Err(invalid()),
-        scope => Ok(scope),
-    };
-    let current = |target: InstallRef| {
-        within(target.scope.clone())?;
-        plugins::list(core, workspace_id(workspace))?
-            .into_iter()
-            .find(|p| target.matches(p))
-            .ok_or_else(|| target.changed())
-    };
     let plugin = match edit {
         Edit::Add(scope, folder) => {
-            let plugin = plugins::install(core, &folder, &within(scope)?)?;
+            let plugin = plugins::install(core, &folder, &within_workspace(workspace, scope)?)?;
             plugins::set_on(core, &plugin, true)?;
             plugin
         }
         Edit::Update(target, folder) => {
-            let plugin = current(target)?;
+            let plugin = current_plugin(core, workspace, &target)?;
             plugins::update(core, &plugin, &folder)?;
             plugin
         }
         Edit::Enable(target, on) => {
-            let plugin = current(target)?;
+            let plugin = current_plugin(core, workspace, &target)?;
             plugins::set_on(core, &plugin, on)?;
             plugin
         }
         Edit::Remove(target) => {
-            plugins::remove(core, &current(target)?)?;
+            plugins::remove(core, &current_plugin(core, workspace, &target)?)?;
             return Ok(Reply::PluginConsent(None));
         }
         Edit::Approve(target) => {
-            plugins::accept(core, &current(target)?)?;
+            plugins::accept(core, &current_plugin(core, workspace, &target)?)?;
             return Ok(Reply::PluginConsent(None));
         }
+        Edit::AddGit { .. } | Edit::UpdateGit { .. } => unreachable!(),
     };
-    let needs_review = plugins::list(core, workspace_id(workspace))?
-        .into_iter()
-        .find(|now| {
-            now.scope == plugin.scope
-                && now.manifest.id == plugin.manifest.id
-                && now.state == State::Consent
-        });
-    Ok(Reply::PluginConsent(needs_review.map(Box::new)))
+    consent_reply(core, workspace, &plugin)
 }
 
 pub(crate) fn read(core: &AppState, workspace: &str) -> Result<Reply> {
@@ -499,18 +603,20 @@ pub(crate) fn test_mcp(
     core: &AppState,
     workspace: &str,
     target: InstallRef,
-    cancel: &detached_core::state::Cancel,
+    cancel: &Cancel,
 ) -> Result<Reply> {
-    if let plugins::Scope::Workspace(ws) = &target.scope
-        && ws != workspace
-    {
-        return Err(invalid());
-    }
-    let plugin = plugins::list(core, workspace_id(workspace))?
-        .into_iter()
-        .find(|p| target.matches(p))
-        .ok_or_else(|| target.changed())?;
+    let plugin = current_plugin(core, workspace, &target)?;
     plugins::mcp::test(core, &plugin, cancel).map(Reply::PluginMcpTools)
+}
+
+pub(crate) fn check_update(
+    core: &AppState,
+    workspace: &str,
+    target: InstallRef,
+    cancel: &Cancel,
+) -> Result<Reply> {
+    let plugin = current_plugin(core, workspace, &target)?;
+    plugins::check_git_update(core, &plugin, cancel).map(|u| Reply::PluginUpdate(u.map(Box::new)))
 }
 
 pub(crate) fn read_rows(
@@ -945,5 +1051,125 @@ run = ["pg-dev", "sleep"]
         let cancelled = foreground.block_test(task);
         assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
         assert!(cx.read(|cx| Activity::global(cx).read(cx).ops.is_empty()));
+    }
+
+    #[gpui::test]
+    fn git_install_check_and_update_reenters_consent(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let root = sb.dir.path();
+        let bare = root.join("plug.git");
+        let work = root.join("plug-work");
+        sb.git(root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        sb.git(
+            root,
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                work.to_str().unwrap(),
+            ],
+        );
+        fs::write(
+            work.join("plugin.toml"),
+            "detached = 1\nid = \"git-k\"\nname = \"Git K\"\nversion = \"0.1.0\"\n\
+             [[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"echo\", \"[]\"]\n",
+        )
+        .unwrap();
+        sb.git(&work, &["add", "-A"]);
+        sb.git(&work, &["commit", "-qm", "v0.1.0"]);
+        sb.git(&work, &["push", "-q", "origin", "HEAD:main"]);
+        sb.git(&work, &["tag", "v0.1.0"]);
+        sb.git(&work, &["push", "-q", "origin", "v0.1.0"]);
+
+        let ws = sb.state.save_workspace("W".into(), None).unwrap();
+        let url = bare.display().to_string();
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        crate::wait_until(cx, |cx| {
+            crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+        });
+        let scope = Scope::local(ws);
+        fn resolve<T: 'static>(cx: &mut TestAppContext, task: Task<Result<T>>) -> Result<T> {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            cx.spawn(async move |_| *out.borrow_mut() = Some(task.await))
+                .detach();
+            crate::wait_until(cx, |_| slot.borrow().is_some());
+            slot.borrow_mut().take().unwrap()
+        }
+
+        let ended = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let ended_sub = ended.clone();
+        let _sub = cx.update(|cx| {
+            let activity = Activity::global(cx);
+            cx.subscribe(&activity, move |_, _: &crate::activity::OpEnded, _| {
+                ended_sub.set(ended_sub.get() + 1);
+            })
+        });
+
+        let task = cx.update(|cx| {
+            scope.edit_plugin(
+                cx,
+                Edit::AddGit {
+                    scope: plugins::Scope::Global,
+                    url,
+                    rev: "v0.1.0".into(),
+                    subdir: None,
+                },
+            )
+        });
+        let plugin = resolve(cx, task).unwrap().expect("needs consent");
+        assert_eq!(ended.get(), 1);
+        assert_eq!(plugin.state, State::Consent);
+        let target: InstallRef = (&plugin).into();
+        let task = cx.update(|cx| scope.edit_plugin(cx, Edit::Approve(target.clone())));
+        resolve(cx, task).unwrap();
+        let task = cx.update(|cx| scope.check_plugin_update(cx, target.clone()));
+        assert!(resolve(cx, task).unwrap().is_none());
+
+        fs::write(
+            work.join("plugin.toml"),
+            "detached = 1\nid = \"git-k\"\nname = \"Git K\"\nversion = \"0.2.0\"\n\
+             [[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"echo\", \"[1]\"]\n",
+        )
+        .unwrap();
+        let env = cx.read(|cx| crate::core(cx).env());
+        for args in [
+            &["add", "-A"][..],
+            &["commit", "-qm", "v0.2.0"],
+            &["push", "-q", "origin", "HEAD:main"],
+            &["tag", "v0.2.0"],
+            &["push", "-q", "origin", "v0.2.0"],
+        ] {
+            detached_core::git::runner::run(
+                &env,
+                &work,
+                args,
+                detached_core::git::runner::Kind::Write,
+                Default::default(),
+            )
+            .unwrap()
+            .ok()
+            .unwrap();
+        }
+        let task = cx.update(|cx| scope.check_plugin_update(cx, target.clone()));
+        let upd = resolve(cx, task).unwrap().expect("update available");
+        assert_eq!(upd.next_rev, "v0.2.0");
+        assert_eq!(upd.diff.new_version, "0.2.0");
+
+        let task = cx.update(|cx| {
+            scope.edit_plugin(
+                cx,
+                Edit::UpdateGit {
+                    target,
+                    rev: upd.next_rev,
+                    commit: upd.next_commit,
+                },
+            )
+        });
+        let after = resolve(cx, task).unwrap().expect("re-enters consent");
+        assert_eq!(ended.get(), 2);
+        assert_eq!(after.state, State::Consent);
+        assert_ne!(after.hash, plugin.hash);
     }
 }

@@ -966,3 +966,148 @@ run = ["pg-dev", "args", "pong"]
     );
     app.press("escape");
 }
+
+#[gpui_kit::test]
+fn add_from_git_form_installs_and_updates_from_a_local_repo(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let root = sb.dir.path();
+        let bare = root.join("git-demo.git");
+        let work = root.join("git-demo-work");
+        sb.git(root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        sb.git(
+            root,
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                work.to_str().unwrap(),
+            ],
+        );
+        fs::write(
+            work.join("plugin.toml"),
+            r#"detached = 1
+id = "git-demo"
+name = "Git Demo"
+version = "0.1.0"
+
+[[tabs]]
+id = "rows"
+title = "Rows"
+source = ["echo", "[]"]
+"#,
+        )
+        .unwrap();
+        sb.git(&work, &["add", "-A"]);
+        sb.git(&work, &["commit", "-qm", "v0.1.0"]);
+        sb.git(&work, &["push", "-q", "origin", "HEAD:main"]);
+        sb.git(&work, &["tag", "-a", "v0.1.0", "-m", "v0.1.0"]);
+        sb.git(&work, &["push", "-q", "origin", "v0.1.0"]);
+    });
+
+    let bare = app.sb.dir.path().join("git-demo.git");
+    let work = app.sb.dir.path().join("git-demo-work");
+    let c1 = app.sb.git(&work, &["rev-parse", "HEAD"]);
+    let url = bare.display().to_string();
+
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(app, |cx| cx.find("plugins.addGit.global").is_some());
+    app.click("plugins.addGit.global");
+    wait_until(app, |cx| {
+        cx.find("plugins.git.url").is_some()
+            && cx.find("plugins.git.rev").is_some()
+            && cx.find("plugins.git.subdir").is_some()
+    });
+
+    app.click("plugins.git.url");
+    app.input(&url);
+    app.click("plugins.git.rev");
+    app.input("v0.1.0");
+    app.click("plugins.git.submit");
+
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(app, |cx| {
+        cx.find("plugins.disable.git-demo").is_some()
+            && cx.find("plugins.review.git-demo").is_none()
+            && cx.find("plugins.check.git-demo").is_some()
+    });
+    let git_label = app
+        .find("plugins.git.git-demo")
+        .and_then(|e| e.label().map(str::to_owned))
+        .unwrap_or_default();
+    assert!(
+        git_label.contains(&url) && git_label.contains("v0.1.0") && git_label.contains(&c1[..7]),
+        "{git_label}"
+    );
+
+    // Check before a newer tag exists reports up to date.
+    app.click("plugins.check.git-demo");
+    wait_until(app, |cx| cx.find("plugins.upToDate.git-demo").is_some());
+
+    // Push v0.2.0 with a new command and version, then check and apply update.
+    fs::write(
+        work.join("plugin.toml"),
+        r#"detached = 1
+id = "git-demo"
+name = "Git Demo"
+version = "0.2.0"
+
+[[tabs]]
+id = "rows"
+title = "Rows"
+source = ["echo", "[1]"]
+"#,
+    )
+    .unwrap();
+    app.sb.git(&work, &["add", "-A"]);
+    app.sb.git(&work, &["commit", "-qm", "v0.2.0"]);
+    app.sb.git(&work, &["push", "-q", "origin", "HEAD:main"]);
+    app.sb.git(&work, &["tag", "-a", "v0.2.0", "-m", "v0.2.0"]);
+    app.sb.git(&work, &["push", "-q", "origin", "v0.2.0"]);
+    let c2 = app.sb.git(&work, &["rev-parse", "HEAD"]);
+
+    app.click("plugins.check.git-demo");
+    wait_until(app, |cx| {
+        cx.find("plugins.updateSummary.git-demo").is_some()
+            && cx.find("plugins.git.applyUpdate").is_some()
+    });
+    let summary = app
+        .find("plugins.updateSummary.git-demo")
+        .and_then(|e| e.label().map(str::to_owned))
+        .unwrap_or_default();
+    assert!(
+        summary.contains("v0.1.0")
+            && summary.contains("v0.2.0")
+            && summary.contains("0.1.0")
+            && summary.contains("0.2.0"),
+        "{summary}"
+    );
+
+    app.click("plugins.git.applyUpdate");
+    wait_until(app, |_| cx.has_pending_prompt());
+    // Cancel consent first to verify the updated plugin waits for consent.
+    app.simulate_prompt_answer("Cancel");
+    wait_until(app, |cx| {
+        cx.find("plugins.review.git-demo")
+            .is_some_and(|b| b.disabled().is_none())
+    });
+
+    app.click("plugins.review.git-demo");
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(app, |cx| {
+        cx.find("plugins.disable.git-demo").is_some()
+            && cx.find("plugins.review.git-demo").is_none()
+    });
+    let updated_label = app
+        .find("plugins.git.git-demo")
+        .and_then(|e| e.label().map(str::to_owned))
+        .unwrap_or_default();
+    assert!(
+        updated_label.contains("v0.2.0") && updated_label.contains(&c2[..7]),
+        "{updated_label}"
+    );
+    app.click("plugins.check.git-demo");
+    wait_until(app, |cx| cx.find("plugins.upToDate.git-demo").is_some());
+}

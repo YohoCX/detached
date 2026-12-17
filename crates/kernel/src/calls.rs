@@ -164,6 +164,7 @@ pub enum Call {
     },
     TestPluginMcp(crate::plugins::InstallRef),
     PluginGlobalActionPreview(crate::plugins::GlobalActionRef),
+    CheckPluginUpdate(crate::plugins::InstallRef),
     EnvOverrides {
         checkout: String,
     },
@@ -391,6 +392,7 @@ impl Call {
             | Self::PluginSecrets { .. }
             | Self::TestPluginMcp(_)
             | Self::PluginGlobalActionPreview(_)
+            | Self::CheckPluginUpdate(_)
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -1468,6 +1470,7 @@ pub(crate) enum Reply {
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
     PluginSecrets(Vec<String>),
     PluginMcpTools(Vec<detached_core::plugins::mcp::ToolInfo>),
+    PluginUpdate(Option<Box<detached_core::plugins::GitUpdate>>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
@@ -2100,6 +2103,9 @@ fn dispatch(
                 }
                 Call::PluginGlobalActionPreview(target) => {
                     crate::plugins::preview_global(&core, &workspace, target)
+                }
+                Call::CheckPluginUpdate(target) => {
+                    crate::plugins::check_update(&core, &workspace, target, &cancel)
                 }
                 Call::EnvOverrides { checkout } => {
                     detached_core::secrets::overrides(&core, checkout.as_ref())
