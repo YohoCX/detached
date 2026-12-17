@@ -123,7 +123,7 @@ fn a_forge_reply_shows_its_confirmation_card_and_posts_when_allowed(cx: &mut Tes
             (0usize..128).find(|&i| {
                 w.try_find(("chat.item", i))
                     .and_then(|e| e.label().map(str::to_owned))
-                    .is_some_and(|l| l.contains("asks to reply on MR #1"))
+                    .is_some_and(|l| l.contains("Reply on MR #1"))
             })
         })
     };

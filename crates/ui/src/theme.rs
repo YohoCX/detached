@@ -746,7 +746,7 @@ pub mod chat {
         super::scale(px(120.))
     }
 
-    pub const TRUST_ITEMS_MAX: Pixels = px(160.);
+    pub const TRUST_ITEMS_MAX: Pixels = px(84.);
 
     pub fn ask_input_max() -> Pixels {
         super::scale(px(320.))
@@ -782,6 +782,10 @@ pub mod chat {
 
     pub fn age_min() -> Pixels {
         super::scale(px(28.))
+    }
+
+    pub fn mission_key() -> Pixels {
+        super::scale(px(84.))
     }
 
     pub const PAD: Pixels = px(8.);

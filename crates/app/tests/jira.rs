@@ -509,13 +509,11 @@ fn agent_jira_transition_shows_confirmation_card_and_approve_applies_it(cx: &mut
     };
 
     wait_until(cx, |cx| {
-        items(cx)
-            .iter()
-            .any(|item| item.contains("asks to update Jira"))
+        items(cx).iter().any(|item| item.contains("Update Jira"))
     });
     let idx = items(cx)
         .iter()
-        .position(|item| item.contains("asks to update Jira"))
+        .position(|item| item.contains("Update Jira"))
         .unwrap();
     let card_input = label(cx, ("chat.ask.input", idx)).unwrap_or_default();
     assert!(card_input.contains("Transition DET-101"), "{card_input}");
