@@ -537,12 +537,32 @@ fn skills<'a>(spec: &'a Spec, env: &[(String, OsString)]) -> (Vec<&'a Skill>, BT
         Source::User => has("user") && s.path.parent() == user.as_deref(),
         _ => false,
     };
-    let off: BTreeSet<String> = (spec.skills.iter())
-        .filter(|s| reads(s) && !s.loads())
-        .map(|s| s.name.clone())
+    let plugins = spec.kind == Kind::Chat;
+    let mut seen = BTreeSet::new();
+    let resolved: Vec<(&Skill, bool)> = (spec.skills.iter())
+        .filter(|s| plugins || s.source != Source::Plugin)
+        .map(|s| {
+            let loads = if plugins {
+                s.loads()
+            } else {
+                s.trusted
+                    && !s.disabled
+                    && s.error.is_none()
+                    && s.overridden.is_none_or(|o| o == Source::Plugin)
+                    && seen.insert(s.name.as_str())
+            };
+            (s, loads)
+        })
         .collect();
-    let pass = (spec.skills.iter())
-        .filter(|s| s.loads() && (!reads(s) || off.contains(&s.name)))
+    let off: BTreeSet<String> = resolved
+        .iter()
+        .filter(|(s, loads)| reads(s) && !loads)
+        .map(|(s, _)| s.name.clone())
+        .collect();
+    let pass = resolved
+        .into_iter()
+        .filter(|(s, loads)| *loads && (!reads(s) || off.contains(&s.name)))
+        .map(|(s, _)| s)
         .collect();
     (pass, off)
 }

@@ -1678,6 +1678,7 @@ impl Session {
         let room = self.room();
         let workspace = (self.workspace.is_local() && !self.workspace.workspace.is_empty())
             .then(|| self.workspace.workspace.clone());
+        let plugin_skills = self.who.allows_plugin_skills() && spec.kind == backend::Kind::Chat;
         blocking::run(cx, move || {
             let backend = backend_for(&core, spec.provider);
             let starting = me.clone();
@@ -1733,7 +1734,7 @@ impl Session {
                 past.as_deref(),
                 events,
                 accept,
-                (room, workspace),
+                (room, workspace, plugin_skills),
             );
             let started = started.map(|mut s| {
                 s.watch = s
@@ -4301,7 +4302,7 @@ fn start(
     past: Option<&str>,
     events: Events,
     accept: Option<String>,
-    (room, workspace): (Option<Room>, Option<String>),
+    (room, workspace, plugin_skills): (Option<Room>, Option<String>, bool),
 ) -> Result<Started> {
     if spec.session_chat {
         sessions::prepare_chat(core, &spec.repo)?;
@@ -4340,7 +4341,16 @@ fn start(
     }
     let repo = (!spec.session_chat && Path::new(&spec.repo).join(".git").exists())
         .then_some(spec.repo.as_str());
-    spec.skills = Skills::load_in(core, ws.as_deref(), repo).map_or_else(|_| vec![], |s| s.all);
+    spec.skills = Skills::load_in(core, ws.as_deref(), repo).map_or_else(
+        |_| vec![],
+        |s| {
+            if plugin_skills {
+                s.all
+            } else {
+                s.without_plugins()
+            }
+        },
+    );
     let session = match past {
         Some(id) => backend.resume(core, &spec, id, events)?,
         None => backend.open(core, &spec, events)?,

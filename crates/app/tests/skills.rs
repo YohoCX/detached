@@ -264,6 +264,7 @@ fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
             &src.join("skills/find-docs"),
             "---\ndescription: Search Outline first\n---\nSearch Outline.",
         );
+        skill(&sb.path("claude/skills/find-docs"), "User copy.");
         let p = plugins::install(&sb.state, &src, &plugins::Scope::Global).unwrap();
         plugins::set_on(&sb.state, &p, true).unwrap();
         plugins::accept(&sb.state, &p).unwrap();
@@ -278,6 +279,15 @@ fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
     assert_eq!(
         label(app, "skills.Plugin.outline.find-docs"),
         "find-docs · Outline"
+    );
+    assert!(
+        label(app, "skills.folder.Plugin.outline").starts_with("Outline: "),
+        "{}",
+        label(app, "skills.folder.Plugin.outline")
+    );
+    assert_eq!(
+        label(app, "skills.User.find-docs"),
+        "find-docs · ~/.claude · overridden by plugin"
     );
     assert_eq!(
         app.find("skills.toggle.Plugin.outline.find-docs")

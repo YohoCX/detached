@@ -48,6 +48,8 @@ pub struct Identity {
     pub repos: Option<Vec<RepoInfo>>,
     /// The chat's own repo when single-repo.
     pub repo: Option<String>,
+    /// Whether plugin skills reach this session.
+    pub plugin_skills: bool,
 }
 
 /// What a participant reads of its run: its own findings, and in verify the one it judges.
@@ -76,6 +78,7 @@ impl Identity {
             workset: None,
             repos: None,
             repo: None,
+            plugin_skills: true,
         }
     }
 
@@ -90,6 +93,7 @@ impl Identity {
             workset: None,
             repos: None,
             repo: None,
+            plugin_skills: false,
         }
     }
 
@@ -117,6 +121,7 @@ impl Identity {
             Kind::Verifier | Kind::Untrusted => Identity::subject(repo, None),
             Kind::Draft => Identity {
                 repos: Some(vec![]),
+                plugin_skills: false,
                 ..Identity::owner()
             },
         }
@@ -128,6 +133,10 @@ impl Identity {
             can: &["proc", "gate", "send", "watch", "title"],
             ..Identity::owner()
         }
+    }
+
+    pub fn allows_plugin_skills(&self) -> bool {
+        self.plugin_skills && self.subject.is_none() && self.council.is_none()
     }
 
     pub(crate) fn scope(&self, cx: &App) -> ScopeId {
@@ -357,12 +366,18 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         held.map(|(_, open, i)| (*open, listed(cx, i, who)))
             .collect()
     };
+    let allow_plugins = who.allows_plugin_skills();
     let skills = |path: Option<&str>| {
         let (_, i) = held.skills.iter().find(|(r, _)| r.as_deref() == path)?;
         let r = i.loaded(cx)?;
         Some(match (&r.error, &r.value) {
             (Some(e), _) => Err(e.clone()),
-            (None, Some(s)) => Ok(s.active().cloned().collect()),
+            (None, Some(s)) if allow_plugins => Ok(s.active().cloned().collect()),
+            (None, Some(s)) => Ok(s
+                .without_plugins()
+                .into_iter()
+                .filter(|s| s.loads())
+                .collect()),
             (None, None) => Err("not loaded".into()),
         })
     };

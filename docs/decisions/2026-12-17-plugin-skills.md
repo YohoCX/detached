@@ -3,9 +3,9 @@
 2026-12-17, owner decision.
 
 - A plugin folder can bring skills under `skills/<name>/SKILL.md` with sibling files, in the same
-  format as `.claude/skills`, with no `plugin.toml` change. A plugin that brings skills requires the
-  same folder-hash consent as one that runs commands; any file change revokes consent until reviewed
-  again.
+  format as `.claude/skills`, with no `plugin.toml` change. A plugin that brings `skills/` (or
+  `playbooks/`) requires the same folder-hash consent as one that runs commands; only a themes-only
+  plugin is consent-free, and any file change revokes consent until reviewed again.
 - Plugin skills form `Source::Plugin` in `core::skills`, below the repo's sources (`Local`,
   `Shared`, `Project`) and above the user's (`User`, `Agents`). Only enabled, consented, unshadowed
   plugins count; workspace-scoped plugins apply only in their workspace and take precedence over
@@ -18,9 +18,12 @@
   with `Skill.plugin`, `Skill.body`, `Skill.files` and bounded `Skill.file(path)` (64 KiB cap), and
   `detached-host` also serves them as MCP prompts (`prompts/list`, `prompts/get`) for non-step
   sessions.
+- Plugin skills reach chat, mission and worker sessions only; `Kind::Verifier`, `Kind::Untrusted`,
+  `Kind::Draft` and Council participants receive none in session skills, `detached_read` or MCP
+  prompts.
 - Claude sessions also receive active plugin skills natively through the existing per-session
-  `--plugin-dir` copy (with per-skill hash verification) and `skillOverrides` without relaxing
-  `--setting-sources` or repo trust rules.
+  `--plugin-dir` copy (never `--add-dir`, with per-skill hash verification) and `skillOverrides`
+  without relaxing `--setting-sources` or repo trust rules.
 
 Rejected: a mandatory `skills` field in `plugin.toml` (duplicates the folder layout and adds
 boilerplate); Claude-only delivery (leaves Codex and Antigravity without plugin skills); separate

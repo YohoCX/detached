@@ -5504,6 +5504,7 @@ fn council_and_draft_turns_persist_their_turn_kind(cx: &mut TestAppContext) {
             workset: None,
             repos: None,
             repo: Some(f.repo.clone()),
+            plugin_skills: false,
         },
         accept: Some(f.repo.clone()),
     };
