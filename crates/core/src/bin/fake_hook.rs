@@ -18,7 +18,8 @@ fn main() {
                     .append(true)
                     .open(PathBuf::from(log))
                     .unwrap();
-                writeln!(f, "{}", input.trim()).unwrap();
+                // One write: concurrent hooks append to the same file, and writeln! may split a line.
+                f.write_all(format!("{}\n", input.trim()).as_bytes()).unwrap();
             }
             if let Some(reply) = args.get(2) {
                 match fs::read_to_string(reply) {
