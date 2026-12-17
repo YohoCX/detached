@@ -415,6 +415,42 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
     wait_until(app, |cx| {
         label(cx, ("room.commit", 0usize)).is_some_and(|s| s.contains("Add feature"))
     });
+    let commit_subject = app.find(("room.commit.subject", 0usize)).unwrap().bounds();
+    let commit_peek = app.find(("room.commit.peek", 0usize)).unwrap();
+    assert!(
+        !commit_peek.visible(),
+        "commit Peek stays hidden until row hover or focus"
+    );
+    assert!(
+        commit_subject.right() > commit_peek.bounds().left(),
+        "commit Peek overlays subject without reclaiming width: subject={commit_subject:?} peek={:?}",
+        commit_peek.bounds()
+    );
+    app.update(|w, cx| w.hover(("room.commit", 0usize), cx));
+    settle(app);
+    assert!(app.find(("room.commit.peek", 0usize)).unwrap().visible());
+    assert_eq!(
+        app.find(("room.commit.subject", 0usize))
+            .unwrap()
+            .bounds()
+            .size
+            .width,
+        commit_subject.size.width,
+        "hovering commit row must not shrink subject width"
+    );
+    app.update(|w, cx| w.hover("room.commits.head", cx));
+    settle(app);
+    assert!(!app.find(("room.commit.peek", 0usize)).unwrap().visible());
+    let mut visited = Vec::new();
+    while !app.find(("room.commit.peek", 0usize)).unwrap().visible() {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(
+            !visited.contains(&focus),
+            "Tab must reveal room.commit.peek without hover"
+        );
+        visited.push(focus);
+        app.press("tab");
+    }
     app.click(("room.commit", 0usize));
     wait_until(app, |cx| cx.find("doc.log").is_some());
     app.click("doc.session-overview");
@@ -584,6 +620,18 @@ fn the_room_nests_turns_in_chats_and_shortens_group_ids(cx: &mut TestAppContext)
     assert!(
         msg.ends_with(": Plan 4264f9d9 passed at 76e9dc40."),
         "{msg}"
+    );
+    assert!(!painted_contains(
+        app,
+        "\nPlan 4264f9d9 passed at 76e9dc40."
+    ));
+    app.update(|w, cx| w.hover(("room.group.msg", 0usize), cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_millis(500));
+    settle(app);
+    assert!(
+        painted_contains(app, "\nPlan 4264f9d9 passed at 76e9dc40."),
+        "group message tooltip carries the full message text"
     );
 }
 
@@ -2481,12 +2529,30 @@ fn conductor_board_multiple_conductors_chips_and_filtering(cx: &mut TestAppConte
     app.foreground_executor().block_test(r1).unwrap();
 
     app.click("doc.session-overview");
+    wait_until(app, |app| app.find("room.board.done.more").is_some());
+    assert!(
+        app.find("room.board.card.worker-alpha").is_none(),
+        "Done lane starts folded by default"
+    );
+    app.click("room.board.done.more");
     wait_until(app, |app| {
         app.find("room.board.card.worker-alpha").is_some()
             && app.find("room.board.card.worker-beta").is_some()
             && app.find("room.board.card.conductor.worker-alpha").is_some()
             && app.find("room.board.card.conductor.worker-beta").is_some()
     });
+    let alpha_title = app
+        .find("room.board.card.title.worker-alpha")
+        .unwrap()
+        .bounds();
+    let alpha_status = app
+        .find("room.board.card.status.worker-alpha")
+        .unwrap()
+        .bounds();
+    assert!(
+        (alpha_title.top() - alpha_status.top()).abs() <= px(4.),
+        "Done items render on one line: title={alpha_title:?} status={alpha_status:?}"
+    );
 
     // Clicking a conductor chip filters the lanes and last report to that conductor; Escape clears.
     app.click("room.board.card.conductor.worker-alpha");
@@ -3014,4 +3080,398 @@ fn board_card_shows_checkout_relative_file_for_worker_in_worktree(cx: &mut TestA
             s.update(cx, |s, cx| s.cancel(cx));
         }
     });
+}
+
+fn painted_contains(cx: &mut VisualTestContext, needle: &str) -> bool {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::texts(w)
+            .into_iter()
+            .any(|t| t.visible() && t.text().contains(needle))
+    })
+}
+
+fn painted_exact(cx: &mut VisualTestContext, text: &str) -> bool {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::texts(w)
+            .into_iter()
+            .any(|t| t.visible() && t.text() == text)
+    })
+}
+
+#[gpui_kit::test]
+fn board_empty_lanes_collapse_cards_are_two_lines_and_tooltip_carries_repo(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::chat::board::{self, Lane};
+    use detached_core::adapters::{self, CouncilStart};
+    use detached_core::chat_settings::Preset;
+    use kernel::workset::{self, MissionStage};
+
+    let mut session = String::new();
+    let mut api = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        api = worktree(sb, "api", "topic").display().to_string();
+        let api_repo = detached_core::os::canonical(&sb.path("repos/api")).unwrap();
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, ws, "Compact Board", &[api.clone()])
+            .unwrap()
+            .id;
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state
+            .change_block(adapters::BLOCK, |cfg: &mut adapters::Config| {
+                cfg.council = CouncilStart::Free
+            })
+            .unwrap();
+        Preset::save(&sb.state, |p| p.choices("claude").mode = Some("ask".into())).unwrap();
+        detached_core::council::marks::mark_repo(&sb.state, api_repo.to_str().unwrap()).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let scope = app.workspace(|w, _| w.scope().id().clone());
+
+    let working = serde_json::json!({"action":"work","args":{"repo":api,"brief":"fake: wait compact-work; say Done"}});
+    approve_mission_fixture(app, std::slice::from_ref(&working));
+    app.update(|_, cx| {
+        let scope_handle = kernel::workspace::Workspace::get(cx).scope().clone();
+        workset::mission(cx, scope_handle, &session).update(cx, |r, cx| r.refresh(cx));
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            workset::mission_view(cx, &scope, &session)
+                .is_some_and(|m| matches!(m.stage, MissionStage::Approved(_)))
+        })
+    });
+    app.click("room.prompt.input");
+    app.input(&format!(
+        "act {}",
+        working.to_string().replace(';', r"\u003b")
+    ));
+    app.click("room.prompt.send");
+    let conductor_doc = app.workspace(|w, _| w.shown().cloned());
+    let conductor_chat = app.update(|_, cx| match conductor_doc.as_ref() {
+        Some(Doc::Chat { repo, n }) => chat::find(repo, *n, cx).unwrap(),
+        other => panic!("expected conductor chat, got {other:?}"),
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx)
+                .iter()
+                .any(|c| c.lane == Lane::Working)
+                && !conductor_chat.read(cx).busy(cx)
+        })
+    });
+    let working_key = app.update(|_, cx| {
+        board::cards(&scope, &session, cx)
+            .into_iter()
+            .find(|c| c.lane == Lane::Working)
+            .unwrap()
+            .key
+    });
+    let conv_id = app.update(|_, cx| {
+        conductor_chat
+            .read(cx)
+            .conversation(cx)
+            .unwrap()
+            .to_string()
+    });
+    let rep =
+        app.update(|_, cx| kernel::inbox::report(cx, "done-one", &conv_id, "Finished task".into()));
+    app.foreground_executor().block_test(rep).unwrap();
+
+    app.press("secondary-7");
+    let card_id = SharedString::from(format!("room.board.card.{working_key}"));
+    let title_id = SharedString::from(format!("room.board.card.title.{working_key}"));
+    let status_id = SharedString::from(format!("room.board.card.status.{working_key}"));
+    wait_until(app, |app| {
+        app.find(card_id.clone()).is_some() && app.find("room.board.done.more").is_some()
+    });
+
+    let board_b = app.find("room.board").unwrap().bounds();
+    let working_lane = app.find("room.board.lane.working").unwrap().bounds();
+    let planned_pill = app.find("room.board.lane.planned").unwrap().bounds();
+    let needs_pill = app.find("room.board.lane.needsYou").unwrap().bounds();
+    assert!(
+        planned_pill.size.height <= px(36.) && needs_pill.size.height <= px(36.),
+        "empty lanes collapse to pills: planned={planned_pill:?} needs={needs_pill:?}"
+    );
+    assert!(
+        working_lane.size.width > board_b.size.width * 0.75,
+        "sole active lane claims board width: working={working_lane:?} board={board_b:?}"
+    );
+    assert!(
+        app.find("room.board.card.done-one").is_none(),
+        "Done stays folded by default"
+    );
+
+    let card_b = app.find(card_id.clone()).unwrap().bounds();
+    let title_b = app.find(title_id).unwrap().bounds();
+    let status_b = app.find(status_id).unwrap().bounds();
+    assert!(
+        title_b.bottom() <= status_b.top() + px(2.)
+            && card_b.size.height <= ui::theme::text::small() * 4.5,
+        "worker card stays 2 compact lines: card={card_b:?} title={title_b:?} status={status_b:?}"
+    );
+
+    app.update(|w, cx| w.hover(card_id.clone(), cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_millis(500));
+    settle(app);
+    assert!(
+        painted_contains(app, "api · topic"),
+        "card hover tooltip carries moved repo and branch metadata"
+    );
+
+    app.update(|_, cx| {
+        for s in kernel::session::all(cx).collect::<Vec<_>>() {
+            s.update(cx, |s, cx| s.cancel(cx));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn room_screens_ci_council_and_processes_use_dense_details(cx: &mut TestAppContext) {
+    use std::collections::BTreeMap;
+
+    use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
+    use detached_forge_fake::{Job, Pipeline, Status};
+
+    let mut session_id = String::new();
+    let (mut app, _forge, _seed) = open_forge_setup(cx, |sb, _, seed| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let gl_sha = seed.projects[0].pipelines[0].sha.clone();
+        seed.projects[0].pipelines = vec![Pipeline {
+            id: 500,
+            r#ref: "main".into(),
+            sha: gl_sha,
+            status: Status::Success,
+            jobs: vec![
+                Job {
+                    id: 5001,
+                    name: "build".into(),
+                    stage: "build".into(),
+                    status: Status::Success,
+                    log: "ok\n".into(),
+                },
+                Job {
+                    id: 5004,
+                    name: "clippy".into(),
+                    stage: "verify".into(),
+                    status: Status::Success,
+                    log: "clean\n".into(),
+                },
+                Job {
+                    id: 5002,
+                    name: "deploy_pg".into(),
+                    stage: "gitops".into(),
+                    status: Status::Manual,
+                    log: String::new(),
+                },
+                Job {
+                    id: 5003,
+                    name: "deploy_prod".into(),
+                    stage: "gitops".into(),
+                    status: Status::Failed,
+                    log: "err\n".into(),
+                },
+            ],
+            source: None,
+        }];
+        let gl_repo = sb.path("forge/gitlab");
+        let wt = sb.path("dense-wt");
+        sb.git(&gl_repo, &["switch", "-q", "--detach", "HEAD"]);
+        sb.git(
+            &gl_repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                &wt.display().to_string(),
+                "feature",
+            ],
+        );
+        processes::save(
+            &sb.state,
+            &wt,
+            &Definition {
+                name: "api".into(),
+                command: sleep_command(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        write(&wt, [("src/deeply/nested/touched.rs", "fn touched() {}\n")]);
+        let wt_str = detached_core::os::canonical(&wt)
+            .unwrap()
+            .display()
+            .to_string();
+        session_id = sessions::adopt(&sb.state, &ws, "Dense Screens", &[wt_str])
+            .unwrap()
+            .id;
+
+        let head = sb.git(&wt, &["rev-parse", "HEAD"]);
+        let dir = run::dir(&sb.state, &wt, "review", "r1").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        let now = detached_core::council::record::now();
+        rec.append(
+            now,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: wt.display().to_string(),
+                    branch: "feature".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: head.clone(),
+                    head_sha: head,
+                    of: Default::default(),
+                },
+                mode: "review".into(),
+                trusted: true,
+                seats: vec![],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+                session: Some(session_id.clone()),
+            })),
+        )
+        .unwrap();
+        rec.append(
+            now + 1,
+            &Event::Finding {
+                participant: "bugs".into(),
+                id: "f1".into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: "Dense finding".into(),
+                    body: "Body text".into(),
+                    fix: Some("Fix it".into()),
+                    file: "src/lib.rs".into(),
+                    line: 10,
+                    end_line: None,
+                    quote: "fn broken() {}".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 2,
+            &Event::Verdict {
+                participant: "verify".into(),
+                model: "sonnet".into(),
+                verdict: Verdict {
+                    finding: "f1".into(),
+                    verdict: Judged::Confirmed,
+                    quote: "fn broken() {}".into(),
+                    body: None,
+                    same_as: None,
+                },
+                earlier: vec![],
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 3,
+            &Event::RunEnded(End::Done {
+                gate: Some(Gate::Block),
+            }),
+        )
+        .unwrap();
+    });
+    let app = &mut app;
+    app.simulate_resize(size(px(1200.), px(820.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    wait_until(app, |cx| cx.find("room.chip.ci").is_some());
+
+    // CI screen: no duplicate detailShowAll, inline single-job row omits "success" text, tooltip has full status.
+    app.press("secondary-i");
+    wait_until(app, |cx| {
+        (0usize..10).any(|i| label(cx, ("room.ci.row", i)).is_some_and(|l| l.contains("#500")))
+    });
+    assert!(
+        app.find("room.ci.detailShowAll").is_none(),
+        "repo detail omits duplicated Show all button"
+    );
+    app.press("down");
+    wait_until(app, |cx| {
+        cx.find(("room.ci.job", 5001u64)).is_some()
+            && cx.find(("room.ci.job", 5004u64)).is_some()
+            && cx.find(("room.ci.job", 5002u64)).is_some()
+            && cx.find(("room.ci.job", 5003u64)).is_some()
+    });
+    let build_job = app.find(("room.ci.job", 5001u64)).unwrap();
+    assert!(
+        build_job.label().is_some_and(|l| l.contains("success")),
+        "aria label keeps full status: {:?}",
+        build_job.label()
+    );
+    assert!(
+        !painted_exact(app, "success"),
+        "success text is omitted beside green dot"
+    );
+    assert!(painted_exact(app, "manual"));
+    assert!(painted_exact(app, "failed"));
+    assert!(
+        painted_exact(app, "verify /")
+            && !painted_exact(app, "VERIFY")
+            && !painted_exact(app, "BUILD")
+            && !painted_exact(app, "build /")
+            && painted_exact(app, "GITOPS"),
+        "single-job stages inline `stage / job` without standalone headings; multi-job stages keep headings"
+    );
+    app.update(|w, cx| w.hover(("room.ci.job", 5001u64), cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_millis(500));
+    settle(app);
+    assert!(
+        painted_contains(app, "build / build · success"),
+        "job tooltip carries full stage and status"
+    );
+
+    // Council screen: Inspect finding sits inline in the header, not as a full-width bottom pill.
+    app.press("secondary-5");
+    wait_until(app, |cx| cx.find("room.council.openFinding").is_some());
+    let council_b = app.find("room.council").unwrap().bounds();
+    let inspect_b = app.find("room.council.openFinding").unwrap().bounds();
+    assert!(
+        inspect_b.size.width < council_b.size.width * 0.25,
+        "Inspect finding is a compact inline header button: {inspect_b:?} vs {council_b:?}"
+    );
+
+    // Processes screen: Open Processes button dropped; Start and Log sit inline on the title row.
+    app.press("secondary-6");
+    wait_until(app, |cx| cx.find("room.proc.start").is_some());
+    assert!(app.find("room.processes.manage").is_none());
+    let title_b = app.find("room.proc.title").unwrap().bounds();
+    let start_b = app.find("room.proc.start").unwrap().bounds();
+    let log_b = app.find("room.proc.log").unwrap().bounds();
+    assert!(
+        (title_b.center().y - start_b.center().y).abs() <= px(4.)
+            && (start_b.top() - log_b.top()).abs() <= px(4.)
+            && title_b.right() <= start_b.left() + px(1.),
+        "process title and header actions share the top row: title={title_b:?} start={start_b:?} log={log_b:?}"
+    );
+    app.press("tab");
+    wait_until(app, |cx| cx.find("room.file.title").is_some());
+    app.update(|w, cx| w.hover("room.file.title", cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_millis(500));
+    settle(app);
+    assert!(
+        painted_contains(app, "src/deeply/nested/touched.rs"),
+        "truncated touched-file header tooltip carries the full path"
+    );
 }

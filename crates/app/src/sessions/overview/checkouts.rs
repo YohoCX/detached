@@ -5,9 +5,9 @@ use detached_core::types::{InProgress, RepoInfo, RepoStatus};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Div, ElementId, FontWeight, InteractiveElement,
+    AnyElement, App, Context, Div, ElementId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PromptLevel, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::{Activity, Op};
 use kernel::{doc::Doc, repo::Repo, workspace::Workspace};
@@ -16,7 +16,14 @@ use super::{Overview, file_row, heading, sync_line};
 use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::{dock, repos};
 use ui::key_hints::HintClick;
-use ui::{self, GAP, Icon, radius, text, theme};
+use ui::{self, GAP, Icon, radius, space, text, theme};
+
+struct CheckoutFocus {
+    pull: FocusHandle,
+    switch: FocusHandle,
+    log: FocusHandle,
+    action_focused: bool,
+}
 
 struct Checkout<'a> {
     index: usize,
@@ -25,6 +32,7 @@ struct Checkout<'a> {
     status: CheckoutStatus<'a>,
     operations: Vec<&'a Op>,
     conflicts: usize,
+    focus: CheckoutFocus,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -70,7 +78,36 @@ impl Checkout<'_> {
 }
 
 impl Overview {
-    pub(super) fn checkouts(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn checkouts(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let focus_keys: Vec<_> = {
+            let workspace = Workspace::get(cx);
+            let scope = workspace.scope().id();
+            workspace
+                .session_repos()
+                .iter()
+                .map(|info| {
+                    [
+                        scope.ui_key("overview.checkout.pull", &[&info.path]),
+                        scope.ui_key("overview.checkout.switch", &[&info.path]),
+                        scope.ui_key("overview.checkout.log", &[&info.path]),
+                    ]
+                })
+                .collect()
+        };
+        let focuses: Vec<_> = focus_keys
+            .into_iter()
+            .map(|[pull_k, switch_k, log_k]| {
+                let (pull, pull_f) = super::action_focus(pull_k, window, cx);
+                let (switch, switch_f) = super::action_focus(switch_k, window, cx);
+                let (log, log_f) = super::action_focus(log_k, window, cx);
+                CheckoutFocus {
+                    pull,
+                    switch,
+                    log,
+                    action_focused: pull_f || switch_f || log_f,
+                }
+            })
+            .collect();
         let workspace = Workspace::get(cx);
         let activity = Activity::global(cx);
         let ops: Vec<_> = activity.read(cx).ops_in(workspace.scope().id()).collect();
@@ -78,7 +115,8 @@ impl Overview {
             .session_repos()
             .iter()
             .enumerate()
-            .map(|(index, info)| {
+            .zip(focuses)
+            .map(|((index, info), focus)| {
                 let repo = Repo::get(cx, &info.path);
                 Checkout {
                     index,
@@ -93,6 +131,7 @@ impl Overview {
                     conflicts: repo
                         .and_then(Repo::status)
                         .map_or(0, |s| s.changes.iter().filter(|c| c.conflicted).count()),
+                    focus,
                 }
             })
             .collect::<Vec<_>>();
@@ -148,15 +187,14 @@ impl Overview {
                 )
             });
         let header = columns(
-            line("overview.column.repository", "Repository").pl(theme::control::ICON + GAP / 2.),
+            line("overview.column.repository", "Repository").pl(theme::control::ICON + space::SM),
             line("overview.column.local", "Local changes"),
             line("overview.column.upstream", "Upstream"),
-            div(),
         )
-        .py(GAP / 2.)
+        .py(space::XS)
         .border_b_1()
         .border_color(t.line)
-        .text_size(text::body())
+        .text_size(text::small())
         .text_color(t.muted);
         div()
             .flex()
@@ -265,54 +303,66 @@ impl Overview {
         let pull_path = info.path.clone();
         let switch_path = info.path.clone();
         let log_path = info.path.clone();
-        let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
-        let ring = ring.inset();
-        let action = |id, icon: Icon, title| {
+        let action = |id, icon: Icon, title, handle: &FocusHandle| {
             ui::titled(
                 ui::icon_button((id, ix), icon.size(theme::control::ICON), cx),
                 title,
             )
             .test_support()
-            .tab_index(0)
+            .track_focus(handle)
             .opacity(0.)
             .group_hover(ui::HOVER, |s| s.opacity(1.))
-            .focus_visible(|s| s.opacity(1.).shadow(vec![ring.clone()]))
+            .focus(|s| s.opacity(1.))
         };
         let actions = div()
             .flex()
             .items_center()
             .justify_end()
-            .gap(GAP / 4.)
+            .gap(space::XXS)
             .when(enabled && status.is_some_and(pullable), |d| {
                 d.child(
-                    action("overview.pull", Icon::Pull, "Preview pull")
+                    action("overview.pull", Icon::Pull, "Preview pull", &row.focus.pull)
                         .on_hint_click(move |_, w, cx| preview_pull(&pull_path, w, cx)),
                 )
             })
             .when(enabled, |d| {
                 d.child(
-                    action("overview.switch", Icon::Branch, "Switch branch").on_hint_click(
-                        move |_, w, cx| {
-                            crate::repos::branches::open_for(
-                                crate::repos::branches::Intent::Checkout,
-                                Some(switch_path.clone()),
-                                w,
-                                cx,
-                            );
-                        },
-                    ),
+                    action(
+                        "overview.switch",
+                        Icon::Branch,
+                        "Switch branch",
+                        &row.focus.switch,
+                    )
+                    .on_hint_click(move |_, w, cx| {
+                        crate::repos::branches::open_for(
+                            crate::repos::branches::Intent::Checkout,
+                            Some(switch_path.clone()),
+                            w,
+                            cx,
+                        );
+                    }),
                 )
             })
             .child(
-                action("overview.log", Icon::Tree, "Open repository log").on_hint_click(
-                    move |_, w, cx| {
-                        let doc = Doc::Log {
-                            repo: log_path.clone(),
-                        };
-                        dock::open_doc(doc, true, w, cx)
-                    },
-                ),
+                action(
+                    "overview.log",
+                    Icon::Tree,
+                    "Open repository log",
+                    &row.focus.log,
+                )
+                .on_hint_click(move |_, w, cx| {
+                    let doc = Doc::Log {
+                        repo: log_path.clone(),
+                    };
+                    dock::open_doc(doc, true, w, cx)
+                }),
             );
+        let action_slot = ui::hover_slot_tabbable(
+            div().h(theme::room::row()),
+            actions,
+            t.panel_bg.blend(t.hover),
+            row.focus.action_focused,
+        );
         let name = ui::pressable_shrink(("overview.repository", ix))
             .test_support()
             .aria_label(info.name.clone())
@@ -367,7 +417,13 @@ impl Overview {
             });
         let note = |label: &'static str, color| {
             (
-                div().child(line(("overview.status", ix), label).text_color(color)),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(space::SM)
+                    .min_w_0()
+                    .child(line(("overview.status", ix), label).text_color(color)),
                 div(),
             )
         };
@@ -379,49 +435,63 @@ impl Overview {
         };
         let local = local
             .when_some(operation, |d, op| {
-                d.child(line(("overview.operation", ix), op).text_color(t.warning))
+                d.child(
+                    line(("overview.operation", ix), op)
+                        .whitespace_nowrap()
+                        .text_color(t.warning),
+                )
             })
             .children(row.operations.iter().map(|op| {
                 div()
+                    .whitespace_nowrap()
                     .text_color(t.muted)
                     .child(format!("{} in progress", op.label))
             }));
         let summary = if !compact {
-            columns(repository, local, upstream, actions)
+            let trailing = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::XS)
+                .min_w_0()
+                .child(upstream.flex_1())
+                .child(action_slot);
+            columns(repository, local, trailing)
         } else {
             div()
                 .flex()
                 .flex_col()
-                .gap(GAP / 3.)
-                .px(GAP / 2.)
+                .gap(space::XXS)
+                .px(space::XS)
+                .py(space::XXS)
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap(GAP / 2.)
-                        .child(repository.flex_1().flex_basis(GAP * 14.))
-                        .child(actions),
+                        .gap(space::XS)
+                        .min_w_0()
+                        .child(repository.flex_1())
+                        .child(action_slot),
                 )
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .gap(GAP)
-                        .pl(theme::control::ICON + GAP / 2.)
-                        .child(local.flex_1().min_w_0().flex_basis(GAP * 13.))
-                        .when(status.is_some(), |d| {
-                            d.child(upstream.flex_1().min_w_0().flex_basis(GAP * 11.))
-                        }),
+                        .items_center()
+                        .gap(space::MD)
+                        .min_w_0()
+                        .pl(theme::control::ICON + space::SM)
+                        .child(local.flex_initial())
+                        .when(status.is_some(), |d| d.child(upstream.flex_1())),
                 )
         };
         div()
             .flex()
             .flex_col()
             .group(ui::HOVER)
-            .gap(GAP / 3.)
-            .py(GAP / 3.)
+            .gap(space::XXS)
+            .rounded(radius::ITEM)
+            .hover(|s| s.bg(t.hover))
             .border_b_1()
             .border_color(t.line.opacity(0.6))
             .text_size(text::body())
@@ -457,28 +527,18 @@ impl Overview {
     }
 }
 
-fn columns(
-    repo: impl IntoElement,
-    local: impl IntoElement,
-    upstream: impl IntoElement,
-    actions: impl IntoElement,
-) -> Div {
+fn columns(repo: impl IntoElement, local: impl IntoElement, upstream: impl IntoElement) -> Div {
     let column = |grow| div().flex_1().min_w_0().flex_grow(grow);
     div()
         .flex()
         .items_center()
+        .min_h(theme::room::row())
         .min_w_0()
-        .gap(GAP)
-        .px(GAP / 2.)
-        .child(column(1.4).child(repo))
+        .gap(space::MD)
+        .px(space::XS)
+        .child(column(1.5).child(repo))
         .child(column(1.).child(local))
         .child(column(1.1).child(upstream))
-        .child(
-            div()
-                .flex_none()
-                .w(theme::room::checkout_actions())
-                .child(actions),
-        )
 }
 
 pub(super) fn branch_label(s: &RepoStatus) -> String {
@@ -514,14 +574,20 @@ fn checkout_status(
         (None, _, _, _) => None,
         _ if s.head.is_none() => None,
         (_, true, _, _) => Some("Tracking ref is gone".into()),
-        (_, _, 0, 0) => Some("Up to date".into()),
+        (_, _, 0, 0) => None,
         (_, _, ahead, 0) => Some(format!("↑{ahead} ahead")),
         (_, _, 0, behind) => Some(format!("↓{behind} behind")),
-        (_, _, ahead, behind) => Some(format!("Diverged · ↑{ahead} ↓{behind}")),
+        (_, _, ahead, behind) => Some(format!("↑{ahead} ↓{behind}")),
     };
-    let has_sync = sync.is_some();
-    let upstream = s.upstream.clone().unwrap_or_else(|| "No upstream".into());
+    let sync_desc = sync_line(s);
+    let upstream_text = s.upstream.clone().unwrap_or_else(|| "No upstream".into());
+    let upstream_tip =
+        SharedString::from(sync_desc.clone().unwrap_or_else(|| upstream_text.clone()));
     let local = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(space::SM)
         .min_w_0()
         .child(
             line(("overview.status", ix), changed)
@@ -535,14 +601,24 @@ fn checkout_status(
             } else {
                 format!("{conflicts} conflicts")
             };
-            d.child(line(("overview.conflict", ix), label).text_color(t.conflict))
+            d.child(
+                line(("overview.conflict", ix), label)
+                    .whitespace_nowrap()
+                    .text_color(t.conflict),
+            )
         });
     let upstream = div()
+        .flex()
+        .items_center()
+        .gap(space::SM)
         .min_w_0()
+        .overflow_hidden()
         .when_some(sync, |d, sync| {
             d.child(
                 line(("overview.sync", ix), sync)
-                    .when_some(sync_line(s), |d, label| d.aria_label(label))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .when_some(sync_desc.clone(), |d, label| d.aria_label(label))
                     .text_color(if s.upstream_gone || s.behind > 0 {
                         t.warning
                     } else {
@@ -551,10 +627,19 @@ fn checkout_status(
             )
         })
         .child(
-            ref_line(("overview.upstream", ix), upstream)
+            line(("overview.upstream", ix), upstream_text)
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when_some(sync_desc, |d, desc| d.aria_description(desc))
+                .tooltip(move |w, cx| {
+                    let tip = upstream_tip.clone();
+                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
+                })
                 .text_color(t.muted)
-                .when(s.upstream.is_some(), |d| d.font_family(theme::mono(cx)))
-                .when(has_sync, |d| d.text_size(text::small())),
+                .when(s.upstream.is_some(), |d| {
+                    d.font_family(theme::mono(cx)).text_size(text::small())
+                }),
         );
     (local, upstream)
 }

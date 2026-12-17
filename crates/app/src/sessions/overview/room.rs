@@ -8,11 +8,12 @@ use std::time::Duration;
 use detached_core::git::snapshot::Skip;
 use detached_core::processes::{Agents, Entry as ProcEntry};
 use detached_core::types::{FileChange, RepoInfo, Side};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Role, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder, relative,
 };
 use kernel::doc::{DiffDoc, Doc};
 use kernel::inbox::{DETACHED, Messages, Watch};
@@ -431,14 +432,17 @@ pub(super) fn turn_card(
         Some(dur) => format!("{} · {dur}", turn.model),
         None => turn.model.clone(),
     };
+    let summary_tip = turn.summary.clone();
     let chat = turn.chat.clone();
-    ui::card(div(), cx)
+    div()
         .id(("room.turn", ix))
         .test_support()
         .flex()
         .flex_col()
-        .gap(space::SM)
-        .p(space::MD)
+        .gap(space::XS)
+        .py(space::XS)
+        .border_b_1()
+        .border_color(t.line)
         .child(
             div()
                 .flex()
@@ -493,8 +497,12 @@ pub(super) fn turn_card(
         )
         .child(
             div()
+                .id(("room.turn.summary", ix))
+                .min_w_0()
+                .truncate()
                 .text_size(text::small())
                 .text_color(t.muted)
+                .tooltip(move |w, cx| Tooltip::new(summary_tip.clone()).build(w, cx))
                 .child(turn.summary.clone()),
         )
         .children(
@@ -717,15 +725,17 @@ fn snapshot_bar(
     });
 
     let title_tip = title.clone();
-    ui::card_inset(div(), cx)
+    div()
         .id(("room.turn.snapshot", key))
         .test_support()
         .flex()
         .flex_col()
         .min_w_0()
         .gap(space::XS)
-        .px(space::MD)
-        .py(space::SM)
+        .pl(space::SM)
+        .py(space::XXS)
+        .border_l_2()
+        .border_color(t.line)
         .child(
             div()
                 .id(("room.turn.snapshot.title", key))
@@ -746,14 +756,7 @@ fn snapshot_bar(
                 .items_center()
                 .gap(space::XS)
                 .child(diff_btn)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .min_w(room::restore_slot())
-                        .items_center()
-                        .children(action_el),
-                )
+                .children(action_el)
                 .when_some(status_badge, |d, badge| {
                     d.child(
                         div()
@@ -827,18 +830,27 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
             }),
         )
         .children(group.messages.iter().enumerate().map(|(i, msg)| {
-            ui::card(div(), cx)
+            let full = format!("{} → {}: {}", msg.from, msg.to, msg.text);
+            let tip = SharedString::from(format!("{} → {}\n{}", msg.from, msg.to, msg.text));
+            div()
                 .id(("room.group.msg", i))
                 .test_support()
-                .aria_label(format!("{} → {}: {}", msg.from, msg.to, msg.text))
+                .aria_label(full)
+                .tooltip(move |w, cx| {
+                    let tip = tip.clone();
+                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
+                })
                 .flex()
                 .flex_col()
+                .min_w_0()
                 .gap(space::XXS)
-                .px(space::MD)
-                .py(space::SM)
+                .py(space::XS)
+                .border_b_1()
+                .border_color(t.line)
                 .child(
                     div()
                         .flex()
+                        .min_w_0()
                         .items_center()
                         .gap(space::SM)
                         .when(msg.unread, |d| d.child(ui::signal_dot(Signal::Wait, cx)))
@@ -854,6 +866,8 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(text::label())
                         .text_color(t.muted)
                         .child(msg.text.clone()),
@@ -888,7 +902,24 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn commits_section(commits: &[SessionCommit], multi_repo: bool, cx: &App) -> AnyElement {
+pub(super) fn commits_section(
+    commits: &[SessionCommit],
+    multi_repo: bool,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+) -> AnyElement {
+    let scope = Workspace::get(cx).scope().id().clone();
+    let peek_focus: Vec<_> = commits
+        .iter()
+        .take(12)
+        .map(|c| {
+            super::action_focus(
+                scope.ui_key("room.commit.peek", &[&c.repo, &c.sha]),
+                window,
+                cx,
+            )
+        })
+        .collect();
     let t = theme(cx);
     let heading = if commits.is_empty() {
         "Commits".to_string()
@@ -915,72 +946,83 @@ pub(super) fn commits_section(commits: &[SessionCommit], multi_repo: bool, cx: &
                     .child("No commits ahead of base."),
             )
         })
-        .children(commits.iter().take(12).enumerate().map(|(i, c)| {
-            let repo = c.repo.clone();
-            let label = format!("{} {} ({})", c.short_sha, c.subject, c.repo_name);
-            let ql_items: Vec<_> = commits
-                .iter()
-                .take(12)
-                .map(|c| crate::shell::popups::QuickLookItem::Commit {
-                    repo: c.repo.clone(),
-                    repo_name: c.repo_name.clone(),
-                    sha: c.sha.clone(),
-                    subject: c.subject.clone(),
-                })
-                .collect();
-            let tip = label.clone();
-            ui::row(("room.commit", i), false, cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label(label)
-                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                .h(room::row())
-                .gap(space::SM)
-                .on_hint_click(move |_, w, cx| {
-                    dock::open_doc(Doc::Log { repo: repo.clone() }, true, w, cx);
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .w(room::sha())
-                        .font_family(mono(cx))
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(c.short_sha.clone()),
-                )
-                .child(
-                    div()
-                        .id(("room.commit.subject", i))
-                        .test_support()
-                        .flex_1()
-                        .min_w(relative(0.3))
-                        .truncate()
-                        .text_size(text::small())
-                        .text_color(t.fg)
-                        .child(c.subject.clone()),
-                )
-                .when(multi_repo, |d| {
-                    d.child(
+        .children(commits.iter().take(12).zip(peek_focus).enumerate().map(
+            |(i, (c, (peek_handle, peek_focused)))| {
+                let repo = c.repo.clone();
+                let label = format!("{} {} ({})", c.short_sha, c.subject, c.repo_name);
+                let ql_items: Vec<_> = commits
+                    .iter()
+                    .take(12)
+                    .map(|c| crate::shell::popups::QuickLookItem::Commit {
+                        repo: c.repo.clone(),
+                        repo_name: c.repo_name.clone(),
+                        sha: c.sha.clone(),
+                        subject: c.subject.clone(),
+                    })
+                    .collect();
+                let tip = label.clone();
+                let peek = ui::quiet_button(("room.commit.peek", i), "Peek", cx)
+                    .test_support()
+                    .track_focus(&peek_handle)
+                    .opacity(0.)
+                    .group_hover(ui::HOVER, |s| s.opacity(1.))
+                    .focus(|s| s.opacity(1.))
+                    .h(room::chip())
+                    .on_hint_click(move |_, w, cx| {
+                        crate::shell::popups::open_quick_look(ql_items.clone(), i, None, w, cx);
+                    });
+                ui::row(("room.commit", i), false, cx)
+                    .test_support()
+                    .group(ui::HOVER)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .h(room::row())
+                    .gap(space::SM)
+                    .on_hint_click(move |_, w, cx| {
+                        dock::open_doc(Doc::Log { repo: repo.clone() }, true, w, cx);
+                    })
+                    .child(
                         div()
-                            .flex_initial()
-                            .min_w_0()
-                            .max_w(room::commit_repo_max())
-                            .truncate()
+                            .flex_none()
+                            .w(room::sha())
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.muted)
-                            .child(c.repo_name.clone()),
+                            .child(c.short_sha.clone()),
                     )
-                })
-                .child(
-                    ui::quiet_button(("room.commit.peek", i), "Peek", cx)
-                        .test_support()
-                        .h(room::chip())
-                        .on_hint_click(move |_, w, cx| {
-                            crate::shell::popups::open_quick_look(ql_items.clone(), i, None, w, cx);
-                        }),
-                )
-        }))
+                    .child(
+                        div()
+                            .id(("room.commit.subject", i))
+                            .test_support()
+                            .flex_1()
+                            .min_w(relative(0.3))
+                            .truncate()
+                            .text_size(text::small())
+                            .text_color(t.fg)
+                            .child(c.subject.clone()),
+                    )
+                    .when(multi_repo, |d| {
+                        d.child(
+                            div()
+                                .flex_initial()
+                                .min_w_0()
+                                .max_w(room::commit_repo_max())
+                                .truncate()
+                                .font_family(mono(cx))
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .child(c.repo_name.clone()),
+                        )
+                    })
+                    .child(ui::hover_slot_tabbable(
+                        div().h(room::row()),
+                        peek,
+                        t.panel_bg.blend(t.hover),
+                        peek_focused,
+                    ))
+            },
+        ))
         .into_any_element()
 }
 

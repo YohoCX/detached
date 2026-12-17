@@ -13,7 +13,7 @@ use crate::{chat, util};
 use ui::key_hints::HintClick;
 use ui::menu::ContextMenu;
 use ui::theme::segment;
-use ui::{self, space, text, theme, tree};
+use ui::{self, radius, space, text, theme, tree};
 
 pub(super) fn block(
     chats: Vec<chat::SessionChat>,
@@ -120,15 +120,18 @@ fn row(
             })
     });
     let context = item.clone();
-    let card = ui::card_button(("overview.chats.row", i), cx);
+    let card = ui::pressable(("overview.chats.row", i))
+        .role(Role::Button)
+        .rounded(radius::ITEM)
+        .hover(|s| s.bg(t.hover));
     let card = ui::titled(card, title.to_owned())
         .test_support()
         .aria_description(format!("{state:?} · {place}"))
         .flex_1()
         .min_w_0()
-        .gap(space::MD)
-        .px(space::MD)
-        .py(space::SM)
+        .gap(space::SM)
+        .px(space::SM)
+        .py(space::XS)
         .child(div().flex_none().child(chat::state_icon(state, cx)))
         .child(
             div()
@@ -191,7 +194,7 @@ fn row(
     div()
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(space::XS)
         .child(
             div()
                 .flex()
@@ -205,8 +208,8 @@ fn row(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
-                    .pl(space::LG)
+                    .gap(space::XS)
+                    .pl(space::MD)
                     .children(
                         mine.into_iter()
                             .map(|(ix, turn)| room::turn_card(ix, turn, open_turns, cx)),
