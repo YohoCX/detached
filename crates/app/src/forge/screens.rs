@@ -3,9 +3,11 @@
 use std::collections::{HashMap, HashSet};
 
 use detached_core::types::{MergeRequest, MrFilter, MrState, Pipeline, PipelineStatus, Stage};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::doc::{DocRef, Location};
@@ -18,7 +20,7 @@ use ui::screen::{self, Row, Screen};
 use ui::{self, Signal, space, text, theme, theme::mono};
 
 use super::mr::{bare_title, location, number};
-use super::{color, glyph, name, now, took};
+use super::{color, glyph, name, now, took, tooltip};
 use crate::util::ago;
 use crate::{actions, dock};
 
@@ -675,40 +677,90 @@ pub(super) fn toggle_pipelines(window: &mut Window, cx: &mut App) {
                                     .text_color(t.muted)
                                     .child("No jobs."),
                             ),
-                            Some(stages) => d.children(stages.into_iter().map(|stage| {
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::XS)
-                                    .child(
-                                        div()
-                                            .text_size(text::label())
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.muted)
-                                            .child(stage.name),
-                                    )
-                                    .children(stage.jobs.into_iter().map(|job| {
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(space::SM)
-                                            .text_size(text::small())
-                                            .child(ui::signal_dot(
-                                                pipeline_signal(Some(&job.status)),
-                                                cx,
-                                            ))
-                                            .child(div().text_color(t.fg).child(job.name))
-                                            .when(job.duration.is_some(), |r| {
-                                                r.child(
+                            Some(stages) => {
+                                d.children(stages.into_iter().enumerate().map(|(idx, stage)| {
+                                    let job_row =
+                                        |prefix: Option<&str>, job: detached_core::types::Job| {
+                                            let tip = match prefix {
+                                                Some(s) => format!(
+                                                    "{s} / {} · {}",
+                                                    job.name,
+                                                    name(&job.status)
+                                                ),
+                                                None => {
+                                                    format!("{} · {}", job.name, name(&job.status))
+                                                }
+                                            };
+                                            div()
+                                                .id(("pipelines.screen.job", job.id))
+                                                .test_support()
+                                                .aria_label(tip.clone())
+                                                .flex()
+                                                .items_center()
+                                                .min_w_0()
+                                                .gap(space::SM)
+                                                .text_size(text::small())
+                                                .tooltip(move |w, cx| tooltip(tip.clone(), w, cx))
+                                                .child(ui::signal_dot(
+                                                    pipeline_signal(Some(&job.status)),
+                                                    cx,
+                                                ))
+                                                .when_some(prefix, |r, s| {
+                                                    r.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_color(t.muted)
+                                                            .child(format!("{s} /")),
+                                                    )
+                                                })
+                                                .child(
                                                     div()
-                                                        .font_family(mono(cx))
-                                                        .text_size(text::label())
-                                                        .text_color(t.muted)
-                                                        .child(took(job.duration)),
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_color(t.fg)
+                                                        .child(job.name),
                                                 )
-                                            })
-                                    }))
-                            })),
+                                                .when(job.duration.is_some(), |r| {
+                                                    r.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .font_family(mono(cx))
+                                                            .text_size(text::label())
+                                                            .text_color(t.muted)
+                                                            .child(took(job.duration)),
+                                                    )
+                                                })
+                                        };
+                                    let mut jobs = stage.jobs;
+                                    if jobs.len() == 1
+                                        && let Some(job) = jobs.pop()
+                                    {
+                                        let prefix = (!stage.name.eq_ignore_ascii_case(&job.name))
+                                            .then_some(stage.name.as_str());
+                                        return job_row(prefix, job).into_any_element();
+                                    }
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(space::XS)
+                                        .child(
+                                            div()
+                                                .id(("pipelines.screen.stage", idx))
+                                                .test_support()
+                                                .aria_label(stage.name.clone())
+                                                .text_size(text::label())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.muted)
+                                                .child(stage.name),
+                                        )
+                                        .children(
+                                            jobs.into_iter()
+                                                .map(|job| job_row(None, job).pl(space::MD)),
+                                        )
+                                        .into_any_element()
+                                }))
+                            }
                         })
                         .into_any_element()
                 })

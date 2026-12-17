@@ -14,7 +14,8 @@ mod thread;
 
 use detached_core::error::Result;
 use detached_core::types::PipelineStatus;
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Div, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -269,6 +270,12 @@ fn action_notice<T>(result: &Result<T>, success: &str, failure: &str, cx: &mut A
             );
         }
     });
+}
+
+/// A tooltip whose text is also recorded for UI tests.
+fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
+    let text = text.into();
+    Tooltip::element(move |_, _| text.clone().test_text(text.clone())).build(window, cx)
 }
 
 /// An element tests find by `id` and read by `label`.

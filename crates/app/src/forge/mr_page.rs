@@ -20,7 +20,7 @@ use super::thread::{DraftKey, Thread};
 use super::{Pipelines, action_notice, color, glyph, labeled, labelled, name, note, now};
 use crate::files::{Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, markdown_options};
 use crate::history::CommitDetails;
-use crate::util::{ago, ago_text, base_name, dir_name, status_of, when};
+use crate::util::{ago, base_name, dir_name, status_of, when};
 use kernel::activity::{Activity, Level};
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, Scope};
 use kernel::forge;
@@ -773,11 +773,9 @@ impl MrPage {
             "" => format!("a deleted fork:{}", m.source_branch),
             p => format!("{p}:{}", m.source_branch),
         };
-        let updated = format!("· updated {}", ago_text(m.updated, now()));
-        let said = format!(
-            "{} wants to merge {source} into {} {updated}",
-            m.author, m.target_branch
-        );
+        let updated = ago(m.updated, now());
+        let updated_tip = format!("Updated {}", when(m.updated));
+        let said = format!("{} · {source} → {} · {updated}", m.author, m.target_branch);
         let branch = |id: &'static str, b: String| {
             let tip = b.clone();
             div()
@@ -797,7 +795,7 @@ impl MrPage {
         labelled("mr.meta", said)
             .flex()
             .items_center()
-            .gap(ui::space::MD)
+            .gap(ui::space::SM)
             .h(theme::forge::meta_row())
             .min_w_0()
             .overflow_hidden()
@@ -809,7 +807,7 @@ impl MrPage {
                     .min_w_0()
                     .overflow_hidden()
                     .items_center()
-                    .gap(ui::space::SM)
+                    .gap(ui::space::XS)
                     .child(
                         div()
                             .id("mr.author")
@@ -820,24 +818,33 @@ impl MrPage {
                             .tooltip(move |w, cx| Tooltip::new(author_tip.clone()).build(w, cx))
                             .child(author),
                     )
+                    .child(div().flex_none().text_color(t.muted).child("·"))
+                    .child(branch("mr.source", source))
+                    .child(div().flex_none().text_color(t.muted).child("→"))
+                    .child(branch("mr.target", m.target_branch.clone()))
+                    .child(div().flex_none().text_color(t.muted).child("·"))
                     .child(
                         div()
+                            .id("mr.updated")
                             .flex_none()
                             .text_color(t.muted)
-                            .child("wants to merge"),
-                    )
-                    .child(branch("mr.source", source))
-                    .child(div().flex_none().text_color(t.muted).child("into"))
-                    .child(branch("mr.target", m.target_branch.clone()))
-                    .child(div().flex_none().text_color(t.muted).child(updated)),
+                            .tooltip(move |w, cx| Tooltip::new(updated_tip.clone()).build(w, cx))
+                            .child(updated),
+                    ),
             )
             .child(
-                ui::pressable("mr.open")
-                    .test_support()
-                    .text_color(t.accent)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .on_hint_click(move |_, _, cx| cx.open_url(&url))
-                    .child("Open in browser"),
+                ui::titled(
+                    ui::icon_button(
+                        "mr.open",
+                        Icon::External.size(theme::control::SMALL_ICON),
+                        cx,
+                    ),
+                    "Open in browser",
+                )
+                .h(theme::forge::meta_row())
+                .min_w(theme::forge::meta_row())
+                .test_support()
+                .on_hint_click(move |_, _, cx| cx.open_url(&url)),
             )
     }
 
@@ -903,13 +910,6 @@ impl MrPage {
             }
         };
         let row = || div().flex().flex_wrap().justify_start().gap(ui::space::MD);
-        let description = match &self.description {
-            Some(md) => md.clone().into_any_element(),
-            None => div()
-                .text_color(t.muted)
-                .child("No description.")
-                .into_any_element(),
-        };
         let open = m.state == MrState::Open;
         let blank = self.review.read(cx).value().trim().is_empty();
         let has_review = !gitlab && !self.read_only && (open || self.pending_review.is_some());
@@ -1068,9 +1068,6 @@ impl MrPage {
         let threads: Vec<_> = threads
             .map(|(i, v)| div().id(("thread", i)).child(v.clone()).into_any_element())
             .collect();
-        let none = threads
-            .is_empty()
-            .then(|| div().text_color(t.muted).child("No comments yet."));
         let body = div()
             .flex()
             .flex_col()
@@ -1080,29 +1077,34 @@ impl MrPage {
             .pt(ui::space::XL)
             .pb(ui::space::XXL)
             .children(self.facts(m, cx))
-            .child(
-                labelled("mr.description", m.description.clone())
-                    .px(ui::space::LG)
-                    .py(ui::space::LG)
-                    .border_1()
-                    .border_color(t.line)
-                    .rounded(radius::FIELD)
-                    .child(description),
-            )
+            .when_some(self.description.clone(), |d, md| {
+                d.child(
+                    labelled("mr.description", m.description.clone())
+                        .px(ui::space::LG)
+                        .py(ui::space::LG)
+                        .border_1()
+                        .border_color(t.line)
+                        .rounded(radius::FIELD)
+                        .child(md),
+                )
+            })
             .when(open && !self.read_only, |d| {
                 d.child(self.merge.render(m, busy, cx))
             })
             .children(review_body)
-            .child(
-                div()
-                    .mt(ui::space::SM)
-                    .text_size(text::label())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.muted)
-                    .child("ACTIVITY"),
-            )
-            .children(threads)
-            .children(none)
+            .when(!threads.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("mr.activity")
+                        .test_support()
+                        .mt(ui::space::SM)
+                        .text_size(text::label())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child("ACTIVITY"),
+                )
+                .children(threads)
+            })
             .when(!self.read_only, |d| {
                 d.child(div().id("mr.comment").child(self.comment.clone()))
             });

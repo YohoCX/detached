@@ -10,7 +10,7 @@ use super::mr::is_gitlab;
 use super::mr_page::MrPage;
 use kernel::forge::active;
 use ui::key_hints::HintChange;
-use ui::{self, radius, space, theme};
+use ui::{self, radius, space, text, theme};
 
 /// The merge status and controls of an open MR; its choices last while its Overview shows.
 #[derive(Default)]
@@ -59,19 +59,22 @@ impl MergeWidget {
         }
     }
 
-    fn details(&self, mr: &MergeRequest) -> String {
-        let auto = self.auto(mr);
-        let delete = self.can_delete(mr) && self.delete;
-        let plan = if auto {
+    fn plan_fate(&self, mr: &MergeRequest) -> (&'static str, &'static str) {
+        let plan = if self.auto(mr) {
             "When CI succeeds"
         } else {
             "Merge now"
         };
-        let fate = if delete {
+        let fate = if self.can_delete(mr) && self.delete {
             "Delete source branch"
         } else {
             "Keep source branch"
         };
+        (plan, fate)
+    }
+
+    fn details(&self, mr: &MergeRequest) -> String {
+        let (plan, fate) = self.plan_fate(mr);
         format!(
             "{plan} · {} → {} · {fate}",
             mr.source_branch, mr.target_branch
@@ -177,7 +180,8 @@ impl MergeWidget {
                 }),
             )
         };
-        let details = self.details(mr);
+        let (plan, fate) = self.plan_fate(mr);
+        let plan_fate = format!("{plan} · {fate}");
         let has_options = options.len() > 1 || self.can_delete(mr) || running(mr);
         let options_row = has_options.then(|| {
             div()
@@ -217,27 +221,39 @@ impl MergeWidget {
             .bg(t.header_bg)
             .child(
                 div()
-                    .id("merge.status")
-                    .test_support()
-                    .aria_label(status.clone())
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .min_w_0()
+                    .justify_between()
                     .gap(space::MD)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui::dot(dot))
-                    .child(div().flex_1().min_w_0().child(status)),
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("merge.status")
+                            .test_support()
+                            .aria_label(status.clone())
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .gap(space::MD)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(ui::dot(dot))
+                            .child(div().min_w_0().child(status)),
+                    )
+                    .when(!mr.auto_merge, |d| {
+                        d.child(
+                            div()
+                                .id("merge.target")
+                                .test_support()
+                                .aria_label(plan_fate.clone())
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .child(plan_fate),
+                        )
+                    }),
             )
-            .when(!mr.auto_merge, |d| {
-                d.child(
-                    div()
-                        .id("merge.target")
-                        .test_support()
-                        .aria_label(details.clone())
-                        .min_w_0()
-                        .child(details),
-                )
-                .children(options_row)
-            })
+            .when(!mr.auto_merge, |d| d.children(options_row))
     }
 }
