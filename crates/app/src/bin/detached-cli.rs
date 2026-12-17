@@ -3,9 +3,7 @@
 #[cfg(unix)]
 use std::io::IsTerminal;
 use std::io::Write;
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 #[cfg(unix)]
 use std::time::Duration;
@@ -18,6 +16,8 @@ use detached_core::owner::{self, Ask};
 use detached_core::owner::{
     ControlError, EVENTS_PER_PAGE, EventCursor, EventPage, Recovery, ShellMessage,
 };
+use detached_core::plugins::check::{self as plugin_check, Template, TestOptions};
+use detached_core::state::Cancel;
 #[cfg(unix)]
 use detached_core::store::Tiers;
 #[cfg(unix)]
@@ -26,7 +26,14 @@ use serde_json::Value;
 
 const USAGE: &str = "usage: detached-cli q <query>
        detached-cli env run <profile> -- <command> [args...]
+       detached-cli plugin new <id> --template <mcp|table>
+       detached-cli plugin check [dir]
+       detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json>] [--hook <event>]
        detached-cli --version";
+
+const PLUGIN_USAGE: &str = "usage: detached-cli plugin new <id> --template <mcp|table>
+       detached-cli plugin check [dir]
+       detached-cli plugin test [dir] [--env K=V]... [--call <tool> <json>] [--hook <event>]";
 
 #[cfg(unix)]
 const RECOVERY_USAGE: &str = "       detached-cli events --follow [--after <epoch:seq>]
@@ -102,6 +109,7 @@ fn main() -> ExitCode {
             return control_exit(shell_message(from, to, text, Some(generation)));
         }
         ["env", "run", profile, "--", cmd, rest @ ..] => run(profile, cmd, rest),
+        ["plugin", rest @ ..] => return plugin_cmd(rest),
         #[cfg(unix)]
         ["devices"] => recover(devices),
         #[cfg(unix)]
@@ -116,6 +124,7 @@ fn main() -> ExitCode {
         }),
         _ => {
             eprintln!("{USAGE}");
+            eprintln!("       {}", plugin_check::SKIPPED_TEMPLATES_NOTE);
             #[cfg(target_os = "macos")]
             eprintln!("       detached-cli host start|stop|status");
             #[cfg(unix)]
@@ -347,4 +356,223 @@ fn run(profile: &str, cmd: &str, args: &[&str]) -> Result<ExitCode> {
     });
     let status = Command::new(cmd).args(args).envs(vars).status()?;
     Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+}
+
+fn plugin_cmd(args: &[&str]) -> ExitCode {
+    match args {
+        ["--help"] | ["-h"] | ["new" | "check" | "test", "--help" | "-h"] => {
+            println!("{PLUGIN_USAGE}\n{}", plugin_check::SKIPPED_TEMPLATES_NOTE);
+            ExitCode::SUCCESS
+        }
+        ["new", rest @ ..] => plugin_new(rest),
+        ["check"] => plugin_check_cmd(Path::new(".")),
+        ["check", dir] if !dir.starts_with('-') => plugin_check_cmd(Path::new(dir)),
+        ["test", rest @ ..] => plugin_test(rest),
+        _ => {
+            eprintln!("{PLUGIN_USAGE}\n{}", plugin_check::SKIPPED_TEMPLATES_NOTE);
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn plugin_new(args: &[&str]) -> ExitCode {
+    let mut id: Option<&str> = None;
+    let mut template: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--template" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("detached-cli: --template requires a value");
+                    return ExitCode::from(2);
+                };
+                template = Some(val);
+                i += 2;
+            }
+            arg if arg.starts_with("--template=") => {
+                template = Some(&arg["--template=".len()..]);
+                i += 1;
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("detached-cli: unknown option {arg}");
+                return ExitCode::from(2);
+            }
+            arg if id.is_none() => {
+                id = Some(arg);
+                i += 1;
+            }
+            arg => {
+                eprintln!("detached-cli: unexpected argument {arg}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(id), Some(tpl)) = (id, template) else {
+        eprintln!("usage: detached-cli plugin new <id> --template <mcp|table>");
+        eprintln!("{}", plugin_check::SKIPPED_TEMPLATES_NOTE);
+        return ExitCode::from(2);
+    };
+    let result = (|| -> Result<PathBuf> {
+        let tpl = Template::parse(tpl)?;
+        let cwd = std::env::current_dir()?;
+        plugin_check::scaffold(&cwd, id, tpl)
+    })();
+    match result {
+        Ok(dir) => {
+            println!("Created {}", dir.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("detached-cli: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn plugin_check_cmd(dir: &Path) -> ExitCode {
+    let problems = plugin_check::check(dir);
+    if problems.is_empty() {
+        println!("ok: {}", dir.display());
+        return ExitCode::SUCCESS;
+    }
+    for p in &problems {
+        eprintln!("{}: {}", p.key, p.message);
+    }
+    ExitCode::FAILURE
+}
+
+fn plugin_test(args: &[&str]) -> ExitCode {
+    let mut dir: Option<&str> = None;
+    let mut opts = TestOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--env" => {
+                let Some(pair) = args.get(i + 1) else {
+                    eprintln!("detached-cli: --env requires K=V");
+                    return ExitCode::from(2);
+                };
+                let Some((k, v)) = pair.split_once('=') else {
+                    eprintln!("detached-cli: --env must be K=V");
+                    return ExitCode::from(2);
+                };
+                opts.env.push((k.into(), v.into()));
+                i += 2;
+            }
+            arg if arg.starts_with("--env=") => {
+                let pair = &arg["--env=".len()..];
+                let Some((k, v)) = pair.split_once('=') else {
+                    eprintln!("detached-cli: --env must be K=V");
+                    return ExitCode::from(2);
+                };
+                opts.env.push((k.into(), v.into()));
+                i += 1;
+            }
+            "--call" => {
+                let (Some(tool), Some(raw_json)) = (args.get(i + 1), args.get(i + 2)) else {
+                    eprintln!("detached-cli: --call requires <tool> '<json>'");
+                    return ExitCode::from(2);
+                };
+                let parsed: Value = match serde_json::from_str(raw_json) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("detached-cli: invalid JSON for --call: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                opts.call = Some(((*tool).into(), parsed));
+                i += 3;
+            }
+            "--hook" => {
+                let Some(event) = args.get(i + 1) else {
+                    eprintln!("detached-cli: --hook requires <event>");
+                    return ExitCode::from(2);
+                };
+                opts.hook = Some((*event).into());
+                i += 2;
+            }
+            arg if arg.starts_with("--hook=") => {
+                opts.hook = Some(arg["--hook=".len()..].into());
+                i += 1;
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("detached-cli: unknown option {arg}");
+                return ExitCode::from(2);
+            }
+            arg if dir.is_none() => {
+                dir = Some(arg);
+                i += 1;
+            }
+            arg => {
+                eprintln!("detached-cli: unexpected argument {arg}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if opts.call.is_some() && opts.hook.is_some() {
+        eprintln!("detached-cli: --call and --hook cannot be used together");
+        return ExitCode::from(2);
+    }
+    let dir = Path::new(dir.unwrap_or("."));
+    let report = match plugin_check::test_plugin(dir, &opts, &Cancel::default()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("detached-cli: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let server = match (&report.server_name, &report.server_version) {
+        (Some(n), Some(v)) => format!("{n} {v}, "),
+        (Some(n), None) => format!("{n}, "),
+        _ => String::new(),
+    };
+    println!(
+        "initialize: ok ({server}{} ms)",
+        report.init_latency.as_millis()
+    );
+    let mut exit = ExitCode::SUCCESS;
+    if let Some(call) = &report.call {
+        let status = if call.is_error {
+            exit = ExitCode::FAILURE;
+            "error"
+        } else {
+            "ok"
+        };
+        println!(
+            "tools/call {}: {status} ({} ms)",
+            call.tool,
+            report.op_latency.as_millis()
+        );
+        if let Ok(pretty) = serde_json::to_string_pretty(&call.result) {
+            println!("{pretty}");
+        }
+    } else {
+        println!(
+            "tools/list: {} tools ({} ms)",
+            report.tools.len(),
+            report.op_latency.as_millis()
+        );
+        for tool in &report.tools {
+            let mode = if tool.always_confirm {
+                "always-confirm"
+            } else if tool.read_only {
+                "read-only"
+            } else {
+                "confirm"
+            };
+            if tool.description.is_empty() {
+                println!("  {}__{} [{mode}]", report.prefix, tool.name);
+            } else {
+                println!(
+                    "  {}__{} [{mode}] - {}",
+                    report.prefix, tool.name, tool.description
+                );
+            }
+        }
+    }
+    println!("total: {} ms", report.total_latency.as_millis());
+    if !report.stderr.trim().is_empty() {
+        println!("stderr:\n{}", report.stderr.trim_end());
+    }
+    exit
 }

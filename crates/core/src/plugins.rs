@@ -1,6 +1,7 @@
 //! Plugins from a folder or a Git URL: themes, tabs, commands and MCP servers, installed as a
 //! copy, global or a workspace's own. Commands run only through `spec`, while on and accepted.
 
+pub mod check;
 pub mod mcp;
 
 pub(crate) mod rpc;
@@ -3093,5 +3094,37 @@ run = ["fake-hook", "sleep"]
         assert_eq!(m.hooks[0].id, "red-ci");
         assert!(m.hooks[0].matches("pipeline.failed", Some("release/0.9")));
         assert!(!m.hooks[0].matches("pipeline.failed", Some("feat/x")));
+    }
+
+    #[test]
+    fn tab_commands_expand_plugin_dir_without_letting_row_values_inject_it() {
+        let sb = sandbox();
+        let dir = folder(
+            &sb,
+            "tbl-dir",
+            "[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"pg-dev\", \"{plugin_dir}/items.py\"]\n\
+             [[tabs.actions]]\nid = \"a\"\ntitle = \"A\"\nrun = [\"pg-dev\", \"{plugin_dir}/items.py\", \"--\", \"{name}\"]\n\
+             [[tabs.actions]]\nid = \"b\"\ntitle = \"B\"\nrun = [\"pg-dev\", \"{plugin_dir}/items.py\"]\n",
+        );
+        let p = ready(&sb, &dir);
+        assert!(p.manifest.tabs[0].actions[0].needs_row());
+        assert!(!p.manifest.tabs[0].actions[1].needs_row());
+        let src = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
+        assert_eq!(src.args, [p.dir.join("items.py").into_os_string()]);
+        let act = spec(
+            &sb.state,
+            &p,
+            Cmd::Action("t", "a", Some(&row(json!({"name": "{plugin_dir}/secret"})))),
+            sb.dir.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            act.args,
+            [
+                p.dir.join("items.py").into_os_string(),
+                OsString::from("--"),
+                OsString::from("{plugin_dir}/secret"),
+            ]
+        );
     }
 }
