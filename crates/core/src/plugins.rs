@@ -1,6 +1,7 @@
-//! Plugins from a folder: themes, tabs, commands and MCP servers, installed as a copy,
-//! global or a workspace's own. Commands run only through `spec`, while on and accepted.
+//! Plugins from a folder: themes, tabs, commands and MCP servers, installed as a copy
+//! or linked in memory for dev mode, global or a workspace's own.
 
+pub mod log;
 pub mod mcp;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,10 +9,10 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
@@ -132,7 +133,7 @@ impl Manifest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Scope {
     Global,
     Workspace(String),
@@ -158,6 +159,55 @@ pub struct Plugin {
     pub state: State,
     /// A global plugin the workspace's own install of its id hides.
     pub shadowed: bool,
+    /// Linked in memory for this session without copying or persisting.
+    #[serde(default)]
+    pub dev: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct DevRegistry(Mutex<BTreeMap<(Scope, String), DevEntry>>);
+
+#[derive(Clone)]
+struct DevEntry {
+    dir: PathBuf,
+    on: bool,
+    hash: String,
+    error: Option<String>,
+}
+
+impl DevRegistry {
+    fn get(&self, scope: &Scope, id: &str) -> Option<DevEntry> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&(scope.clone(), id.to_owned()))
+            .cloned()
+    }
+
+    fn contains(&self, scope: &Scope, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .contains_key(&(scope.clone(), id.to_owned()))
+    }
+
+    fn set_on(&self, scope: &Scope, id: &str, on: bool) -> bool {
+        let mut map = self.0.lock().unwrap();
+        if let Some(entry) = map.get_mut(&(scope.clone(), id.to_owned())) {
+            entry.on = on;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn remove(&self, scope: &Scope, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .remove(&(scope.clone(), id.to_owned()))
+            .is_some()
+    }
 }
 
 pub type Row = serde_json::Map<String, Value>;
@@ -247,7 +297,11 @@ pub fn provider(state: &AppState, ws: &str) -> Result<Option<Plugin>> {
 impl Provider {
     pub fn load(&self, state: &AppState) -> Result<Plugin> {
         id(&self.id)?;
-        let p = plugin(state, &self.scope, &root(state, &self.scope)?, &self.id);
+        let p = if let Some(dev) = state.plugin_dev.get(&self.scope, &self.id) {
+            dev_plugin(&self.scope, &self.id, &dev)
+        } else {
+            plugin(state, &self.scope, &root(state, &self.scope)?, &self.id)
+        };
         p.require_on()?;
         Ok(p)
     }
@@ -344,7 +398,7 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     let dir = root.join(&m.id);
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
-    if dir.try_exists()? {
+    if dir.try_exists()? || state.plugin_dev.contains(scope, &m.id) {
         return Err(other(format!("{} is already installed", m.id)));
     }
     fs::create_dir_all(&root)?;
@@ -363,7 +417,150 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     Ok(plugin(state, scope, &root, &m.id))
 }
 
+/// Links a local plugin folder in memory only (not copied, never persisted, active immediately).
+pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
+    let root = root(state, scope)?;
+    let from = crate::os::canonical(from)?;
+    let (files, links) = store::read_capped(&from, MAX)?;
+    let m = manifest(&files, &links)?;
+    let hash = store::hash(&files, &links);
+    if root.join(&m.id).try_exists()? {
+        return Err(other(format!("{} is already installed", m.id)));
+    }
+    let key = (scope.clone(), m.id.clone());
+    {
+        let mut map = state.plugin_dev.0.lock().unwrap();
+        if let Some(existing) = map.get(&key)
+            && existing.dir != from
+        {
+            return Err(other(format!(
+                "{} is already linked from {}",
+                m.id,
+                existing.dir.display()
+            )));
+        }
+        map.insert(
+            key,
+            DevEntry {
+                dir: from.clone(),
+                on: true,
+                hash: hash.clone(),
+                error: None,
+            },
+        );
+    }
+    state.plugin_mcp.stop(scope, &m.id);
+    mcp::clear_cache(state, scope, &m.id);
+    log::line(
+        state,
+        scope,
+        &m.id,
+        &format!("dev linked {}", from.display()),
+        &[],
+    );
+    Ok(Plugin {
+        manifest: m,
+        scope: scope.clone(),
+        dir: from,
+        hash,
+        state: State::On,
+        shadowed: false,
+        dev: true,
+    })
+}
+
+/// Canonical directory paths of all currently linked dev plugins.
+pub fn dev_dirs(state: &AppState) -> BTreeSet<String> {
+    state
+        .plugin_dev
+        .0
+        .lock()
+        .unwrap()
+        .values()
+        .map(|entry| entry.dir.display().to_string())
+        .collect()
+}
+
+/// Reloads dev plugins in `changed_dirs`, restarting any running MCP server whose files changed.
+pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
+    let targets: Vec<_> = {
+        let map = state.plugin_dev.0.lock().unwrap();
+        map.iter()
+            .filter(|(_, entry)| changed_dirs.contains(&entry.dir.display().to_string()))
+            .map(|((scope, id), entry)| (scope.clone(), id.clone(), entry.clone()))
+            .collect()
+    };
+    let mut changed = false;
+    for (scope, id, prev) in targets {
+        let loaded = load_dev(&prev.dir, &id);
+        let (new_hash, new_err) = match &loaded {
+            Ok((_, hash)) => (hash.clone(), None),
+            Err(e) => (String::new(), Some(e.to_string())),
+        };
+        if new_hash == prev.hash && new_err == prev.error {
+            continue;
+        }
+        {
+            let mut map = state.plugin_dev.0.lock().unwrap();
+            let Some(entry) = map.get_mut(&(scope.clone(), id.clone())) else {
+                continue;
+            };
+            if entry.dir != prev.dir {
+                continue;
+            }
+            entry.hash = new_hash.clone();
+            entry.error = new_err;
+        }
+        changed = true;
+        let was_running = state.plugin_mcp.is_running(&scope, &id);
+        state.plugin_mcp.stop(&scope, &id);
+        mcp::clear_cache(state, &scope, &id);
+        match loaded {
+            Ok((m, hash)) => {
+                log::line(state, &scope, &id, &format!("dev reload: {}", m.name), &[]);
+                if was_running && prev.on && m.mcp.is_some() {
+                    let plugin = Plugin {
+                        manifest: m,
+                        scope: scope.clone(),
+                        dir: prev.dir,
+                        hash,
+                        state: State::On,
+                        shadowed: false,
+                        dev: true,
+                    };
+                    match mcp::test(state, &plugin, &Cancel::default()) {
+                        Ok(tools) => log::line(
+                            state,
+                            &scope,
+                            &id,
+                            &format!("dev restarted MCP server ({} tools)", tools.len()),
+                            &[],
+                        ),
+                        Err(e) => {
+                            let redact = log::redactions(state, &scope, &id);
+                            log::line(
+                                state,
+                                &scope,
+                                &id,
+                                &format!("dev MCP restart error: {e}"),
+                                &redact,
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                log::line(state, &scope, &id, &format!("dev reload error: {e}"), &[]);
+            }
+        }
+    }
+    changed
+}
+
 pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
+    if p.dev || state.plugin_dev.contains(&p.scope, &p.manifest.id) {
+        return Err(other("Dev plugins reload directly from their folder"));
+    }
     let dir = home(state, p)?;
     let from = from.canonicalize()?;
     let (files, links) = store::read_capped(&from, MAX)?;
@@ -401,6 +598,9 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
 
 /// Accepts `p`'s files as they were when it was listed; refused once they changed.
 pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
+    if p.dev || state.plugin_dev.contains(&p.scope, &p.manifest.id) {
+        return Ok(());
+    }
     let settings = crate::sessions::lock(state)?;
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
@@ -415,6 +615,15 @@ pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
 }
 
 pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
+    if state.plugin_dev.set_on(&p.scope, &p.manifest.id, on) {
+        if !on {
+            state.plugin_mcp.stop(&p.scope, &p.manifest.id);
+        }
+        return Ok(());
+    }
+    if p.dev {
+        return Err(other("Dev plugin is no longer linked"));
+    }
     {
         let settings = crate::sessions::lock(state)?;
         let dir = home(state, p)?;
@@ -435,6 +644,15 @@ pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
 
 /// Deletes the copy and its entry; the folder it came from stays.
 pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
+    if state.plugin_dev.remove(&p.scope, &p.manifest.id) {
+        state.plugin_mcp.stop(&p.scope, &p.manifest.id);
+        mcp::clear_cache(state, &p.scope, &p.manifest.id);
+        log::line(state, &p.scope, &p.manifest.id, "dev unlinked", &[]);
+        return Ok(());
+    }
+    if p.dev {
+        return Err(other("Dev plugin is no longer linked"));
+    }
     {
         let settings = crate::sessions::lock(state)?;
         let dir = home(state, p)?;
@@ -450,6 +668,7 @@ pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
     }
     state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     mcp::clear_cache(state, &p.scope, &p.manifest.id);
+    log::clear(state, &p.scope, &p.manifest.id);
     _ = crate::secrets::remove_plugin(state, &p.scope, &p.manifest.id);
     Ok(())
 }
@@ -477,6 +696,31 @@ pub(super) fn mcp_spec(state: &AppState, p: &Plugin) -> Result<(proc::Spec, Vec<
 }
 
 pub(super) fn verify_mcp(state: &AppState, p: &Plugin) -> Result<()> {
+    with_verified(state, p, |_, m| {
+        if m.mcp.is_none() {
+            return Err(other(format!("{} has no such command", m.name)));
+        }
+        Ok(())
+    })
+}
+
+fn with_verified<T>(
+    state: &AppState,
+    p: &Plugin,
+    f: impl FnOnce(PathBuf, Manifest) -> Result<T>,
+) -> Result<T> {
+    if let Some(dev) = state.plugin_dev.get(&p.scope, &p.manifest.id) {
+        let lock = state.locks.get(&dev.dir);
+        let _guard = lock.lock().unwrap();
+        let (m, _) = load_dev(&dev.dir, &p.manifest.id)?;
+        if !dev.on {
+            return Err(other(format!("{} is off", m.name)));
+        }
+        return f(dev.dir, m);
+    }
+    if p.dev {
+        return Err(other(format!("{} is no longer linked", p.manifest.id)));
+    }
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
@@ -488,10 +732,7 @@ pub(super) fn verify_mcp(state: &AppState, p: &Plugin) -> Result<()> {
     if entry.hash.as_ref() != Some(&hash) || p.hash != hash {
         return Err(other(format!("{} changed: review it first", m.name)));
     }
-    if m.mcp.is_none() {
-        return Err(other(format!("{} has no such command", m.name)));
-    }
-    Ok(())
+    f(dir, m)
 }
 
 fn with_spec_inner<T>(
@@ -501,88 +742,79 @@ fn with_spec_inner<T>(
     cwd: &Path,
     start: impl FnOnce(proc::Spec, Vec<String>) -> Result<T>,
 ) -> Result<T> {
-    let dir = home(state, p)?;
-    let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
-    let (m, hash) = load(&dir)?;
-    let entry = entry(state, &p.scope, &m.id);
-    if !entry.on {
-        return Err(other(format!("{} is off", m.name)));
-    }
-    if entry.hash.as_ref() != Some(&hash) || p.hash != hash {
-        return Err(other(format!("{} changed: review it first", m.name)));
-    }
-    let none = || other(format!("{} has no such command", m.name));
-    let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
-    let argv = match cmd {
-        Cmd::Source(t) => tab(t)?.source.clone(),
-        Cmd::Tui(t) => tab(t)?.tui.clone(),
-        Cmd::Action(t, a, row) => tab(t)?
-            .actions
-            .iter()
-            .find(|x| x.id == a)
-            .map(|a| fill(&a.run, row))
-            .transpose()?,
-        Cmd::Install => m.worktree.map(|w| w.install),
-        Cmd::Teardown => m.worktree.map(|w| w.teardown),
-        Cmd::Mcp => m.mcp.map(|m| m.run),
-    };
-    let argv = argv.ok_or_else(none)?;
-    let mut env = env(state, matches!(cmd, Cmd::Tui(_)));
-    let mut redact = Vec::new();
-    if matches!(cmd, Cmd::Mcp) && !m.secrets.is_empty() {
-        let stored = crate::secrets::plugin_values(state, &p.scope, &m.id)?;
-        redact = crate::processes::redactions(stored.values().map(String::as_str));
-        let norm = |k: &str| {
-            if cfg!(windows) {
-                k.to_ascii_uppercase()
-            } else {
-                k.to_owned()
-            }
+    with_verified(state, p, |dir, m| {
+        let none = || other(format!("{} has no such command", m.name));
+        let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
+        let argv = match cmd {
+            Cmd::Source(t) => tab(t)?.source.clone(),
+            Cmd::Tui(t) => tab(t)?.tui.clone(),
+            Cmd::Action(t, a, row) => tab(t)?
+                .actions
+                .iter()
+                .find(|x| x.id == a)
+                .map(|a| fill(&a.run, row))
+                .transpose()?,
+            Cmd::Install => m.worktree.map(|w| w.install),
+            Cmd::Teardown => m.worktree.map(|w| w.teardown),
+            Cmd::Mcp => m.mcp.map(|m| m.run),
         };
-        for secret in &m.secrets {
-            let value = stored
-                .get(&secret.name)
-                .filter(|v| !v.is_empty())
-                .or(secret.default.as_ref());
-            let Some(value) = value else {
-                if secret.required {
-                    return Err(other(format!("{} requires secret {}", m.name, secret.name)));
+        let argv = argv.ok_or_else(none)?;
+        let mut env = env(state, matches!(cmd, Cmd::Tui(_)));
+        let mut redact = Vec::new();
+        if matches!(cmd, Cmd::Mcp) && !m.secrets.is_empty() {
+            let stored = crate::secrets::plugin_values(state, &p.scope, &m.id)?;
+            redact = crate::processes::redactions(stored.values().map(String::as_str));
+            let norm = |k: &str| {
+                if cfg!(windows) {
+                    k.to_ascii_uppercase()
+                } else {
+                    k.to_owned()
                 }
-                continue;
             };
-            let k = norm(&secret.name);
-            env.retain(|(existing, _)| existing != &k);
-            env.push((k, value.into()));
+            for secret in &m.secrets {
+                let value = stored
+                    .get(&secret.name)
+                    .filter(|v| !v.is_empty())
+                    .or(secret.default.as_ref());
+                let Some(value) = value else {
+                    if secret.required {
+                        return Err(other(format!("{} requires secret {}", m.name, secret.name)));
+                    }
+                    continue;
+                };
+                let k = norm(&secret.name);
+                env.retain(|(existing, _)| existing != &k);
+                env.push((k, value.into()));
+            }
         }
-    }
-    let path = env
-        .iter()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.as_os_str());
-    let args = if matches!(cmd, Cmd::Mcp) {
-        argv[1..]
+        let path = env
             .iter()
-            .map(|a| expand_plugin_dir(a, &dir))
-            .collect()
-    } else {
-        argv[1..].iter().map(OsString::from).collect()
-    };
-    let cwd = if matches!(cmd, Cmd::Mcp) {
-        dir.clone()
-    } else {
-        cwd.into()
-    };
-    start(
-        proc::Spec {
-            program: program(&dir, &argv[0], path.unwrap_or_default())?,
-            args,
-            cwd,
-            env,
-            temporary_dir: None,
-        },
-        redact,
-    )
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.as_os_str());
+        let args = if matches!(cmd, Cmd::Mcp) {
+            argv[1..]
+                .iter()
+                .map(|a| expand_plugin_dir(a, &dir))
+                .collect()
+        } else {
+            argv[1..].iter().map(OsString::from).collect()
+        };
+        let cwd = if matches!(cmd, Cmd::Mcp) {
+            dir.clone()
+        } else {
+            cwd.into()
+        };
+        start(
+            proc::Spec {
+                program: program(&dir, &argv[0], path.unwrap_or_default())?,
+                args,
+                cwd,
+                env,
+                temporary_dir: None,
+            },
+            redact,
+        )
+    })
 }
 
 pub fn execute(
@@ -593,16 +825,86 @@ pub fn execute(
     confirmed: Option<(&Path, &[OsString])>,
     cancel: &Cancel,
 ) -> Result<Output> {
-    let process = with_spec(state, p, cmd, cwd, |spec| {
+    let started = Instant::now();
+    let mut argv = String::new();
+    let mut redact = Vec::new();
+    let spawned = with_spec_inner(state, p, cmd, cwd, |spec, r| {
         if cancel.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
         if confirmed.is_some_and(|(program, args)| program != spec.program || args != spec.args) {
             return Err(other("Plugin command changed. Try again."));
         }
+        argv = format_argv(&spec.program, &spec.args);
+        redact = r;
         Proc::spawn(&spec)
-    })?;
-    collect(process, cancel)
+    });
+    let redactions = |existing: &[String]| {
+        if existing.is_empty() {
+            log::redactions(state, &p.scope, &p.manifest.id)
+        } else {
+            existing.to_vec()
+        }
+    };
+    let process = match spawned {
+        Ok(process) => process,
+        Err(e) => {
+            if !matches!(e, Error::Cancelled) {
+                log::line(
+                    state,
+                    &p.scope,
+                    &p.manifest.id,
+                    &format!("error: {e}"),
+                    &redactions(&redact),
+                );
+            }
+            return Err(e);
+        }
+    };
+    let result = collect(process, cancel);
+    let ms = started.elapsed().as_millis();
+    let r = redactions(&redact);
+    match &result {
+        Ok(out) => {
+            let status = out
+                .code
+                .map_or_else(|| "stopped".into(), |c| format!("exit {c}"));
+            log::line(
+                state,
+                &p.scope,
+                &p.manifest.id,
+                &format!("run {argv} -> {status} ({ms}ms)"),
+                &r,
+            );
+            let stderr = out.stderr.trim();
+            if !stderr.is_empty() {
+                log::line(
+                    state,
+                    &p.scope,
+                    &p.manifest.id,
+                    &format!("stderr: {stderr}"),
+                    &r,
+                );
+            }
+        }
+        Err(e) => {
+            log::line(
+                state,
+                &p.scope,
+                &p.manifest.id,
+                &format!("run {argv} -> error ({ms}ms): {e}"),
+                &r,
+            );
+        }
+    }
+    result
+}
+
+pub(super) fn format_argv(program: &Path, args: &[OsString]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(program.display().to_string());
+    parts.extend(args.iter().map(|a| a.to_string_lossy().into_owned()));
+    parts.join(" ")
 }
 
 /// Runs `spec` with stdin closed to its exit, or until `cancel`; past `MAX` of stdout it is ended.
@@ -687,18 +989,71 @@ fn home(state: &AppState, p: &Plugin) -> Result<PathBuf> {
 
 fn scan(state: &AppState, scope: &Scope) -> Result<Vec<Plugin>> {
     let root = root(state, scope)?;
-    let dirs = match fs::read_dir(&root) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        dirs => dirs?,
+    let mut plugins = match fs::read_dir(&root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        dirs => {
+            let names = dirs?.filter_map(|e| e.ok()?.file_name().into_string().ok());
+            // A dot is no id's: the staging and trash folders of installs and removes.
+            names
+                .filter(|n| !n.starts_with('.'))
+                .map(|n| plugin(state, scope, &root, &n))
+                .collect()
+        }
     };
-    let names = dirs.filter_map(|e| e.ok()?.file_name().into_string().ok());
-    // A dot is no id's: the staging and trash folders of installs and removes.
-    let mut names: Vec<_> = names.filter(|n| !n.starts_with('.')).collect();
-    names.sort();
-    Ok(names
+    let devs: Vec<_> = state
+        .plugin_dev
+        .0
+        .lock()
+        .unwrap()
         .iter()
-        .map(|n| plugin(state, scope, &root, n))
-        .collect())
+        .filter(|((s, _), _)| s == scope)
+        .map(|((_, id), entry)| (id.clone(), entry.clone()))
+        .collect();
+    for (id, entry) in devs {
+        if !plugins.iter().any(|p| p.manifest.id == id) {
+            plugins.push(dev_plugin(scope, &id, &entry));
+        }
+    }
+    plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+    Ok(plugins)
+}
+
+fn dev_plugin(scope: &Scope, id: &str, entry: &DevEntry) -> Plugin {
+    let (manifest, hash, state) = match load_dev(&entry.dir, id) {
+        Ok((m, hash)) => {
+            let state = if entry.on { State::On } else { State::Off };
+            (m, hash, state)
+        }
+        Err(e) => (
+            Manifest {
+                id: id.into(),
+                ..Default::default()
+            },
+            String::new(),
+            State::Broken(e.to_string()),
+        ),
+    };
+    Plugin {
+        manifest,
+        scope: scope.clone(),
+        dir: entry.dir.clone(),
+        hash,
+        state,
+        shadowed: false,
+        dev: true,
+    }
+}
+
+fn load_dev(dir: &Path, expected_id: &str) -> Result<(Manifest, String)> {
+    let (files, links) = store::read_capped(dir, MAX)?;
+    let m = manifest(&files, &links)?;
+    if m.id != expected_id {
+        return Err(other(format!(
+            "plugin.toml id changed from {expected_id} to {}",
+            m.id
+        )));
+    }
+    Ok((m, store::hash(&files, &links)))
 }
 
 fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
@@ -730,6 +1085,7 @@ fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
         hash,
         state,
         shadowed: false,
+        dev: false,
     }
 }
 
@@ -1975,5 +2331,92 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn dev_plugin_links_in_memory_without_persisting_and_logs_command_runs() {
+        let sb = sandbox();
+        // Folder name intentionally differs from manifest id.
+        let dir = sb.path("workspace/custom-folder-name");
+        put(
+            &dir.join("plugin.toml"),
+            r#"detached = 2
+id = "dev-pg"
+name = "Dev V1"
+
+[[secrets]]
+name = "API_KEY"
+title = "Key"
+
+[[tabs]]
+id = "rows"
+title = "Rows"
+source = ["pg-dev", "args", "hello"]
+"#,
+        );
+        crate::secrets::save_plugin(
+            &sb.state,
+            &Scope::Global,
+            "dev-pg",
+            &[("API_KEY".into(), Some("top-secret-token".into()))],
+        )
+        .unwrap();
+
+        let p = add_dev(&sb.state, &dir, &Scope::Global).unwrap();
+        assert!(p.dev);
+        assert_eq!(p.state, State::On);
+        assert!(!sb.path("config/plugins/dev-pg").exists());
+        assert_eq!(block(&sb), Value::Null);
+
+        let out = execute(
+            &sb.state,
+            &p,
+            Cmd::Source("rows"),
+            sb.dir.path(),
+            None,
+            &Cancel::default(),
+        )
+        .unwrap();
+        assert_eq!(out.code, Some(0));
+        let logged = log::read(&sb.state, &Scope::Global, "dev-pg").unwrap();
+        assert!(logged.contains("run "), "{logged}");
+        assert!(logged.contains("exit 0"), "{logged}");
+        assert!(logged.contains("ms)"), "{logged}");
+
+        // Editing plugin.toml reloads in place without requiring consent.
+        put(
+            &dir.join("plugin.toml"),
+            r#"detached = 2
+id = "dev-pg"
+name = "Dev V2"
+
+[[tabs]]
+id = "rows"
+title = "Rows"
+source = ["pg-dev", "args", "updated"]
+"#,
+        );
+        let dirs = dev_dirs(&sb.state);
+        assert!(reload_dev(&sb.state, &dirs));
+        let reloaded = find(&sb, None, &Scope::Global, "dev-pg");
+        assert!(reloaded.dev);
+        assert_eq!(reloaded.state, State::On);
+        assert_eq!(reloaded.manifest.name, "Dev V2");
+        assert!(
+            execute(
+                &sb.state,
+                &reloaded,
+                Cmd::Source("rows"),
+                sb.dir.path(),
+                None,
+                &Cancel::default()
+            )
+            .is_ok()
+        );
+
+        // Removing a dev plugin unlinks it without deleting the folder.
+        remove(&sb.state, &reloaded).unwrap();
+        assert!(list(&sb.state, None).unwrap().is_empty());
+        assert!(dir.join("plugin.toml").exists());
     }
 }

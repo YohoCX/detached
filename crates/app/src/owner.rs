@@ -123,6 +123,21 @@ fn setup(
                     let shown = show(display, cx);
                     cx.spawn(async move |_| shown.await.map(|()| Value::Null))
                 }
+                (_, Ask::PluginDev(dir)) => {
+                    let linked = kernel::plugins::add_dev_local(
+                        cx,
+                        detached_core::plugins::Scope::Global,
+                        dir,
+                    );
+                    cx.spawn(async move |_| {
+                        let plugin = linked.await?;
+                        Ok(serde_json::json!({
+                            "id": plugin.manifest.id,
+                            "name": plugin.manifest.name,
+                            "dir": plugin.dir.display().to_string(),
+                        }))
+                    })
+                }
                 #[cfg(unix)]
                 (_, Ask::Recovery(request)) => recover(request, cx),
                 (None, Ask::Env(_)) => Task::ready(Err(Error::Other(owner::REFUSED.into()))),

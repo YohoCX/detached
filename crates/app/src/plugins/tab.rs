@@ -44,6 +44,14 @@ impl DocKind for Docs {
         } else {
             w.scope_in(&id).unwrap_or_else(|| w.scope()).clone()
         };
+        if tab == super::LOG_GLOBAL || tab == super::LOG_WORKSPACE {
+            let plugin_scope = if tab == super::LOG_GLOBAL {
+                detached_core::plugins::Scope::Global
+            } else {
+                detached_core::plugins::Scope::Workspace(id.workspace)
+            };
+            return super::log_tab::view(scope, plugin_scope, plugin, cx);
+        }
         let readonly = readonly || !scope.id().is_local() && scope.id().workspace != id.workspace;
         cx.new(|cx| {
             let list = Interest::shared_view(kernel::plugins::list(cx, scope.clone()), cx);
@@ -96,9 +104,18 @@ impl DocKind for Docs {
     }
 
     fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
-        let Doc::Plugin { tab, cwd, .. } = doc else {
+        let Doc::Plugin {
+            plugin, tab, cwd, ..
+        } = doc
+        else {
             unreachable!()
         };
+        if tab == super::LOG_GLOBAL || tab == super::LOG_WORKSPACE {
+            return view
+                .and_then(|v| v.clone().downcast::<super::log_tab::LogView>().ok())
+                .map_or_else(|| format!("{plugin} · Logs"), |v| v.read(cx).title(cx))
+                .into();
+        }
         let view = view.and_then(|v| v.clone().downcast::<View>().ok());
         let name = view
             .as_ref()
@@ -148,6 +165,10 @@ impl DocKind for Docs {
                     v.actions.clear();
                     v.rows = None;
                 });
+            });
+        } else if let Ok(view) = view.clone().downcast::<super::log_tab::LogView>() {
+            window.defer(cx, move |_, cx| {
+                view.update(cx, |v, _| v.detach());
             });
         }
     }

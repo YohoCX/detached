@@ -162,6 +162,10 @@ pub enum Call {
         scope: detached_core::plugins::Scope,
         id: String,
     },
+    PluginLog {
+        scope: detached_core::plugins::Scope,
+        id: String,
+    },
     TestPluginMcp(crate::plugins::InstallRef),
     EnvOverrides {
         checkout: String,
@@ -385,6 +389,7 @@ impl Call {
             | Self::PluginRows(_)
             | Self::PluginActionPreview { .. }
             | Self::PluginSecrets { .. }
+            | Self::PluginLog { .. }
             | Self::TestPluginMcp(_)
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
@@ -1460,6 +1465,7 @@ pub(crate) enum Reply {
     PluginActionPreview(crate::plugins::CommandPreview),
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
     PluginSecrets(Vec<String>),
+    PluginLog(String),
     PluginMcpTools(Vec<detached_core::plugins::mcp::ToolInfo>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
@@ -1775,7 +1781,7 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
                 Ok(Reply::Written)
             })
         }
-        Call::EditPlugin(edit) => crate::plugins::change(edit, scope, cx),
+        Call::EditPlugin(edit) => crate::plugins::change(edit, scope, remote, cx),
         Call::SavePluginSecrets {
             scope: target,
             id,
@@ -2071,6 +2077,9 @@ fn dispatch(
                 }
                 Call::PluginSecrets { scope, id } => {
                     crate::plugins::read_secrets(&core, &workspace, scope, &id)
+                }
+                Call::PluginLog { scope, id } => {
+                    crate::plugins::read_log(&core, &workspace, scope, &id)
                 }
                 Call::TestPluginMcp(install) => {
                     crate::plugins::test_mcp(&core, &workspace, install, &cancel)

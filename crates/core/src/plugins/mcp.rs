@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Plugin, Scope, mcp_spec, verify_mcp};
+pub use super::log::path as log_path;
+use super::{Plugin, Scope, format_argv, log, mcp_spec, verify_mcp};
 use crate::backend;
 use crate::error::{Error, Result};
-use crate::proc::Proc;
+use crate::proc::{Proc, StderrSink};
 use crate::state::{AppState, Cancel};
 
 pub const MAX_PREFIX: usize = 16;
@@ -107,6 +108,18 @@ impl Pool {
         self.slots.lock().unwrap().entry(key).or_default().clone()
     }
 
+    pub(crate) fn is_running(&self, scope: &Scope, id: &str) -> bool {
+        let key = Key {
+            scope: scope.clone(),
+            id: id.into(),
+        };
+        let slot = self.slots.lock().unwrap().get(&key).cloned();
+        slot.is_some_and(|slot| {
+            let s = slot.lock().unwrap();
+            s.server.as_ref().is_some_and(|srv| srv.alive()) || s.starting.is_some()
+        })
+    }
+
     pub(crate) fn stop(&self, scope: &Scope, id: &str) {
         let key = Key {
             scope: scope.clone(),
@@ -156,24 +169,6 @@ fn clear_slot(slot: &mut Slot) -> Option<Arc<Server>> {
     slot.backoff_until = None;
     slot.cached_tools = None;
     slot.server.take()
-}
-
-/// Path to the plugin's MCP stderr log file, outside the plugin's hashed folder.
-pub fn log_path(state: &AppState, scope: &Scope, id: &str) -> PathBuf {
-    match scope {
-        Scope::Global => state
-            .data_dir
-            .join("logs")
-            .join("plugins")
-            .join(format!("{id}.log")),
-        Scope::Workspace(ws) => state
-            .data_dir
-            .join("workspaces")
-            .join(ws)
-            .join("logs")
-            .join("plugins")
-            .join(format!("{id}.log")),
-    }
 }
 
 fn cache_path(state: &AppState, scope: &Scope, id: &str) -> PathBuf {
@@ -250,7 +245,17 @@ fn fetch_live(
 ) -> Result<Vec<ToolInfo>> {
     let server = ensure_server(state, plugin, slot, cancel)?;
     let timeout = state.plugin_mcp.timeout();
-    let raw = fetch_tools(&server, timeout, cancel).inspect_err(|_| {
+    let raw = fetch_tools(&server, timeout, cancel).inspect_err(|e| {
+        if !matches!(e, Error::Cancelled) {
+            let r = log::redactions(state, &plugin.scope, &plugin.manifest.id);
+            log::line(
+                state,
+                &plugin.scope,
+                &plugin.manifest.id,
+                &format!("mcp tools/list -> error: {e}"),
+                &r,
+            );
+        }
         if !server.alive() {
             record_crash(slot, &server, state.plugin_mcp.backoff_base());
         }
@@ -346,13 +351,36 @@ pub fn call_tool(
     let server = ensure_server(state, plugin, &slot, cancel)?;
     let timeout = state.plugin_mcp.timeout();
     let params = json!({"name": tool, "arguments": arguments});
-    server
+    let started = Instant::now();
+    let result = server
         .request("tools/call", params, timeout, cancel, None)
         .inspect_err(|_| {
             if !server.alive() {
                 record_crash(&slot, &server, state.plugin_mcp.backoff_base());
             }
-        })
+        });
+    let ms = started.elapsed().as_millis();
+    match &result {
+        Ok(_) => log::line(
+            state,
+            &plugin.scope,
+            &plugin.manifest.id,
+            &format!("mcp call {tool} -> ok ({ms}ms)"),
+            &[],
+        ),
+        Err(e) if !matches!(e, Error::Cancelled) => {
+            let r = log::redactions(state, &plugin.scope, &plugin.manifest.id);
+            log::line(
+                state,
+                &plugin.scope,
+                &plugin.manifest.id,
+                &format!("mcp call {tool} -> error ({ms}ms): {e}"),
+                &r,
+            );
+        }
+        Err(_) => {}
+    }
+    result
 }
 
 fn ensure_server(
@@ -364,6 +392,14 @@ fn ensure_server(
     let (proc_spec, redact) = match mcp_spec(state, plugin) {
         Ok(s) => s,
         Err(e) => {
+            let r = log::redactions(state, &plugin.scope, &plugin.manifest.id);
+            log::line(
+                state,
+                &plugin.scope,
+                &plugin.manifest.id,
+                &format!("mcp error: {e}"),
+                &r,
+            );
             let dropped = clear_slot(&mut slot.lock().unwrap());
             drop(dropped);
             return Err(e);
@@ -437,8 +473,27 @@ fn ensure_server(
                 stop,
                 left,
             } => {
-                let log = log_path(state, &plugin.scope, &plugin.manifest.id);
-                let started = Server::start(&proc_spec, log, redact, left, cancel, &stop);
+                let argv = format_argv(&proc_spec.program, &proc_spec.args);
+                log::line(
+                    state,
+                    &plugin.scope,
+                    &plugin.manifest.id,
+                    &format!("mcp start {argv}"),
+                    &redact,
+                );
+                let sink = log::sink(state, &plugin.scope, &plugin.manifest.id);
+                let started = Server::start(&proc_spec, sink, redact.clone(), left, cancel, &stop);
+                if let Err(e) = &started
+                    && !matches!(e, Error::Cancelled)
+                {
+                    log::line(
+                        state,
+                        &plugin.scope,
+                        &plugin.manifest.id,
+                        &format!("mcp start error: {e}"),
+                        &redact,
+                    );
+                }
                 let mut stale = None;
                 let outcome = {
                     let mut s = slot.lock().unwrap();
@@ -591,7 +646,7 @@ impl Drop for Server {
 impl Server {
     fn start(
         spec: &crate::proc::Spec,
-        log: PathBuf,
+        sink: StderrSink,
         redact: Vec<String>,
         timeout: Duration,
         cancel: &Cancel,
@@ -600,7 +655,7 @@ impl Server {
         if cancel.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
-        let mut proc = Proc::spawn_logged(spec, log, redact)?;
+        let mut proc = Proc::spawn_logged(spec, redact, sink)?;
         let stdin = proc
             .stdin
             .take()

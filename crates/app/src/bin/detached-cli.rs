@@ -3,9 +3,7 @@
 #[cfg(unix)]
 use std::io::IsTerminal;
 use std::io::Write;
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 #[cfg(unix)]
 use std::time::Duration;
@@ -18,7 +16,6 @@ use detached_core::owner::{self, Ask};
 use detached_core::owner::{
     ControlError, EVENTS_PER_PAGE, EventCursor, EventPage, Recovery, ShellMessage,
 };
-#[cfg(unix)]
 use detached_core::store::Tiers;
 #[cfg(unix)]
 use kernel::remote::devices::{Devices, InviteStatus, Reply};
@@ -26,6 +23,7 @@ use serde_json::Value;
 
 const USAGE: &str = "usage: detached-cli q <query>
        detached-cli env run <profile> -- <command> [args...]
+       detached-cli plugin dev <dir>
        detached-cli --version";
 
 #[cfg(unix)]
@@ -102,6 +100,7 @@ fn main() -> ExitCode {
             return control_exit(shell_message(from, to, text, Some(generation)));
         }
         ["env", "run", profile, "--", cmd, rest @ ..] => run(profile, cmd, rest),
+        ["plugin", "dev", dir] => plugin_dev(dir),
         #[cfg(unix)]
         ["devices"] => recover(devices),
         #[cfg(unix)]
@@ -134,6 +133,23 @@ fn ask(ask: Ask) -> Result<Value> {
     let socket =
         std::env::var_os(owner::SOCKET_VAR).ok_or_else(|| Error::Other(owner::REFUSED.into()))?;
     owner::ask(&PathBuf::from(socket), &ask)
+}
+
+fn plugin_dev(dir: &str) -> Result<ExitCode> {
+    let dir = detached_core::os::canonical(Path::new(dir))?;
+    let socket = match std::env::var_os(owner::SOCKET_VAR) {
+        Some(path) => PathBuf::from(path),
+        None => owner::socket(&Tiers::detect()?.data),
+    };
+    let value = owner::ask(&socket, &Ask::PluginDev(dir))?;
+    let id = value["id"].as_str().unwrap_or_default();
+    let name = value["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id);
+    let path = value["dir"].as_str().unwrap_or_default();
+    println!("Linked dev plugin {name} ({id}) from {path}.");
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(unix)]

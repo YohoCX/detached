@@ -5,9 +5,9 @@ use detached_core::plugins::{Plugin, Scope, Secret, State, mcp::ToolInfo};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, AsyncWindowContext, Context, Entity, IntoElement,
-    ParentElement, PathPromptOptions, PromptLevel, SharedString, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, div,
+    AnyElement, AnyView, App, AppContext, AsyncWindowContext, Context, Entity, InteractiveElement,
+    IntoElement, ParentElement, PathPromptOptions, PromptLevel, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div,
 };
 use kernel::blocking;
 use kernel::calls::{Machine, Scope as Route};
@@ -72,6 +72,7 @@ struct Page {
 #[derive(Clone)]
 enum Change {
     Add(Scope),
+    AddDev(Scope),
     Update(Plugin),
     Enable(Plugin),
     Disable(Plugin),
@@ -116,7 +117,11 @@ impl Page {
         };
         cx.spawn_in(window, async move |page, cx| {
             let result: Result<bool> = async {
-                let pick = folder.is_none() && matches!(change, Change::Add(_) | Change::Update(_));
+                let pick = folder.is_none()
+                    && matches!(
+                        change,
+                        Change::Add(_) | Change::AddDev(_) | Change::Update(_)
+                    );
                 let folder = if pick {
                     let picked = page
                         .update(cx, |_, cx| {
@@ -141,7 +146,9 @@ impl Page {
                 } else {
                     folder
                 };
-                if let Change::Remove(p) = &change {
+                if let Change::Remove(p) = &change
+                    && !p.dev
+                {
                     let title = format!("Remove {}?", p.manifest.id);
                     let detail = format!(
                         "Detached deletes its installed copy at {}.",
@@ -192,6 +199,7 @@ impl Page {
                 }
                 let edit = match change {
                     Change::Add(scope) => Edit::Add(scope, folder.ok_or(Error::Cancelled)?),
+                    Change::AddDev(scope) => Edit::AddDev(scope, folder.ok_or(Error::Cancelled)?),
                     Change::Update(p) => Edit::Update((&p).into(), folder.ok_or(Error::Cancelled)?),
                     Change::Enable(p) => Edit::Enable((&p).into(), true),
                     Change::Disable(p) => Edit::Enable((&p).into(), false),
@@ -436,25 +444,6 @@ impl Page {
         cx.notify();
     }
 
-    fn open_log(&self, p: &Plugin, cx: &mut Context<Self>) {
-        let path =
-            detached_core::plugins::mcp::log_path(kernel::core(cx), &p.scope, &p.manifest.id);
-        let task = blocking::run(cx, move || {
-            if !path.exists() {
-                return Err(Error::Other(
-                    "No MCP log yet. Run Test or use a tool first.".into(),
-                ));
-            }
-            detached_core::os::open_path(&path)
-        });
-        cx.spawn(async move |_, cx| {
-            if let Err(e) = task.await {
-                cx.update(|cx| super::say(e.to_string(), true, cx));
-            }
-        })
-        .detach();
-    }
-
     fn secrets_card(&self, form: &SecretsForm, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = form
             .fields
@@ -641,8 +630,20 @@ impl Page {
                 about.push("Overridden in this workspace".into());
             }
             let title = plugin_title(p).to_owned();
+            let heading = div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .min_w_0()
+                .child(div().min_w_0().truncate().child(title))
+                .children(p.dev.then(|| {
+                    ui::badge("DEV", ui::theme(cx).wait, cx)
+                        .id(id("dev"))
+                        .aria_label("DEV")
+                        .test_support()
+                }));
             let row = item(
-                div().min_w_0().truncate().child(title),
+                heading,
                 Some(
                     about
                         .into_iter()
@@ -665,6 +666,9 @@ impl Page {
                 ("remove", "Remove", Change::Remove),
             ] {
                 if key == "disable" && matches!(p.state, State::Broken(_)) {
+                    continue;
+                }
+                if key == "update" && p.dev {
                     continue;
                 }
                 let p = p.clone();
@@ -714,11 +718,11 @@ impl Page {
                     .into_any_element(),
                 );
             }
-            if self.scope.id().is_local() && p.manifest.mcp.is_some() {
+            {
                 let p = p.clone();
                 actions.push(
-                    button(id("log"), "Open log", !self.busy, cx, move |page, _, cx| {
-                        page.open_log(&p, cx);
+                    button(id("logs"), "Logs", !self.busy, cx, move |_, window, cx| {
+                        super::open_logs(&p, window, cx);
                     })
                     .into_any_element(),
                 );
@@ -766,20 +770,34 @@ impl Page {
                 .into_any_element(),
             );
         }
-        let id = match scope {
-            Scope::Global => "plugins.add.global",
-            Scope::Workspace(_) => "plugins.add.workspace",
+        let (add_id, dev_id) = match scope {
+            Scope::Global => ("plugins.add.global", "plugins.add_dev.global"),
+            Scope::Workspace(_) => ("plugins.add.workspace", "plugins.add_dev.workspace"),
         };
-        rows.push(
-            item(
-                button(id, "Add a plugin…", !self.busy, cx, move |p, w, cx| {
-                    p.change(Change::Add(scope.clone()), w, cx)
-                }),
-                None,
+        let add_scope = scope.clone();
+        let footer = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::SM)
+            .child(button(
+                add_id,
+                "Add a plugin…",
+                !self.busy,
                 cx,
-            )
-            .into_any_element(),
-        );
+                move |p, w, cx| p.change(Change::Add(add_scope.clone()), w, cx),
+            ))
+            .children(self.scope.id().is_local().then(|| {
+                let dev_scope = scope.clone();
+                button(
+                    dev_id,
+                    "Add dev plugin…",
+                    !self.busy,
+                    cx,
+                    move |p, w, cx| p.change(Change::AddDev(dev_scope.clone()), w, cx),
+                )
+            }));
+        rows.push(item(footer, None, cx).into_any_element());
         card(Some(title), None, rows, cx).into_any_element()
     }
 }

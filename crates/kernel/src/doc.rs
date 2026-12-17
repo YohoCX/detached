@@ -134,7 +134,8 @@ impl Doc {
         match self {
             Self::File(loc) => Some(&loc.repo),
             Self::Diff(doc) => Some(&doc.repo),
-            Self::Terminal { cwd, .. } | Self::Plugin { cwd, .. } => Some(cwd),
+            Self::Terminal { cwd, .. } => Some(cwd),
+            Self::Plugin { cwd, .. } => (!cwd.is_empty()).then_some(cwd.as_str()),
             Self::Log { repo }
             | Self::Process { repo }
             | Self::Chat { repo, .. }

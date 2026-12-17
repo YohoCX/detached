@@ -25,6 +25,7 @@ pub struct Batch {
     pub repos: BTreeSet<String>,
     pub refs: BTreeSet<String>,
     pub files: BTreeSet<String>,
+    pub dirs: BTreeSet<String>,
     pub errors: BTreeSet<String>,
 }
 
@@ -47,6 +48,7 @@ struct State {
     git: Watches,
     work: Watches,
     files: Vec<(String, PathBuf)>,
+    dirs: Vec<(String, PathBuf)>,
     watched: Watches,
     /// A walk of the worktrees is queued.
     walking: bool,
@@ -102,9 +104,19 @@ impl Watcher {
         worktrees: &[String],
         files: &BTreeSet<String>,
     ) {
+        self.set_all(repos, worktrees, files, &BTreeSet::new());
+    }
+
+    pub fn set_all(
+        &self,
+        repos: &[RepoInfo],
+        worktrees: &[String],
+        files: &BTreeSet<String>,
+        dirs: &BTreeSet<String>,
+    ) {
         let inner = &self.0;
         let _setup = inner.setup.lock().unwrap();
-        let dirs: Vec<Dirs> = repos.iter().filter_map(Dirs::of).collect();
+        let dirs_repos: Vec<Dirs> = repos.iter().filter_map(Dirs::of).collect();
         // A handle inside a repo stops its folder from being renamed on Windows.
         let folders: Vec<PathBuf> = if cfg!(windows) {
             repos.iter().filter_map(|r| canon(&r.folder)).collect()
@@ -115,7 +127,7 @@ impl Watcher {
             .iter()
             .map(|f| (f.clone(), RecursiveMode::Recursive))
             .collect();
-        for d in &dirs {
+        for d in &dirs_repos {
             let each = [
                 (&d.git, RecursiveMode::NonRecursive),
                 (&d.common, RecursiveMode::NonRecursive),
@@ -130,7 +142,7 @@ impl Watcher {
         let current: Vec<_> = worktrees
             .iter()
             .filter_map(|path| {
-                let d = dirs.iter().find(|d| &d.repo == path)?;
+                let d = dirs_repos.iter().find(|d| &d.repo == path)?;
                 Current::new(path, &d.common)
             })
             .collect();
@@ -145,12 +157,23 @@ impl Watcher {
                 Some((file.clone(), real.join(path.strip_prefix(anchor).ok()?)))
             })
             .collect();
+        let watched_dirs = dirs
+            .iter()
+            .filter_map(|dir| {
+                let path = Path::new(dir);
+                let (anchor, real) = path
+                    .ancestors()
+                    .find_map(|p| canon(p).map(|real| (p, real)))?;
+                Some((dir.clone(), real.join(path.strip_prefix(anchor).ok()?)))
+            })
+            .collect();
         let mut s = inner.state.lock().unwrap();
         let changed = s.current.len() != current.len()
             || s.current.iter().zip(&current).any(|(before, after)| {
                 before.root != after.root || before.exclude != after.exclude
             });
-        (s.repos, s.git, s.current, s.files) = (dirs, git, current, files);
+        (s.repos, s.git, s.current, s.files, s.dirs) =
+            (dirs_repos, git, current, files, watched_dirs);
         drop(s);
         if changed {
             inner.walk();
@@ -236,6 +259,13 @@ impl Inner {
                 add(parent.to_path_buf(), RecursiveMode::NonRecursive);
             }
         }
+        for (_, dir) in &state.dirs {
+            if dir.is_dir() {
+                add(dir.clone(), RecursiveMode::Recursive);
+            } else if let Some(parent) = dir.ancestors().skip(1).find(|p| p.is_dir()) {
+                add(parent.to_path_buf(), RecursiveMode::NonRecursive);
+            }
+        }
         state.watched = self.apply(&state.watched, want);
     }
 
@@ -261,6 +291,7 @@ impl Inner {
                 };
                 for p in paths {
                     files_moved |= s.mark_files(p, true, &mut b);
+                    files_moved |= s.mark_dirs(p, true, &mut b);
                     s.dropped(p, &mut b);
                 }
             } else if !matches!(e.kind, EventKind::Access(_)) {
@@ -272,6 +303,7 @@ impl Inner {
                 );
                 for p in &e.paths {
                     files_moved |= s.mark_files(p, moved, &mut b);
+                    files_moved |= s.mark_dirs(p, moved, &mut b);
                     again |= s.mark(p, e.kind, &mut b);
                 }
             }
@@ -301,6 +333,20 @@ impl State {
             if wanted == path || moved && wanted.starts_with(path) {
                 batch.files.insert(file.clone());
                 rearm |= wanted != path;
+            }
+        }
+        rearm
+    }
+
+    fn mark_dirs(&self, path: &Path, moved: bool, batch: &mut Batch) -> bool {
+        let mut rearm = false;
+        for (dir, wanted) in &self.dirs {
+            if path.as_os_str().is_empty()
+                || path.starts_with(wanted)
+                || moved && wanted.starts_with(path)
+            {
+                batch.dirs.insert(dir.clone());
+                rearm |= moved && wanted.starts_with(path);
             }
         }
         rearm
@@ -504,7 +550,11 @@ fn run(rx: Receiver<notify::Result<Event>>, inner: Weak<Inner>, on_batch: impl F
         };
         let batch = inner.mark(events);
         drop(inner);
-        if !batch.repos.is_empty() || !batch.files.is_empty() || !batch.errors.is_empty() {
+        if !batch.repos.is_empty()
+            || !batch.files.is_empty()
+            || !batch.dirs.is_empty()
+            || !batch.errors.is_empty()
+        {
             on_batch(batch);
         }
     }

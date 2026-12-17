@@ -1,7 +1,8 @@
+mod log_tab;
 mod settings;
 mod tab;
 
-use detached_core::plugins::{Plugin, State};
+use detached_core::plugins::{Plugin, Scope, State};
 use gpui_kit::{App, Window};
 use kernel::activity::Activity;
 use kernel::settings::Settings;
@@ -9,6 +10,9 @@ use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
 use crate::{dock, shell};
+
+pub(super) const LOG_GLOBAL: &str = "__log_global";
+pub(super) const LOG_WORKSPACE: &str = "__log_workspace";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "plugin", tab::Docs);
@@ -70,6 +74,31 @@ fn open(plugin: &str, tab: &str, window: &mut Window, cx: &mut App) {
             plugin: plugin.into(),
             tab: tab.into(),
             cwd,
+        },
+        true,
+        window,
+        cx,
+    );
+}
+
+pub(super) fn open_logs(plugin: &Plugin, window: &mut Window, cx: &mut App) {
+    let w = Workspace::get(cx);
+    let workspace = match &plugin.scope {
+        Scope::Global => w.scope().id().workspace.clone(),
+        Scope::Workspace(ws) => ws.clone(),
+    };
+    let tab = match &plugin.scope {
+        Scope::Global => LOG_GLOBAL,
+        Scope::Workspace(_) => LOG_WORKSPACE,
+    };
+    crate::settings::close(cx);
+    shell::enter_session(window, cx);
+    dock::open_doc(
+        kernel::doc::Doc::Plugin {
+            workspace,
+            plugin: plugin.manifest.id.clone(),
+            tab: tab.into(),
+            cwd: String::new(),
         },
         true,
         window,
