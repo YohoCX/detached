@@ -430,17 +430,17 @@ pub enum Role {
     Step,
 }
 
-/// A plugin MCP tool advertised through `detached-host` as `<plugin_id>__<tool.name>`.
+/// A plugin MCP tool advertised through `detached-host` as `<prefix>__<tool.name>`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginTool {
-    pub plugin_id: String,
+    pub prefix: String,
     pub tool: crate::plugins::mcp::ToolInfo,
 }
 
 /// Plugin MCP bridge for `detached-host`: lists enabled plugin tools and dispatches calls.
 pub trait PluginHost: Send + Sync + 'static {
     fn list(&self) -> Vec<PluginTool>;
-    fn call(&self, plugin_id: &str, tool: &str, arguments: Value) -> Result<Value, String>;
+    fn call(&self, prefix: &str, tool: &str, arguments: Value) -> Result<Value, String>;
 }
 
 /// The server: `answer` takes each tool call, and its error goes back to the agent as the call's.
@@ -475,10 +475,13 @@ pub fn server_with(
                 {
                     for pt in plugins.list() {
                         arr.push(json!({
-                            "name": format!("{}__{}", pt.plugin_id, pt.tool.name),
+                            "name": format!("{}__{}", pt.prefix, pt.tool.name),
                             "description": pt.tool.description,
                             "inputSchema": pt.tool.input_schema,
-                            "annotations": {"readOnlyHint": pt.tool.read_only},
+                            "annotations": {
+                                "readOnlyHint": pt.tool.read_only,
+                                "destructiveHint": pt.tool.always_confirm,
+                            },
                         }));
                     }
                 }
@@ -490,14 +493,14 @@ pub fn server_with(
                     && name != READ
                     && name != ACT
                     && let Some(plugins) = &plugins
-                    && let Some((plugin_id, tool_name)) = name.split_once("__")
+                    && let Some((prefix, tool_name)) = name.split_once("__")
                 {
                     let args = if args.is_null() {
                         json!({})
                     } else {
                         args.clone()
                     };
-                    match plugins.call(plugin_id, tool_name, args) {
+                    match plugins.call(prefix, tool_name, args) {
                         Ok(raw) => raw,
                         Err(e) => {
                             json!({"content": [{"type": "text", "text": e}], "isError": true})

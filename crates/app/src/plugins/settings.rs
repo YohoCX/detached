@@ -44,12 +44,14 @@ struct SecretField {
 }
 
 struct SecretsForm {
+    plugin_scope: Scope,
     plugin_id: String,
     plugin_name: String,
     fields: Vec<SecretField>,
 }
 
 struct TestResult {
+    plugin_scope: Scope,
     plugin_id: String,
     plugin_name: String,
     tools: Vec<ToolInfo>,
@@ -106,8 +108,10 @@ impl Page {
         self.error = None;
         let scope = self.scope.clone();
         let clear_for = match &change {
-            Change::Remove(p) => Some((p.manifest.id.clone(), true)),
-            Change::Disable(p) | Change::Update(p) => Some((p.manifest.id.clone(), false)),
+            Change::Remove(p) => Some((p.scope.clone(), p.manifest.id.clone(), true)),
+            Change::Disable(p) | Change::Update(p) => {
+                Some((p.scope.clone(), p.manifest.id.clone(), false))
+            }
             _ => None,
         };
         cx.spawn_in(window, async move |page, cx| {
@@ -210,11 +214,18 @@ impl Page {
                 p.busy = false;
                 if let Ok(applied) = &result {
                     p.source = None;
-                    if *applied && let Some((id, removed)) = clear_for {
-                        if removed && p.secrets.as_ref().is_some_and(|s| s.plugin_id == id) {
+                    if *applied && let Some((plugin_scope, id, removed)) = clear_for {
+                        if removed
+                            && p.secrets.as_ref().is_some_and(|s| {
+                                s.plugin_scope == plugin_scope && s.plugin_id == id
+                            })
+                        {
                             p.secrets = None;
                         }
-                        if p.tested.as_ref().is_some_and(|t| t.plugin_id == id) {
+                        if p.tested
+                            .as_ref()
+                            .is_some_and(|t| t.plugin_scope == plugin_scope && t.plugin_id == id)
+                        {
                             p.tested = None;
                         }
                     }
@@ -284,8 +295,9 @@ impl Page {
         self.error = None;
         let scope = self.scope.clone();
         cx.spawn_in(window, async move |page, cx| {
-            let Ok(task) = page.update(cx, |_, cx| scope.plugin_secrets(cx, p.manifest.id.clone()))
-            else {
+            let Ok(task) = page.update(cx, |_, cx| {
+                scope.plugin_secrets(cx, p.scope.clone(), p.manifest.id.clone())
+            }) else {
                 return;
             };
             let saved = task.await;
@@ -315,6 +327,7 @@ impl Page {
                             })
                             .collect();
                         page.secrets = Some(SecretsForm {
+                            plugin_scope: p.scope.clone(),
                             plugin_name: plugin_title(&p).to_owned(),
                             plugin_id: p.manifest.id.clone(),
                             fields,
@@ -352,6 +365,7 @@ impl Page {
             return;
         }
         let Some(form) = &self.secrets else { return };
+        let plugin_scope = form.plugin_scope.clone();
         let id = form.plugin_id.clone();
         let vars: Vec<(String, Option<String>)> = form
             .fields
@@ -369,7 +383,7 @@ impl Page {
             .collect();
         self.busy = true;
         self.error = None;
-        let task = self.scope.save_plugin_secrets(cx, id, vars);
+        let task = self.scope.save_plugin_secrets(cx, plugin_scope, id, vars);
         cx.spawn(async move |page, cx| {
             let done = task.await;
             let _ = page.update(cx, |page, cx| {
@@ -396,6 +410,7 @@ impl Page {
         self.busy = true;
         self.error = None;
         self.tested = None;
+        let plugin_scope = p.scope.clone();
         let plugin_id = p.manifest.id.clone();
         let plugin_name = plugin_title(&p).to_owned();
         let task = self.scope.test_plugin_mcp(cx, (&p).into());
@@ -406,6 +421,7 @@ impl Page {
                 match done {
                     Ok(tools) => {
                         page.tested = Some(TestResult {
+                            plugin_scope,
                             plugin_id,
                             plugin_name,
                             tools,
@@ -542,7 +558,9 @@ impl Page {
                         "plugins.tool.mode.{}.{}",
                         result.plugin_id, tool.name
                     ));
-                    let mode = if tool.read_only {
+                    let mode = if tool.always_confirm {
+                        "Always confirms"
+                    } else if tool.read_only {
                         "Read-only"
                     } else {
                         "Confirms"

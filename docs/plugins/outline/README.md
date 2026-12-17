@@ -21,6 +21,8 @@ search documents, read documents and list collections.
 
 ## Tools and confirmations
 
-Read tools (such as searching documents, reading a document and listing collections) advertise
-`readOnlyHint: true` and run immediately. Any writing tool asks for confirmation in Detached unless
-the chat is in Auto or Full mode.
+`plugin.toml` uses `[mcp] tools` to expose only Outline's read tools (searching and reading
+documents, listing collections, comments, drafts and archives). Read tools advertise
+`readOnlyHint: true` and run immediately. Remove or widen `tools` if you also want writing tools;
+writing tools ask for confirmation unless the chat is in Auto or Full mode, and destructive tools
+always ask.

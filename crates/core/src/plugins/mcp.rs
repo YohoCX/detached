@@ -13,11 +13,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Cmd, Plugin, Scope, spec};
+use super::{Plugin, Scope, mcp_spec, verify_mcp};
 use crate::backend;
 use crate::error::{Error, Result};
 use crate::proc::Proc;
 use crate::state::{AppState, Cancel};
+
+pub const MAX_PREFIX: usize = 16;
+pub const MAX_EXPOSED_NAME: usize = 36;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,6 +39,24 @@ pub struct ToolInfo {
     pub input_schema: Value,
     #[serde(default)]
     pub read_only: bool,
+    #[serde(default)]
+    pub always_confirm: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskCache {
+    hash: String,
+    tools: Vec<ToolInfo>,
+}
+
+pub fn check_exposed_name(prefix: &str, tool: &str) -> Result<()> {
+    let len = prefix.len() + 2 + tool.len();
+    if len > MAX_EXPOSED_NAME {
+        return Err(Error::Other(format!(
+            "Tool name \"{prefix}__{tool}\" is {len} characters (max {MAX_EXPOSED_NAME}). Set a shorter [mcp] prefix or filter tools in [mcp] tools."
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -98,21 +119,6 @@ impl Pool {
         }
     }
 
-    pub(crate) fn stop_id(&self, id: &str) {
-        let matching: Vec<_> = self
-            .slots
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(k, _)| k.id == id)
-            .map(|(_, s)| s.clone())
-            .collect();
-        for slot in matching {
-            let server = clear_slot(&mut slot.lock().unwrap());
-            drop(server);
-        }
-    }
-
     pub(crate) fn stop_all(&self) {
         let all: Vec<_> = self.slots.lock().unwrap().drain().map(|(_, s)| s).collect();
         for slot in all {
@@ -170,27 +176,119 @@ pub fn log_path(state: &AppState, scope: &Scope, id: &str) -> PathBuf {
     }
 }
 
-/// Lists tools from `plugin`'s MCP server, starting it lazily on first use.
-pub fn list_tools(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<ToolInfo>> {
-    let slot = state.plugin_mcp.slot(&plugin.scope, &plugin.manifest.id);
-    let server = ensure_server(state, plugin, &slot, cancel)?;
+fn cache_path(state: &AppState, scope: &Scope, id: &str) -> PathBuf {
+    let root = state.cache_dir.join("plugin-mcp");
+    match scope {
+        Scope::Global => root.join("global").join(format!("{id}.json")),
+        Scope::Workspace(ws) => root.join("workspaces").join(ws).join(format!("{id}.json")),
+    }
+}
+
+fn read_cache(state: &AppState, plugin: &Plugin) -> Option<Vec<ToolInfo>> {
+    if plugin.hash.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(cache_path(state, &plugin.scope, &plugin.manifest.id)).ok()?;
+    let entry: DiskCache = serde_json::from_slice(&bytes).ok()?;
+    if entry.hash != plugin.hash {
+        return None;
+    }
+    apply_manifest(plugin, entry.tools).ok()
+}
+
+fn write_cache(state: &AppState, plugin: &Plugin, tools: &[ToolInfo]) {
+    if plugin.hash.is_empty() {
+        return;
+    }
+    let path = cache_path(state, &plugin.scope, &plugin.manifest.id);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec(&DiskCache {
+        hash: plugin.hash.clone(),
+        tools: tools.to_vec(),
+    }) {
+        let _ = crate::store::atomic(&path, &bytes);
+    }
+}
+
+pub(crate) fn clear_cache(state: &AppState, scope: &Scope, id: &str) {
+    let _ = std::fs::remove_file(cache_path(state, scope, id));
+}
+
+fn apply_manifest(plugin: &Plugin, raw: Vec<ToolInfo>) -> Result<Vec<ToolInfo>> {
+    let mcp = plugin
+        .manifest
+        .mcp
+        .as_ref()
+        .ok_or_else(|| Error::Other(format!("{} has no MCP server", plugin.manifest.name)))?;
+    let prefix = plugin.mcp_prefix();
+    let mut out = Vec::new();
+    for mut tool in raw {
+        if let Some(allow) = &mcp.tools
+            && !allow.iter().any(|name| name == &tool.name)
+        {
+            continue;
+        }
+        check_exposed_name(prefix, &tool.name)?;
+        if mcp.always_confirm.iter().any(|name| name == &tool.name) {
+            tool.always_confirm = true;
+        }
+        if tool.always_confirm {
+            tool.read_only = false;
+        }
+        out.push(tool);
+    }
+    Ok(out)
+}
+
+fn fetch_live(
+    state: &AppState,
+    plugin: &Plugin,
+    slot: &Arc<Mutex<Slot>>,
+    cancel: &Cancel,
+) -> Result<Vec<ToolInfo>> {
+    let server = ensure_server(state, plugin, slot, cancel)?;
     let timeout = state.plugin_mcp.timeout();
-    let tools = fetch_tools(&server, timeout, cancel).inspect_err(|_| {
+    let raw = fetch_tools(&server, timeout, cancel).inspect_err(|_| {
         if !server.alive() {
-            record_crash(&slot, &server, state.plugin_mcp.backoff_base());
+            record_crash(slot, &server, state.plugin_mcp.backoff_base());
         }
     })?;
-    let mut s = slot.lock().unwrap();
-    if s.server
-        .as_ref()
-        .is_some_and(|cur| Arc::ptr_eq(cur, &server))
+    let tools = apply_manifest(plugin, raw)?;
     {
-        s.cached_tools = Some(tools.clone());
+        let mut s = slot.lock().unwrap();
+        if s.server
+            .as_ref()
+            .is_some_and(|cur| Arc::ptr_eq(cur, &server))
+        {
+            s.cached_tools = Some(tools.clone());
+        }
     }
+    write_cache(state, plugin, &tools);
     Ok(tools)
 }
 
-/// Resets backoff and lists tools from `plugin`'s MCP server (for the Settings Test button).
+/// Lists tools from `plugin`'s MCP server, answering from the disk cache when valid.
+pub fn list_tools(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<ToolInfo>> {
+    verify_mcp(state, plugin)?;
+    let slot = state.plugin_mcp.slot(&plugin.scope, &plugin.manifest.id);
+    {
+        let s = slot.lock().unwrap();
+        if s.hash == plugin.hash
+            && s.server.as_ref().is_some_and(|srv| srv.alive())
+            && let Some(tools) = &s.cached_tools
+        {
+            return Ok(tools.clone());
+        }
+    }
+    if let Some(tools) = read_cache(state, plugin) {
+        return Ok(tools);
+    }
+    fetch_live(state, plugin, &slot, cancel)
+}
+
+/// Resets backoff and lists tools live from `plugin`'s MCP server (for the Settings Test button).
 pub fn test(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<ToolInfo>> {
     let slot = state.plugin_mcp.slot(&plugin.scope, &plugin.manifest.id);
     let dropped = {
@@ -205,29 +303,18 @@ pub fn test(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<To
         }
     };
     drop(dropped);
-    list_tools(state, plugin, cancel)
+    fetch_live(state, plugin, &slot, cancel)
+        .inspect_err(|_| clear_cache(state, &plugin.scope, &plugin.manifest.id))
 }
 
-/// Metadata for `tool`, using the cached `tools/list` when the server is live with matching hash.
+/// Metadata for `tool`, using the memory or disk cache before starting the server.
 pub fn tool_info(
     state: &AppState,
     plugin: &Plugin,
     tool: &str,
     cancel: &Cancel,
 ) -> Result<ToolInfo> {
-    let slot = state.plugin_mcp.slot(&plugin.scope, &plugin.manifest.id);
-    {
-        let s = slot.lock().unwrap();
-        if s.hash == plugin.hash
-            && s.server.as_ref().is_some_and(|srv| srv.alive())
-            && let Some(tools) = &s.cached_tools
-            && let Some(found) = tools.iter().find(|t| t.name == tool)
-        {
-            return Ok(found.clone());
-        }
-    }
-    let tools = list_tools(state, plugin, cancel)?;
-    tools
+    list_tools(state, plugin, cancel)?
         .into_iter()
         .find(|t| t.name == tool)
         .ok_or_else(|| Error::Other(format!("{} has no tool {tool}", plugin.manifest.name)))
@@ -241,6 +328,20 @@ pub fn call_tool(
     arguments: Value,
     cancel: &Cancel,
 ) -> Result<Value> {
+    let mcp = plugin
+        .manifest
+        .mcp
+        .as_ref()
+        .ok_or_else(|| Error::Other(format!("{} has no MCP server", plugin.manifest.name)))?;
+    if let Some(allow) = &mcp.tools
+        && !allow.iter().any(|name| name == tool)
+    {
+        return Err(Error::Other(format!(
+            "{} does not expose tool {tool}",
+            plugin.manifest.name
+        )));
+    }
+    check_exposed_name(plugin.mcp_prefix(), tool)?;
     let slot = state.plugin_mcp.slot(&plugin.scope, &plugin.manifest.id);
     let server = ensure_server(state, plugin, &slot, cancel)?;
     let timeout = state.plugin_mcp.timeout();
@@ -260,7 +361,7 @@ fn ensure_server(
     slot: &Arc<Mutex<Slot>>,
     cancel: &Cancel,
 ) -> Result<Arc<Server>> {
-    let proc_spec = match spec(state, plugin, Cmd::Mcp, &plugin.dir) {
+    let (proc_spec, redact) = match mcp_spec(state, plugin) {
         Ok(s) => s,
         Err(e) => {
             let dropped = clear_slot(&mut slot.lock().unwrap());
@@ -337,7 +438,7 @@ fn ensure_server(
                 left,
             } => {
                 let log = log_path(state, &plugin.scope, &plugin.manifest.id);
-                let started = Server::start(&proc_spec, log, left, cancel, &stop);
+                let started = Server::start(&proc_spec, log, redact, left, cancel, &stop);
                 let mut stale = None;
                 let outcome = {
                     let mut s = slot.lock().unwrap();
@@ -448,11 +549,13 @@ fn fetch_tools(server: &Server, timeout: Duration, cancel: &Cancel) -> Result<Ve
                     .cloned()
                     .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
                 let read_only = item["annotations"]["readOnlyHint"].as_bool() == Some(true);
+                let destructive = item["annotations"]["destructiveHint"].as_bool() == Some(true);
                 tools.push(ToolInfo {
                     name: name.to_owned(),
                     description,
                     input_schema,
-                    read_only,
+                    read_only: read_only && !destructive,
+                    always_confirm: destructive,
                 });
             }
         }
@@ -489,6 +592,7 @@ impl Server {
     fn start(
         spec: &crate::proc::Spec,
         log: PathBuf,
+        redact: Vec<String>,
         timeout: Duration,
         cancel: &Cancel,
         stop: &Cancel,
@@ -496,7 +600,7 @@ impl Server {
         if cancel.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
-        let mut proc = Proc::spawn_logged(spec, log)?;
+        let mut proc = Proc::spawn_logged(spec, log, redact)?;
         let stdin = proc
             .stdin
             .take()
@@ -669,6 +773,10 @@ mod tests {
     use crate::secrets;
 
     fn setup(sb: &Sandbox, id: &str, toml: &str) -> Plugin {
+        setup_in(sb, &Scope::Global, id, toml)
+    }
+
+    fn setup_in(sb: &Sandbox, scope: &Scope, id: &str, toml: &str) -> Plugin {
         let bin = sb.path("bin");
         fs::create_dir_all(&bin).unwrap();
         let mcp = bin.join(format!("fake-mcp{EXE_SUFFIX}"));
@@ -680,20 +788,28 @@ mod tests {
             fs::copy(crate::testutil::fake_pg(), &pg).unwrap();
         }
         sb.state.env.write().unwrap().path = bin.display().to_string();
-        let src = sb.path("src").join(id);
+        let tag = match scope {
+            Scope::Global => format!("global-{id}"),
+            Scope::Workspace(ws) => format!("ws-{ws}-{id}"),
+        };
+        let src = sb.path("src").join(tag);
         fs::create_dir_all(&src).unwrap();
         fs::write(
             src.join("plugin.toml"),
-            format!("detached = 1\nid = \"{id}\"\nname = \"{id}\"\n{toml}"),
+            format!("detached = 2\nid = \"{id}\"\nname = \"{id}\"\n{toml}"),
         )
         .unwrap();
-        let p = install(&sb.state, &src, &Scope::Global).unwrap();
+        let p = install(&sb.state, &src, scope).unwrap();
         set_on(&sb.state, &p, true).unwrap();
         accept(&sb.state, &p).unwrap();
-        list(&sb.state, None)
+        let ws = match scope {
+            Scope::Global => None,
+            Scope::Workspace(ws) => Some(ws.as_str()),
+        };
+        list(&sb.state, ws)
             .unwrap()
             .into_iter()
-            .find(|p| p.manifest.id == id)
+            .find(|p| p.scope == *scope && p.manifest.id == id)
             .unwrap()
     }
 
@@ -819,12 +935,13 @@ source = ["pg-dev", "env"]
         // Save secret for alpha.
         secrets::save_plugin(
             &sb.state,
+            &Scope::Global,
             "alpha",
             &[("API_TOKEN".into(), Some(secret.into()))],
         )
         .unwrap();
         assert_eq!(
-            secrets::plugin_names(&sb.state, "alpha").unwrap(),
+            secrets::plugin_names(&sb.state, &Scope::Global, "alpha").unwrap(),
             ["API_TOKEN"]
         );
         assert!(secrets::profiles(&sb.state).is_empty());
@@ -854,6 +971,23 @@ source = ["pg-dev", "env"]
         )
         .unwrap();
         assert_eq!(url["content"][0]["text"], "https://default.example/api");
+
+        // Secret printed to stderr is redacted in the plugin's log file.
+        call_tool(
+            &sb.state,
+            &a,
+            "read_item",
+            json!({"key": "stderr_env:API_TOKEN"}),
+            &cancel,
+        )
+        .unwrap();
+        let log = log_path(&sb.state, &a.scope, &a.manifest.id);
+        crate::testutil::eventually("redacted secret logged", || {
+            fs::read_to_string(&log)
+                .map(|s| s.contains("leaked: [redacted]"))
+                .unwrap_or(false)
+        });
+        assert!(!fs::read_to_string(&log).unwrap().contains(secret));
 
         // Alpha's tab command does NOT receive API_TOKEN or API_URL.
         let tab_spec = spec(&sb.state, &a, Cmd::Source("t"), sb.dir.path()).unwrap();
@@ -916,5 +1050,125 @@ source = ["pg-dev", "env"]
         let err = handle.join().unwrap().unwrap_err();
         assert!(matches!(err, Error::Cancelled), "{err}");
         crate::testutil::eventually("stalled mcp server exited", || !crate::testutil::alive(pid));
+    }
+
+    #[test]
+    fn per_scope_servers_do_not_share_process_and_expand_plugin_dir() {
+        let sb = Sandbox::new();
+        let ws_a = sb.state.save_workspace("A".into(), None).unwrap();
+        let ws_b = sb.state.save_workspace("B".into(), None).unwrap();
+        let toml = r#"[mcp]
+run = ["fake-mcp", "{plugin_dir}/server.py"]
+
+[[secrets]]
+name = "API_TOKEN"
+title = "Token"
+required = true
+"#;
+        let a = setup_in(&sb, &Scope::Workspace(ws_a.clone()), "shared", toml);
+        let b = setup_in(&sb, &Scope::Workspace(ws_b.clone()), "shared", toml);
+        secrets::save_plugin(
+            &sb.state,
+            &a.scope,
+            "shared",
+            &[("API_TOKEN".into(), Some("token-for-a".into()))],
+        )
+        .unwrap();
+        secrets::save_plugin(
+            &sb.state,
+            &b.scope,
+            "shared",
+            &[("API_TOKEN".into(), Some("token-for-b".into()))],
+        )
+        .unwrap();
+        let cancel = Cancel::default();
+        let text = |p: &Plugin, key: &str| {
+            call_tool(&sb.state, p, "read_item", json!({"key": key}), &cancel).unwrap()["content"]
+                [0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_ne!(text(&a, "pid"), text(&b, "pid"));
+        assert_eq!(text(&a, "env:API_TOKEN"), "token-for-a");
+        assert_eq!(text(&b, "env:API_TOKEN"), "token-for-b");
+        assert_eq!(text(&a, "cwd"), a.dir.display().to_string());
+        let args: Vec<String> = serde_json::from_str(&text(&a, "args")).unwrap();
+        assert_eq!(args, [a.dir.join("server.py").display().to_string()]);
+    }
+
+    #[test]
+    fn tools_allowlist_always_confirm_destructive_hint_and_name_cap() {
+        let sb = Sandbox::new();
+        let cancel = Cancel::default();
+        let too_long = setup(
+            &sb,
+            "long-srv",
+            "[mcp]\nrun = [\"fake-mcp\", \"--long-tool\"]\n",
+        );
+        let err = test(&sb.state, &too_long, &cancel).unwrap_err().to_string();
+        assert!(err.contains("max 36"), "{err}");
+
+        let filtered = setup(
+            &sb,
+            "filtered",
+            r#"[mcp]
+run = ["fake-mcp", "--with-destructive", "--long-tool"]
+tools = ["read_item", "delete_item"]
+always_confirm = ["read_item"]
+"#,
+        );
+        let tools = test(&sb.state, &filtered, &cancel).unwrap();
+        let summary: Vec<_> = tools
+            .iter()
+            .map(|t| (t.name.as_str(), t.read_only, t.always_confirm))
+            .collect();
+        assert_eq!(
+            summary,
+            [("read_item", false, true), ("delete_item", false, true)]
+        );
+        assert!(
+            call_tool(
+                &sb.state,
+                &filtered,
+                "write_item",
+                json!({"key": "k", "value": "v"}),
+                &cancel
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("does not expose")
+        );
+    }
+
+    #[test]
+    fn disk_cache_answers_list_tools_without_spawning_until_first_call() {
+        let sb = Sandbox::new();
+        let cancel = Cancel::default();
+        let p = setup(&sb, "cached", "[mcp]\nrun = [\"fake-mcp\"]\n");
+        let tested = test(&sb.state, &p, &cancel).unwrap();
+        assert_eq!(tested.len(), 2);
+
+        // Stop the running server and delete its stderr log to detect any respawn.
+        sb.state.stop_plugin_mcp();
+        let log = log_path(&sb.state, &p.scope, &p.manifest.id);
+        let _ = fs::remove_file(&log);
+
+        // Both list_tools and tool_info answer from disk cache without spawning the server.
+        assert_eq!(list_tools(&sb.state, &p, &cancel).unwrap(), tested);
+        assert!(
+            tool_info(&sb.state, &p, "read_item", &cancel)
+                .unwrap()
+                .read_only
+        );
+        assert!(
+            !log.exists(),
+            "server should not spawn while disk cache is valid"
+        );
+
+        // First tool call starts the server.
+        let out = call_tool(&sb.state, &p, "read_item", json!({"key": "ok"}), &cancel).unwrap();
+        assert_eq!(out["content"][0]["text"], "read:ok");
+        crate::testutil::eventually("server spawned on first call", || log.exists());
     }
 }

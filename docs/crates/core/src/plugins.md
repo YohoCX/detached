@@ -1,7 +1,8 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-17
 covers:
   - crates/core/src/plugins.rs
+  - crates/core/src/plugins/mcp.rs
   - crates/core/src/git/worktree.rs
 ---
 # Folder plugin manifests
@@ -12,7 +13,12 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 [app plugins](../../app/src/plugins.md).
 
 ## Public API
-- `Manifest` — `plugin.toml`: `detached = 1`, `id`, `name`, optional `tabs`, `worktree`, `themes`.
+- `Manifest` — `plugin.toml`: `detached = 1` (`id`, `name`, optional `tabs`, `worktree`, `themes`),
+  or `detached = 2` (adds `[mcp]` with `run`, optional `prefix` ≤ 16, `tools`, `always_confirm` and
+  `[[secrets]]` with optional `default`).
+- `plugins::mcp` — one stdio MCP process per `(scope, id)`, disk-cached `tools/list` under
+  `cache_dir/plugin-mcp` keyed by scope, id and plugin hash, 36-char `<prefix>__<tool>` cap, and
+  redacted stderr logs.
 - `list(state, ws)` — global installs plus the workspace's, with `State` (`Off`, `On`, `Consent`,
   `Broken`) and `shadowed`; `active(state, ws, id)` — the unshadowed install of an id.
 - `install(state, from, scope)` copies a folder in the off state; `update` replaces the copy of the
@@ -53,6 +59,9 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - A provider that is off or needs review stops the operation with its name. A failed provider
   teardown keeps the checkout, even with force.
 - Ids are `a-z`, `0-9`, `-`, at most 40; the folder must be named by the id.
+- `[mcp] run` expands `{plugin_dir}` in args, runs with the plugin folder as `cwd`, requires pinned
+  versions for `uvx` (`==<version>`) and `npx` (`@<version>`), and receives scoped secrets from
+  `plugin:global:<id>` / `plugin:ws:<ws>:<id>` (redacted from its stderr log and deleted on remove).
 
 ## Tests
 - `crates/core/src/plugins.rs`: manifest parsing, install/update/remove, scopes and shadowing,

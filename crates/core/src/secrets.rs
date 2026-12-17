@@ -97,36 +97,53 @@ fn check_vars(vars: &[(String, String)]) -> Result<()> {
     Ok(())
 }
 
-fn plugin_key(plugin_id: &str) -> String {
-    format!("plugin:{plugin_id}")
+fn plugin_key(scope: &crate::plugins::Scope, plugin_id: &str) -> Result<String> {
+    crate::plugins::id(plugin_id)?;
+    match scope {
+        crate::plugins::Scope::Global => Ok(format!("plugin:global:{plugin_id}")),
+        crate::plugins::Scope::Workspace(ws) => {
+            crate::plugins::id(ws)?;
+            Ok(format!("plugin:ws:{ws}:{plugin_id}"))
+        }
+    }
 }
 
-/// Names of secrets currently saved for `plugin_id`; values never leave core.
-pub fn plugin_names(state: &AppState, plugin_id: &str) -> Result<Vec<String>> {
-    crate::plugins::id(plugin_id)?;
+/// Names of secrets currently saved for `(scope, plugin_id)`; values never leave core.
+pub fn plugin_names(
+    state: &AppState,
+    scope: &crate::plugins::Scope,
+    plugin_id: &str,
+) -> Result<Vec<String>> {
+    let key = plugin_key(scope, plugin_id)?;
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
     let all = read(state)?;
     Ok(all
-        .get(&plugin_key(plugin_id))
+        .get(&key)
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default())
 }
 
-pub(crate) fn plugin_values(state: &AppState, plugin_id: &str) -> Result<BTreeMap<String, String>> {
+pub(crate) fn plugin_values(
+    state: &AppState,
+    scope: &crate::plugins::Scope,
+    plugin_id: &str,
+) -> Result<BTreeMap<String, String>> {
+    let key = plugin_key(scope, plugin_id)?;
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
     let mut all = read(state)?;
-    Ok(all.remove(&plugin_key(plugin_id)).unwrap_or_default())
+    Ok(all.remove(&key).unwrap_or_default())
 }
 
-/// Updates `plugin_id`'s secrets: `Some(non_empty)` sets, `None` clears, `Some("")` keeps.
+/// Updates `(scope, plugin_id)`'s secrets: `Some(non_empty)` sets, `None` clears, `Some("")` keeps.
 pub fn save_plugin(
     state: &AppState,
+    scope: &crate::plugins::Scope,
     plugin_id: &str,
     vars: &[(String, Option<String>)],
 ) -> Result<()> {
-    crate::plugins::id(plugin_id)?;
+    let key = plugin_key(scope, plugin_id)?;
     for (name, value) in vars {
         check_var_name(name)?;
         if let Some(v) = value
@@ -138,7 +155,6 @@ pub fn save_plugin(
     let changed = {
         let lock = state.locks.get(&state.data_dir.join(FILE));
         let _guard = lock.lock().unwrap();
-        let key = plugin_key(plugin_id);
         let mut all = read(state)?;
         let old = all.get(&key).cloned().unwrap_or_default();
         let mut values = old.clone();
@@ -166,7 +182,23 @@ pub fn save_plugin(
         }
     };
     if changed {
-        state.plugin_mcp.stop_id(plugin_id);
+        state.plugin_mcp.stop(scope, plugin_id);
+        crate::plugins::mcp::clear_cache(state, scope, plugin_id);
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_plugin(
+    state: &AppState,
+    scope: &crate::plugins::Scope,
+    plugin_id: &str,
+) -> Result<()> {
+    let key = plugin_key(scope, plugin_id)?;
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let mut all = read(state)?;
+    if all.remove(&key).is_some() {
+        write(state, &all)?;
     }
     Ok(())
 }
@@ -618,15 +650,30 @@ mod tests {
     }
 
     #[test]
-    fn plugin_secrets_validate_id_skip_noop_writes_and_support_clearing() {
+    fn plugin_secrets_are_scoped_isolated_from_profiles_and_removable() {
+        use crate::plugins::Scope as PluginScope;
+
         let sb = Sandbox::new();
-        assert!(save_plugin(&sb.state, "", &[]).is_err());
-        assert!(save_plugin(&sb.state, "bad:id", &[]).is_err());
-        assert!(plugin_names(&sb.state, "bad:id").is_err());
+        let global = PluginScope::Global;
+        let ws_a = PluginScope::Workspace("ws-a".into());
+        let ws_b = PluginScope::Workspace("ws-b".into());
+        assert!(save_plugin(&sb.state, &global, "", &[]).is_err());
+        assert!(save_plugin(&sb.state, &global, "bad:id", &[]).is_err());
+        assert!(plugin_names(&sb.state, &global, "bad:id").is_err());
+        assert!(
+            save_plugin(
+                &sb.state,
+                &PluginScope::Workspace("bad:ws".into()),
+                "demo",
+                &[]
+            )
+            .is_err()
+        );
 
         // No-op save does not write data/secrets or create a keyring key.
         save_plugin(
             &sb.state,
+            &global,
             "demo",
             &[("API_URL".into(), Some(String::new()))],
         )
@@ -634,23 +681,70 @@ mod tests {
         assert!(!sb.state.data_dir.join(FILE).exists());
         assert!(sb.state.tokens.get(KEY).unwrap().is_none());
 
+        // Same plugin id across global and two workspaces stays isolated and never enters profiles.
         save_plugin(
             &sb.state,
+            &global,
             "demo",
             &[
-                ("API_KEY".into(), Some("secret".into())),
+                ("API_KEY".into(), Some("global-secret".into())),
                 ("API_URL".into(), Some("https://custom.example".into())),
             ],
         )
         .unwrap();
+        save_plugin(
+            &sb.state,
+            &ws_a,
+            "demo",
+            &[("API_KEY".into(), Some("ws-a-secret".into()))],
+        )
+        .unwrap();
+        save_plugin(
+            &sb.state,
+            &ws_b,
+            "demo",
+            &[("API_KEY".into(), Some("ws-b-secret".into()))],
+        )
+        .unwrap();
+        assert!(profiles(&sb.state).is_empty());
+        assert!(values(&sb.state, "demo").is_err());
+
+        // A user env profile with the same name ("demo") does not collide with plugin secrets.
+        save(&sb.state, "demo", &vars(&[("API_KEY", "profile-secret")])).unwrap();
         assert_eq!(
-            plugin_names(&sb.state, "demo").unwrap(),
+            values(&sb.state, "demo").unwrap(),
+            vars(&[("API_KEY", "profile-secret")])
+        );
+        assert_eq!(
+            plugin_values(&sb.state, &global, "demo")
+                .unwrap()
+                .get("API_KEY")
+                .map(String::as_str),
+            Some("global-secret")
+        );
+        assert_eq!(
+            plugin_values(&sb.state, &ws_a, "demo")
+                .unwrap()
+                .get("API_KEY")
+                .map(String::as_str),
+            Some("ws-a-secret")
+        );
+        assert_eq!(
+            plugin_values(&sb.state, &ws_b, "demo")
+                .unwrap()
+                .get("API_KEY")
+                .map(String::as_str),
+            Some("ws-b-secret")
+        );
+        assert_eq!(
+            plugin_names(&sb.state, &global, "demo").unwrap(),
             ["API_KEY", "API_URL"]
         );
 
         // Clearing an optional secret removes only that key.
         save_plugin(
             &sb.state,
+            &global,
             "demo",
             &[
                 ("API_KEY".into(), Some(String::new())),
@@ -658,9 +752,22 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(plugin_names(&sb.state, "demo").unwrap(), ["API_KEY"]);
-        let stored = plugin_values(&sb.state, "demo").unwrap();
-        assert_eq!(stored.get("API_KEY").map(String::as_str), Some("secret"));
-        assert!(!stored.contains_key("API_URL"));
+        assert_eq!(
+            plugin_names(&sb.state, &global, "demo").unwrap(),
+            ["API_KEY"]
+        );
+
+        // Removing a plugin's secrets deletes only that scope.
+        remove_plugin(&sb.state, &ws_a, "demo").unwrap();
+        assert!(plugin_names(&sb.state, &ws_a, "demo").unwrap().is_empty());
+        assert_eq!(plugin_names(&sb.state, &ws_b, "demo").unwrap(), ["API_KEY"]);
+        assert_eq!(
+            plugin_names(&sb.state, &global, "demo").unwrap(),
+            ["API_KEY"]
+        );
+        assert_eq!(
+            values(&sb.state, "demo").unwrap(),
+            vars(&[("API_KEY", "profile-secret")])
+        );
     }
 }

@@ -1,4 +1,4 @@
-detached    = 1
+detached    = 2
 id          = "outline"
 name        = "Outline"
 description = "Search and read Outline documents through MCP."
@@ -6,6 +6,20 @@ version     = "0.1.0"
 
 [mcp]
 run = ["uvx", "mcp-outline==1.11.0"]
+tools = [
+  "search_documents",
+  "read_document",
+  "list_collections",
+  "get_collection_structure",
+  "get_document_id_from_title",
+  "get_document_backlinks",
+  "export_document",
+  "list_document_comments",
+  "get_comment",
+  "list_archived_documents",
+  "list_trash",
+  "list_drafts",
+]
 
 [[secrets]]
 name        = "OUTLINE_API_KEY"

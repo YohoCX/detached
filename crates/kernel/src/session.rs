@@ -474,15 +474,28 @@ impl tools::PluginHost for SessionPlugins {
         let Ok(all) = detached_core::plugins::list(&self.core, self.workspace.as_deref()) else {
             return vec![];
         };
+        let active: Vec<_> = all
+            .into_iter()
+            .filter(|p| {
+                !p.shadowed
+                    && p.state == detached_core::plugins::State::On
+                    && p.manifest.mcp.is_some()
+            })
+            .collect();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for p in &active {
+            *counts.entry(p.mcp_prefix()).or_default() += 1;
+        }
         let cancel = detached_core::state::Cancel::default();
         let mut out = Vec::new();
-        for p in all.into_iter().filter(|p| {
-            !p.shadowed && p.state == detached_core::plugins::State::On && p.manifest.mcp.is_some()
-        }) {
-            if let Ok(listed) = detached_core::plugins::mcp::list_tools(&self.core, &p, &cancel) {
+        for p in &active {
+            if counts.get(p.mcp_prefix()).copied().unwrap_or_default() > 1 {
+                continue;
+            }
+            if let Ok(listed) = detached_core::plugins::mcp::list_tools(&self.core, p, &cancel) {
                 for tool in listed {
                     out.push(tools::PluginTool {
-                        plugin_id: p.manifest.id.clone(),
+                        prefix: p.mcp_prefix().to_owned(),
                         tool,
                     });
                 }
@@ -493,22 +506,31 @@ impl tools::PluginHost for SessionPlugins {
 
     fn call(
         &self,
-        plugin_id: &str,
+        prefix: &str,
         tool: &str,
         arguments: serde_json::Value,
     ) -> std::result::Result<serde_json::Value, String> {
-        let plugin =
-            detached_core::plugins::active(&self.core, self.workspace.as_deref(), plugin_id)
-                .map_err(|e| e.to_string())?;
+        let all = detached_core::plugins::list(&self.core, self.workspace.as_deref())
+            .map_err(|e| e.to_string())?;
+        let (mut on, off): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .filter(|p| !p.shadowed && p.manifest.mcp.is_some() && p.mcp_prefix() == prefix)
+            .partition(|p| p.state == detached_core::plugins::State::On);
+        let plugin = if on.len() > 1 {
+            return Err(format!("Multiple plugins use MCP prefix {prefix}"));
+        } else if let Some(p) = on.pop() {
+            p
+        } else if let Some(p) = off.into_iter().next() {
+            p
+        } else {
+            return Err(format!("Plugin {prefix} is missing"));
+        };
         plugin.require_on().map_err(|e| e.to_string())?;
-        if plugin.manifest.mcp.is_none() {
-            return Err(format!("{} has no MCP server.", plugin.manifest.name));
-        }
         let cancel = detached_core::state::Cancel::default();
         let info = detached_core::plugins::mcp::tool_info(&self.core, &plugin, tool, &cancel)
             .map_err(|e| e.to_string())?;
-        if !info.read_only {
-            self.confirm(&plugin, tool, &arguments)?;
+        if info.always_confirm || !info.read_only {
+            self.confirm(&plugin, tool, &arguments, info.always_confirm)?;
         }
         detached_core::plugins::mcp::call_tool(&self.core, &plugin, tool, arguments, &cancel)
             .map_err(|e| e.to_string())
@@ -521,6 +543,7 @@ impl SessionPlugins {
         plugin: &detached_core::plugins::Plugin,
         tool: &str,
         arguments: &serde_json::Value,
+        always_confirm: bool,
     ) -> std::result::Result<(), String> {
         let plugin_name = if plugin.manifest.name.is_empty() {
             plugin.manifest.id.clone()
@@ -546,7 +569,11 @@ impl SessionPlugins {
                 if s.cancelled || matches!(s.state, State::Ended(_)) {
                     return;
                 }
-                s.ask_action(card, None, reply, cx);
+                if always_confirm {
+                    s.ask_user(card, None, reply, cx);
+                } else {
+                    s.ask_action(card, None, reply, cx);
+                }
             });
         });
         let gone = || "Detached closed before it answered".to_string();

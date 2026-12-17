@@ -2,18 +2,24 @@
 
 2026-12-17, decided with the owner.
 
-- A plugin can declare an MCP stdio server (`[mcp] run = [...]`) and secrets (`[[secrets]]`). Its
-  command follows the same install copy, consent prompt and folder-hash check as every other plugin
-  command.
-- Secret values live in Detached's encrypted secret store under the plugin's id, are edited as
-  masked fields on Settings › Plugins, and reach only that plugin's MCP server environment.
-- Core runs one shared stdio MCP server process per enabled plugin, started lazily on the first
-  `tools/list` that needs it, restarted after a crash with backoff, and stopped when the plugin is
-  turned off or Detached quits. Its stderr goes to a log file the plugin page can open.
-- `detached-host` exposes each enabled plugin's tools in `tools/list` as `<plugin-id>__<tool>` and
-  forwards `tools/call` results verbatim. Tools annotated with `readOnlyHint: true` run at once;
-  all other plugin tools follow the confirmation rule (confirm unless Auto or Full), with a card
-  naming the plugin, tool and arguments.
+- A `detached = 2` plugin can declare an MCP stdio server (`[mcp] run = [...]`, optional `prefix`,
+  `tools` allowlist and `always_confirm`) and secrets (`[[secrets]]`, with optional `default`).
+  Its command follows the same install copy, consent prompt and folder-hash check as every other
+  plugin command, runs in the plugin folder with `{plugin_dir}` expanded in argv, and must pin
+  `uvx` (`==<version>`) and `npx` (`@<version>`) packages.
+- Secret values live in Detached's encrypted secret store under `plugin:global:<id>` /
+  `plugin:ws:<workspace>:<id>` (never in `envProfiles`), are deleted on plugin removal, are edited
+  as masked fields on Settings › Plugins, reach only that `(scope, id)` MCP server, and are
+  redacted in its stderr log.
+- Core runs one stdio MCP server process per `(scope, plugin id)`, caches `tools/list` on disk
+  under the cache directory keyed by scope, id and plugin hash after Test or first start so
+  opening a chat does not spawn every enabled server, starts the server on first call, restarts
+  after a crash with backoff, and stops it when turned off or Detached quits.
+- `detached-host` exposes each enabled plugin's allowed tools as `<prefix>__<tool>` (capped at 36
+  characters; optional `[mcp] prefix` up to 16 characters replaces the plugin id) and forwards
+  `tools/call` results verbatim. Tools with `readOnlyHint: true` run at once; `[mcp] always_confirm`
+  and `destructiveHint: true` tools wait for the user in every mode; all other tools confirm unless
+  Auto or Full, with a card naming the plugin, tool and arguments.
 - Council participants, verifiers, untrusted sessions and plan-step workers receive no plugin tools.
   Workspace-scoped plugins apply only in that workspace's sessions.
 

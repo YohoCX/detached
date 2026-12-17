@@ -569,12 +569,12 @@ fn plugin_settings_edits_a_secret_and_tests_the_mcp_server(cx: &mut TestAppConte
         fs::create_dir(&plugin).unwrap();
         fs::write(
             plugin.join("plugin.toml"),
-            r#"detached = 1
+            r#"detached = 2
 id = "mcp-demo"
 name = "MCP Demo"
 
 [mcp]
-run = ["fake-mcp"]
+run = ["fake-mcp", "--with-destructive"]
 
 [[secrets]]
 name = "DEMO_TOKEN"
@@ -587,6 +587,19 @@ name = "DEMO_URL"
 title = "Demo URL"
 required = false
 default = "https://default.example/api"
+"#,
+        )
+        .unwrap();
+        let long_plugin = sb.path("long-tool-demo");
+        fs::create_dir(&long_plugin).unwrap();
+        fs::write(
+            long_plugin.join("plugin.toml"),
+            r#"detached = 2
+id = "long-tool-demo"
+name = "Long Tool Demo"
+
+[mcp]
+run = ["fake-mcp", "--long-tool"]
 "#,
         )
         .unwrap();
@@ -625,7 +638,12 @@ default = "https://default.example/api"
             && cx.find("plugins.test.mcp-demo").is_some()
     });
     assert_eq!(
-        detached_core::secrets::plugin_names(&app.sb.state, "mcp-demo").unwrap(),
+        detached_core::secrets::plugin_names(
+            &app.sb.state,
+            &detached_core::plugins::Scope::Global,
+            "mcp-demo",
+        )
+        .unwrap(),
         ["DEMO_TOKEN", "DEMO_URL"]
     );
 
@@ -644,15 +662,21 @@ default = "https://default.example/api"
         cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_none()
     });
     assert_eq!(
-        detached_core::secrets::plugin_names(&app.sb.state, "mcp-demo").unwrap(),
+        detached_core::secrets::plugin_names(
+            &app.sb.state,
+            &detached_core::plugins::Scope::Global,
+            "mcp-demo",
+        )
+        .unwrap(),
         ["DEMO_TOKEN"]
     );
 
-    // Test starts the MCP server and lists its tools.
+    // Test starts the MCP server and lists its tools including Always confirms for destructiveHint.
     app.click("plugins.test.mcp-demo");
     wait_until(&mut app, |cx| {
         cx.find("plugins.tool.mcp-demo.read_item").is_some()
             && cx.find("plugins.tool.mcp-demo.write_item").is_some()
+            && cx.find("plugins.tool.mcp-demo.delete_item").is_some()
     });
     assert_eq!(
         app.find("plugins.tool.mode.mcp-demo.read_item")
@@ -666,9 +690,15 @@ default = "https://default.example/api"
             .label(),
         Some("Confirms")
     );
+    assert_eq!(
+        app.find("plugins.tool.mode.mcp-demo.delete_item")
+            .unwrap()
+            .label(),
+        Some("Always confirms")
+    );
     assert!(app.find("plugins.error").is_none());
 
-    // Disabling clears the tested tools card; removing also clears an open secrets form.
+    // Disabling clears the tested tools card; removing deletes its secrets and closes the form.
     app.click("plugins.disable.mcp-demo");
     wait_until(&mut app, |cx| {
         cx.find("plugins.enable.mcp-demo").is_some()
@@ -684,5 +714,31 @@ default = "https://default.example/api"
     wait_until(&mut app, |cx| {
         cx.find("plugins.remove.mcp-demo").is_none()
             && cx.find("plugins.secret.mcp-demo.DEMO_TOKEN").is_none()
+    });
+    assert!(
+        detached_core::secrets::plugin_names(
+            &app.sb.state,
+            &detached_core::plugins::Scope::Global,
+            "mcp-demo",
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // A plugin exposing a tool name over 36 characters is refused with a clear error on Test.
+    let long_plugin = app.sb.path("long-tool-demo");
+    app.click("plugins.add.global");
+    wait_until(&mut app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![long_plugin]));
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.test.long-tool-demo").is_some()
+    });
+    app.click("plugins.test.long-tool-demo");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.error")
+            .and_then(|e| e.label().map(str::to_owned))
+            .is_some_and(|text| text.contains("max 36") && text.contains("prefix"))
     });
 }

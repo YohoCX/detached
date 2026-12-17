@@ -228,8 +228,13 @@ impl Scope {
         self.open_hosted_pty(cx, Call::OpenPluginTui(tab))
     }
 
-    pub fn plugin_secrets(&self, cx: &App, id: String) -> Task<Result<Vec<String>>> {
-        self.query(cx, Call::PluginSecrets { id }, |reply| match reply {
+    pub fn plugin_secrets(
+        &self,
+        cx: &App,
+        scope: plugins::Scope,
+        id: String,
+    ) -> Task<Result<Vec<String>>> {
+        self.query(cx, Call::PluginSecrets { scope, id }, |reply| match reply {
             Reply::PluginSecrets(names) => Ok(names),
             _ => Err(invalid()),
         })
@@ -238,10 +243,11 @@ impl Scope {
     pub fn save_plugin_secrets(
         &self,
         cx: &App,
+        scope: plugins::Scope,
         id: String,
         vars: Vec<(String, Option<String>)>,
     ) -> Task<Result<()>> {
-        self.edit(cx, Call::SavePluginSecrets { id, vars }, written)
+        self.edit(cx, Call::SavePluginSecrets { scope, id, vars }, written)
     }
 
     pub fn test_plugin_mcp(
@@ -384,15 +390,36 @@ pub(crate) fn read(core: &AppState, workspace: &str) -> Result<Reply> {
     plugins::list(core, workspace_id(workspace)).map(Reply::Plugins)
 }
 
+pub(crate) fn read_secrets(
+    core: &AppState,
+    workspace: &str,
+    scope: plugins::Scope,
+    id: &str,
+) -> Result<Reply> {
+    if let plugins::Scope::Workspace(ws) = &scope
+        && ws != workspace
+    {
+        return Err(invalid());
+    }
+    detached_core::secrets::plugin_names(core, &scope, id).map(Reply::PluginSecrets)
+}
+
 pub(crate) fn save_secrets(
+    workspace: &str,
+    scope: plugins::Scope,
     id: &str,
     vars: Vec<(String, Option<String>)>,
     cx: &mut App,
 ) -> Task<Result<Reply>> {
+    if let plugins::Scope::Workspace(ws) = &scope
+        && ws != workspace
+    {
+        return Task::ready(Err(invalid()));
+    }
     let core = crate::core(cx).clone();
     let id = id.to_owned();
     blocking::run(cx, move || {
-        detached_core::secrets::save_plugin(&core, &id, &vars)?;
+        detached_core::secrets::save_plugin(&core, &scope, &id, &vars)?;
         Ok(Reply::Written)
     })
 }

@@ -159,6 +159,7 @@ pub enum Call {
         row: Option<detached_core::plugins::Row>,
     },
     PluginSecrets {
+        scope: detached_core::plugins::Scope,
         id: String,
     },
     TestPluginMcp(crate::plugins::InstallRef),
@@ -220,6 +221,7 @@ pub enum Call {
     },
     EditPlugin(crate::plugins::Edit),
     SavePluginSecrets {
+        scope: detached_core::plugins::Scope,
         id: String,
         vars: Vec<(String, Option<String>)>,
     },
@@ -1774,7 +1776,11 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             })
         }
         Call::EditPlugin(edit) => crate::plugins::change(edit, scope, cx),
-        Call::SavePluginSecrets { id, vars } => crate::plugins::save_secrets(&id, vars, cx),
+        Call::SavePluginSecrets {
+            scope: target,
+            id,
+            vars,
+        } => crate::plugins::save_secrets(&scope.workspace, target, &id, vars, cx),
         Call::RunPluginAction {
             tab,
             action,
@@ -2063,8 +2069,8 @@ fn dispatch(
                 Call::PluginActionPreview { tab, action, row } => {
                     crate::plugins::preview(&core, &workspace, tab, action, row)
                 }
-                Call::PluginSecrets { id } => {
-                    detached_core::secrets::plugin_names(&core, &id).map(Reply::PluginSecrets)
+                Call::PluginSecrets { scope, id } => {
+                    crate::plugins::read_secrets(&core, &workspace, scope, &id)
                 }
                 Call::TestPluginMcp(install) => {
                     crate::plugins::test_mcp(&core, &workspace, install, &cancel)
