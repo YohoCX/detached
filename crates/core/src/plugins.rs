@@ -3945,8 +3945,9 @@ run = ["fake-hook", "sleep"]
         let p = ready(&sb, &dir);
         assert!(p.manifest.tabs[0].actions[0].needs_row());
         assert!(!p.manifest.tabs[0].actions[1].needs_row());
+        let items = OsString::from(format!("{}/items.py", p.dir.display()));
         let src = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
-        assert_eq!(src.args, [p.dir.join("items.py").into_os_string()]);
+        assert_eq!(src.args, [items.clone()]);
         let act = spec(
             &sb.state,
             &p,
@@ -3957,7 +3958,7 @@ run = ["fake-hook", "sleep"]
         assert_eq!(
             act.args,
             [
-                p.dir.join("items.py").into_os_string(),
+                items,
                 OsString::from("--"),
                 OsString::from("{plugin_dir}/secret"),
             ]
