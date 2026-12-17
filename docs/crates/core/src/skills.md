@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-17
 covers:
   - crates/core/src/skills.rs
   - crates/kernel/src/skills.rs
@@ -10,22 +10,29 @@ covers:
 ## Purpose
 
 Finds the skills a session may get from a folder list in precedence order: the repo's store
-(local, then shared), the repo's `.claude`, the user's Claude config dir, then `~/.agents`. Marks
-each trusted, broken or overridden, and copies one's files for a session's plugin. Used by
-session start, the agent host tools and Settings › Skills.
+(local, then shared), the repo's `.claude`, enabled consented plugins (`skills/<name>/SKILL.md`),
+the user's Claude config dir, then `~/.agents`. Marks each trusted, disabled, broken or overridden,
+reads skill text/files with bounds and hash checks, and copies one's files for a session's plugin.
+Used by session start, the agent host tools and Settings › Skills.
 
 ## Public API
 
-- `BLOCK` (`"skills"`) holds `Config { agents }`: whether `~/.agents/skills` is read, default on.
-- `Source`: `Local`, `Shared`, `Project`, `User`, `Agents`, in precedence order; `title()`.
-- `Folder { source, path, on, present }`: one source as the serving filesystem sees it.
-- `Skill`: name, source, folder, `description`, store `hash`, `trusted`, `error`, `overridden`
-  (the source that loads instead); `loads()` is trusted, no error, not overridden.
-- `Skills::load(core, repo)` returns `Skills { folders, all }`; `repo: None` reads the user's
-  folders only, as for a session chat's scratch folder. `active()` yields the skills that load.
+- `BLOCK` (`"skills"`) holds `Config { agents, disabled }`: whether `~/.agents/skills` is read
+  (default on) and the set of disabled skill keys (`Skill::key()`).
+- `Source`: `Local`, `Shared`, `Project`, `Plugin`, `User`, `Agents`, in precedence order; `title()`.
+- `PluginSource { id, name }`: identifies the plugin behind a `Source::Plugin` skill or folder.
+- `Folder { source, plugin, path, on, present }`: one source as the serving filesystem sees it.
+- `Skill`: name, source, `plugin`, folder, `description`, store/plugin `hash`, `trusted`, `disabled`,
+  `error`, `overridden` (the source that loads instead); `loads()` is trusted, enabled, no error,
+  not overridden.
+- `Skills::load(core, repo)` / `Skills::load_in(core, workspace, repo)` return `Skills { folders, all }`;
+  `workspace` adds workspace-scoped plugins, `repo: None` omits repo folders. `active()` yields the
+  skills that load.
+- `body(skill)`, `files(skill)`, `read_file(skill, path)` (bounded to `MAX_FILE_BYTES`, 64 KiB,
+  hash-verified), `find(skills, query, name)` for `detached_read` and MCP prompts.
 - `copy(skill, to)` writes a skill's files under `to`, built aside and renamed whole.
-- Kernel: `skills::get(cx, scope, repo)`, reloaded on the repo's status and a `skills` block
-  change; `Scope::read_agents_skills(cx, on)` saves the toggle on that machine.
+- Kernel: `skills::get(cx, scope, repo)`, reloaded on `On::Skills`, `On::Plugins` and repo status;
+  `Scope::read_agents_skills(cx, on)` and `Scope::toggle_skill(cx, key, on)` save overrides.
 
 ## Flow
 

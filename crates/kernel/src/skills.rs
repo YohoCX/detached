@@ -3,9 +3,16 @@ use std::time::Duration;
 use detached_core::error::Result;
 use detached_core::skills::Skills;
 use gpui::{App, Entity, Task};
+use serde::{Deserialize, Serialize};
 
 use crate::calls::{Call, Reply, Scope, invalid, written};
 use crate::resource::{self, On, Policy, Resource};
+
+#[derive(Serialize, Deserialize)]
+pub enum Edit {
+    Agents(bool),
+    Toggle { key: String, on: bool },
+}
 
 impl Scope {
     fn skills(&self, cx: &App, repo: Option<String>) -> Task<Result<Skills>> {
@@ -16,12 +23,17 @@ impl Scope {
     }
 
     pub fn read_agents_skills(&self, cx: &App, agents: bool) -> Task<Result<()>> {
-        self.edit(cx, Call::EditSkills { agents }, written)
+        self.edit(cx, Call::EditSkills(Edit::Agents(agents)), written)
+    }
+
+    pub fn toggle_skill(&self, cx: &App, key: String, on: bool) -> Task<Result<()>> {
+        self.edit(cx, Call::EditSkills(Edit::Toggle { key, on }), written)
     }
 }
 
 pub fn get(cx: &mut App, scope: Scope, repo: Option<String>) -> Entity<Resource<Skills>> {
-    let on = std::iter::once(On::Skills)
+    let on = [On::Skills, On::Plugins]
+        .into_iter()
         .chain(repo.clone().map(On::Status))
         .collect();
     resource::named(

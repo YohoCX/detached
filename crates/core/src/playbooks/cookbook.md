@@ -55,9 +55,15 @@ Before attaching, search a main repository from `workspace.available` with the e
 Up to two hits from docs/INDEX.md and plans and decisions. A nonempty `stale` lists commits to the
 covered files newer than the doc: check the code before trusting it.
 
+### Find and read skills across the session's sources
+```graphql
+{ skills(query: "database") { name source plugin description body files } }
+```
+Omit `query` to list every active skill; read any listed file with `file(path: "<relative path>")`.
+
 ### List the skills a repo loads
 ```graphql
-{ repo(path: "<repo path>") { skills { name source description path } } }
+{ repo(path: "<repo path>") { skills { name source plugin description path } } }
 ```
 
 ### See the other agent sessions

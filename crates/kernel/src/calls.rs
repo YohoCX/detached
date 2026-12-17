@@ -211,9 +211,7 @@ pub enum Call {
         entry: String,
     },
     EditSettings(SettingsEdit),
-    EditSkills {
-        agents: bool,
-    },
+    EditSkills(crate::skills::Edit),
     EditPlugin(crate::plugins::Edit),
     RunPluginAction {
         tab: crate::plugins::TabRef,
@@ -403,7 +401,7 @@ impl Call {
             | Self::EditFinish(_)
             | Self::StopFinishAgent { .. }
             | Self::EditSettings(_)
-            | Self::EditSkills { .. }
+            | Self::EditSkills(_)
             | Self::EditPlugin(_)
             | Self::RunPluginAction { .. }
             | Self::OpenPluginTui(_)
@@ -1750,12 +1748,21 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::SaveFile { source, text, base } => files::save(source, text, Some(base), scope, cx),
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
-        Call::EditSkills { agents } => {
+        Call::EditSkills(edit) => {
             let core = crate::core(cx).clone();
             blocking::run(cx, move || {
-                core.set_block(
+                core.change_block(
                     detached_core::skills::BLOCK,
-                    detached_core::skills::Config { agents },
+                    |c: &mut detached_core::skills::Config| match edit {
+                        crate::skills::Edit::Agents(agents) => c.agents = agents,
+                        crate::skills::Edit::Toggle { key, on } => {
+                            if on {
+                                c.disabled.remove(&key);
+                            } else {
+                                c.disabled.insert(key);
+                            }
+                        }
+                    },
                 )?;
                 Ok(Reply::Written)
             })
@@ -2042,7 +2049,9 @@ fn dispatch(
                 ))),
                 Call::ReadSettings { repo } => Ok(settings::read(&core, repo.as_deref())),
                 Call::Skills { repo } => {
-                    detached_core::skills::Skills::load(&core, repo.as_deref()).map(Reply::Skills)
+                    let ws = (!workspace.is_empty()).then_some(workspace.as_str());
+                    detached_core::skills::Skills::load_in(&core, ws, repo.as_deref())
+                        .map(Reply::Skills)
                 }
                 Call::Plugins => crate::plugins::read(&core, &workspace),
                 Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),

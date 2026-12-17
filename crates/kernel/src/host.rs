@@ -10,7 +10,7 @@ use detached_core::docs::Docs;
 use detached_core::error::{Error, Result};
 use detached_core::host::Act;
 use detached_core::processes::{Agents, Entry};
-use detached_core::skills::Skills;
+use detached_core::skills::{Skill, Skills, Source};
 use detached_core::types::{MergeRequest, MrFilter, RepoInfo};
 use gpui::{App, Task};
 use serde_json::Value;
@@ -246,7 +246,7 @@ pub(crate) fn query_in(
         });
         let (mut value, needs, mut read) = first.await.map_err(Error::Other)?;
         if !needs.is_empty() {
-            let held = cx.update(|cx| hold(cx, &scope, &needs));
+            let held = cx.update(|cx| hold(cx, &scope, &who, &needs));
             let until = cx.background_executor().now() + WAIT;
             while !cx.update(|cx| ready(cx, &scope, &held, &needs))
                 && cx.background_executor().now() < until
@@ -270,14 +270,21 @@ pub(crate) fn query_in(
 #[derive(Default)]
 struct Held {
     mrs: Vec<(String, bool, Interest<Listed>)>,
-    skills: Vec<(String, Interest<Skills>)>,
+    skills: Vec<(Option<String>, Interest<Skills>)>,
     docs: Vec<(String, Interest<Docs>)>,
     processes: Vec<(String, Interest<Vec<Entry>>)>,
 }
 
-fn hold(cx: &mut App, scope: &ScopeId, needs: &[Need]) -> Held {
+fn hold(cx: &mut App, scope: &ScopeId, who: &Identity, needs: &[Need]) -> Held {
     let mut held = Held::default();
     let mut statuses = HashSet::new();
+    let mut hold_skills = |cx: &mut App, repo: Option<String>| {
+        if !held.skills.iter().any(|(r, _)| *r == repo) {
+            let route = crate::calls::Scope::local(scope.workspace.clone());
+            let i = Interest::new(skills::get(cx, route, repo.clone()), cx);
+            held.skills.push((repo, i));
+        }
+    };
     for n in needs {
         match n {
             Need::Status(repo) if statuses.insert(repo.as_str()) => {
@@ -289,10 +296,24 @@ fn hold(cx: &mut App, scope: &ScopeId, needs: &[Need]) -> Held {
                 let i = Interest::new(forge::mrs(cx, route, repo, filter), cx);
                 held.mrs.push((repo.clone(), *open, i));
             }
-            Need::Skills(repo) if !held.skills.iter().any(|(r, _)| r == repo) => {
-                let route = crate::calls::Scope::local(scope.workspace.clone());
-                let i = Interest::new(skills::get(cx, route, Some(repo.clone())), cx);
-                held.skills.push((repo.clone(), i));
+            Need::Skills(repo) => hold_skills(cx, Some(repo.clone())),
+            Need::SessionSkills => {
+                let sees = |path: &str| who.subject.as_ref().is_none_or(|s| s.repo == path);
+                let repos: Vec<String> = who
+                    .repos_in(scope, cx)
+                    .iter()
+                    .filter(|r| sees(&r.path))
+                    .map(|r| r.path.clone())
+                    .collect();
+                if let Some(repo) = who.repo.as_deref().filter(|r| repos.iter().any(|p| p == r)) {
+                    hold_skills(cx, Some(repo.to_string()));
+                } else if repos.is_empty() {
+                    hold_skills(cx, None);
+                } else {
+                    for repo in repos {
+                        hold_skills(cx, Some(repo));
+                    }
+                }
             }
             Need::Docs(repo) if !held.docs.iter().any(|(r, _)| r == repo) => {
                 let i = Interest::new(crate::docs::get(cx, repo), cx);
@@ -329,8 +350,8 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         held.map(|(_, open, i)| (*open, listed(cx, i, who)))
             .collect()
     };
-    let skills = |path: &str| {
-        let (_, i) = held.skills.iter().find(|(r, _)| r == path)?;
+    let skills = |path: Option<&str>| {
+        let (_, i) = held.skills.iter().find(|(r, _)| r.as_deref() == path)?;
         let r = i.loaded(cx)?;
         Some(match (&r.error, &r.value) {
             (Some(e), _) => Err(e.clone()),
@@ -365,7 +386,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
             info: info.clone(),
             status: Repo::get_in(cx, scope, &info.path).and_then(|r| r.status.clone()),
             mrs: mrs(&info.path),
-            skills: skills(&info.path),
+            skills: skills(Some(&info.path)),
             docs: docs(&info.path),
             processes: processes(&info.path),
         })
@@ -448,6 +469,19 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
     } else {
         vec![]
     };
+    let session_skills = if let Some(own) = who
+        .repo
+        .as_deref()
+        .and_then(|c| repos.iter().find(|r| r.info.path == c))
+    {
+        own.skills.clone()
+    } else {
+        match repos.as_slice() {
+            [] => skills(None),
+            [sole] => sole.skills.clone(),
+            many => merge_skills(many),
+        }
+    };
     Snap {
         repos,
         knowledge,
@@ -468,7 +502,49 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
         gate_logs: who.subject.is_none(),
+        skills: session_skills,
     }
+}
+
+/// Merges active skills across a multi-repo session in `Source` precedence order.
+fn merge_skills(repos: &[RepoSnap]) -> Option<std::result::Result<Vec<Skill>, String>> {
+    if repos.iter().any(|r| r.skills.is_none()) {
+        return None;
+    }
+    let mut lists = Vec::new();
+    let mut first_err = None;
+    for r in repos {
+        match r.skills.as_ref()? {
+            Ok(list) => lists.push(list.as_slice()),
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e.clone());
+                }
+            }
+        }
+    }
+    if lists.is_empty() {
+        return first_err.map(Err);
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for source in [
+        Source::Local,
+        Source::Shared,
+        Source::Project,
+        Source::Plugin,
+        Source::User,
+        Source::Agents,
+    ] {
+        for list in &lists {
+            for s in list.iter().filter(|s| s.source == source) {
+                if seen.insert(s.name.as_str()) {
+                    out.push(s.clone());
+                }
+            }
+        }
+    }
+    Some(Ok(out))
 }
 
 /// The live councils `who` reads: the owner every one, a participant its own run with its own

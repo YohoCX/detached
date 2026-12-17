@@ -63,7 +63,13 @@ fn the_skills_page_lists_each_skill_with_its_source_and_stops_reading_agents(
     );
     assert_eq!(cx.find("skills.agents").unwrap().checked(), Some(false));
     let config = cx.update(|_, cx| kernel::core(cx).get_settings().block::<Config>(BLOCK));
-    assert_eq!(config, Some(Config { agents: false }));
+    assert_eq!(
+        config,
+        Some(Config {
+            agents: false,
+            ..Config::default()
+        })
+    );
 }
 
 #[gpui_kit::test]
@@ -231,4 +237,79 @@ fn skills_repo_picker_switches_to_other_repo_without_changing_current(cx: &mut T
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(api)
     );
+}
+
+#[gpui_kit::test]
+fn the_skills_page_lists_a_plugin_skill_and_its_toggle_hides_it_from_agent_read(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::plugins;
+    use kernel::host::{self, Identity};
+
+    let app = &mut open_app_with(cx, |sb| {
+        let claude = sb.path("claude").display().to_string();
+        let mut env = sb.state.env.write().unwrap();
+        env.vars.push(("CLAUDE_CONFIG_DIR".into(), claude));
+        drop(env);
+        repo(sb, "main");
+        let src = sb.path("outline");
+        std::fs::create_dir_all(src.join("skills/find-docs")).unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            "detached = 1\nid = \"outline\"\nname = \"Outline\"\n",
+        )
+        .unwrap();
+        skill(
+            &src.join("skills/find-docs"),
+            "---\ndescription: Search Outline first\n---\nSearch Outline.",
+        );
+        let p = plugins::install(&sb.state, &src, &plugins::Scope::Global).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+    });
+    let main = app.sb.path("repos/main").display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(main), cx));
+    app.update(|_, cx| settings::open(cx, "skills"));
+    wait_until(app, |cx| {
+        cx.find("skills.Plugin.outline.find-docs").is_some()
+            && cx.find("skills.toggle.Plugin.outline.find-docs").is_some()
+    });
+    assert_eq!(
+        label(app, "skills.Plugin.outline.find-docs"),
+        "find-docs · Outline"
+    );
+    assert_eq!(
+        app.find("skills.toggle.Plugin.outline.find-docs")
+            .unwrap()
+            .checked(),
+        Some(true)
+    );
+
+    let read_skills = |app: &mut TestApp| {
+        let task = app.update(|_, cx| {
+            host::query(
+                cx,
+                &Identity::owner(),
+                r#"{ skills(query: "outline") { name body } }"#,
+            )
+        });
+        cx.executor().allow_parking();
+        cx.foreground_executor().block_test(task).unwrap()
+    };
+    let before = read_skills(app);
+    assert_eq!(before["data"]["skills"][0]["name"], "find-docs");
+
+    app.click("skills.toggle.Plugin.outline.find-docs");
+    wait_until(app, |cx| {
+        cx.find("skills.toggle.Plugin.outline.find-docs")
+            .and_then(|t| t.checked())
+            == Some(false)
+    });
+    assert_eq!(
+        label(app, "skills.Plugin.outline.find-docs"),
+        "find-docs · Outline · turned off"
+    );
+
+    let after = read_skills(app);
+    assert_eq!(after["data"]["skills"], serde_json::json!([]));
 }

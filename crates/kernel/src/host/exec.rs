@@ -9,7 +9,7 @@ use detached_core::docs::{Doc, Docs, Kind as DocKind, Section};
 use detached_core::env::Env;
 use detached_core::playbooks;
 use detached_core::processes::{Agents, gate};
-use detached_core::skills::{Skill, Source};
+use detached_core::skills::{self, Skill, Source};
 use detached_core::state::AppState;
 use detached_core::types::{FileChange, MergeRequest, MrState, RepoInfo, RepoStatus};
 use graphql_parser::Pos;
@@ -48,6 +48,8 @@ pub struct Snap {
     /// The asking session's messages, and the ids of the others in its group.
     pub inbox: Arc<Inbox>,
     pub group: Vec<String>,
+    /// Active skills across the session's sources; None until asked for and loaded.
+    pub skills: Option<Result<Vec<Skill>, String>>,
 }
 
 pub struct CouncilSnap {
@@ -111,6 +113,7 @@ pub enum Need {
     Status(String),
     Mrs(String, bool),
     Skills(String),
+    SessionSkills,
     Docs(String),
     Processes(String),
 }
@@ -325,6 +328,9 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let page = detached_core::jira::search(core, None, jql, 0, limit, None)
             .map_err(|e| e.to_string())?;
         Ok(Out::Rows(page.issues.iter().map(jira_issue_row).collect()))
+    }),
+    ("Query", "skills", |c, _, a| {
+        c.session_skills(text(a, "query"), text(a, "name"))
     }),
     ("JiraIssue", "key", |_, n, _| {
         Ok(Out::Value(n.row()["key"].clone()))
@@ -592,7 +598,9 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         )))
     }),
     ("Repo", "mrs", |c, n, a| c.mrs(n.repo(), word(a, "state"))),
-    ("Repo", "skills", |c, n, _| c.skills(n.repo())),
+    ("Repo", "skills", |c, n, a| {
+        c.skills(n.repo(), text(a, "query"))
+    }),
     ("Repo", "docs", |c, n, a| c.docs(n.repo(), text(a, "query"))),
     ("Repo", "processes", |c, n, _| c.processes(n.repo())),
     ("Repo", "gateLog", |c, n, a| {
@@ -670,14 +678,28 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
             Source::Local => "LOCAL",
             Source::Shared => "SHARED",
             Source::Project => "PROJECT",
+            Source::Plugin => "PLUGIN",
             Source::User => "USER",
             Source::Agents => "AGENTS",
         })
+    }),
+    ("Skill", "plugin", |_, n, _| {
+        val(n.skill().plugin.as_ref().map(|p| &p.name))
     }),
     ("Skill", "description", |_, n, _| {
         val(&n.skill().description)
     }),
     ("Skill", "path", |_, n, _| val(&n.skill().path)),
+    ("Skill", "body", |_, n, _| {
+        val(skills::body(n.skill()).map_err(|e| e.to_string())?)
+    }),
+    ("Skill", "files", |_, n, _| {
+        val(skills::files(n.skill()).map_err(|e| e.to_string())?)
+    }),
+    ("Skill", "file", |_, n, a| {
+        let path = text(a, "path").unwrap_or_default();
+        val(skills::read_file(n.skill(), path).map_err(|e| e.to_string())?)
+    }),
     ("DocSection", "path", |_, n, _| val(&n.doc().0.path)),
     ("DocSection", "heading", |_, n, _| {
         val(n.doc().1.map(|s| &s.heading))
@@ -1059,15 +1081,36 @@ impl<'a> Ctx<'a> {
         Ok(Out::List(listed.iter().filter(of).map(Node::Mr).collect()))
     }
 
-    fn skills(&self, r: &'a RepoSnap) -> Result<Out<'a>, String> {
+    fn skills(&self, r: &'a RepoSnap, query: Option<&str>) -> Result<Out<'a>, String> {
         match &r.skills {
-            Some(Ok(all)) => Ok(Out::List(all.iter().map(Node::Skill).collect())),
+            Some(Ok(all)) => Ok(Out::List(
+                skills::find(all, query, None)
+                    .into_iter()
+                    .map(Node::Skill)
+                    .collect(),
+            )),
             Some(Err(e)) => Err(format!("{}'s skills: {e}", r.info.name)),
             None => {
                 self.needs
                     .borrow_mut()
                     .push(Need::Skills(r.info.path.clone()));
                 Err(format!("{}'s skills did not load in time", r.info.name))
+            }
+        }
+    }
+
+    fn session_skills(&self, query: Option<&str>, name: Option<&str>) -> Result<Out<'a>, String> {
+        match &self.snap.skills {
+            Some(Ok(all)) => Ok(Out::List(
+                skills::find(all, query, name)
+                    .into_iter()
+                    .map(Node::Skill)
+                    .collect(),
+            )),
+            Some(Err(e)) => Err(format!("skills: {e}")),
+            None => {
+                self.needs.borrow_mut().push(Need::SessionSkills);
+                Err("skills did not load in time".into())
             }
         }
     }
@@ -1624,5 +1667,58 @@ mod tests {
         };
         object(&c, "Query", Node::Query, set, &mut vec![]);
         assert!(c.needs.borrow().len() < 5000);
+    }
+
+    #[test]
+    fn skills_query_returns_plugin_skill_body_files_and_file_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("find-docs");
+        std::fs::create_dir_all(skill_dir.join("references")).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\ndescription: Search Outline before asking\n---\nSearch Outline first.",
+        )
+        .unwrap();
+        std::fs::write(skill_dir.join("references/api.md"), "POST /api/search").unwrap();
+        let mut snap = snap();
+        let (_, needs, _) = run(&snap, r#"{ skills(query: "outline") { name } }"#).unwrap();
+        assert_eq!(needs, [Need::SessionSkills]);
+        snap.skills = Some(Ok(vec![Skill {
+            name: "find-docs".into(),
+            source: Source::Plugin,
+            repo: None,
+            plugin: Some(detached_core::skills::PluginSource {
+                id: "outline".into(),
+                name: "Outline".into(),
+            }),
+            path: skill_dir,
+            description: Some("Search Outline before asking".into()),
+            hash: None,
+            trusted: true,
+            disabled: false,
+            error: None,
+            overridden: None,
+        }]));
+        let (out, needs, _) = run(
+            &snap,
+            r#"{ skills(query: "outline") { name source plugin description body files guide: file(path: "references/api.md") } }"#,
+        )
+        .unwrap();
+        assert!(needs.is_empty());
+        assert!(out.get("errors").is_none(), "{out}");
+        assert_eq!(
+            out["data"]["skills"],
+            json!([{
+                "name": "find-docs",
+                "source": "PLUGIN",
+                "plugin": "Outline",
+                "description": "Search Outline before asking",
+                "body": "---\ndescription: Search Outline before asking\n---\nSearch Outline first.",
+                "files": ["SKILL.md", "references/api.md"],
+                "guide": "POST /api/search",
+            }])
+        );
+        let (empty, _, _) = run(&snap, r#"{ skills(query: "nonexistent") { name } }"#).unwrap();
+        assert_eq!(empty["data"]["skills"], json!([]));
     }
 }

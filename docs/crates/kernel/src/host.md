@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-17
 covers:
   - crates/kernel/src/host.rs
   - crates/kernel/src/host
@@ -33,8 +33,9 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
    through `RESOLVERS` (including `jiraIssue(key)` and `jiraSearch(jql, limit)` via `detached_core::jira`). A field lacking data records a `Need` and is `null` with an error.
 3. With needs, `hold` takes one `Interest` per distinct need (`forge::mrs` open or all,
-   `skills::get`, `docs::get`, `proc::definitions`) and triggers `invalidate::status_in` once per
-   repo for `Need::Status`, polling every `FRAME` until `ready` or 10 s.
+   `skills::get` per repo or workspace for `Need::SessionSkills`, `docs::get`, `proc::definitions`)
+   and triggers `invalidate::status_in` once per repo for `Need::Status`, polling every `FRAME`
+   until `ready` or 10 s.
 4. A second snapshot reads the held resources and the query runs again; its needs are ignored.
 5. Inbox messages the answer returned are marked read once it is final.
 6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`;

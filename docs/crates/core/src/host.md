@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-17
 covers:
   - crates/core/src/host.rs
   - crates/core/src/host/http.rs
@@ -34,16 +34,21 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
   `breached()` says whether a second client took it.
 
 ## Flow
-1. `initialize` echoes the client's `protocolVersion`, declares `tools`, names `detached-host`.
-2. `tools/list` returns the role's tools with hand-written schemas and descriptions.
-3. `tools/call`: `detached_read` takes `arguments.query` as a string; `detached_act` deserializes
+1. `initialize` echoes the client's `protocolVersion`, declares `tools` (and `prompts` for
+   non-step roles), names `detached-host`.
+2. `tools/list` returns the role's tools with hand-written schemas and descriptions; `detached_read`
+   instructs agents to check skills for the task at hand.
+3. `prompts/list` and `prompts/get` (non-step roles) expose active skills by dispatching
+   `Call::Read` queries against `skills` / `skills(name:)` so all providers see them over the
+   existing MCP channel.
+4. `tools/call`: `detached_read` takes `arguments.query` as a string; `detached_act` deserializes
    `arguments` into `Act`; any other name is an error.
-4. A step server refuses everything but `proc` and `report_step` before `answer` runs.
-5. `answer`'s string result goes back as is, other JSON serialized; any `Err` (parse or
+5. A step server refuses everything but `proc` and `report_step` before `answer` runs.
+6. `answer`'s string result goes back as is, other JSON serialized; any `Err` (parse or
    `answer`'s) becomes the text with `isError: true`.
-6. A notification (no `id`) gets an empty result; `ping` gets `{}`; an unknown method with an `id`
+7. A notification (no `id`) gets an empty result; `ping` gets `{}`; an unknown method with an `id`
    gets JSON-RPC error `-32601`.
-7. Over HTTP the path's first `initialize` binds it to the `Mcp-Session-Id` it returns; a second
+8. Over HTTP the path's first `initialize` binds it to the `Mcp-Session-Id` it returns; a second
    `initialize` removes the path and runs `breach`.
 
 ## Gotchas

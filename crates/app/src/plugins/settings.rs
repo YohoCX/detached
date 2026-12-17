@@ -198,26 +198,41 @@ impl Page {
         page: &WeakEntity<Self>,
         cx: &mut AsyncWindowContext,
     ) -> Result<()> {
-        let title = format!("Allow {} to run code?", plugin.manifest.name);
         let commands = plugin
             .manifest
             .commands()
             .map(|c| format!("{c:?}"))
             .collect::<Vec<_>>()
             .join("\n");
+        let title = if commands.is_empty() {
+            format!("Allow {}'s skills?", plugin.manifest.name)
+        } else {
+            format!("Allow {} to run code?", plugin.manifest.name)
+        };
         let machine = if scope.id().is_local() {
             "this machine"
         } else {
             "the host"
         };
-        let detail = format!(
-            "{} ({}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}\n\nPrograms on PATH can change independently of these files.",
-            plugin.manifest.id,
-            match plugin.scope {
-                Scope::Global => "global",
-                Scope::Workspace(_) => "workspace",
-            },
-        );
+        let detail = if commands.is_empty() {
+            format!(
+                "{} ({}) provides agent skills on {machine}. Review its files before allowing agents to load them.",
+                plugin.manifest.id,
+                match plugin.scope {
+                    Scope::Global => "global",
+                    Scope::Workspace(_) => "workspace",
+                },
+            )
+        } else {
+            format!(
+                "{} ({}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}\n\nPrograms on PATH can change independently of these files.",
+                plugin.manifest.id,
+                match plugin.scope {
+                    Scope::Global => "global",
+                    Scope::Workspace(_) => "workspace",
+                },
+            )
+        };
         let prompt = page.update_in(cx, |p, w, cx| {
             p.list.refresh(cx);
             w.prompt(

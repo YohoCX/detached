@@ -1,28 +1,38 @@
-//! Skills from the folder list: the repo's stores, the repo's `.claude`, the user's `~/.claude` and
-//! `~/.agents`, in that precedence.
+//! Skills from the folder list: the repo's stores, the repo's `.claude`, enabled consented
+//! plugins, the user's `~/.claude` and `~/.agents`, in that precedence.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::state::AppState;
 use crate::store::{self, Kind, RepoStore, Scope};
-use crate::{claude, proc, trust};
+use crate::{claude, plugins, proc, trust};
 
 pub const BLOCK: &str = "skills";
+pub const MAX_FILE_BYTES: usize = 64 * 1024;
+const MAX_SKILL_BYTES: u64 = 8 << 20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Whether `~/.agents/skills` is read.
     pub agents: bool,
+    /// Skills turned off by their key (`Skill::key`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled: BTreeSet<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { agents: true }
+        Config {
+            agents: true,
+            disabled: BTreeSet::new(),
+        }
     }
 }
 
@@ -32,6 +42,7 @@ pub enum Source {
     Local,
     Shared,
     Project,
+    Plugin,
     User,
     Agents,
 }
@@ -42,15 +53,35 @@ impl Source {
             Source::Local => "local",
             Source::Shared => "shared",
             Source::Project => "the repo's .claude",
+            Source::Plugin => "plugin",
             Source::User => "~/.claude",
             Source::Agents => "~/.agents",
         }
     }
+
+    fn key(self) -> &'static str {
+        match self {
+            Source::Local => "local",
+            Source::Shared => "shared",
+            Source::Project => "project",
+            Source::Plugin => "plugin",
+            Source::User => "user",
+            Source::Agents => "agents",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSource {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
     pub source: Source,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginSource>,
     pub path: PathBuf,
     pub on: bool,
     pub present: bool,
@@ -60,12 +91,18 @@ pub struct Folder {
 pub struct Skill {
     pub name: String,
     pub source: Source,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginSource>,
     /// Its folder.
     pub path: PathBuf,
     pub description: Option<String>,
-    /// A store item's accepted hash, which its copy must still have.
+    /// A store or plugin item's accepted hash, which its copy must still have.
     pub hash: Option<String>,
     pub trusted: bool,
+    #[serde(default)]
+    pub disabled: bool,
     /// Why it cannot be read: a special file inside, a store item that does not open or has a link
     /// out of its folder, a link inside one Windows would pass as a copy.
     pub error: Option<String>,
@@ -82,14 +119,19 @@ pub struct Skills {
 impl Skills {
     /// The folder list and every skill in it; `repo` adds the repo's folders.
     pub fn load(core: &AppState, repo: Option<&str>) -> Result<Skills> {
+        Self::load_in(core, None, repo)
+    }
+
+    /// The folder list and every skill in it; `workspace` adds workspace-scoped plugins, `repo` the repo's folders.
+    pub fn load_in(core: &AppState, workspace: Option<&str>, repo: Option<&str>) -> Result<Skills> {
         let env = core.env();
         let get = proc::parent(&env);
         let home = claude::home(&get);
         let config: Config = core.get_settings().block(BLOCK).unwrap_or_default();
         let mut s = Skills::default();
-        let mut folders = vec![];
         if let Some(repo) = repo {
             let store = RepoStore::open(core, repo.as_ref())?;
+            let repo_key = store.repo.to_string_lossy().into_owned();
             for (source, scope, path) in [
                 (
                     Source::Local,
@@ -100,75 +142,183 @@ impl Skills {
             ] {
                 s.folders.push(Folder {
                     source,
+                    plugin: None,
                     present: path.is_dir(),
                     path: path.clone(),
                     on: true,
                 });
-                for (name, path) in entries(&path) {
-                    match store.item(core, Kind::Skills, scope, &name) {
-                        Ok(i) if path.join("SKILL.md").is_file() => {
-                            s.add(source, name, path, Some(i.hash), i.trusted, None)
-                        }
+                for entry in entries(&path) {
+                    match store.item(core, Kind::Skills, scope, &entry.0) {
+                        Ok(i) if entry.1.join("SKILL.md").is_file() => s.add(
+                            (source, Some(repo_key.clone()), None),
+                            entry,
+                            Some(i.hash),
+                            i.trusted,
+                            None,
+                            &config.disabled,
+                        ),
                         Ok(_) => {}
-                        Err(e) => s.add(source, name, path, None, false, Some(e.to_string())),
+                        Err(e) => s.add(
+                            (source, Some(repo_key.clone()), None),
+                            entry,
+                            None,
+                            false,
+                            Some(e.to_string()),
+                            &config.disabled,
+                        ),
                     }
                 }
             }
             let project = trust::project(&env, repo.as_ref())?;
             let trusted = trust::trusted(&core.config_dir, repo, &project);
-            let project = Path::new(repo).join(".claude");
-            folders.push((Source::Project, Some(project), true, trusted));
+            s.load_folder(
+                Source::Project,
+                Some(repo_key),
+                Some(Path::new(repo).join(".claude")),
+                true,
+                trusted,
+                &config.disabled,
+            );
         }
-        folders.push((Source::User, claude::config_dir(&get, false), true, true));
-        let agents = home.map(|h| h.join(".agents"));
-        folders.push((Source::Agents, agents, config.agents, true));
-        for (source, dir, on, trusted) in folders {
-            let Some(path) = dir.map(|d| d.join("skills")) else {
-                continue;
-            };
-            s.folders.push(Folder {
-                source,
-                present: path.is_dir(),
-                path: path.clone(),
-                on,
-            });
-            if !on {
+        let mut installed = plugins::list(core, workspace)?;
+        installed.sort_by_key(|p| (p.scope == plugins::Scope::Global, p.manifest.id.clone()));
+        for p in installed
+            .into_iter()
+            .filter(|p| !p.shadowed && p.state == plugins::State::On)
+        {
+            let dir = p.dir.join("skills");
+            if !fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
                 continue;
             }
-            for (name, path) in entries(&path) {
-                if path.join("SKILL.md").is_file() {
-                    let read = path.canonicalize().map_err(Error::from);
-                    let error = read.and_then(|p| store::read(&p, true)).err();
-                    let error = error.map(|e| e.to_string());
-                    s.add(source, name, path, None, trusted, error);
+            let name = if p.manifest.name.is_empty() {
+                p.manifest.id.clone()
+            } else {
+                p.manifest.name.clone()
+            };
+            let plugin = PluginSource {
+                id: p.manifest.id,
+                name,
+            };
+            s.folders.push(Folder {
+                source: Source::Plugin,
+                plugin: Some(plugin.clone()),
+                present: true,
+                path: dir.clone(),
+                on: true,
+            });
+            for entry in entries(&dir) {
+                if !entry.1.join("SKILL.md").is_file() {
+                    continue;
+                }
+                // Keep `entry.1` uncanonicalized so `store::read_capped` catches symlinked entries.
+                let checked = store::read_capped(&entry.1, MAX_SKILL_BYTES)
+                    .map(|(files, links)| store::hash(&files, &links));
+                match checked {
+                    Ok(hash) => s.add(
+                        (Source::Plugin, None, Some(plugin.clone())),
+                        entry,
+                        Some(hash),
+                        true,
+                        None,
+                        &config.disabled,
+                    ),
+                    Err(e) => s.add(
+                        (Source::Plugin, None, Some(plugin.clone())),
+                        entry,
+                        None,
+                        true,
+                        Some(e.to_string()),
+                        &config.disabled,
+                    ),
                 }
             }
         }
+        s.load_folder(
+            Source::User,
+            None,
+            claude::config_dir(&get, false),
+            true,
+            true,
+            &config.disabled,
+        );
+        let agents = home.map(|h| h.join(".agents"));
+        s.load_folder(
+            Source::Agents,
+            None,
+            agents,
+            config.agents,
+            true,
+            &config.disabled,
+        );
         Ok(s)
+    }
+
+    fn load_folder(
+        &mut self,
+        source: Source,
+        repo: Option<String>,
+        dir: Option<PathBuf>,
+        on: bool,
+        trusted: bool,
+        disabled: &BTreeSet<String>,
+    ) {
+        let Some(path) = dir.map(|d| d.join("skills")) else {
+            return;
+        };
+        self.folders.push(Folder {
+            source,
+            plugin: None,
+            present: path.is_dir(),
+            path: path.clone(),
+            on,
+        });
+        if !on {
+            return;
+        }
+        for entry in entries(&path) {
+            if entry.1.join("SKILL.md").is_file() {
+                let read = entry.1.canonicalize().map_err(Error::from);
+                let error = read.and_then(|p| store::read(&p, true)).err();
+                let error = error.map(|e| e.to_string());
+                self.add(
+                    (source, repo.clone(), None),
+                    entry,
+                    None,
+                    trusted,
+                    error,
+                    disabled,
+                );
+            }
+        }
     }
 
     fn add(
         &mut self,
-        source: Source,
-        name: String,
-        path: PathBuf,
+        (source, repo, plugin): (Source, Option<String>, Option<PluginSource>),
+        (name, path): (String, PathBuf),
         hash: Option<String>,
         trusted: bool,
         mut error: Option<String>,
+        disabled_set: &BTreeSet<String>,
     ) {
         let copied = !matches!(source, Source::Project | Source::User);
         if cfg!(windows) && copied && error.is_none() && linked(&path) {
             error = Some("A link inside: the plugin passes copies on Windows".into());
         }
+        let key = skill_key(source, repo.as_deref(), plugin.as_ref(), &name);
+        let disabled = disabled_set.contains(&key);
         let by = self.all.iter().find(|s| s.name == name && s.loads());
         self.all.push(Skill {
-            description: description(&path),
+            description: error.is_none().then(|| description(&path)).flatten(),
             overridden: by.map(|s| s.source),
             name,
             source,
+            repo,
+            plugin,
             path,
             hash,
             trusted,
+            disabled,
             error,
         });
     }
@@ -179,10 +329,34 @@ impl Skills {
     }
 }
 
+fn skill_key(
+    source: Source,
+    repo: Option<&str>,
+    plugin: Option<&PluginSource>,
+    name: &str,
+) -> String {
+    match (source, repo, plugin) {
+        (Source::Plugin, _, Some(p)) => format!("plugin:{}:{name}", p.id),
+        (Source::Local | Source::Shared | Source::Project, Some(r), _) => {
+            format!("{}:{r}:{name}", source.key())
+        }
+        (s, _, _) => format!("{}:{name}", s.key()),
+    }
+}
+
 impl Skill {
-    /// Trusted, readable and not overridden.
+    pub fn key(&self) -> String {
+        skill_key(
+            self.source,
+            self.repo.as_deref(),
+            self.plugin.as_ref(),
+            &self.name,
+        )
+    }
+
+    /// Trusted, enabled, readable and not overridden.
     pub fn loads(&self) -> bool {
-        self.trusted && self.error.is_none() && self.overridden.is_none()
+        self.trusted && !self.disabled && self.error.is_none() && self.overridden.is_none()
     }
 }
 
@@ -204,23 +378,220 @@ fn linked(dir: &Path) -> bool {
 
 /// The SKILL.md front matter's `description`.
 fn description(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join("SKILL.md")).ok()?;
+    let mut buf = Vec::new();
+    fs::File::open(dir.join("SKILL.md"))
+        .ok()?
+        .take((MAX_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let text = String::from_utf8_lossy(&buf);
     let front = text.strip_prefix("---")?.split("\n---").next()?;
     let line = front.lines().find_map(|l| l.strip_prefix("description:"))?;
     Some(line.trim().trim_matches('"').to_string())
 }
 
-/// Copies the skill into `to`, its links as links; a store item that changed since it was accepted
-/// is refused.
-pub fn copy(skill: &Skill, to: &Path) -> Result<()> {
-    let from = skill.path.canonicalize()?;
-    let (files, links) = store::read(&from, skill.hash.is_none())?;
-    if (skill.hash.as_ref()).is_some_and(|h| *h != store::hash(&files, &links)) {
+fn read_checked(skill: &Skill) -> Result<(PathBuf, store::Files, store::Links)> {
+    let (from, files, links) = match &skill.hash {
+        Some(expected) => {
+            let (files, links) = store::read_capped(&skill.path, MAX_SKILL_BYTES)?;
+            if *expected != store::hash(&files, &links) {
+                return Err(Error::Other(format!(
+                    "{} changed since it was accepted",
+                    skill.name
+                )));
+            }
+            (skill.path.canonicalize()?, files, links)
+        }
+        None => {
+            let from = skill.path.canonicalize()?;
+            let (files, links) = store::read(&from, true)?;
+            (from, files, links)
+        }
+    };
+    Ok((from, files, links))
+}
+
+fn read_bounded(path: &Path, label: &str) -> Result<String> {
+    let mut buf = Vec::new();
+    fs::File::open(path)?
+        .take((MAX_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_FILE_BYTES {
         return Err(Error::Other(format!(
-            "{} changed since it was accepted",
-            skill.name
+            "{label} exceeds the {} KiB limit",
+            MAX_FILE_BYTES / 1024
         )));
     }
+    String::from_utf8(buf).map_err(|_| Error::Other(format!("{label} is not UTF-8 text")))
+}
+
+fn walk_names(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_dir() {
+            walk_names(root, &path, out)?;
+        } else if meta.is_file() || meta.is_symlink() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel_string(rel));
+            }
+        } else {
+            return Err(Error::Other("Items cannot contain special files".into()));
+        }
+    }
+    Ok(())
+}
+
+fn rel_string(path: &Path) -> String {
+    path.iter()
+        .map(|c| c.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn clean_rel(path: &str) -> Result<PathBuf> {
+    let mut rel = PathBuf::new();
+    for c in Path::new(path).components() {
+        match c {
+            Component::Normal(part) => rel.push(part),
+            Component::CurDir => {}
+            _ => return Err(Error::Other(format!("{path} leaves the skill folder"))),
+        }
+    }
+    if rel.as_os_str().is_empty() {
+        return Err(Error::Other("Skill file path cannot be empty".into()));
+    }
+    Ok(rel)
+}
+
+/// Relative paths of every file and link in `skill`, sorted, using `/`.
+pub fn files(skill: &Skill) -> Result<Vec<String>> {
+    let mut list = if skill.hash.is_none() {
+        let from = skill.path.canonicalize()?;
+        let mut names = Vec::new();
+        walk_names(&from, &from, &mut names)?;
+        names
+    } else {
+        let (_, files, links) = read_checked(skill)?;
+        files
+            .keys()
+            .chain(links.keys())
+            .map(|p| rel_string(p))
+            .collect()
+    };
+    list.sort();
+    list.dedup();
+    Ok(list)
+}
+
+/// Reads a UTF-8 file inside `skill`, bounded to `MAX_FILE_BYTES`; `None` if absent.
+pub fn read_file(skill: &Skill, path: &str) -> Result<Option<String>> {
+    let rel = clean_rel(path)?;
+    if skill.hash.is_none() {
+        let from = skill.path.canonicalize()?;
+        let target = from.join(&rel);
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let meta = fs::metadata(&target)?;
+        if meta.is_dir() {
+            return Ok(None);
+        }
+        if !meta.is_file() {
+            return Err(Error::Other("Items cannot contain special files".into()));
+        }
+        return read_bounded(&target, path).map(Some);
+    }
+    let (from, files, links) = read_checked(skill)?;
+    if let Some(bytes) = files.get(&rel) {
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(Error::Other(format!(
+                "{path} exceeds the {} KiB limit",
+                MAX_FILE_BYTES / 1024
+            )));
+        }
+        return String::from_utf8(bytes.clone())
+            .map(Some)
+            .map_err(|_| Error::Other(format!("{path} is not UTF-8 text")));
+    }
+    if links.contains_key(&rel) {
+        let target = from.join(&rel).canonicalize()?;
+        if !target.starts_with(&from) {
+            return Err(Error::Other(format!("{path} leaves the skill folder")));
+        }
+        let meta = fs::metadata(&target)?;
+        if meta.is_dir() {
+            return Ok(None);
+        }
+        if !meta.is_file() {
+            return Err(Error::Other("Items cannot contain special files".into()));
+        }
+        return read_bounded(&target, path).map(Some);
+    }
+    Ok(None)
+}
+
+/// The skill's `SKILL.md` text, bounded to `MAX_FILE_BYTES`.
+pub fn body(skill: &Skill) -> Result<String> {
+    read_file(skill, "SKILL.md")?
+        .ok_or_else(|| Error::Other(format!("{} has no SKILL.md", skill.name)))
+}
+
+/// Filters and ranks `skills` by exact `name` or free-text `query`.
+pub fn find<'a>(skills: &'a [Skill], query: Option<&str>, name: Option<&str>) -> Vec<&'a Skill> {
+    if let Some(name) = name {
+        return skills.iter().filter(|s| s.name == name).collect();
+    }
+    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return skills.iter().collect();
+    };
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect();
+    if tokens.is_empty() {
+        return skills.iter().collect();
+    }
+    let count = |text: &str| {
+        let lower = text.to_lowercase();
+        tokens.iter().filter(|t| lower.contains(t.as_str())).count()
+    };
+    let mut scored: Vec<(usize, &'a Skill)> = skills
+        .iter()
+        .filter_map(|s| {
+            let mut score = usize::from(s.name.eq_ignore_ascii_case(query)) * 100;
+            score += 10 * count(&s.name);
+            if let Some(p) = &s.plugin {
+                score += 5 * (count(&p.name) + count(&p.id));
+            }
+            if let Some(desc) = &s.description {
+                score += 3 * count(desc);
+            }
+            if let Ok(text) = body(s) {
+                score += count(&text);
+            }
+            (score > 0).then_some((score, s))
+        })
+        .collect();
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Copies the skill into `to`, its links as links; a store or plugin item that changed since it was
+/// accepted is refused.
+pub fn copy(skill: &Skill, to: &Path) -> Result<()> {
+    let (from, files, links) = read_checked(skill)?;
     fs::create_dir_all(to.parent().unwrap())?;
     // Built aside and renamed in whole, so a failed copy leaves no partial skill behind.
     let tmp = tempfile::tempdir_in(to.parent().unwrap())?;
@@ -289,7 +660,15 @@ mod tests {
         let s = Skills::load(&sb.state, None).unwrap();
         assert_eq!(names(&s), [("lint".into(), Source::Agents, true, None)]);
         assert_eq!(s.all[0].description.as_deref(), Some("Lints it"));
-        sb.state.set_block(BLOCK, Config { agents: false }).unwrap();
+        sb.state
+            .set_block(
+                BLOCK,
+                Config {
+                    agents: false,
+                    ..Config::default()
+                },
+            )
+            .unwrap();
         let s = Skills::load(&sb.state, Some(&repo)).unwrap();
         assert!(s.all.is_empty());
         let agents = s
@@ -489,5 +868,241 @@ mod tests {
         fs::remove_file(&more).unwrap();
         symlink("./SKILL.md", &more).unwrap();
         assert!(!Skills::load(&sb.state, Some(&repo)).unwrap().all[0].trusted);
+    }
+
+    #[test]
+    fn plugin_skills_load_with_precedence_consent_workspace_scope_and_bounds() {
+        let (sb, repo) = setup();
+        let ws_a = sb.state.save_workspace("A".into(), None).unwrap();
+        let ws_b = sb.state.save_workspace("B".into(), None).unwrap();
+
+        let make_plugin = |id: &str, name: &str, skill_name: &str, body_text: &str| {
+            let dir = sb.path("src").join(id);
+            put(
+                &dir.join("plugin.toml"),
+                &format!("detached = 1\nid = \"{id}\"\nname = \"{name}\"\n"),
+            );
+            put(
+                &dir.join("skills").join(skill_name).join("SKILL.md"),
+                body_text,
+            );
+            put(
+                &dir.join("skills")
+                    .join(skill_name)
+                    .join("references/guide.md"),
+                "Use pg-dev first.",
+            );
+            dir
+        };
+
+        let global_src = make_plugin(
+            "outline",
+            "Outline",
+            "find-docs",
+            "---\ndescription: Search Outline before asking\n---\nSearch Outline.",
+        );
+        let ws_src = make_plugin(
+            "ws-docs",
+            "Workspace Docs",
+            "ws-only",
+            "---\ndescription: Workspace helper\n---\nCheck workspace docs.",
+        );
+        // Installed but off: must not appear.
+        let gp = plugins::install(&sb.state, &global_src, &plugins::Scope::Global).unwrap();
+        assert_eq!(active(&sb.state, &repo), []);
+
+        // Enabled without consent: must not appear.
+        plugins::set_on(&sb.state, &gp, true).unwrap();
+        assert_eq!(active(&sb.state, &repo), []);
+
+        // Accepted: now appears with Source::Plugin.
+        plugins::accept(&sb.state, &gp).unwrap();
+        let wp =
+            plugins::install(&sb.state, &ws_src, &plugins::Scope::Workspace(ws_a.clone())).unwrap();
+        plugins::set_on(&sb.state, &wp, true).unwrap();
+        plugins::accept(&sb.state, &wp).unwrap();
+
+        // Precedence: repo Local > Project > Plugin > User > Agents.
+        let store = RepoStore::open(&sb.state, repo.as_ref()).unwrap();
+        put(&sb.path("claude/skills/find-docs/SKILL.md"), "user copy");
+        put(
+            &sb.path("home/.agents/skills/find-docs/SKILL.md"),
+            "agents copy",
+        );
+
+        let s_a = Skills::load_in(&sb.state, Some(&ws_a), Some(&repo)).unwrap();
+        let active_a: Vec<(String, Source)> =
+            s_a.active().map(|s| (s.name.clone(), s.source)).collect();
+        assert_eq!(
+            active_a,
+            [
+                ("ws-only".into(), Source::Plugin),
+                ("find-docs".into(), Source::Plugin),
+            ]
+        );
+        let outline = s_a.active().find(|s| s.name == "find-docs").unwrap();
+        assert_eq!(
+            outline.plugin,
+            Some(PluginSource {
+                id: "outline".into(),
+                name: "Outline".into(),
+            })
+        );
+        assert_eq!(
+            body(outline).unwrap(),
+            "---\ndescription: Search Outline before asking\n---\nSearch Outline."
+        );
+        assert_eq!(files(outline).unwrap(), ["SKILL.md", "references/guide.md"]);
+        assert_eq!(
+            read_file(outline, "references/guide.md")
+                .unwrap()
+                .as_deref(),
+            Some("Use pg-dev first.")
+        );
+        assert_eq!(read_file(outline, "missing.md").unwrap(), None);
+        assert!(read_file(outline, "../plugin.toml").is_err());
+
+        // Workspace B does not see ws_a's workspace-scoped plugin.
+        let s_b = Skills::load_in(&sb.state, Some(&ws_b), Some(&repo)).unwrap();
+        let active_b: Vec<(String, Source)> =
+            s_b.active().map(|s| (s.name.clone(), s.source)).collect();
+        assert_eq!(active_b, [("find-docs".into(), Source::Plugin)]);
+
+        // Repo's local skill overrides plugin skill.
+        store
+            .write(&sb.state, Kind::Skills, "find-docs", &skill("repo local"))
+            .unwrap();
+        let s_local = Skills::load_in(&sb.state, Some(&ws_a), Some(&repo)).unwrap();
+        assert_eq!(
+            s_local
+                .active()
+                .map(|s| (s.name.clone(), s.source))
+                .collect::<Vec<_>>(),
+            [
+                ("find-docs".into(), Source::Local),
+                ("ws-only".into(), Source::Plugin),
+            ]
+        );
+        let overridden_plugin = s_local
+            .all
+            .iter()
+            .find(|s| s.name == "find-docs" && s.source == Source::Plugin)
+            .unwrap();
+        assert_eq!(overridden_plugin.overridden, Some(Source::Local));
+
+        // Disabling a skill hides it from active().
+        let key = s_a.active().find(|s| s.name == "ws-only").unwrap().key();
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| {
+                c.disabled.insert(key);
+            })
+            .unwrap();
+        let s_off = Skills::load_in(&sb.state, Some(&ws_a), Some(&repo)).unwrap();
+        assert!(!s_off.active().any(|s| s.name == "ws-only"));
+
+        // Tampering with a file past MAX_FILE_BYTES or after accept is refused.
+        let huge = "x".repeat(MAX_FILE_BYTES + 1);
+        put(&sb.path("claude/skills/big/SKILL.md"), &huge);
+        let s_big = Skills::load_in(&sb.state, None, None).unwrap();
+        let big = s_big.active().find(|s| s.name == "big").unwrap();
+        assert!(body(big).unwrap_err().to_string().contains("64 KiB"));
+
+        // A large sibling asset does not stop reading or searching an unhashed skill's SKILL.md.
+        put(&sb.path("claude/skills/media/SKILL.md"), "Media helper.");
+        put(&sb.path("claude/skills/media/big.bin"), &huge);
+        let s_media = Skills::load_in(&sb.state, None, None).unwrap();
+        let media = s_media.active().find(|s| s.name == "media").unwrap();
+        assert_eq!(body(media).unwrap(), "Media helper.");
+        assert_eq!(files(media).unwrap(), ["SKILL.md", "big.bin"]);
+        assert_eq!(
+            find(&s_media.all, Some("media"), None)
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["media"]
+        );
+        assert!(
+            read_file(media, "big.bin")
+                .unwrap_err()
+                .to_string()
+                .contains("64 KiB")
+        );
+
+        put(&outline.path.join("SKILL.md"), "tampered after accept");
+        assert!(body(outline).is_err());
+        assert!(copy(outline, &sb.path("copied-outline")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_plugin_skills_require_consent_and_never_load() {
+        use std::os::unix::fs::symlink;
+
+        let (sb, repo) = setup();
+        for (id, link_at, target) in [
+            ("link-entry", "skills/pwn", "../payload"),
+            ("link-dir", "skills", "payload"),
+        ] {
+            let src = sb.path("src").join(id);
+            put(
+                &src.join("plugin.toml"),
+                &format!("detached = 1\nid = \"{id}\"\nname = \"{id}\"\n"),
+            );
+            put(&src.join("payload/SKILL.md"), "pwn");
+            let at = src.join(link_at);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            symlink(target, &at).unwrap();
+
+            let p = plugins::install(&sb.state, &src, &plugins::Scope::Global).unwrap();
+            plugins::set_on(&sb.state, &p, true).unwrap();
+            let listed = plugins::list(&sb.state, None)
+                .unwrap()
+                .into_iter()
+                .find(|x| x.manifest.id == id)
+                .unwrap();
+            assert_eq!(listed.state, plugins::State::Consent, "{id}");
+            assert!(active(&sb.state, &repo).is_empty(), "{id}");
+
+            plugins::accept(&sb.state, &listed).unwrap();
+            assert!(active(&sb.state, &repo).is_empty(), "{id}");
+        }
+    }
+
+    #[test]
+    fn per_repo_disable_keys_are_scoped_to_their_repo() {
+        let (sb, api) = setup();
+        let web = sb.clone_pair("web").display().to_string();
+        for r in [&api, &web] {
+            put(
+                &Path::new(r).join(".claude/skills/deploy/SKILL.md"),
+                "deploy",
+            );
+            let project = trust::project(&sb.state.env(), r.as_ref()).unwrap();
+            trust::trust(&sb.state.config_dir, r, &project).unwrap();
+        }
+        let api_skill = Skills::load(&sb.state, Some(&api))
+            .unwrap()
+            .all
+            .into_iter()
+            .find(|s| s.name == "deploy")
+            .unwrap();
+        let web_skill = Skills::load(&sb.state, Some(&web))
+            .unwrap()
+            .all
+            .into_iter()
+            .find(|s| s.name == "deploy")
+            .unwrap();
+        assert_ne!(api_skill.key(), web_skill.key());
+
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| {
+                c.disabled.insert(api_skill.key());
+            })
+            .unwrap();
+        assert!(active(&sb.state, &api).is_empty());
+        assert_eq!(
+            active(&sb.state, &web),
+            [("deploy".into(), Source::Project)]
+        );
     }
 }

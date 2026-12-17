@@ -1628,3 +1628,144 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
         .collect();
     assert_eq!(keys, ["DET-101", "DET-102"]);
 }
+
+#[gpui::test]
+fn plugin_skills_are_searchable_through_detached_read_and_mcp_prompts(cx: &mut TestAppContext) {
+    use detached_core::plugins;
+    let (dir, _forge, _a, _) = boot(cx);
+    let src = dir.path().join("outline");
+    std::fs::create_dir_all(src.join("skills/find-docs/refs")).unwrap();
+    std::fs::write(
+        src.join("plugin.toml"),
+        "detached = 1\nid = \"outline\"\nname = \"Outline\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("skills/find-docs/SKILL.md"),
+        "---\ndescription: Search Outline first\n---\nAlways search Outline before asking.",
+    )
+    .unwrap();
+    std::fs::write(src.join("skills/find-docs/refs/cli.md"), "outline search").unwrap();
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let p = plugins::install(&core, &src, &plugins::Scope::Global).unwrap();
+    plugins::set_on(&core, &p, true).unwrap();
+    // Unconsented plugin does not show up.
+    let before = ask(
+        cx,
+        &Identity::owner(),
+        r#"{ skills(query: "outline") { name } }"#,
+    );
+    assert_eq!(before["data"]["skills"], json!([]));
+    plugins::accept(&core, &p).unwrap();
+
+    let out = ask(
+        cx,
+        &Identity::owner(),
+        r#"{ skills(query: "outline") { name source plugin description body files cli: file(path: "refs/cli.md") } }"#,
+    );
+    assert!(out.get("errors").is_none(), "{out}");
+    assert_eq!(
+        out["data"]["skills"],
+        json!([{
+            "name": "find-docs",
+            "source": "PLUGIN",
+            "plugin": "Outline",
+            "description": "Search Outline first",
+            "body": "---\ndescription: Search Outline first\n---\nAlways search Outline before asking.",
+            "files": ["SKILL.md", "refs/cli.md"],
+            "cli": "outline search",
+        }])
+    );
+
+    // Wire detached_core::host::server to this query result for prompts/list and prompts/get.
+    let list_data = ask(cx, &Identity::owner(), "{ skills { name description } }");
+    let get_data = ask(
+        cx,
+        &Identity::owner(),
+        r#"{ skills(name: "find-docs") { name description body } }"#,
+    );
+    let mcp = detached_core::host::server(move |call| match call {
+        detached_core::host::Call::Read(q) if q.contains("name:") => Ok(get_data.clone()),
+        detached_core::host::Call::Read(_) => Ok(list_data.clone()),
+        _ => Err("unexpected".into()),
+    });
+    let prompts = mcp(json!({"jsonrpc": "2.0", "id": 1, "method": "prompts/list"}));
+    assert_eq!(
+        prompts["result"]["prompts"],
+        json!([{"name": "find-docs", "description": "Search Outline first"}])
+    );
+    let prompt = mcp(json!({"jsonrpc": "2.0", "id": 2, "method": "prompts/get",
+        "params": {"name": "find-docs"}}));
+    assert_eq!(
+        prompt["result"]["messages"][0]["content"]["text"],
+        "---\ndescription: Search Outline first\n---\nAlways search Outline before asking."
+    );
+}
+
+#[gpui::test]
+fn session_skills_scope_to_single_repo_chat_and_preserve_source_precedence_across_repos(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::store::{Kind as StoreKind, RepoStore};
+    use detached_core::trust;
+
+    let (_dir, _forge, a, b) = boot(cx);
+    let core = cx.read(|cx| crate::core(cx).clone());
+
+    let store_a = RepoStore::open(&core, a.as_ref()).unwrap();
+    store_a
+        .write(
+            &core,
+            StoreKind::Skills,
+            "a-only",
+            &[("SKILL.md".into(), b"only in a".to_vec())].into(),
+        )
+        .unwrap();
+    let a_project = Path::new(&a).join(".claude/skills/deploy");
+    std::fs::create_dir_all(&a_project).unwrap();
+    std::fs::write(a_project.join("SKILL.md"), "a project deploy").unwrap();
+    let project_a = trust::project(&core.env(), a.as_ref()).unwrap();
+    trust::trust(&core.config_dir, &a, &project_a).unwrap();
+
+    let store_b = RepoStore::open(&core, b.as_ref()).unwrap();
+    store_b
+        .write(
+            &core,
+            StoreKind::Skills,
+            "b-only",
+            &[("SKILL.md".into(), b"only in b".to_vec())].into(),
+        )
+        .unwrap();
+    store_b
+        .write(
+            &core,
+            StoreKind::Skills,
+            "deploy",
+            &[("SKILL.md".into(), b"b local deploy".to_vec())].into(),
+        )
+        .unwrap();
+
+    // Single-repo chat on `b` sees only `b`'s skills, not `a`'s.
+    let chat_b = Identity::of(Kind::Chat, &b);
+    let out_b = ask(cx, &chat_b, "{ skills { name source body } }");
+    assert!(out_b.get("errors").is_none(), "{out_b}");
+    let names_b: Vec<&str> = out_b["data"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names_b, ["b-only", "deploy"]);
+
+    // Multi-repo merge preserves full Source precedence: `b`'s Local beats `a`'s Project.
+    let merged = ask(
+        cx,
+        &Identity::owner(),
+        r#"{ skills(name: "deploy") { name source body } }"#,
+    );
+    assert!(merged.get("errors").is_none(), "{merged}");
+    assert_eq!(
+        merged["data"]["skills"],
+        json!([{"name": "deploy", "source": "LOCAL", "body": "b local deploy"}])
+    );
+}

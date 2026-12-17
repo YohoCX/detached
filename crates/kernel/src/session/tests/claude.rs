@@ -958,3 +958,58 @@ fn remote_transcript_larger_than_one_frame_survives_attach_and_reconnect(cx: &mu
         assert!(matches!(&mirror.read(cx).items[1..], [Item::Text(a), Item::Text(b)] if a == "online append" && b == "offline append"));
     });
 }
+
+#[gpui::test]
+fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppContext) {
+    use detached_core::plugins;
+    use detached_core::skills::{BLOCK, Config, Skills};
+
+    let f = boot(cx, &[]);
+    let src = f.dir.path().join("outline");
+    std::fs::create_dir_all(src.join("skills/find-docs")).unwrap();
+    std::fs::write(
+        src.join("plugin.toml"),
+        "detached = 1\nid = \"outline\"\nname = \"Outline\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("skills/find-docs/SKILL.md"),
+        "---\ndescription: Search Outline\n---\nSearch Outline.",
+    )
+    .unwrap();
+    // User skill of the same name should be overridden by the plugin skill.
+    skill(&f.dir.path().join("claude-config/skills/find-docs"));
+    let p = plugins::install(&f.core, &src, &plugins::Scope::Global).unwrap();
+    plugins::set_on(&f.core, &p, true).unwrap();
+    plugins::accept(&f.core, &p).unwrap();
+
+    let commands = |cx: &mut TestAppContext| {
+        let s = open(&f, Kind::Chat, cx);
+        let names: Vec<String> = s.read_with(cx, |s, _| {
+            s.commands
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
+        });
+        s.update(cx, |s, cx| s.end(cx));
+        names
+    };
+    assert_eq!(commands(cx), ["review", "detached:find-docs"]);
+
+    // Disabling the plugin skill removes it from Claude and lets the user skill load instead.
+    let key = Skills::load(&f.core, Some(&f.repo))
+        .unwrap()
+        .all
+        .into_iter()
+        .find(|s| s.name == "find-docs" && s.source == detached_core::skills::Source::Plugin)
+        .unwrap()
+        .key();
+    f.core
+        .change_block(BLOCK, |c: &mut Config| {
+            c.disabled.insert(key);
+        })
+        .unwrap();
+    assert_eq!(commands(cx), ["review", "find-docs"]);
+}
