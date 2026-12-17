@@ -1445,7 +1445,7 @@ fn the_new_chat_command_requires_a_selected_checkout(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_permission_prompt_is_answered_or_goes_with_a_stop(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    let asks = format!("{} asks to use Run: rm -rf build", CLAUDE.name);
+    let asks = "Allow Run: rm -rf build";
     let picked = |cx: &mut VisualTestContext| {
         let all = items(cx);
         all.iter().filter(|i| i.starts_with("picked allow")).count()
@@ -1477,7 +1477,7 @@ fn a_permission_prompt_is_answered_or_goes_with_a_stop(cx: &mut TestAppContext) 
 fn always_allow_hands_the_agent_no_rule_and_writes_no_settings(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "ask");
-    let i = index_of(cx, "asks to use Write: notes.txt waiting");
+    let i = index_of(cx, "Allow Write: notes.txt waiting");
     cx.click(("chat.always", i));
     wait_for_item(cx, "picked allow");
     idle(cx);
@@ -1492,7 +1492,7 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
     let place = format!("{ws} · solo (main)");
     let cmd = format!("{}\nrm -rf /tmp/hidden", "x".repeat(250));
     say(cx, &format!("ask Bash {}", json!({"command": cmd})));
-    let i = index_of(cx, "asks to use Run:");
+    let i = index_of(cx, "Allow Run:");
     wait_until(cx, |cx| {
         label(cx, ("chat.ask.place", i)).as_deref() == Some(&place)
     });
@@ -1522,7 +1522,7 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
             json!({"file_path": "notes.txt", "content": content})
         ),
     );
-    let i = index_of(cx, "asks to use Write: notes.txt waiting");
+    let i = index_of(cx, "Allow Write: notes.txt waiting");
     assert_eq!(
         label(cx, ("chat.ask.place", i)).as_deref(),
         Some(place.as_str())
@@ -1570,7 +1570,7 @@ fn an_ask_without_an_always_rule_hides_always_allow(cx: &mut TestAppContext) {
 fn claude_s_questions_take_a_pick_each(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "question");
-    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let i = index_of(cx, "Question:");
     assert_eq!(cx.find(("chat.allow", i)).unwrap().disabled(), Some(true));
     cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
     cx.click(("chat.allow", i));
@@ -1581,7 +1581,7 @@ fn claude_s_questions_take_a_pick_each(cx: &mut TestAppContext) {
 fn question_chips_enable_send_answer_and_the_card_reports_answered(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "question");
-    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let i = index_of(cx, "Question:");
     let left = cx
         .find(SharedString::from(format!("chat.option.{i}.0.0")))
         .unwrap();
@@ -1609,7 +1609,7 @@ fn question_chips_enable_send_answer_and_the_card_reports_answered(cx: &mut Test
 fn several_questions_show_one_at_a_time_and_a_pick_turns_to_the_next(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "question two");
-    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let i = index_of(cx, "Questions:");
     let id = |q: usize, o: usize| SharedString::from(format!("chat.option.{i}.{q}.{o}"));
     let page = |q: usize| SharedString::from(format!("chat.page.{i}.{q}"));
     assert_eq!(label(cx, page(1)).as_deref(), Some("Then"));
@@ -1637,7 +1637,7 @@ fn next_and_enter_go_to_the_next_unanswered_question_and_a_complete_card_stays(
 ) {
     let cx = &mut open(cx);
     say(cx, "question two");
-    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let i = index_of(cx, "Questions:");
     let id = |q: usize, o: usize| SharedString::from(format!("chat.option.{i}.{q}.{o}"));
     let page = |q: usize| SharedString::from(format!("chat.page.{i}.{q}"));
     let on =
@@ -1709,7 +1709,7 @@ fn an_own_answer_replaces_a_single_pick_and_joins_multiple_picks(cx: &mut TestAp
 fn a_question_skipped_goes_back_unanswered(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "question");
-    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let i = index_of(cx, "Question:");
     cx.click(("chat.deny", i));
     wait_for_item(cx, "answered null");
     assert!(items(cx)[i].ends_with("denied"));
@@ -3074,7 +3074,11 @@ fn the_chat_names_what_runs_by_the_provider_s_label(cx: &mut TestAppContext) {
         Some(format!("{} · solo", CLAUDE.name).as_str())
     );
     say(cx, ASK);
-    wait_for_item(cx, &format!("{} asks to use Run", CLAUDE.name));
+    let i = index_of(cx, "Allow Run");
+    assert_eq!(
+        description(cx, ("chat.ask.title", i)).as_deref(),
+        Some(format!("Requested by {}", CLAUDE.name).as_str())
+    );
 }
 
 #[gpui_kit::test]
@@ -4962,7 +4966,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
             .is_empty()
     };
     say(cx, &prompt);
-    let i = index_of(cx, "asks to assemble this session");
+    let i = index_of(cx, "Assemble session");
     let card = &items(cx)[i];
     assert!(card.contains(&repo) && card.contains("mission-api") && card.contains("HEAD"));
     assert!(
@@ -5033,7 +5037,7 @@ fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
         {"repo": repo, "base": "HEAD"}
     ]}});
     say(cx, &format!("act {assemble}"));
-    let i = index_of(cx, "asks to assemble this session");
+    let i = index_of(cx, "Assemble session");
     cx.click(("chat.assemble", i));
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
@@ -5044,7 +5048,7 @@ fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
         "requestApproval": true
     }});
     say(cx, &format!("act {proposal}"));
-    let i = index_of(cx, "asks to approve the mission scope");
+    let i = index_of(cx, "Approve mission scope");
     assert!(items(cx)[i].contains("Approve mission scope, version"));
     let shown = |cx: &mut VisualTestContext| {
         cx.find(("chat.ask.input", i))
@@ -5058,7 +5062,7 @@ fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
         folded.contains("Exercise the synthetic assignment"),
         "{folded}"
     );
-    assert!(folded.contains("1 worker"), "{folded}");
+    assert!(folded.contains("Tidy the readme"), "{folded}");
     assert!(
         !folded.contains("\"goal\"") && !folded.contains("Limits"),
         "{folded}"
@@ -5066,13 +5070,10 @@ fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
     cx.click(("chat.ask.more", i));
     let full = shown(cx);
     assert!(
-        full.contains("Limits\nOnly use the attached fixture checkout"),
+        full.contains("Limits: Only use the attached fixture checkout"),
         "{full}"
     );
-    assert!(
-        full.contains("Workers · 1") && full.contains("Tidy the readme"),
-        "{full}"
-    );
+    assert!(full.contains("Tidy the readme"), "{full}");
     assert!(cx.find(("chat.allow", i)).is_some());
 }
 
@@ -5100,7 +5101,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
         {"repo": repo, "base": "HEAD"}
     ]}});
     say(cx, &format!("act {assemble}"));
-    let i = index_of(cx, "asks to assemble this session");
+    let i = index_of(cx, "Assemble session");
     cx.click(("chat.assemble", i));
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
@@ -5175,7 +5176,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
 
     let prompt = format!("act {}", work.to_string().replace(';', r"\u003b"));
     say(cx, &prompt);
-    let i = index_of(cx, "asks to start a worker");
+    let i = index_of(cx, "Start worker");
     let input = cx.find(("chat.ask.input", i)).unwrap();
     let shown = input.label().unwrap();
     assert!(shown.contains(&checkout) && shown.contains(brief));
@@ -5242,7 +5243,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     cx.press("escape");
     cx.press("enter");
     assert_eq!(cx.workspace(|w, _| w.shown().cloned()), worker_chat);
-    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let i = index_of(cx, "Question:");
     cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
     cx.click(("chat.allow", i));
     wait_until(cx, |cx| {
@@ -5303,7 +5304,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
         {"repo": repo, "base": "HEAD"}
     ]}});
     say(cx, &format!("act {assemble}"));
-    let i = index_of(cx, "asks to assemble this session");
+    let i = index_of(cx, "Assemble session");
     cx.click(("chat.assemble", i));
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
@@ -5317,7 +5318,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     next_plan["args"]["steps"][0]["item"] = json!("fake: fail budget fixture");
     approve_mission_fixture(cx, &[plan.clone(), next_plan.clone()]);
     say(cx, &format!("act {plan}"));
-    let i = index_of(cx, "asks to start a plan loop");
+    let i = index_of(cx, "Start plan loop");
     let input = cx.find(("chat.ask.input", i)).unwrap();
     let shown = input.label().unwrap();
     for detail in [
@@ -5341,7 +5342,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
             .iter()
             .enumerate()
             .skip(i + 1)
-            .find_map(|(index, text)| text.contains("asks to start a plan loop").then_some(index))
+            .find_map(|(index, text)| text.contains("Start plan loop").then_some(index))
     };
     wait_until(cx, |cx| next_ask(cx).is_some());
     let next = next_ask(cx).unwrap();
@@ -5380,7 +5381,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     conductor_idle(cx);
     let resume = json!({"action": "resume_loop", "args": {"plan": id}});
     say(cx, &format!("act {resume}"));
-    let i = index_of(cx, "asks to continue the plan loop");
+    let i = index_of(cx, "Continue plan loop");
     assert!(cx.find(("chat.loop.resume", i)).is_some());
     let shown = cx.find(("chat.ask.input", i)).unwrap();
     assert!(shown.label().unwrap().contains(reason));
@@ -5413,10 +5414,11 @@ fn a_define_card_names_the_target_repo_and_records_the_owner_decision_before_sha
     let request =
         json!({"action":"define","args":{"repo":repo,"name":"check","command":"fixture-check"}});
     say(cx, &format!("act {request}"));
-    let i = index_of(cx, "asks to define a process");
+    let i = index_of(cx, "Define process");
+    assert_eq!(label(cx, ("chat.ask.place", i)).as_deref(), Some("api"));
     assert_eq!(
-        label(cx, ("chat.ask.place", i)).unwrap(),
-        format!("Repository · {}", repo.display())
+        description(cx, ("chat.ask.place", i)).as_deref(),
+        Some(repo.display().to_string().as_str())
     );
     assert!(items(cx)[i].ends_with("waiting") && !file.exists());
     cx.click(("chat.allow", i));
@@ -5470,9 +5472,9 @@ fn a_chat_shows_its_completed_check_and_failure_summary(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, manual);
-    let asks = format!("{} asks to start a Council", CLAUDE.name);
+    let asks = "Start Council";
     say(cx, &format!("act {COUNCIL}"));
-    let i = index_of(cx, &asks);
+    let i = index_of(cx, asks);
     assert!(items(cx)[i].starts_with(&format!("{asks}: Dialectic")));
     assert!(items(cx)[i].ends_with("waiting"));
     assert!(!council_shown(cx), "nothing runs before the answer");
@@ -5514,7 +5516,7 @@ fn an_agent_s_council_starts_at_once_without_asking_and_never_where_it_is_off(
     wait_until(cx, council_shown);
     back_to_the_chat(cx);
     wait_for_item(cx, r#""run":"dialectic-"#);
-    assert!(!items(cx).iter().any(|i| i.contains("asks to start")));
+    assert!(!items(cx).iter().any(|i| i.contains("Start Council")));
 }
 
 #[gpui_kit::test]
@@ -5524,7 +5526,7 @@ fn an_auto_mode_chat_starts_a_council_at_once_and_keeps_its_card(cx: &mut TestAp
     wait_until(cx, council_shown);
     back_to_the_chat(cx);
     wait_for_item(cx, r#""run":"dialectic-"#);
-    let i = index_of(cx, "asks to start a Council");
+    let i = index_of(cx, "Start Council");
     assert!(items(cx)[i].ends_with("allowed automatically"));
 }
 
@@ -5535,7 +5537,7 @@ fn an_agent_s_council_is_refused_where_the_setting_is_never(cx: &mut TestAppCont
     wait_for_item(cx, "does not let agents start a Council");
     idle(cx);
     assert!(!council_shown(cx));
-    assert!(!items(cx).iter().any(|i| i.contains("asks to start")));
+    assert!(!items(cx).iter().any(|i| i.contains("Start Council")));
 }
 
 #[gpui_kit::test]
@@ -5547,9 +5549,13 @@ fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAp
     say(cx, &format!("act {act}"));
     let i = index_of(cx, "waiting");
     let card = items(cx)[i].clone();
-    for want in ["Repo: ", &format!("Question: {q}"), "Budget: 5.0k tokens"] {
+    for want in [&format!("Question: {q}"), "Budget: 5.0k tokens"] {
         assert!(card.contains(want), "{want}: {card}");
     }
+    assert!(
+        !card.contains("Repo: ") && !card.contains("No estimate"),
+        "{card}"
+    );
     assert!(label(cx, ("chat.ask.place", i)).is_some_and(|p| p.contains("solo")));
     assert_eq!(
         label(cx, ("chat.ask.always", i)).as_deref(),
@@ -6077,7 +6083,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
             })
         ),
     );
-    let ask_idx = index_of(cx, "asks to use Edit: README.md waiting");
+    let ask_idx = index_of(cx, "Allow Edit: README.md waiting");
     let diff = label(cx, ("chat.ask.input", ask_idx)).unwrap();
     assert_eq!(diff, "--- README.md\n old1\n-old2\n+new2");
     assert!(cx.find(("chat.ask.detail", ask_idx)).is_none());
@@ -6104,7 +6110,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
     wait_for_item(cx, "waiting");
     let changes_idx = items(cx)
         .iter()
-        .rposition(|s| s.contains("asks to use Edit") && s.contains("waiting"))
+        .rposition(|s| s.contains("Allow Edit") && s.contains("waiting"))
         .unwrap();
     assert_eq!(
         label(cx, ("chat.ask.input", changes_idx)).as_deref(),
@@ -6155,7 +6161,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
             cx.notify();
         });
     });
-    let min_idx = index_of(cx, "asks to use Write: min.js waiting");
+    let min_idx = index_of(cx, "Allow Write: min.js waiting");
     assert_eq!(
         label(cx, ("chat.ask.more", min_idx)).as_deref(),
         Some("Show full diff")
@@ -6166,7 +6172,7 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
             .unwrap()
             .contains(&minified)
     );
-    let patch_idx = index_of(cx, "asks to use Edit: src/patch.rs waiting");
+    let patch_idx = index_of(cx, "Allow Edit: src/patch.rs waiting");
     assert_eq!(
         label(cx, ("chat.ask.detail", patch_idx)).as_deref(),
         Some("src/patch.rs")
@@ -6799,8 +6805,6 @@ fn narrow_approval_and_expanded_diff_stay_inside_card_and_keep_title_aligned(
         );
     }
 
-    let title_left_before = cx.find(("chat.ask.title", i)).unwrap().bounds().left();
-
     cx.click(("chat.ask.more", i));
     wait_until(cx, |cx| {
         label(cx, ("chat.ask.more", i)).as_deref() == Some("Show less")
@@ -6819,11 +6823,14 @@ fn narrow_approval_and_expanded_diff_stay_inside_card_and_keep_title_aligned(
 
     cx.click(("chat.deny", i));
     wait_until(cx, |cx| items(cx)[i].ends_with("denied"));
-    let title_left_after = cx.find(("chat.ask.title", i)).unwrap().bounds().left();
-    assert_eq!(
-        title_left_before, title_left_after,
-        "answering keeps title aligned without shifting when signal dot hides"
+    let folded_row = cx.find(("chat.item", i)).unwrap().bounds();
+    assert!(
+        folded_row.size.height <= ui::theme::chat::status() + px(1.),
+        "resolved ask collapses to one status row: {folded_row:?}"
     );
+    assert!(cx.find(("chat.ask.input", i)).is_none());
+    cx.click(("chat.ask.toggle", i));
+    wait_until(cx, |cx| cx.find(("chat.ask.input", i)).is_some());
     idle(cx);
 }
 
@@ -6834,7 +6841,7 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
     });
     cx.simulate_resize(size(px(460.), px(760.)));
     say(cx, "question two");
-    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let i = index_of(cx, "Questions:");
 
     // Give the first question an overly long header so tab capping is exercised too.
     let solo = cx.sb.solo().display().to_string();
@@ -6864,6 +6871,8 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
     let tab1_id = SharedString::from(format!("chat.page.{i}.1"));
     let opt = |q: usize, o: usize| SharedString::from(format!("chat.option.{i}.{q}.{o}"));
     let card = cx.find(("chat.item", i)).unwrap().bounds();
+    assert_eq!(label(cx, ("chat.ask.progress", i)).as_deref(), Some("0/2"));
+    assert!(cx.find(("chat.ask.hint", i)).is_none());
     let tab0_before = cx.find(tab0_id.clone()).unwrap().bounds();
     assert!(
         tab0_before.size.width <= ui::theme::chat::page_tab_max() + px(1.),
@@ -6876,18 +6885,20 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
         "buttons fit narrow card at 130%: {skip_before:?}, {next_before:?} vs {card:?}"
     );
 
-    // Answering question 0 shows check icon in tab0 and hint text; neither should shift layout.
+    // Answering question 0 shows check icon in tab0 and hint text without shifting buttons.
     cx.click(opt(0, 1));
+    assert_eq!(label(cx, ("chat.ask.progress", i)).as_deref(), Some("1/2"));
+    assert!(cx.find(("chat.ask.hint", i)).is_some());
     let tab0_after = cx.find(tab0_id.clone()).unwrap().bounds();
-    assert_eq!(
-        tab0_before.size.width, tab0_after.size.width,
-        "check icon uses reserved slot without reflowing tab"
+    assert!(
+        tab0_after.size.width <= ui::theme::chat::page_tab_max() + px(1.),
+        "answered capped tab stays inside max width: {tab0_after:?}"
     );
     let next_after_hint = cx.find(("chat.next", i)).unwrap().bounds();
     assert_eq!(
         next_before.top(),
         next_after_hint.top(),
-        "hint text uses reserved height without jumping buttons"
+        "hint text appears beside buttons without jumping them"
     );
 
     let tab1_before = cx.find(tab1_id.clone()).unwrap().bounds();
@@ -6895,12 +6906,17 @@ fn paged_question_card_keeps_tabs_buttons_and_hint_stable_at_narrow_130(cx: &mut
         tab1_before.size.width < ui::theme::chat::page_tab_max() - px(1.),
         "short header tab should not saturate page_tab_max: {tab1_before:?}"
     );
-    // Answering question 1 shows check icon in tab1 and swaps Next -> Send answer without shifting Skip all.
+    // Answering question 1 adds its check icon and swaps Next -> Send answer without shifting Skip all.
     cx.click(opt(1, 1));
+    assert_eq!(label(cx, ("chat.ask.progress", i)).as_deref(), Some("2/2"));
     let tab1_after = cx.find(tab1_id).unwrap().bounds();
-    assert_eq!(
-        tab1_before.size.width, tab1_after.size.width,
-        "short tab check icon uses reserved slot without reflowing"
+    assert!(
+        tab1_after.size.width > tab1_before.size.width,
+        "unanswered tab omits checkmark slot until answered: {tab1_before:?} vs {tab1_after:?}"
+    );
+    assert!(
+        tab1_after.right() <= card.right() + px(1.),
+        "answered short tab stays inside narrow card: {tab1_after:?} vs {card:?}"
     );
     let send_after = cx.find(("chat.allow", i)).unwrap().bounds();
     let skip_after = cx.find(("chat.deny", i)).unwrap().bounds();
@@ -7587,7 +7603,7 @@ fn approval_with_200_line_command_question_card_and_composer_stay_reachable_at_7
 
     // Tall multi-option question card keeps header and Skip/Next inside chat.items.
     say(cx, "question two");
-    let q = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let q = index_of(cx, "Questions:");
     let solo = cx.sb.solo().display().to_string();
     cx.update(|_, cx| {
         let session = chat::find(&solo, 0, cx)
@@ -7880,4 +7896,303 @@ fn reveal_is_absent_in_a_remote_chat(cx: &mut TestAppContext) {
     app.press("secondary-shift-r");
     settle(app);
     assert!(recorded.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn resolved_asks_fold_to_one_line_with_tooltip_and_expand_on_click(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, ASK);
+    let i = index_of(cx, "Allow Run: rm -rf build waiting");
+    cx.click(("chat.allow", i));
+    wait_until(cx, |cx| items(cx)[i].ends_with("allowed"));
+    idle(cx);
+
+    let row = cx.find(("chat.item", i)).unwrap().bounds();
+    assert!(
+        row.size.height <= ui::theme::chat::status() + px(1.),
+        "answered tool ask folds to one line: {row:?}"
+    );
+    assert_eq!(
+        label(cx, ("chat.ask.toggle", i)).as_deref(),
+        Some("Allowed Run: rm -rf build")
+    );
+    assert!(
+        description(cx, ("chat.ask.toggle", i))
+            .is_some_and(|tip| tip.contains("solo") && tip.contains("allowed"))
+    );
+    assert!(cx.find(("chat.ask.input", i)).is_none());
+
+    cx.click(("chat.ask.toggle", i));
+    wait_until(cx, |cx| cx.find(("chat.ask.input", i)).is_some());
+    assert!(cx.find(("chat.ask.place", i)).is_some());
+    cx.click(("chat.ask.toggle", i));
+    wait_until(cx, |cx| cx.find(("chat.ask.input", i)).is_none());
+
+    say(cx, "question two");
+    let q = index_of(cx, "Questions:");
+    cx.click(SharedString::from(format!("chat.option.{q}.0.1")));
+    cx.click(SharedString::from(format!("chat.option.{q}.1.0")));
+    cx.click(("chat.allow", q));
+    wait_until(cx, |cx| items(cx)[q].ends_with("answered"));
+    idle(cx);
+
+    let q_row = cx.find(("chat.item", q)).unwrap().bounds();
+    assert!(
+        q_row.size.height <= ui::theme::chat::status() + px(1.),
+        "answered multi-question ask folds to one line: {q_row:?}"
+    );
+    assert_eq!(
+        label(cx, ("chat.ask.toggle", q)).as_deref(),
+        Some("Answered 2 questions")
+    );
+    assert!(
+        cx.find(SharedString::from(format!("chat.option.{q}.0.1")))
+            .is_none()
+    );
+    cx.click(("chat.ask.toggle", q));
+    wait_until(cx, |cx| {
+        cx.find(SharedString::from(format!("chat.option.{q}.0.1")))
+            .is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn active_ask_and_mission_cards_inline_place_and_move_metadata_to_tooltips(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    let solo = cx.sb.solo().display().to_string();
+    say(cx, ASK);
+    let i = index_of(cx, "Allow Run: rm -rf build waiting");
+    let title_b = cx.find(("chat.ask.title", i)).unwrap().bounds();
+    let place_b = cx.find(("chat.ask.place", i)).unwrap().bounds();
+    assert!(
+        (title_b.center().y - place_b.center().y).abs() <= px(4.),
+        "place sits inline on header row: {title_b:?} vs {place_b:?}"
+    );
+    assert_eq!(
+        description(cx, ("chat.ask.place", i)).as_deref(),
+        Some(solo.as_str())
+    );
+    assert_eq!(
+        description(cx, ("chat.ask.title", i)).as_deref(),
+        Some(format!("Requested by {}", CLAUDE.name).as_str())
+    );
+    cx.click(("chat.deny", i));
+    idle(cx);
+
+    let brief = json!({
+        "goal": "Ship the compact card",
+        "limits": "Stay in scope",
+        "acceptance": "Tests pass",
+        "verification": "cargo test",
+        "workers": [
+            {"repo": "/src/app", "brief": "Tidy readme\nsecond line", "agent": {"model": "opus"}},
+            {"brief": "Refactor the entire configuration loader cleanly"}
+        ],
+        "loops": [{"repo": "/src/api", "branch": "stage", "steps": [], "budget": 900}]
+    });
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            s.items.push(Item::Ask {
+                id: "mission-1".into(),
+                tool: Tool {
+                    id: "mission-1".into(),
+                    kind: Some("mission".into()),
+                    title: Some("Approve mission scope, version 1".into()),
+                    input: Some(json!({"brief": brief})),
+                    ..Tool::default()
+                },
+                always: None,
+                questions: vec![],
+                answer: Answer::Waiting,
+            });
+            cx.notify();
+        });
+    });
+    let m = index_of(cx, "Approve mission scope");
+    let worker_id = SharedString::from(format!("chat.ask.worker.{m}.0"));
+    let single_worker_id = SharedString::from(format!("chat.ask.worker.{m}.1"));
+    let loop_id = SharedString::from(format!("chat.ask.loop.{m}.0"));
+    assert_eq!(
+        label(cx, worker_id.clone()).as_deref(),
+        Some("app — Tidy readme")
+    );
+    assert!(
+        description(cx, worker_id).is_some_and(
+            |tip| tip.contains("Tidy readme\nsecond line") && tip.contains("Agent: opus")
+        ),
+        "worker tooltip carries full brief and agent choice"
+    );
+    assert_eq!(
+        description(cx, single_worker_id).as_deref(),
+        Some("Refactor the entire configuration loader cleanly")
+    );
+    assert_eq!(
+        label(cx, loop_id.clone()).as_deref(),
+        Some("api · stage — 0 steps")
+    );
+    assert!(
+        description(cx, loop_id).is_some_and(
+            |tip| tip.contains("api · stage — 0 steps") && tip.contains("Budget: 900 tokens")
+        ),
+        "loop tooltip carries full label and token budget"
+    );
+    let folded = label(cx, ("chat.ask.input", m)).unwrap();
+    assert!(
+        !folded.contains("Limits"),
+        "secondary prose stays folded: {folded}"
+    );
+    cx.click(("chat.ask.more", m));
+    let expanded = label(cx, ("chat.ask.input", m)).unwrap();
+    assert!(expanded.contains("Limits: Stay in scope"), "{expanded}");
+}
+
+#[gpui_kit::test]
+fn question_card_hides_empty_header_and_hint_and_shows_inline_progress(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let solo = cx.sb.solo().display().to_string();
+    say(cx, "question");
+    let i = index_of(cx, "Question:");
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            if let Some(Item::Ask { questions, .. }) = s
+                .items
+                .iter_mut()
+                .rev()
+                .find(|it| matches!(it, Item::Ask { .. }))
+            {
+                questions[0].header.clear();
+            }
+            cx.notify();
+        });
+    });
+    settle(cx);
+    assert!(
+        cx.find(SharedString::from(format!("chat.question.header.{i}.0")))
+            .is_none(),
+        "empty single-question header is hidden"
+    );
+    cx.click(("chat.deny", i));
+    idle(cx);
+
+    say(cx, "question two");
+    let q = index_of(cx, "Questions:");
+    let title_b = cx.find(("chat.ask.title", q)).unwrap().bounds();
+    let progress_b = cx.find(("chat.ask.progress", q)).unwrap().bounds();
+    assert_eq!(label(cx, ("chat.ask.progress", q)).as_deref(), Some("0/2"));
+    assert!(
+        (title_b.center().y - progress_b.center().y).abs() <= px(4.),
+        "N/M progress sits inline in header: {title_b:?} vs {progress_b:?}"
+    );
+    assert!(cx.find(("chat.ask.hint", q)).is_none());
+    cx.click(SharedString::from(format!("chat.option.{q}.0.0")));
+    assert_eq!(label(cx, ("chat.ask.progress", q)).as_deref(), Some("1/2"));
+    assert!(cx.find(("chat.ask.hint", q)).is_some());
+    cx.click(("chat.deny", q));
+    idle(cx);
+}
+
+#[gpui_kit::test]
+fn trust_banner_stays_compact_wraps_short_items_and_moves_policy_to_tooltip_and_expand(
+    cx: &mut TestAppContext,
+) {
+    let two_hooks = json!({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "echo one"},
+        {"type": "command", "command": "echo two"}
+    ]}]}})
+    .to_string();
+    let cx = &mut open_seeded(cx, |sb| {
+        let solo = sb.solo();
+        write(&solo, [(".claude/settings.json", two_hooks.as_str())]);
+        sb.git(&solo, &["add", "."]);
+        sb.git(&solo, &["commit", "-qm", "hooks"]);
+    });
+    cx.simulate_resize(size(px(900.), px(720.)));
+    wait_until(cx, |cx| cx.find("chat.trust").is_some());
+
+    let panel = cx.find("chat").unwrap().bounds();
+    let trust = cx.find("chat.trust").unwrap().bounds();
+    let trust_items = cx.find("chat.trust.items").unwrap().bounds();
+    assert!(
+        trust.size.height <= panel.size.height * 0.25 + px(1.),
+        "trust banner capped at 25% panel height: {trust:?} vs {panel:?}"
+    );
+    assert!(
+        trust_items.size.height <= ui::theme::chat::control() + px(1.),
+        "two short trust items wrap onto one row: {trust_items:?}"
+    );
+    let later = cx.find("chat.trust.later").unwrap().bounds();
+    let accept = cx.find("chat.trust.accept").unwrap().bounds();
+    assert!(
+        (later.center().y - accept.center().y).abs() <= px(2.),
+        "Not now and Trust sit inline on the header row: {later:?} vs {accept:?}"
+    );
+    assert!(
+        later.top() - trust.top() <= ui::theme::space::MD + px(1.),
+        "actions sit in the header row, not a bottom footer: {later:?} vs {trust:?}"
+    );
+    assert!(cx.find("chat.trust.details").is_none());
+    assert!(
+        description(cx, "chat.trust.policy")
+            .is_some_and(|tip| tip.contains("CLAUDE.md") && tip.contains("future versions")),
+        "policy tooltip carries full trust explanation"
+    );
+    cx.click("chat.trust.policy");
+    wait_until(cx, |cx| cx.find("chat.trust.details").is_some());
+    assert_eq!(cx.find("chat.trust.policy").unwrap().expanded(), Some(true));
+    assert!(
+        label(cx, "chat.trust.details")
+            .is_some_and(|d| d.contains("CLAUDE.md") && d.contains("future versions"))
+    );
+}
+
+#[gpui_kit::test]
+fn trust_banner_keeps_policy_visible_with_many_items(cx: &mut TestAppContext) {
+    let six_hooks: Vec<_> = (1..=6)
+        .map(|n| json!({"type": "command", "command": format!("echo hook-{n}")}))
+        .collect();
+    let settings = json!({"hooks": {"Stop": [{"hooks": six_hooks}]}}).to_string();
+    let cx = &mut open_seeded(cx, |sb| {
+        let solo = sb.solo();
+        write(&solo, [(".claude/settings.json", settings.as_str())]);
+        sb.git(&solo, &["add", "."]);
+        sb.git(&solo, &["commit", "-qm", "many hooks"]);
+    });
+    for h in [720., 480.] {
+        cx.simulate_resize(size(px(900.), px(h)));
+        wait_until(cx, |cx| cx.find("chat.trust.policy").is_some());
+        settle(cx);
+
+        let panel = cx.find("chat").unwrap().bounds();
+        let trust = cx.find("chat.trust").unwrap().bounds();
+        let trust_items = cx.find("chat.trust.items").unwrap().bounds();
+        let policy = cx.find("chat.trust.policy").unwrap().bounds();
+        assert!(
+            trust.size.height <= panel.size.height * 0.25 + px(1.),
+            "trust banner capped at 25% of {h}px panel: {trust:?} vs {panel:?}"
+        );
+        assert!(
+            trust_items.size.height <= ui::theme::chat::TRUST_ITEMS_MAX + px(1.),
+            "trust items stay within TRUST_ITEMS_MAX at {h}px: {trust_items:?}"
+        );
+        assert!(
+            policy.bottom() <= trust.bottom() + px(1.),
+            "policy row stays visible inside trust banner at {h}px: {policy:?} vs {trust:?}"
+        );
+    }
+    cx.click("chat.trust.policy");
+    wait_until(cx, |cx| cx.find("chat.trust.details").is_some());
 }

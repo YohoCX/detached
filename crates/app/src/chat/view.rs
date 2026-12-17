@@ -233,6 +233,8 @@ pub struct ChatView {
     expanded_thoughts: HashSet<(EntityId, usize)>,
     /// Ask cards whose folded input is expanded, by ask id.
     expanded_asks: HashSet<String>,
+    open_resolved_asks: HashSet<String>,
+    trust_details_open: bool,
     transcript: Option<Rc<Transcript>>,
     texts: HashMap<(EntityId, usize), (SharedString, Entity<Markdown>)>,
     picked: HashMap<String, Vec<Choice>>,
@@ -424,6 +426,8 @@ impl ChatView {
             outputs: HashSet::new(),
             expanded_thoughts: HashSet::new(),
             expanded_asks: HashSet::new(),
+            open_resolved_asks: HashSet::new(),
+            trust_details_open: false,
             transcript: None,
             texts: HashMap::new(),
             picked: HashMap::new(),
@@ -2867,7 +2871,6 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// A permission prompt or the agent's questions, with the buttons that answer them.
     #[allow(clippy::too_many_arguments)]
     fn ask(
         &self,
@@ -2920,16 +2923,17 @@ impl ChatView {
         let name = self.session.read(cx).provider.name;
         let tool_title = tool_title_in(tool, Some(&session_repo), None).unwrap_or_default();
         let title = match (council, assembly, asking) {
-            (true, _, _) => format!("{name} asks to start a Council"),
-            (_, true, _) => format!("{name} asks to assemble this session"),
-            _ if work => format!("{name} asks to start a worker"),
-            _ if define => format!("{name} asks to define a process"),
-            _ if finish_session => format!("{name} asks to finish this session"),
-            _ if resume_plan => format!("{name} asks to continue the plan loop"),
-            _ if plan => format!("{name} asks to start a plan loop"),
-            _ if brief.is_some() => format!("{name} asks to approve the mission scope"),
-            (_, _, true) => format!("{name} asks to use {}", kind(tool)),
-            _ => format!("{name} asks"),
+            (true, _, _) => "Start Council".into(),
+            (_, true, _) => "Assemble session".into(),
+            _ if work => "Start worker".into(),
+            _ if define => "Define process".into(),
+            _ if finish_session => "Finish session".into(),
+            _ if resume_plan => "Continue plan loop".into(),
+            _ if plan => "Start plan loop".into(),
+            _ if brief.is_some() => "Approve mission scope".into(),
+            (_, _, true) => format!("Allow {}", kind(tool)),
+            _ if questions.len() > 1 => "Questions".into(),
+            _ => "Question".into(),
         };
         let repo = tool
             .input
@@ -2937,7 +2941,7 @@ impl ChatView {
             .and_then(|input| input["repo"].as_str())
             .filter(|_| define);
         let (place, place_path) = match repo {
-            Some(path) => (format!("Repository · {path}"), path.to_owned()),
+            Some(path) => (folder_name(path).to_string(), path.to_owned()),
             None => self.ask_place(cx),
         };
         let state = if define {
@@ -2963,27 +2967,15 @@ impl ChatView {
         } else {
             state.to_string()
         };
-        let place_row = div()
-            .id(("chat.ask.place", i))
-            .test_support()
-            .aria_label(SharedString::from(place.clone()))
-            .min_w_0()
-            .truncate()
-            .text_size(text::small())
-            .text_color(t.muted)
-            .tooltip(move |window, cx| Tooltip::new(place_path.clone()).build(window, cx))
-            .child(place);
         let said = if council {
-            council_lines(tool)
+            let checkout = super::chat_place(self.session.read(cx), cx);
+            council_lines(tool, Some(&checkout))
         } else if assembly {
             assembly_lines(tool)
         } else {
             vec![]
         };
         let detail_lines: String = said.iter().map(|l| format!(" {l}")).collect();
-        let lines = said
-            .into_iter()
-            .map(|l| div().text_size(text::small()).text_color(t.muted).child(l));
         let detail = if tool_title.is_empty() && asking {
             tool.input
                 .as_ref()
@@ -2992,6 +2984,136 @@ impl ChatView {
         } else {
             tool_title.clone()
         };
+        let open = answer == Answer::Waiting;
+        let resolved_open = !open && self.open_resolved_asks.contains(id);
+        let ask_file = self.file_of(&kind(tool), &self::title(tool), tool, cx);
+        let local = self.session.read(cx).scope().is_local();
+        let attach_file_menu = |mut el: ObservedElement<Stateful<Div>>,
+                                window: &mut Window,
+                                cx: &mut Context<Self>| {
+            if let Some(loc) = ask_file {
+                let abs = ui::menu::checkout_path(&loc.repo, &loc.path);
+                let path = PathBuf::from(&abs);
+                let ask_focus = keyed_focus(format!("chat.ask.focus.{id}"), false, window, cx);
+                if local {
+                    files::bind_reveal(&ask_focus, RevealTarget::Path(path.clone()), cx);
+                } else {
+                    files::unbind_reveal(&ask_focus, cx);
+                }
+                el = el
+                    .relative()
+                    .track_focus(&ask_focus)
+                    .on_context_menu(move |_| {
+                        let mut menu = ui::Menu::default().item("Open", {
+                            let loc = loc.clone();
+                            move |_, cx| kernel::nav::open(cx, loc.clone())
+                        });
+                        if local {
+                            menu = menu
+                                .item(files::REVEAL_LABEL, files::reveal_menu_item(path.clone()));
+                        }
+                        menu.separator()
+                            .item("Copy Path", ui::menu::copy_path(&abs))
+                    });
+            }
+            el.into_any_element()
+        };
+        let item_aria = SharedString::from(format!("{title}: {detail}{detail_lines} {state}"));
+        let resolved_toggle = (!open).then(|| {
+            let summary = resolved_ask_summary(
+                answer,
+                tool,
+                &tool_title,
+                questions.len(),
+                brief.is_some(),
+                resume_plan,
+            );
+            let (icon_color, icon) = match answer {
+                Answer::Once | Answer::Always | Answer::Auto => (t.success, Icon::Check),
+                Answer::Rejected => (t.muted, Icon::Close),
+                _ => (t.muted, Icon::Minus),
+            };
+            let tip = format!("{summary} · {place} · {state}");
+            let tip_for_tt = tip.clone();
+            let (me, ask_id) = (self.me.clone(), id.to_string());
+            ui::pressable(("chat.ask.toggle", i))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(SharedString::from(summary.clone()))
+                .aria_description(SharedString::from(tip))
+                .aria_expanded(resolved_open)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .h(size::status())
+                .gap(space::SM)
+                .px(space::MD)
+                .rounded(radius::WIDGET)
+                .text_size(text::small())
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover).text_color(t.fg))
+                .tooltip(move |window, cx| Tooltip::new(tip_for_tt.clone()).build(window, cx))
+                .on_hint_click(move |_, _, cx| {
+                    me.update(cx, |this, cx| {
+                        if !this.open_resolved_asks.remove(&ask_id) {
+                            this.open_resolved_asks.insert(ask_id.clone());
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .child(ui::icon_slot(
+                    div()
+                        .text_color(icon_color)
+                        .child(icon.size(control::SMALL_ICON)),
+                ))
+                .child(
+                    div()
+                        .id(("chat.ask.title", i))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(summary),
+                )
+                .child(ui::icon_slot(
+                    if resolved_open {
+                        Icon::Down
+                    } else {
+                        Icon::Chevron
+                    }
+                    .size(control::SMALL_ICON),
+                ))
+        });
+        if !open && !resolved_open {
+            let row = div()
+                .id(("chat.item", i))
+                .test_support()
+                .aria_label(item_aria)
+                .w_full()
+                .min_w_0()
+                .children(resolved_toggle);
+            return attach_file_menu(row, window, cx);
+        }
+        let place_tip = place_path.clone();
+        let place_row = div()
+            .id(("chat.ask.place", i))
+            .test_support()
+            .aria_label(SharedString::from(place.clone()))
+            .aria_description(SharedString::from(place_path))
+            .flex_initial()
+            .min_w_0()
+            .when(open, |d| d.max_w(relative(0.5)))
+            .truncate()
+            .text_size(text::small())
+            .font_weight(FontWeight::NORMAL)
+            .text_color(t.muted)
+            .tooltip(move |window, cx| Tooltip::new(place_tip.clone()).build(window, cx))
+            .child(place);
+        let lines = said
+            .into_iter()
+            .map(|l| div().text_size(text::small()).text_color(t.muted).child(l));
         let diff = (asking && !council && !assembly)
             .then(|| ask_diff_in(tool, Some(&session_repo)))
             .flatten();
@@ -3093,35 +3215,116 @@ impl ChatView {
                 .children(toggle.map(&more))
         });
         let mission_block = brief.map(|brief| {
-            let (summary, mut sections) = mission_sections(&brief);
-            let toggle = (sections.len() > 1)
+            let layout = mission_layout(&brief);
+            let toggle = (!layout.secondary.is_empty())
                 .then(|| more(if expanded { "Show less" } else { "Show more" }.into()));
-            if !expanded {
-                sections.truncate(1);
-            }
-            let summary = (!expanded && !summary.is_empty()).then_some(summary);
-            let aria = sections
+            let mut aria_parts: Vec<String> = layout
+                .primary
                 .iter()
-                .map(|(label, value)| format!("{label}\n{value}"))
-                .chain(summary.clone())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let sections = sections.into_iter().map(|(label, value)| {
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect();
+            for w in &layout.workers {
+                aria_parts.push(format!("Worker: {}", w.label));
+            }
+            for p in &layout.loops {
+                aria_parts.push(format!("Plan loop: {}", p.label));
+            }
+            if expanded {
+                for (k, v) in &layout.secondary {
+                    aria_parts.push(format!("{k}: {v}"));
+                }
+            }
+            let aria = aria_parts.join("\n");
+            let kv = |(k, v): (String, String)| {
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(space::XXS)
+                    .items_start()
+                    .gap(space::SM)
+                    .min_w_0()
                     .child(
                         div()
+                            .flex_none()
+                            .w(size::mission_key())
                             .text_size(text::small())
                             .text_color(t.muted)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(label),
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(k),
                     )
-                    .child(div().whitespace_normal().child(value))
-            });
-            let summary =
-                summary.map(|s| div().text_size(text::small()).text_color(t.muted).child(s));
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(text::small())
+                            .whitespace_normal()
+                            .child(v),
+                    )
+            };
+            let item_group = |kind_id: &'static str,
+                              label: &'static str,
+                              items: Vec<MissionItem>| {
+                (!items.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(space::SM)
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(size::mission_key())
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .flex_col()
+                                .gap(space::XXS)
+                                .min_w_0()
+                                .children(items.into_iter().enumerate().map(|(idx, item)| {
+                                    let row_id = SharedString::from(format!("{kind_id}.{i}.{idx}"));
+                                    let tip = item.tip.clone();
+                                    div()
+                                        .id(row_id)
+                                        .test_support()
+                                        .aria_label(SharedString::from(item.label.clone()))
+                                        .when_some(tip, |d, tip| {
+                                            let tt = tip.clone();
+                                            d.aria_description(SharedString::from(tip)).tooltip(
+                                                move |window, cx| {
+                                                    Tooltip::new(tt.clone()).build(window, cx)
+                                                },
+                                            )
+                                        })
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text::small())
+                                        .child(item.label)
+                                })),
+                        )
+                })
+            };
+            let workers_label = if layout.workers.len() == 1 {
+                "Worker"
+            } else {
+                "Workers"
+            };
+            let loops_label = if layout.loops.len() == 1 {
+                "Plan loop"
+            } else {
+                "Plan loops"
+            };
+            let primary_rows = layout.primary.into_iter().map(&kv);
+            let workers_row = item_group("chat.ask.worker", workers_label, layout.workers);
+            let loops_row = item_group("chat.ask.loop", loops_label, layout.loops);
+            let secondary_rows = if expanded {
+                layout.secondary.into_iter().map(&kv).collect()
+            } else {
+                Vec::new()
+            };
             div()
                 .flex()
                 .flex_col()
@@ -3135,13 +3338,14 @@ impl ChatView {
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .gap(space::SM)
-                        .children(sections)
-                        .children(summary),
+                        .gap(space::XS)
+                        .children(primary_rows)
+                        .children(workers_row)
+                        .children(loops_row)
+                        .children(secondary_rows),
                 )
                 .children(toggle)
         });
-        let open = answer == Answer::Waiting;
         let always_note = open.then_some(always).flatten().map(|rule| {
             let text = format!("Always allows {rule}.");
             div()
@@ -3214,10 +3418,9 @@ impl ChatView {
                         .test_support()
                         .gap(space::XS)
                         .when(q == page, |b| b.bg(t.active_bg).text_color(t.fg))
-                        .child(
-                            ui::icon_slot(Icon::Check.size(control::SMALL_ICON))
-                                .when(!answered(q), |d| d.invisible()),
-                        )
+                        .when(answered(q), |b| {
+                            b.child(ui::icon_slot(Icon::Check.size(control::SMALL_ICON)))
+                        })
                         .on_hint_click(turn(q))
                 }))
         });
@@ -3314,9 +3517,11 @@ impl ChatView {
                     .flex()
                     .flex_col()
                     .gap(space::SM)
-                    .when(!paged, |d| {
+                    .when(!paged && !question.header.is_empty(), |d| {
                         d.child(
                             div()
+                                .id(SharedString::from(format!("chat.question.header.{i}.{q}")))
+                                .test_support()
                                 .min_w_0()
                                 .truncate()
                                 .text_size(text::small())
@@ -3463,88 +3668,105 @@ impl ChatView {
                 }
             }
         });
-        let hint = (paged && interactive).then(|| {
-            let msg = if !answered(page) && self.ask_needs_answer.as_deref() == Some(id) {
-                Some((
-                    t.warning,
-                    SharedString::from("Choose an option or enter an answer to continue."),
-                ))
-            } else if answered_count > 0 {
-                Some((
-                    t.muted,
-                    SharedString::from(format!(
-                        "Skip all discards {answered_count} entered answers."
-                    )),
-                ))
-            } else {
-                None
-            };
-            div()
-                .h(size::ask_hint())
-                .flex()
-                .items_center()
-                .min_w_0()
-                .text_size(text::small())
-                .children(msg.map(|(color, text)| {
-                    let tip = text.clone();
-                    div()
-                        .id(("chat.ask.hint", i))
-                        .min_w_0()
-                        .truncate()
-                        .text_color(color)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .child(text)
-                }))
-        });
+        let hint = (paged && interactive)
+            .then(|| {
+                if !answered(page) && self.ask_needs_answer.as_deref() == Some(id) {
+                    Some((
+                        t.warning,
+                        SharedString::from("Choose an option or enter an answer to continue."),
+                    ))
+                } else if answered_count > 0 {
+                    let unit = if answered_count == 1 {
+                        "answer"
+                    } else {
+                        "answers"
+                    };
+                    Some((
+                        t.muted,
+                        SharedString::from(format!(
+                            "Skip all discards {answered_count} entered {unit}."
+                        )),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .flatten()
+            .map(|(color, text)| {
+                let tip = text.clone();
+                div()
+                    .id(("chat.ask.hint", i))
+                    .test_support()
+                    .aria_label(text.clone())
+                    .h(size::ask_hint())
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::small())
+                    .text_color(color)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(text)
+            });
         let max_h = if pane_h > Pixels::ZERO {
             pane_h
         } else {
             window.viewport_size().height * 0.55
         };
-        let header = div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .px(space::LG)
-            .pt(space::MD)
-            .pb(space::SM)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui::signal_dot(ui::Signal::Wait, cx).when(!open, |d| d.invisible()))
-                    .child(
-                        div()
-                            .id(("chat.ask.title", i))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(title.clone()),
-                    ),
-            );
+        let progress = paged.then(|| {
+            let text = format!("{answered_count}/{}", questions.len());
+            div()
+                .id(("chat.ask.progress", i))
+                .test_support()
+                .aria_label(SharedString::from(text.clone()))
+                .flex_none()
+                .text_size(text::small())
+                .font_weight(FontWeight::NORMAL)
+                .text_color(t.muted)
+                .child(text)
+        });
+        let mut place_row = Some(place_row);
+        let title_tip = format!("Requested by {name}");
+        let header = open.then(|| {
+            let tt = title_tip.clone();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::SM)
+                .min_w_0()
+                .px(space::LG)
+                .pt(space::MD)
+                .pb(space::SM)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(ui::signal_dot(ui::Signal::Wait, cx))
+                .child(
+                    div()
+                        .id(("chat.ask.title", i))
+                        .test_support()
+                        .aria_label(SharedString::from(title.clone()))
+                        .aria_description(SharedString::from(title_tip))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(move |window, cx| Tooltip::new(tt.clone()).build(window, cx))
+                        .child(title.clone()),
+                )
+                .children(progress)
+                .children(place_row.take())
+        });
         let body = div()
             .flex()
             .flex_col()
             .gap(space::MD)
             .px(space::LG)
+            .when(!open, |d| d.pt(space::MD))
             .pb(space::MD)
-            .child(place_row)
+            .children(place_row.take())
             .children(header_detail)
             .children(input_block)
             .children(mission_block)
             .children(lines)
-            .when(paged, |d| {
-                d.child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(format!("{answered_count} of {} answered", questions.len())),
-                )
-            })
             .children(tabs)
             .when(!rows.is_empty(), |d| {
                 d.child(div().flex().flex_col().gap(space::LG).children(rows))
@@ -3575,48 +3797,42 @@ impl ChatView {
                 })
                 .into_any_element()
         });
-        let ask_file = self.file_of(&kind(tool), &self::title(tool), tool, cx);
-        let local = self.session.read(cx).scope().is_local();
-        let mut card = div()
-            .id(("chat.item", i))
-            .test_support()
-            .aria_label(SharedString::from(format!(
-                "{title}: {detail}{detail_lines} {state}"
-            )))
-            .flex()
-            .flex_col()
-            .max_h(max_h)
-            .overflow_hidden()
-            .rounded(radius::FIELD)
-            .bg(t.card)
-            .child(header)
-            .child(ui::pinned(body, footer, cx));
-        if let Some(loc) = ask_file {
-            let abs = ui::menu::checkout_path(&loc.repo, &loc.path);
-            let path = PathBuf::from(&abs);
-            let ask_focus = keyed_focus(format!("chat.ask.focus.{id}"), false, window, cx);
-            if local {
-                files::bind_reveal(&ask_focus, RevealTarget::Path(path.clone()), cx);
-            } else {
-                files::unbind_reveal(&ask_focus, cx);
-            }
-            card = card
-                .relative()
-                .track_focus(&ask_focus)
-                .on_context_menu(move |_| {
-                    let mut menu = ui::Menu::default().item("Open", {
-                        let loc = loc.clone();
-                        move |_, cx| kernel::nav::open(cx, loc.clone())
-                    });
-                    if local {
-                        menu =
-                            menu.item(files::REVEAL_LABEL, files::reveal_menu_item(path.clone()));
-                    }
-                    menu.separator()
-                        .item("Copy Path", ui::menu::copy_path(&abs))
-                });
+        if open {
+            let card = div()
+                .id(("chat.item", i))
+                .test_support()
+                .aria_label(item_aria)
+                .flex()
+                .flex_col()
+                .max_h(max_h)
+                .overflow_hidden()
+                .rounded(radius::FIELD)
+                .bg(t.card)
+                .children(header)
+                .child(ui::pinned(body, footer, cx));
+            attach_file_menu(card, window, cx)
+        } else {
+            let details = div()
+                .flex()
+                .flex_col()
+                .max_h(max_h)
+                .overflow_hidden()
+                .rounded(radius::FIELD)
+                .bg(t.card)
+                .child(ui::pinned(body, footer, cx));
+            let row = div()
+                .id(("chat.item", i))
+                .test_support()
+                .aria_label(item_aria)
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .w_full()
+                .min_w_0()
+                .children(resolved_toggle)
+                .child(details);
+            attach_file_menu(row, window, cx)
         }
-        card.into_any_element()
     }
 
     fn ask_place(&self, cx: &App) -> (String, String) {
@@ -4138,11 +4354,14 @@ impl ChatView {
             RepoTrust::IsolateUntrusted => "Until you trust them, sessions here load only your own settings, so the repo's CLAUDE.md and .claude are skipped too.".to_string(),
             RepoTrust::RequireTrust => format!("{} loads them itself, so it runs here only once you trust them.", chat.provider.name),
         };
-        let small = |text: &str| {
-            div()
-                .text_size(text::small())
-                .text_color(t.muted)
-                .child(text.to_string())
+        let scope_note = "Trusting covers these files as they are; a change asks again. It also trusts future versions of the scripts they run.";
+        let full_policy = format!("{until} {scope_note}");
+        let brief_policy = match chat.provider.repo_trust {
+            RepoTrust::IsolateUntrusted => "Skipped until trusted · changes ask again".to_string(),
+            RepoTrust::RequireTrust => format!(
+                "{} waits until trusted · changes ask again",
+                chat.provider.name
+            ),
         };
         let review = |accept| {
             let (chat, fingerprint) = (self.session.clone(), p.fingerprint.clone());
@@ -4157,71 +4376,141 @@ impl ChatView {
                 );
             }
         };
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::SM)
-            .min_w_0()
-            .px(space::LG)
-            .pt(space::LG)
-            .pb(space::SM)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(ui::signal_dot(ui::Signal::Wait, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child("This repo's agent settings would run"),
-            );
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .px(space::LG)
-            .pb(space::MD)
-            .when(!p.items.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("chat.trust.items")
-                        .test_support()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XXS)
-                        .max_h(size::TRUST_ITEMS_MAX)
-                        .overflow_y_scroll()
-                        .children(p.items.iter().map(|i| {
-                            div()
-                                .text_size(text::small())
-                                .font_family(theme::mono(cx))
-                                .child(i.clone())
-                        })),
-                )
-            })
-            .child(small(&until))
-            .child(small(
-                "Trusting covers these files as they are; a change asks again. It also trusts future versions of the scripts they run.",
-            ));
-        let footer = super::connected(chat, cx).then(|| {
+        let actions = super::connected(chat, cx).then(|| {
             div()
                 .flex()
-                .flex_wrap()
-                .justify_end()
-                .gap(space::MD)
-                .px(space::LG)
-                .py(space::SM)
+                .flex_none()
+                .items_center()
+                .gap(space::XS)
                 .child(
                     ui::button("chat.trust.later", "Not now", cx)
                         .test_support()
                         .on_hint_click(review(false)),
                 )
                 .child(
-                    ui::primary_button("chat.trust.accept", "Trust these settings", cx)
+                    ui::primary_button("chat.trust.accept", "Trust", cx)
                         .test_support()
                         .on_hint_click(review(true)),
                 )
-                .into_any_element()
         });
+        let header = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(space::SM)
+            .min_w_0()
+            .px(space::MD)
+            .pt(space::SM)
+            .pb(space::XS)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .gap(space::SM)
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(ui::signal_dot(ui::Signal::Wait, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child("Repo agent settings"),
+                    ),
+            )
+            .children(actions);
+        let items_max =
+            size::TRUST_ITEMS_MAX.min((max_h - size::control() * 3.).max(size::control()));
+        let items = (!p.items.is_empty()).then(|| {
+            let wrap = p.items.len() <= 3;
+            div()
+                .id("chat.trust.items")
+                .test_support()
+                .flex()
+                .map(|d| match wrap {
+                    true => d.flex_wrap().gap_x(space::SM).gap_y(space::XXS),
+                    false => d
+                        .flex_col()
+                        .gap(space::XXS)
+                        .max_h(items_max)
+                        .overflow_y_scroll(),
+                })
+                .children(p.items.iter().map(|i| {
+                    div()
+                        .min_w_0()
+                        .text_size(text::small())
+                        .font_family(theme::mono(cx))
+                        .when(wrap, |d| {
+                            d.px(space::SM)
+                                .py(space::XXS)
+                                .rounded(radius::BADGE)
+                                .bg(t.card_inset)
+                                .whitespace_normal()
+                        })
+                        .child(i.clone())
+                }))
+        });
+        let details_open = self.trust_details_open;
+        let me = self.me.clone();
+        let tip = full_policy.clone();
+        let policy = ui::pressable("chat.trust.policy")
+            .test_support()
+            .role(Role::Button)
+            .aria_label(SharedString::from(brief_policy.clone()))
+            .aria_description(SharedString::from(full_policy.clone()))
+            .aria_expanded(details_open)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::XS)
+            .min_w_0()
+            .text_size(text::small())
+            .text_color(t.muted)
+            .cursor_pointer()
+            .hover(|s| s.text_color(t.fg))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_hint_click(move |_, _, cx| {
+                me.update(cx, |this, cx| {
+                    this.trust_details_open = !this.trust_details_open;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .child(div().flex_1().min_w_0().truncate().child(brief_policy))
+            .child(ui::icon_slot(
+                if details_open {
+                    Icon::Down
+                } else {
+                    Icon::Chevron
+                }
+                .size(control::SMALL_ICON),
+            ));
+        let body = div()
+            .id("chat.trust.body")
+            .flex()
+            .flex_initial()
+            .flex_col()
+            .gap(space::XS)
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(space::MD)
+            .pb(space::SM)
+            .children(items)
+            .child(policy)
+            .when(details_open, |d| {
+                d.child(
+                    div()
+                        .id("chat.trust.details")
+                        .test_support()
+                        .aria_label(SharedString::from(full_policy.clone()))
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .whitespace_normal()
+                        .child(full_policy),
+                )
+            });
         let card = div()
             .id("chat.trust")
             .test_support()
@@ -4238,7 +4527,7 @@ impl ChatView {
             .rounded(radius::FIELD)
             .bg(t.card)
             .child(header)
-            .child(ui::pinned(body, footer, cx));
+            .child(body);
         Some(card.into_any_element())
     }
 
@@ -5106,40 +5395,45 @@ fn estimate_lines(input: &Value) -> Vec<String> {
     } else {
         "needs multiple contexts"
     };
-    let mut lines = vec![format!(
-        "Scope · {} · ~{} · {} · {} · {context}",
+    let mut scope_parts = vec![
+        "Scope".to_string(),
         count(scope.items, "item"),
-        count(scope.files, "file"),
+        format!("~{}", count(scope.files, "file")),
         count(scope.repos, "repo"),
-        count(scope.owner_decisions, "owner decision"),
-    )];
-    if let Some(estimate) = input.get("estimate") {
-        let history =
-            match serde_json::from_value::<Estimate>(estimate.clone()) {
-                Ok(Estimate {
-                    duration_ms: Some(ms),
-                    samples,
-                    limit_share,
-                }) => {
-                    let duration = span((ms / 1000) as i64);
-                    let mut parts = vec![format!(
-                        "Estimated agent time · {duration} · {samples} comparable runs"
-                    )];
-                    if limit_share.is_empty() {
-                        parts.push("Limit share unavailable".into());
-                    }
-                    parts.extend(limit_share.into_iter().map(|(window, percent)| {
+    ];
+    if scope.owner_decisions > 0 {
+        scope_parts.push(count(scope.owner_decisions, "owner decision"));
+    }
+    scope_parts.push(context.into());
+    let mut lines = vec![scope_parts.join(" · ")];
+    if let Some(Ok(estimate)) = input
+        .get("estimate")
+        .map(|e| serde_json::from_value::<Estimate>(e.clone()))
+    {
+        match estimate {
+            Estimate {
+                duration_ms: Some(ms),
+                samples,
+                limit_share,
+            } => {
+                let duration = span((ms / 1000) as i64);
+                let mut parts = vec![format!(
+                    "Estimated agent time · {duration} · {samples} comparable runs"
+                )];
+                parts.extend(
+                    limit_share.into_iter().map(|(window, percent)| {
                         format!("About {percent:.2}% of the {window} limit")
-                    }));
-                    parts.join(" · ")
-                }
-                Ok(estimate) => format!(
-                    "{} of {MIN_ESTIMATE_RUNS} comparable runs for an estimate",
-                    estimate.samples
-                ),
-                Err(_) => "Run estimate unavailable".into(),
-            };
-        lines.push(history);
+                    }),
+                );
+                lines.push(parts.join(" · "));
+            }
+            Estimate { samples, .. } if samples > 0 => {
+                lines.push(format!(
+                    "{samples} of {MIN_ESTIMATE_RUNS} comparable runs for an estimate"
+                ));
+            }
+            _ => {}
+        }
     }
     lines
 }
@@ -5156,8 +5450,21 @@ fn format_field(k: &str, v: &Value) -> String {
     }
 }
 
-/// The mission brief as labelled sections, non-empty only, and a summary of its counts.
-fn mission_sections(b: &Brief) -> (String, Vec<(String, String)>) {
+#[derive(Debug, PartialEq, Eq)]
+struct MissionItem {
+    label: String,
+    tip: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MissionLayout {
+    primary: Vec<(String, String)>,
+    workers: Vec<MissionItem>,
+    loops: Vec<MissionItem>,
+    secondary: Vec<(String, String)>,
+}
+
+fn mission_layout(b: &Brief) -> MissionLayout {
     let count = |n: usize, unit| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
     let agent = |a: &AgentChoice| {
         [&a.provider, &a.model, &a.effort]
@@ -5167,64 +5474,180 @@ fn mission_sections(b: &Brief) -> (String, Vec<(String, String)>) {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let workers = b.workers.iter().map(|w| {
-        let brief = w.brief.lines().next().unwrap_or_default();
-        let line = match w.repo.as_deref() {
-            Some(repo) => format!("{} — {brief}", folder_name(repo)),
-            None => brief.to_string(),
-        };
-        match agent(&w.agent) {
-            a if a.is_empty() => line,
-            a => format!("{line} · {a}"),
-        }
-    });
-    let loops = b.loops.iter().map(|p| {
-        let line = format!(
-            "{} · {} — {}",
-            folder_name(&p.repo),
-            p.branch,
-            count(p.steps.len(), "step")
-        );
-        match p.budget {
-            Some(budget) => format!("{line}, budget {budget} tokens"),
-            None => line,
-        }
-    });
-    let summary = [
-        (b.workers.len(), "worker"),
-        (b.loops.len(), "plan loop"),
-        (b.decisions.len(), "decision"),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(n, unit)| count(n, unit))
-    .collect::<Vec<_>>()
-    .join(" · ");
-    let lines = |l: Vec<String>| l.join("\n");
-    let sections = [
-        ("Goal".into(), b.goal.clone()),
+    let workers = b
+        .workers
+        .iter()
+        .map(|w| {
+            let first = w.brief.lines().next().unwrap_or_default();
+            let label = match w.repo.as_deref() {
+                Some(repo) => format!("{} — {first}", folder_name(repo)),
+                None => first.to_string(),
+            };
+            let mut details = Vec::new();
+            if !w.brief.is_empty() {
+                details.push(w.brief.clone());
+            }
+            let a = agent(&w.agent);
+            if !a.is_empty() {
+                details.push(format!("Agent: {a}"));
+            }
+            if let Some(repo) = w.repo.as_deref().filter(|r| !r.is_empty()) {
+                details.push(repo.to_string());
+            }
+            MissionItem {
+                label,
+                tip: (!details.is_empty()).then(|| details.join(" · ")),
+            }
+        })
+        .collect();
+    let loops = b
+        .loops
+        .iter()
+        .map(|p| {
+            let label = format!(
+                "{} · {} — {}",
+                folder_name(&p.repo),
+                p.branch,
+                count(p.steps.len(), "step")
+            );
+            let mut details = vec![label.clone()];
+            if let Some(budget) = p.budget {
+                details.push(format!("Budget: {budget} tokens"));
+            }
+            let a = agent(&p.agent);
+            if !a.is_empty() {
+                details.push(format!("Agent: {a}"));
+            }
+            if p.repo != folder_name(&p.repo) {
+                details.push(p.repo.clone());
+            }
+            MissionItem {
+                label,
+                tip: Some(details.join(" · ")),
+            }
+        })
+        .collect();
+    let primary = if b.goal.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![("Goal".into(), b.goal.clone())]
+    };
+    let decisions = b
+        .decisions
+        .iter()
+        .map(|d| format!("• {d}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let secondary = [
         ("Limits".into(), b.limits.clone()),
         ("Done when".into(), b.acceptance.clone()),
         ("Checked by".into(), b.verification.clone()),
         ("Playbook".into(), b.playbook.clone().unwrap_or_default()),
-        (
-            "Decisions".into(),
-            lines(b.decisions.iter().map(|d| format!("• {d}")).collect()),
-        ),
-        (
-            format!("Workers · {}", b.workers.len()),
-            lines(workers.collect()),
-        ),
-        (
-            format!("Plan loops · {}", b.loops.len()),
-            lines(loops.collect()),
-        ),
-    ];
-    let sections = sections
-        .into_iter()
-        .filter(|(_, value)| !value.trim().is_empty())
-        .collect();
-    (summary, sections)
+        ("Decisions".into(), decisions),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.trim().is_empty())
+    .collect();
+    MissionLayout {
+        primary,
+        workers,
+        loops,
+        secondary,
+    }
+}
+
+fn resolved_ask_summary(
+    answer: Answer,
+    tool: &Tool,
+    tool_title: &str,
+    questions: usize,
+    is_mission: bool,
+    resume_plan: bool,
+) -> String {
+    let first = tool_title
+        .split_once('\n')
+        .map_or(tool_title, |(line, _)| line.trim_end());
+    let with_detail = |base: &str| {
+        if first.is_empty() {
+            base.to_string()
+        } else {
+            format!("{base}: {first}")
+        }
+    };
+    let pick = |ok: &'static str, rejected: &'static str, gone: &'static str| match answer {
+        Answer::Once | Answer::Always | Answer::Auto => ok,
+        Answer::Rejected => rejected,
+        _ => gone,
+    };
+    if questions > 0 {
+        let unit = if questions == 1 {
+            "question"
+        } else {
+            "questions"
+        };
+        return format!(
+            "{} {questions} {unit}",
+            pick("Answered", "Skipped", "No answer ·")
+        );
+    }
+    if is_mission {
+        return pick(
+            "Approved mission scope",
+            "Declined mission scope",
+            "No answer · mission scope",
+        )
+        .into();
+    }
+    match tool.kind.as_deref() {
+        Some(launch::KIND) => with_detail(pick(
+            "Started Council",
+            "Declined Council",
+            "No answer · Council",
+        )),
+        Some(kernel::workset::assembly::KIND) => pick(
+            "Assembled session",
+            "Declined session assembly",
+            "No answer · assemble session",
+        )
+        .into(),
+        Some(kernel::session::work::KIND) => {
+            pick("Started worker", "Declined worker", "No answer · worker").into()
+        }
+        Some(kernel::proc::DEFINE) => with_detail(match answer {
+            Answer::Auto => "Auto-defined process",
+            _ => pick(
+                "Defined process",
+                "Declined process",
+                "No answer · define process",
+            ),
+        }),
+        Some(kernel::finish::KIND) => pick(
+            "Finished session",
+            "Declined finishing session",
+            "No answer · finish session",
+        )
+        .into(),
+        Some(kernel::session::plan_loop::KIND) => pick(
+            if resume_plan {
+                "Continued plan loop"
+            } else {
+                "Started plan loop"
+            },
+            "Declined plan loop",
+            "No answer · plan loop",
+        )
+        .into(),
+        _ => {
+            let verb = match answer {
+                Answer::Once => "Allowed",
+                Answer::Always => "Always allowed",
+                Answer::Auto => "Auto-allowed",
+                Answer::Rejected => "Denied",
+                _ => "No answer",
+            };
+            with_detail(&format!("{verb} {}", kind(tool)))
+        }
+    }
 }
 
 /// Folds long non-command ask inputs into a preview and expand label.
@@ -5284,21 +5707,28 @@ impl ToolState {
     }
 }
 
-/// What a Council's ask tells the person besides its title: the repo, the whole subject, the
-/// budget, the estimate and the trust.
-fn council_lines(t: &Tool) -> Vec<String> {
+fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
     let get = |k: &str| t.input.as_ref().and_then(|i| i.get(k));
     let text = |k: &str| get(k).and_then(|v| v.as_str()).unwrap_or_default();
-    let mut lines = vec![format!("Repo: {}", text("repo")), text("subject").into()];
+    let mut lines = Vec::new();
+    let repo = text("repo");
+    if !repo.is_empty() && shown_repo != Some(repo) {
+        lines.push(format!("Repo: {repo}"));
+    }
+    let subject = text("subject");
+    if !subject.is_empty() {
+        lines.push(subject.into());
+    }
     lines.extend(
         get("budget")
             .and_then(|b| b.as_u64())
             .map(|b| format!("Budget: {} tokens, then it pauses and asks", tokens(b))),
     );
-    lines.push(match get("estimate").and_then(|e| e.as_u64()) {
-        Some(e) => format!("About {} tokens, from earlier runs", tokens(e)),
-        None => "No estimate: no earlier run of this mode".into(),
-    });
+    lines.extend(
+        get("estimate")
+            .and_then(|e| e.as_u64())
+            .map(|e| format!("About {} tokens, from earlier runs", tokens(e))),
+    );
     let why = text("why");
     lines.push(match get("trusted").and_then(|w| w.as_bool()) {
         Some(true) => format!("Trusted: {why}"),
@@ -5511,7 +5941,10 @@ impl Render for ChatView {
             has_review && footer.is_none() && suggestions.is_none() && queue_rows.is_none();
         let has_stack =
             has_review || footer.is_some() || suggestions.is_some() || queue_rows.is_some();
-        let stack_cap = if chips.is_some() {
+        let review_cap = panel_h * 0.25;
+        let stack_cap = if only_review {
+            review_cap
+        } else if chips.is_some() {
             panel_h * 0.36
         } else {
             panel_h * 0.45
@@ -5521,7 +5954,7 @@ impl Render for ChatView {
         } else {
             panel_h * 0.22
         };
-        let review = self.review(stack_cap, only_review, cx);
+        let review = self.review(review_cap.min(stack_cap), only_review, cx);
         let stack = has_stack.then(|| {
             div()
                 .id("chat.composer.stack")
@@ -5877,30 +6310,141 @@ mod tests {
     }
 
     #[test]
-    fn a_mission_brief_reads_as_sections_without_empty_ones() {
+    fn a_mission_brief_reads_as_compact_rows_with_hover_metadata() {
         let brief = serde_json::from_value(json!({
             "goal": "Ship it",
             "limits": "",
             "acceptance": "Tests pass",
             "verification": "CI",
             "decisions": ["Keep the API"],
-            "workers": [{"repo": "/src/app", "brief": "Fix the bug\nmore", "agent": {"model": "opus"}}],
-            "loops": [{"repo": "/src/api", "branch": "loop", "steps": [], "budget": 900}]
+            "workers": [
+                {"repo": "/src/app", "brief": "Fix the bug\nmore", "agent": {"model": "opus"}},
+                {"brief": "Write a thorough single-line brief without extra metadata"}
+            ],
+            "loops": [
+                {"repo": "/src/api", "branch": "loop", "steps": [], "budget": 900},
+                {"repo": "web", "branch": "feat/very-long-branch-name", "steps": []}
+            ]
         }))
         .unwrap();
-        let (summary, sections) = super::mission_sections(&brief);
-        assert_eq!(summary, "1 worker · 1 plan loop · 1 decision");
+        let layout = super::mission_layout(&brief);
         let s = |label: &str, value: &str| (label.to_string(), value.to_string());
+        assert_eq!(layout.primary, [s("Goal", "Ship it")]);
         assert_eq!(
-            sections,
+            layout.workers,
             [
-                s("Goal", "Ship it"),
+                super::MissionItem {
+                    label: "app — Fix the bug".into(),
+                    tip: Some("Fix the bug\nmore · Agent: opus · /src/app".into()),
+                },
+                super::MissionItem {
+                    label: "Write a thorough single-line brief without extra metadata".into(),
+                    tip: Some("Write a thorough single-line brief without extra metadata".into()),
+                },
+            ]
+        );
+        assert_eq!(
+            layout.loops,
+            [
+                super::MissionItem {
+                    label: "api · loop — 0 steps".into(),
+                    tip: Some("api · loop — 0 steps · Budget: 900 tokens · /src/api".into()),
+                },
+                super::MissionItem {
+                    label: "web · feat/very-long-branch-name — 0 steps".into(),
+                    tip: Some("web · feat/very-long-branch-name — 0 steps".into()),
+                },
+            ]
+        );
+        assert_eq!(
+            layout.secondary,
+            [
                 s("Done when", "Tests pass"),
                 s("Checked by", "CI"),
                 s("Decisions", "• Keep the API"),
-                s("Workers · 1", "app — Fix the bug · opus"),
-                s("Plan loops · 1", "api · loop — 0 steps, budget 900 tokens"),
             ]
+        );
+    }
+
+    #[test]
+    fn estimate_and_council_lines_omit_zero_and_unavailable_fields() {
+        let input = json!({
+            "scope": {"items": 2, "files": 4, "repos": 1, "owner_decisions": 0, "fits_context": true},
+            "estimate": {"duration_ms": null, "samples": 0, "limit_share": {}}
+        });
+        assert_eq!(
+            super::estimate_lines(&input),
+            ["Scope · 2 items · ~4 files · 1 repo · fits one context"]
+        );
+
+        let no_limit = json!({
+            "scope": {"items": 1, "files": 1, "repos": 1, "owner_decisions": 0, "fits_context": true},
+            "estimate": {"duration_ms": 60_000, "samples": 5, "limit_share": {}}
+        });
+        assert_eq!(
+            super::estimate_lines(&no_limit),
+            [
+                "Scope · 1 item · ~1 file · 1 repo · fits one context",
+                "Estimated agent time · 1 min · 5 comparable runs"
+            ]
+        );
+
+        let council = Tool {
+            kind: Some(kernel::council::launch::KIND.into()),
+            input: Some(json!({
+                "repo": "solo",
+                "subject": "Question: Why?",
+                "budget": 5000,
+                "estimate": null,
+                "trusted": true,
+                "why": "marked"
+            })),
+            ..Tool::default()
+        };
+        let same_place = super::council_lines(&council, Some("solo"));
+        assert!(!same_place.iter().any(|l| l.starts_with("Repo:")));
+        assert!(!same_place.iter().any(|l| l.contains("No estimate")));
+        assert!(same_place.iter().any(|l| l == "Question: Why?"));
+
+        for other in ["api", "my-solo", "solo-tools · web (feat/solo)"] {
+            let lines = super::council_lines(&council, Some(other));
+            assert!(
+                lines.iter().any(|l| l == "Repo: solo"),
+                "non-exact checkout {other:?} keeps Repo line: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_ask_summary_covers_tools_missions_and_questions() {
+        use kernel::session::Answer;
+
+        let bash = Tool {
+            kind: Some("Bash".into()),
+            ..Tool::default()
+        };
+        assert_eq!(
+            super::resolved_ask_summary(
+                Answer::Once,
+                &bash,
+                "cargo test\necho ok",
+                0,
+                false,
+                false
+            ),
+            "Allowed Run: cargo test"
+        );
+        assert_eq!(
+            super::resolved_ask_summary(Answer::Once, &Tool::default(), "", 0, true, false),
+            "Approved mission scope"
+        );
+        assert_eq!(
+            super::resolved_ask_summary(Answer::Once, &Tool::default(), "", 3, false, false),
+            "Answered 3 questions"
+        );
+        assert_eq!(
+            super::resolved_ask_summary(Answer::Rejected, &Tool::default(), "", 1, false, false),
+            "Skipped 1 question"
         );
     }
 
