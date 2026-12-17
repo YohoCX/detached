@@ -38,6 +38,7 @@ pub enum CardKind {
     Planned(AssignmentKind),
 }
 
+#[derive(Clone)]
 pub struct Card {
     pub key: String,
     pub kind: CardKind,

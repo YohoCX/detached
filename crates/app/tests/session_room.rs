@@ -174,11 +174,31 @@ fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
     app.click("room.prompt.send");
     app.click("doc.session-overview");
 
+    // Conductor stays in its header row, never mixed into the Workers section, and hides start buttons.
     wait_until(app, |cx| {
+        label(cx, ("room.conductor", 0usize)).is_some_and(|s| s.contains("Working"))
+    });
+    assert!(app.find("overview.running").is_none());
+    assert!(app.find("overview.start").is_none());
+    assert!(app.find("room.agent.resources").is_none());
+
+    let hover_conductor = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| w.hover("room.mission", cx));
+        settle(cx);
+        cx.update(|w, cx| w.hover(("room.conductor", 0usize), cx));
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(500));
+        settle(cx);
+        cx.update(|w, cx| w.render_frame(cx));
+    };
+
+    wait_until(app, |cx| {
+        hover_conductor(cx);
         label(cx, "room.agent.resources").is_some_and(|s| s.contains("Memory "))
     });
     app.executor().advance_clock(Duration::from_secs(3));
     wait_until(app, |cx| {
+        hover_conductor(cx);
         label(cx, "room.agent.resources")
             .is_some_and(|s| s.contains("CPU ") && s.contains("Memory "))
     });
@@ -192,6 +212,7 @@ fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
     app.click(("right.stop", 0usize));
     wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_none());
     app.click(room);
+    hover_conductor(app);
     assert!(app.find("room.agent.resources").is_none());
 }
 
@@ -1081,7 +1102,10 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     };
     app.click(row.clone());
     assert!(app.find("tasks.progress").is_none());
-    app.click("tasks.add");
+    assert!(app.find("tasks.add").is_none());
+    app.update(|w, cx| w.hover("tasks.header", cx));
+    app.click("tasks.addToggle");
+    wait_until(app, |app| app.find("tasks.add").is_some());
     app.input("Write the parser");
     app.press("enter");
     wait_until(app, |app| {
@@ -1747,24 +1771,14 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
         })
     });
 
-    wait_until(app, |cx| cx.find(("overview.repo.base", 0usize)).is_some());
-    let rname = app.find(("overview.repo.name", 0usize)).unwrap().bounds();
-    let rbranch = app.find(("overview.repo.branch", 0usize)).unwrap().bounds();
-    let rbase = app.find(("overview.repo.base", 0usize)).unwrap().bounds();
-    let rupstream = app
-        .find(("overview.repo.upstream", 0usize))
-        .unwrap()
-        .bounds();
+    wait_until(app, |cx| cx.find("overview.repositories").is_some());
+    let repo_line = app.find("overview.repositories").unwrap().bounds();
     assert!(
-        (rname.top() - rbranch.top()).abs() <= px(6.)
-            && rbranch.right() <= left_col.right() + px(1.),
-        "repo title stays single line: name={rname:?} branch={rbranch:?} left={left_col:?}"
+        repo_line.right() <= left_col.right() + px(1.)
+            && repo_line.size.height <= room::row() + px(2.),
+        "compact repo line stays single line: repo={repo_line:?} left={left_col:?}"
     );
-    assert!(
-        (rbase.top() - rupstream.top()).abs() <= px(4.)
-            && rupstream.right() <= left_col.right() + px(1.),
-        "repo base/upstream stay in 2-col grid: base={rbase:?} up={rupstream:?} left={left_col:?}"
-    );
+    assert!(app.find(("overview.repo", 0usize)).is_none());
 
     // Notes chooser inside the Changes screen stays capped and keeps Send button width stable.
     app.press("secondary-3");
@@ -2005,12 +2019,11 @@ fn session_room_create_mr_targets_row_repo_without_changing_current(cx: &mut Tes
             .position(|r| r.path == web)
             .unwrap()
     });
-    wait_until(app, |cx| {
-        cx.find(("overview.repo.createMr", web_idx)).is_some()
-    });
+    assert!(app.find(("overview.repo.createMr", web_idx)).is_none());
 
-    // Clicking web's Create MR button opens the form for web without mutating Workspace::current().
-    app.click(("overview.repo.createMr", web_idx));
+    // Creating an MR for web does not mutate Workspace::current().
+    let web_target = web.clone();
+    app.update(|w, cx| detached_app::forge::create_mr_for(web_target, w, cx));
     wait_until(app, |cx| {
         label(cx, "mr.from").as_deref() == Some("owner/app:topic into owner/app")
     });
@@ -3013,5 +3026,374 @@ fn board_card_shows_checkout_relative_file_for_worker_in_worktree(cx: &mut TestA
         for s in kernel::session::all(cx).collect::<Vec<_>>() {
             s.update(cx, |s, cx| s.cancel(cx));
         }
+    });
+}
+
+#[gpui_kit::test]
+fn session_rail_separates_workers_from_conductor_shows_task_name_tooltip_and_folds_done(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::chat::board::{self, Lane};
+    use detached_core::adapters::{self, CouncilStart};
+    use detached_core::chat_settings::Preset;
+    use detached_core::sessions::tasks::{self, Edit, Item as TaskItem};
+    use gpui_kit::base::test_support::texts;
+    use kernel::workset::{self, MissionStage};
+
+    let mut owner = (String::new(), String::new());
+    let mut api = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        api = worktree(sb, "api", "topic").display().to_string();
+        let api_repo = detached_core::os::canonical(&sb.path("repos/api")).unwrap();
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state
+            .change_block(adapters::BLOCK, |cfg: &mut adapters::Config| {
+                cfg.council = CouncilStart::Free
+            })
+            .unwrap();
+        Preset::save(&sb.state, |p| p.choices("claude").mode = Some("ask".into())).unwrap();
+        detached_core::council::marks::mark_repo(&sb.state, api_repo.to_str().unwrap()).unwrap();
+        let id = sessions::adopt(&sb.state, &ws, "Rail Mission", &[api.clone()])
+            .unwrap()
+            .id;
+        owner = (ws, id);
+    });
+    let (ws, session) = owner;
+    let scope = app.workspace(|w, _| w.scope().id().clone());
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    wait_until(app, |app| app.find("room.leftCol").is_some());
+
+    // Watches/Inbox line is hidden when both counts are 0, and Add a task input is hidden at rest.
+    assert!(app.find("room.conductor.counts").is_none());
+    assert!(app.find("tasks.add").is_none());
+    assert!(app.find("overview.running").is_none());
+    app.update(|w, cx| w.hover("tasks.header", cx));
+    app.click("tasks.addToggle");
+    wait_until(app, |app| app.find("tasks.add").is_some());
+    app.press("escape");
+    wait_until(app, |app| app.find("tasks.add").is_none());
+
+    // Dispatch a worker whose brief is its task name.
+    let worker_act = serde_json::json!({
+        "action": "work",
+        "args": {
+            "repo": api,
+            "brief": "fake: wait rail-worker-go; say Done"
+        }
+    });
+    approve_mission_fixture(app, std::slice::from_ref(&worker_act));
+    app.update(|_, cx| {
+        let scope_handle = kernel::workspace::Workspace::get(cx).scope().clone();
+        workset::mission(cx, scope_handle, &session).update(cx, |r, cx| r.refresh(cx));
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            workset::mission_view(cx, &scope, &session)
+                .is_some_and(|m| matches!(m.stage, MissionStage::Approved(_)))
+        })
+    });
+
+    app.click("room.prompt.input");
+    app.input(&format!(
+        "act {}",
+        worker_act.to_string().replace(';', r"\u003b")
+    ));
+    app.click("room.prompt.send");
+    let conductor_doc = app.workspace(|w, _| w.shown().cloned());
+    let conductor_chat = app.update(|_, cx| match conductor_doc.as_ref() {
+        Some(Doc::Chat { repo, n }) => chat::find(repo, *n, cx).unwrap(),
+        other => panic!("expected conductor chat, got {other:?}"),
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            board::cards(&scope, &session, cx)
+                .iter()
+                .any(|c| c.lane == Lane::Working)
+                && !conductor_chat.read(cx).busy(cx)
+        })
+    });
+    let worker_key = app.update(|_, cx| {
+        board::cards(&scope, &session, cx)
+            .into_iter()
+            .find(|c| c.lane == Lane::Working)
+            .unwrap()
+            .key
+    });
+
+    app.click("doc.session-overview");
+    let worker_id = SharedString::from(format!("room.worker.{worker_key}"));
+    wait_until(app, |app| app.find(worker_id.clone()).is_some());
+
+    // Keyboard Tab reaches `tasks.addToggle` without hovering, and Enter opens the task input instead of a board card.
+    app.update(|w, cx| w.hover("room.mission", cx));
+    settle(app);
+    let mut visited = Vec::new();
+    while app.find("tasks.addToggle").and_then(|e| e.focused()) != Some(true) {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(
+            !visited.contains(&focus),
+            "Tab must reach tasks.addToggle without hovering"
+        );
+        visited.push(focus);
+        app.press("tab");
+    }
+    app.press("enter");
+    wait_until(app, |app| app.find("tasks.add").is_some());
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::SessionOverview)
+    );
+    app.press("escape");
+    wait_until(app, |app| app.find("tasks.add").is_none());
+
+    // Conductor is in its header row, Watches/Inbox stays hidden at 0, worker is named by its brief.
+    assert!(app.find(("room.conductor", 0usize)).is_some());
+    assert!(app.find("room.conductor.counts").is_none());
+    let worker_label = label(app, worker_id.clone()).unwrap();
+    assert!(
+        worker_label.contains("fake: wait rail-worker-go"),
+        "expected brief task name, got {worker_label:?}"
+    );
+    assert!(
+        !worker_label.contains("Claude Agent worker"),
+        "must not show generic provider worker name: {worker_label:?}"
+    );
+
+    // Hovering the worker row shows tooltip card with provider, repo & branch, and started time.
+    let hover_tip = |app: &mut VisualTestContext, id: ElementId| -> Vec<String> {
+        app.update(|w, cx| w.hover("room.mission", cx));
+        settle(app);
+        app.update(|w, cx| w.hover(id, cx));
+        settle(app);
+        app.executor().advance_clock(Duration::from_millis(500));
+        settle(app);
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .into_iter()
+                .filter(|t| t.visible())
+                .map(|t| t.text().to_owned())
+                .collect()
+        })
+    };
+    let tip = hover_tip(app, worker_id.clone().into());
+    assert!(
+        tip.iter().any(|t| t.contains("Claude Agent")),
+        "missing provider in tooltip: {tip:?}"
+    );
+    assert!(
+        tip.iter().any(|t| t.contains("api") && t.contains("topic")),
+        "missing repo/branch in tooltip: {tip:?}"
+    );
+    assert!(
+        tip.iter().any(|t| t.starts_with("Started ")),
+        "missing started time in tooltip: {tip:?}"
+    );
+
+    // Clicking the worker row opens the worker conversation.
+    app.click(worker_id.clone());
+    wait_until(app, |app| {
+        app.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { .. })))
+    });
+    app.click("doc.session-overview");
+    wait_until(app, |app| app.find(worker_id.clone()).is_some());
+
+    // Linking a checklist task `by` the worker moves its state inline onto the task row without duplication.
+    let edit = Edit {
+        items: vec![TaskItem {
+            title: Some("Ship prefix cleanup".into()),
+            by: Some(worker_key.clone()),
+            ..TaskItem::default()
+        }],
+        remove: vec![],
+    };
+    tasks::edit(&app.sb.state, &ws, &session, &edit).unwrap();
+    app.update(|_, cx| kernel::invalidate::activated(cx));
+    wait_until(app, |app| {
+        label(app, "tasks.row.1").as_deref() == Some("Ship prefix cleanup")
+            && app.find("tasks.by.1").is_some()
+            && app.find(worker_id.clone()).is_none()
+    });
+    assert!(app.find("overview.running").is_none());
+    let inline_tip = hover_tip(app, "tasks.by.1".into());
+    assert!(
+        inline_tip.iter().any(|t| t.contains("Ship prefix cleanup"))
+            && inline_tip.iter().any(|t| t.contains("Claude Agent")),
+        "inline task worker tooltip missing details: {inline_tip:?}"
+    );
+    app.click("tasks.by.1");
+    wait_until(app, |app| {
+        app.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { .. })))
+    });
+    app.click("doc.session-overview");
+    wait_until(app, |app| app.find("tasks.by.1").is_some());
+
+    // Completing the first task moves the live worker badge to a later open task with the same `by`.
+    let edit = Edit {
+        items: vec![
+            TaskItem {
+                id: Some(1),
+                done: Some(true),
+                ..TaskItem::default()
+            },
+            TaskItem {
+                title: Some("Follow-up cleanup".into()),
+                by: Some(worker_key.clone()),
+                ..TaskItem::default()
+            },
+        ],
+        remove: vec![],
+    };
+    tasks::edit(&app.sb.state, &ws, &session, &edit).unwrap();
+    app.update(|_, cx| kernel::invalidate::activated(cx));
+    wait_until(app, |app| {
+        app.find("tasks.by.2")
+            .is_some_and(|e| e.role() == Some(gpui_kit::Role::Button))
+            && app
+                .find("tasks.by.1")
+                .is_some_and(|e| e.role() != Some(gpui_kit::Role::Button))
+    });
+    let active_tip = hover_tip(app, "tasks.by.2".into());
+    assert!(
+        active_tip.iter().any(|t| t.contains("Follow-up cleanup"))
+            && active_tip.iter().any(|t| t.contains("Claude Agent")),
+        "active task worker tooltip missing details: {active_tip:?}"
+    );
+
+    // Done workers (not linked to tasks) fold into an expandable "N done" line.
+    let conv_id = app.update(|_, cx| {
+        conductor_chat
+            .read(cx)
+            .conversation(cx)
+            .unwrap()
+            .to_string()
+    });
+    for (id, body) in [("done-w1", "First report"), ("done-w2", "Second report")] {
+        let task = app.update(|_, cx| kernel::inbox::report(cx, id, &conv_id, body.into()));
+        app.foreground_executor().block_test(task).unwrap();
+    }
+    wait_until(app, |app| {
+        label(app, "room.workers.done").as_deref() == Some("2 done")
+    });
+    assert_eq!(
+        app.find("room.workers.done").and_then(|e| e.expanded()),
+        Some(false)
+    );
+    assert!(app.find("room.worker.done-w1").is_none());
+    assert!(app.find("room.conductor.counts").is_some());
+
+    app.click("room.workers.done");
+    wait_until(app, |app| {
+        app.find("room.worker.done-w1").is_some() && app.find("room.worker.done-w2").is_some()
+    });
+    assert_eq!(
+        app.find("room.workers.done").and_then(|e| e.expanded()),
+        Some(true)
+    );
+
+    // Clean up live worker.
+    app.update(|_, cx| {
+        for s in kernel::session::all(cx).collect::<Vec<_>>() {
+            s.update(cx, |s, cx| s.cancel(cx));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn session_rail_replaces_repo_cards_with_compact_line_and_conflict_warning(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::sessions::tasks::{self, Edit, Item as TaskItem};
+    use detached_core::types::FileChange;
+    use gpui_kit::base::test_support::texts;
+
+    let mut owner = (String::new(), String::new());
+    let mut paths = Vec::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        let web = worktree(sb, "web", "topic");
+        paths = [api, web].map(|p| p.display().to_string()).to_vec();
+        let id = sessions::adopt(&sb.state, &ws, "Repos Rail", &paths)
+            .unwrap()
+            .id;
+        owner = (ws, id);
+    });
+    let (ws, session) = owner;
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    wait_until(app, |app| {
+        label(app, "overview.repositories").as_deref() == Some("2 repos · topic")
+    });
+
+    // Repository cards are gone and healthy repos emit no warning rows.
+    assert!(app.find(("overview.repo", 0usize)).is_none());
+    assert!(app.find(("overview.repo.name", 0usize)).is_none());
+    assert!(app.find(("overview.repo.warning", 0usize)).is_none());
+    assert!(app.find(("overview.repo.warning", 1usize)).is_none());
+
+    // Hovering lists both repos and their state; clicking opens the Changes screen.
+    app.update(|w, cx| w.hover("overview.repositories", cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_millis(500));
+    settle(app);
+    let drawn: Vec<String> = app.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_owned())
+            .collect()
+    });
+    assert!(drawn.iter().any(|t| t == "api · topic"), "{drawn:?}");
+    assert!(drawn.iter().any(|t| t == "web · topic"), "{drawn:?}");
+
+    app.click("overview.repositories");
+    wait_until(app, |app| app.find("room.changes").is_some());
+    app.press("escape");
+    wait_until(app, |app| app.find("room.changes").is_none());
+
+    // A conflicted repo shows a compact warning row; clean sibling repo does not.
+    let api_ix = app.workspace(|w, _| {
+        w.session_repos()
+            .iter()
+            .position(|r| r.path == paths[0])
+            .unwrap()
+    });
+    let web_ix = 1 - api_ix;
+    app.repo(&paths[0], |r, cx| {
+        if let Some(Ok(status)) = r.status.as_mut() {
+            status.changes.push(FileChange {
+                path: "conflict.rs".into(),
+                orig_path: None,
+                index: 'U',
+                worktree: 'U',
+                conflicted: true,
+            });
+        }
+        cx.notify();
+    });
+    wait_until(app, |app| {
+        label(app, ("overview.repo.warning", api_ix)).as_deref() == Some("api · 1 conflict")
+    });
+    assert!(app.find(("overview.repo.warning", web_ix)).is_none());
+
+    // Adding an MR task warns on repos lacking an upstream.
+    let edit = Edit {
+        items: vec![TaskItem {
+            title: Some("MR to dev per repo".into()),
+            ..TaskItem::default()
+        }],
+        remove: vec![],
+    };
+    tasks::edit(&app.sb.state, &ws, &session, &edit).unwrap();
+    app.update(|_, cx| kernel::invalidate::activated(cx));
+    wait_until(app, |app| {
+        label(app, ("overview.repo.warning", web_ix)).as_deref() == Some("web · no upstream")
+            && label(app, ("overview.repo.warning", api_ix))
+                .as_deref()
+                .is_some_and(|l| l.contains("1 conflict") && l.contains("no upstream"))
     });
 }

@@ -8,7 +8,7 @@ use kernel::session::resources::Usage;
 
 use super::{text, theme};
 
-fn agent_resources(id: impl Into<ElementId>, usage: Usage, cx: &App) -> impl IntoElement {
+pub fn format_usage(usage: &Usage) -> String {
     let bytes = usage.process.memory_bytes;
     let memory = if bytes == 0 && usage.process.partial {
         "unavailable".into()
@@ -25,10 +25,14 @@ fn agent_resources(id: impl Into<ElementId>, usage: Usage, cx: &App) -> impl Int
     } else {
         ""
     };
-    let label = match usage.process.cpu_percent {
+    match usage.process.cpu_percent {
         Some(cpu) => format!("{partial}{shared}CPU {cpu}% · Memory {memory}"),
         None => format!("{partial}{shared}Memory {memory}"),
-    };
+    }
+}
+
+fn agent_resources(id: impl Into<ElementId>, usage: Usage, cx: &App) -> impl IntoElement {
+    let label = format_usage(&usage);
     let tip = match (usage.shared, usage.process.partial) {
         (true, true) => {
             "Shared adapter process tree · Some processes or CPU counters were unavailable"

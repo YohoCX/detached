@@ -23,7 +23,7 @@ use gpui_kit::{
 pub use badge::PipelineBadge;
 pub use chip::{MrChip, create_mr_for};
 pub use job_log::JobLog;
-pub(crate) use mr::{bare_title, number, show_mr};
+pub(crate) use mr::{bare_title, number};
 pub use mr_list::MrList;
 pub use mr_page::MrPage;
 pub use pipelines::Pipelines;
