@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::common::*;
 use detached_app::{actions, chat};
@@ -7,6 +8,7 @@ use detached_core::backend::Limit;
 use detached_core::limits;
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     ElementId, ScrollDelta, SharedString, TestAppContext, VisualTestContext, point, px, size,
@@ -327,12 +329,12 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
         "overview.working.0",
         "overview.dispatch",
         "shell.right",
-        "right.working",
         "right.events",
-        "right.processes",
     ] {
         assert!(app.find(id).is_some_and(|e| e.visible()), "missing {id}");
     }
+    assert!(app.find("right.working").is_none());
+    assert!(app.find("right.processes").is_none());
     assert!(app.find("shell.rail").is_none());
     assert!(app.find("session.explorer").is_none());
     assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
@@ -654,10 +656,23 @@ fn needs_you_shows_live_asks_with_inline_actions_and_cmd_j(cx: &mut TestAppConte
         label(app, ("needs.preview", 0usize)).as_deref(),
         Some("Write notes.txt")
     );
-    assert_eq!(
-        label(app, ("right.turn.detail", 0usize)).as_deref(),
-        Some("Write notes.txt")
+    assert!(
+        app.find(("right.turn", 0usize))
+            .and_then(|e| e.description().map(String::from))
+            .is_some_and(|d| d.contains("Write notes.txt"))
     );
+    app.update(|w, cx| w.hover(("right.turn.open", 0usize), cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text().contains("Write notes.txt")
+        }));
+    });
     assert_eq!(
         app.find(("right.turn.open", 0usize)).unwrap().description(),
         Some("Waiting for you")
@@ -791,18 +806,25 @@ fn right_rail_lists_live_turns_with_stop_events_and_processes(cx: &mut TestAppCo
     app.click("rail.overview");
     app.click("title.rightRail");
     wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_some());
+    assert!(app.find("right.working").is_some_and(|e| e.visible()));
     assert!(app.find(("right.stop", 0usize)).is_some());
     assert_eq!(
         label(app, ("right.event", 0usize)).as_deref(),
         Some("Build cache warmed")
     );
+    assert!(app.find("right.processes").is_some_and(|e| e.visible()));
     assert!(app.find(("right.proc", 0usize)).is_some());
-    assert!(app.find(("right.proc.log", 0usize)).is_some());
+    assert!(app.find(("right.proc.log", 0usize)).is_none());
 
-    app.click(("right.stop", 0usize));
+    app.update(|w, cx| {
+        w.hover(("right.turn", 0usize), cx);
+        w.click(("right.stop", 0usize), cx);
+    });
+    settle(app);
     wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_none());
+    assert!(app.find("right.working").is_none());
 
-    app.click(("right.proc.log", 0usize));
+    app.click(("right.proc", 0usize));
     wait_until(app, |cx| {
         label(cx, "processes.state").is_some_and(|s| s.starts_with("Running"))
     });

@@ -378,6 +378,15 @@ impl TurnTarget {
             }
         }
     }
+
+    pub fn focus_key(&self) -> String {
+        match self {
+            TurnTarget::Chat(chat) => format!("chat:{}", chat.entity_id().as_u64()),
+            TurnTarget::Worker(session) => format!("worker:{}", session.entity_id().as_u64()),
+            TurnTarget::Council { entry, .. } => format!("council:{entry}"),
+            TurnTarget::Fix { session, .. } => format!("fix:{}", session.entity_id().as_u64()),
+        }
+    }
 }
 
 fn stop_agent(scope: &ScopeId, entry: &str, cx: &App) {
@@ -1369,7 +1378,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                         signal: Signal::Fail,
                         signal_tip: "Needs attention — CI failure",
                         label: format!("CI failed · #{} on {}", p.id, p.ref_),
-                        detail: format!("{repo_name} · Click to inspect failure log"),
+                        detail: repo_name.clone(),
                         action_tip: "Click to inspect failure log",
                         read,
                         kind: RailEventKind::CiFailure(CiFailureEvent {
@@ -1485,13 +1494,18 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
                         now
                     };
                     let read = read_ids.contains(&id);
+                    let detail = if matches!(started.subject.of, Of::Branch) {
+                        String::new()
+                    } else {
+                        repo_name.clone()
+                    };
                     let event = RailEvent {
                         id,
                         at,
                         signal: Signal::Wait,
                         signal_tip: "Needs attention — open council findings",
                         label: format!("Council review of {subject}: {count} {noun}"),
-                        detail: format!("{repo_name} · Open in Council to fix or dismiss"),
+                        detail,
                         action_tip: "Click to open findings in Council; resolves when all are fixed or dismissed",
                         read,
                         kind: RailEventKind::CouncilRun(CouncilRunEvent {
@@ -1517,23 +1531,20 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
         .filter(|e| !dismissed_logs.is_some_and(|set| set.contains(&e.id)))
         .take(12)
     {
-        let (signal, signal_tip, detail, action_tip) = match e.level {
+        let (signal, signal_tip, action_tip) = match e.level {
             Level::Error => (
                 Signal::Fail,
                 "Needs attention — error",
-                "Error · Click for details",
                 "Click to inspect error details",
             ),
             Level::Warn => (
                 Signal::Wait,
                 "Needs attention — warning",
-                "Warning · Click for details",
                 "Click to inspect warning details",
             ),
             Level::Info => (
                 Signal::Neutral,
                 "Info — no action needed",
-                "Info · Click for details",
                 "Click to read full message",
             ),
         };
@@ -1544,7 +1555,7 @@ pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
             signal,
             signal_tip,
             label: line,
-            detail: detail.into(),
+            detail: String::new(),
             action_tip,
             read: !e.unread,
             kind: RailEventKind::Log(e.clone()),

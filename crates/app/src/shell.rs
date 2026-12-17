@@ -1813,6 +1813,7 @@ impl Render for Shell {
                         show_all_events,
                         anchored.as_deref(),
                         w,
+                        window,
                         cx,
                     ))
                 })
