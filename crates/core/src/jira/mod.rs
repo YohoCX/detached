@@ -130,6 +130,13 @@ pub struct JiraSearchPage {
     pub next_page_token: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Assignee {
+    Me,
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JiraTransition {
@@ -437,6 +444,35 @@ pub fn all_known_projects(state: &AppState) -> Result<BTreeMap<String, String>> 
     Ok(map)
 }
 
+/// Lists projects across all configured Jira accounts, deduplicated by key.
+pub fn all_projects(state: &AppState) -> Result<Vec<JiraProject>> {
+    let accounts = list_accounts(state);
+    if accounts.is_empty() {
+        return Err(Error::Other("No Jira account configured".into()));
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut last_err = None;
+    for account in accounts {
+        match projects(state, Some(&account.id)) {
+            Ok(list) => {
+                for p in list {
+                    if seen.insert(p.key.clone()) {
+                        out.push(p);
+                    }
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if out.is_empty()
+        && let Some(err) = last_err
+    {
+        return Err(err);
+    }
+    Ok(out)
+}
+
 pub fn search(
     state: &AppState,
     account_id: Option<&str>,
@@ -589,6 +625,221 @@ pub fn transition_issue(
         |client| client.call("POST", &path, Some(&body)),
         |_, _| Ok(()),
     )
+}
+
+/// Matches a transition by id, transition name, or target status name (case-insensitive).
+pub fn resolve_transition<'a>(list: &'a [JiraTransition], to: &str) -> Result<&'a JiraTransition> {
+    let want = to.trim();
+    if list.is_empty() {
+        return Err(Error::Other(
+            "No transitions are available for this issue".into(),
+        ));
+    }
+    let describe = || {
+        list.iter()
+            .map(|t| {
+                if t.name.eq_ignore_ascii_case(&t.to_status) {
+                    format!("{} (id {})", t.name, t.id)
+                } else {
+                    format!("{} -> {} (id {})", t.name, t.to_status, t.id)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !want.is_empty() {
+        for matches in [
+            list.iter().filter(|t| t.id == want).collect::<Vec<_>>(),
+            list.iter()
+                .filter(|t| t.name.eq_ignore_ascii_case(want))
+                .collect::<Vec<_>>(),
+            list.iter()
+                .filter(|t| t.to_status.eq_ignore_ascii_case(want))
+                .collect::<Vec<_>>(),
+        ] {
+            match matches.as_slice() {
+                [one] => return Ok(one),
+                [_, _, ..] => {
+                    return Err(Error::Other(format!(
+                        "Ambiguous transition {want:?}. Allowed transitions: {}",
+                        describe()
+                    )));
+                }
+                [] => {}
+            }
+        }
+    }
+    Err(Error::Other(format!(
+        "Unknown transition {want:?}. Allowed transitions: {}",
+        describe()
+    )))
+}
+
+pub fn transition_issue_to(
+    state: &AppState,
+    account_id: Option<&str>,
+    key: &str,
+    to: &str,
+) -> Result<JiraTransition> {
+    let list = transitions(state, account_id, key)?;
+    let chosen = resolve_transition(&list, to)?.clone();
+    transition_issue(state, account_id, key, &chosen.id)?;
+    Ok(chosen)
+}
+
+pub fn add_comment(
+    state: &AppState,
+    account_id: Option<&str>,
+    key: &str,
+    markdown: &str,
+) -> Result<()> {
+    if markdown.trim().is_empty() {
+        return Err(Error::Other("Comment body cannot be empty".into()));
+    }
+    let path = format!("/issue/{}/comment", forge::enc(key));
+    for_issue(
+        state,
+        account_id,
+        |client| {
+            let body = json!({ "body": markup::encode(markdown, client.is_cloud()) });
+            client.call("POST", &path, Some(&body))
+        },
+        |_, _| Ok(()),
+    )
+}
+
+pub fn assign(
+    state: &AppState,
+    account_id: Option<&str>,
+    key: &str,
+    assignee: Assignee,
+) -> Result<()> {
+    let path = format!("/issue/{}/assignee", forge::enc(key));
+    for_issue(
+        state,
+        account_id,
+        |client| {
+            let body = match (client.is_cloud(), assignee) {
+                (true, Assignee::None) => json!({ "accountId": Value::Null }),
+                (false, Assignee::None) => json!({ "name": Value::Null }),
+                (true, Assignee::Me) => {
+                    let me = client.get("/myself")?;
+                    let id = me["accountId"].as_str().ok_or_else(|| {
+                        Error::Other("Jira Cloud /myself response missing accountId".into())
+                    })?;
+                    json!({ "accountId": id })
+                }
+                (false, Assignee::Me) => {
+                    let me = client.get("/myself")?;
+                    let name = me["name"]
+                        .as_str()
+                        .or_else(|| me["key"].as_str())
+                        .ok_or_else(|| {
+                            Error::Other("Jira Data Center /myself response missing name".into())
+                        })?;
+                    json!({ "name": name })
+                }
+            };
+            client.call("PUT", &path, Some(&body))
+        },
+        |_, _| Ok(()),
+    )
+}
+
+pub fn issue_types(
+    state: &AppState,
+    account_id: Option<&str>,
+    project: &str,
+) -> Result<Vec<String>> {
+    let project = project.trim();
+    if project.is_empty() {
+        return Err(Error::Other("Project key cannot be empty".into()));
+    }
+    let enc = forge::enc(project);
+    let primary = format!("/issue/createmeta/{enc}/issuetypes");
+    let legacy = format!("/issue/createmeta?projectKeys={enc}");
+    for_issue(
+        state,
+        account_id,
+        |client| {
+            let (status, value) = client.call("GET", &primary, None)?;
+            if status == 404 && !client.is_cloud() {
+                let (st, v) = client.call("GET", &legacy, None)?;
+                if st < 400
+                    && v["projects"]
+                        .as_array()
+                        .is_none_or(|items| items.is_empty())
+                {
+                    return Ok((
+                        404,
+                        json!({ "errorMessages": [format!("Project {project} does not exist")] }),
+                    ));
+                }
+                return Ok((st, v));
+            }
+            Ok((status, value))
+        },
+        |_, v| {
+            let items = v["issueTypes"]
+                .as_array()
+                .or_else(|| v["values"].as_array())
+                .or_else(|| v["projects"][0]["issuetypes"].as_array())
+                .into_iter()
+                .flatten();
+            let mut out = Vec::new();
+            for item in items {
+                if item["subtask"].as_bool() == Some(true) {
+                    continue;
+                }
+                if let Some(name) = item["name"].as_str()
+                    && !out.iter().any(|existing: &String| existing == name)
+                {
+                    out.push(name.to_string());
+                }
+            }
+            Ok(out)
+        },
+    )
+}
+
+pub fn create_issue(
+    state: &AppState,
+    account_id: Option<&str>,
+    project: &str,
+    issue_type: &str,
+    summary: &str,
+    description: &str,
+) -> Result<String> {
+    let project = project.trim();
+    let issue_type = issue_type.trim();
+    let summary = summary.trim();
+    if project.is_empty() || issue_type.is_empty() || summary.is_empty() {
+        return Err(Error::Other(
+            "Project, issue type, and summary are required".into(),
+        ));
+    }
+    let resolved_id = match account_id {
+        Some(id) => Some(id.to_string()),
+        None if list_accounts(state).len() > 1 => all_known_projects(state)?
+            .into_iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(project))
+            .map(|(_, id)| id),
+        None => None,
+    };
+    let client = Client::open(state, resolved_id.as_deref())?;
+    let mut fields = json!({
+        "project": { "key": project },
+        "issuetype": { "name": issue_type },
+        "summary": summary,
+    });
+    if !description.trim().is_empty() {
+        fields["description"] = markup::encode(description, client.is_cloud());
+    }
+    let v = client.send("POST", "/issue", Some(&json!({ "fields": fields })))?;
+    v["key"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| Error::Other("Invalid Jira create issue response".into()))
 }
 
 fn parse_user(v: &Value) -> Option<JiraUser> {

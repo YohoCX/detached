@@ -519,6 +519,49 @@ fn the_host_tools_answer_as_the_session_s_kind_and_a_turn_without_done_is_record
 }
 
 #[gpui::test]
+fn host_tools_list_exposes_jira_to_chats_and_hides_it_from_participants(cx: &mut TestAppContext) {
+    let f = boot(cx, &[]);
+    let act_actions = |s: &Entity<Session>, cx: &mut TestAppContext| -> Vec<String> {
+        let listed: Value = serde_json::from_str(&turn(s, "mcp", cx)).unwrap();
+        let act = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "detached_act")
+            .unwrap();
+        act["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let chat = open(&f, Kind::Chat, cx);
+    assert!(act_actions(&chat, cx).iter().any(|a| a == "jira"));
+
+    let untrusted = open(&f, Kind::Untrusted, cx);
+    assert!(!act_actions(&untrusted, cx).iter().any(|a| a == "jira"));
+
+    let seat = Seat {
+        who: Identity::participant(
+            &f.repo,
+            crate::host::Scope {
+                run: "run-1".into(),
+                participant: "reviewer-1".into(),
+                finding: None,
+            },
+            &["report_finding", "done"],
+        ),
+        accept: None,
+    };
+    let council = cx.update(|cx| Session::open_as(f.spec(Kind::Chat), None, Some(seat), cx));
+    wait_for(cx, START, |cx| council.read(cx).state != State::Starting);
+    assert_eq!(state(&council, cx), State::Idle);
+    assert!(!act_actions(&council, cx).iter().any(|a| a == "jira"));
+}
+
+#[gpui::test]
 fn a_process_reaches_agents_by_its_level_and_its_profile_values_never_leave(
     cx: &mut TestAppContext,
 ) {

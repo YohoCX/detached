@@ -176,6 +176,31 @@ The result arrives in your inbox when the run ends; read one run's findings (or 
 { councils(run: "<run id>") { run repo mode stage findings { id severity file line title verdict } } }
 ```
 
+## Jira
+
+### Read an issue, its transitions, or projects and issue types
+```graphql
+{ jiraIssue(key: "PROJ-123") { key summary status assignee description transitions { id name toStatus toCategory } } }
+```
+```graphql
+{ jiraProjects { key name issueTypes } }
+```
+
+### Transition, comment, assign or create an issue
+```json
+{"action": "jira", "args": {"op": "transition", "key": "PROJ-123", "to": "In Progress"}}
+```
+```json
+{"action": "jira", "args": {"op": "comment", "key": "PROJ-123", "body": "Opened MR !12."}}
+```
+```json
+{"action": "jira", "args": {"op": "assign", "key": "PROJ-123", "assignee": "me"}}
+```
+```json
+{"action": "jira", "args": {"op": "create", "project": "PROJ", "type": "Bug", "summary": "Fix timeout", "description": "Details in Markdown"}}
+```
+`to` matches a transition id, transition name or target status name (case-insensitive). `assignee` is `me` or `none`. Every `jira` op returns `key` and `status`, and asks the owner to confirm unless you are in Auto or Full mode.
+
 ## Session and mission (a named session's chat)
 
 ### List the workspace's repos to add
@@ -275,9 +300,9 @@ answers with an error: report your summary and leave finishing to the owner. Do 
 - A field still loading after 10 s is null with an error naming it; ask again later.
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
-- Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`; a named
+- Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`, `jira`; a named
   session's chat adds `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`, `finish_session`; a mission conductor adds
-  `track`, `name`, `mission` and `finish`; a worker has no `define` or `council`; a plan step has `proc` and `report_step`
+  `track`, `name`, `mission` and `finish`; a worker has no `define`, `council` or `jira`; a Council participant has its stage's report actions alone; a plan step has `proc` and `report_step`
   alone, and no reads.
 - No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

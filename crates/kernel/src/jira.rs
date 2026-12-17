@@ -3,12 +3,23 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use detached_core::jira::{self, JiraSearchPage};
-use gpui::{App, Entity};
+use detached_core::backend::{self, Answer, Reply, Tool};
+use detached_core::host::{Act, JiraAct};
+use detached_core::jira::{self, Assignee, JiraSearchPage};
+use detached_core::state::AppState;
+use futures::channel::oneshot;
+use gpui::{App, Entity, Task};
+use serde_json::{Value, json};
 
+use crate::blocking;
 use crate::calls::{JiraIssueDetail, JiraRead, JiraView, Scope, ScopeId};
+use crate::invalidate;
 use crate::resource::{self, On, Policy, Resource};
+use crate::session::Session;
 use crate::settings::Settings;
+
+pub const ACT_KIND: &str = "jira";
+const CANCELLED: &str = "The turn ended or was stopped before the Jira action ran.";
 
 const FRESH_PROJECTS: Duration = Duration::from_secs(300);
 const FRESH_ISSUES: Duration = Duration::from_secs(60);
@@ -97,6 +108,269 @@ pub fn issue(
     })
 }
 
+enum Prepared {
+    Transition {
+        key: String,
+        summary: String,
+        from: String,
+        transition_id: String,
+        to_status: String,
+    },
+    Comment {
+        key: String,
+        summary: String,
+        status: String,
+        body: String,
+    },
+    Assign {
+        key: String,
+        summary: String,
+        status: String,
+        assignee: Assignee,
+    },
+    Create {
+        project: String,
+        issue_type: String,
+        summary: String,
+        description: String,
+    },
+}
+
+fn prepare_act(core: &AppState, act: &JiraAct) -> Result<Prepared, String> {
+    if jira::list_accounts(core).is_empty() {
+        return Err("No Jira account configured. Connect one in Settings › Accounts.".into());
+    }
+    match act {
+        JiraAct::Transition { key, to } => {
+            let key = key.trim();
+            if key.is_empty() {
+                return Err("Issue key cannot be empty.".into());
+            }
+            let issue = jira::get_issue(core, None, key).map_err(|e| e.to_string())?;
+            let list = jira::transitions(core, None, &issue.key).map_err(|e| e.to_string())?;
+            let tr = jira::resolve_transition(&list, to).map_err(|e| e.to_string())?;
+            Ok(Prepared::Transition {
+                key: issue.key,
+                summary: issue.summary,
+                from: issue.status,
+                transition_id: tr.id.clone(),
+                to_status: tr.to_status.clone(),
+            })
+        }
+        JiraAct::Comment { key, body } => {
+            let key = key.trim();
+            if key.is_empty() {
+                return Err("Issue key cannot be empty.".into());
+            }
+            if body.trim().is_empty() {
+                return Err("Comment body cannot be empty.".into());
+            }
+            let issue = jira::get_issue(core, None, key).map_err(|e| e.to_string())?;
+            Ok(Prepared::Comment {
+                key: issue.key,
+                summary: issue.summary,
+                status: issue.status,
+                body: body.clone(),
+            })
+        }
+        JiraAct::Assign { key, assignee } => {
+            let key = key.trim();
+            if key.is_empty() {
+                return Err("Issue key cannot be empty.".into());
+            }
+            let issue = jira::get_issue(core, None, key).map_err(|e| e.to_string())?;
+            Ok(Prepared::Assign {
+                key: issue.key,
+                summary: issue.summary,
+                status: issue.status,
+                assignee: *assignee,
+            })
+        }
+        JiraAct::Create {
+            project,
+            issue_type,
+            summary,
+            description,
+        } => {
+            let (project, issue_type, summary) =
+                (project.trim(), issue_type.trim(), summary.trim());
+            if project.is_empty() || issue_type.is_empty() || summary.is_empty() {
+                return Err("Project, type, and summary are required.".into());
+            }
+            Ok(Prepared::Create {
+                project: project.to_string(),
+                issue_type: issue_type.to_string(),
+                summary: summary.to_string(),
+                description: description.clone(),
+            })
+        }
+    }
+}
+
+fn act_card(prepared: &Prepared) -> Tool {
+    let (title, input) = match prepared {
+        Prepared::Transition {
+            key,
+            summary,
+            from,
+            to_status,
+            ..
+        } => (
+            format!("Transition {key} to {to_status}"),
+            json!({
+                "op": "transition",
+                "key": key,
+                "summary": summary,
+                "from": from,
+                "to": to_status,
+            }),
+        ),
+        Prepared::Comment {
+            key, summary, body, ..
+        } => (
+            format!("Comment on {key}"),
+            json!({
+                "op": "comment",
+                "key": key,
+                "summary": summary,
+                "body": body,
+            }),
+        ),
+        Prepared::Assign {
+            key,
+            summary,
+            assignee,
+            ..
+        } => (
+            match assignee {
+                Assignee::Me => format!("Assign {key} to me"),
+                Assignee::None => format!("Unassign {key}"),
+            },
+            json!({
+                "op": "assign",
+                "key": key,
+                "summary": summary,
+                "assignee": assignee,
+            }),
+        ),
+        Prepared::Create {
+            project,
+            issue_type,
+            summary,
+            description,
+        } => (
+            format!("Create {issue_type} in {project}"),
+            json!({
+                "op": "create",
+                "project": project,
+                "type": issue_type,
+                "summary": summary,
+                "description": description,
+            }),
+        ),
+    };
+    Tool {
+        id: backend::random(),
+        kind: Some(ACT_KIND.into()),
+        title: Some(title),
+        input: Some(input),
+        ..Default::default()
+    }
+}
+
+fn apply_act(core: &AppState, prepared: Prepared) -> Result<(String, String), String> {
+    match prepared {
+        Prepared::Transition {
+            key,
+            transition_id,
+            to_status,
+            ..
+        } => {
+            jira::transition_issue(core, None, &key, &transition_id).map_err(|e| e.to_string())?;
+            let status = jira::get_issue(core, None, &key)
+                .map(|i| i.status)
+                .unwrap_or(to_status);
+            Ok((key, status))
+        }
+        Prepared::Comment {
+            key, status, body, ..
+        } => {
+            jira::add_comment(core, None, &key, &body).map_err(|e| e.to_string())?;
+            Ok((key, status))
+        }
+        Prepared::Assign {
+            key,
+            status,
+            assignee,
+            ..
+        } => {
+            jira::assign(core, None, &key, assignee).map_err(|e| e.to_string())?;
+            Ok((key, status))
+        }
+        Prepared::Create {
+            project,
+            issue_type,
+            summary,
+            description,
+        } => {
+            let key = jira::create_issue(core, None, &project, &issue_type, &summary, &description)
+                .map_err(|e| e.to_string())?;
+            let status = jira::get_issue(core, None, &key)
+                .map(|i| i.status)
+                .unwrap_or_default();
+            Ok((key, status))
+        }
+    }
+}
+
+pub(crate) fn act(cx: &mut App, me: Entity<Session>, act: JiraAct) -> Task<Result<Value, String>> {
+    let (at, scope) = {
+        let s = me.read(cx);
+        let Some(at) = s.turn_at() else {
+            return Task::ready(Err(CANCELLED.into()));
+        };
+        (at, s.workspace().clone())
+    };
+    let core = crate::core(cx).clone();
+    let preview_act = act.clone();
+    let prepared = blocking::run(cx, move || prepare_act(&core, &preview_act));
+    cx.spawn(async move |cx| {
+        let prepared = prepared.await?;
+        let (said, answer) = oneshot::channel();
+        cx.update(|cx| {
+            if !me.read(cx).same_turn(Some(at)) {
+                return Err(CANCELLED.to_string());
+            }
+            let tool = act_card(&prepared);
+            let reply = Reply::new(move |a| _ = said.send(a));
+            me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
+            Ok(())
+        })?;
+        match answer.await {
+            Ok(Answer::Allow) => {}
+            Ok(Answer::Reject) => return Err("Declined by the user.".into()),
+            _ => return Err(CANCELLED.into()),
+        }
+        let run = cx.update(|cx| {
+            if !me.read(cx).same_turn(Some(at)) {
+                return Err(CANCELLED.to_string());
+            }
+            let core = crate::core(cx).clone();
+            Ok(blocking::run(cx, move || apply_act(&core, prepared)))
+        })?;
+        let (key, status) = run.await?;
+        cx.update(|cx| {
+            invalidate::publish(
+                cx,
+                &scope,
+                [On::Jira, On::JiraIssue(key.clone())].into_iter().collect(),
+            );
+            me.update(cx, |s, cx| s.acted(Act::Jira(act), cx));
+        });
+        Ok(json!({ "key": key, "status": status }))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -172,5 +446,44 @@ mod tests {
                 .as_ref()
                 .is_some_and(|d| d.issue.status == "In Review")
         });
+    }
+
+    #[test]
+    fn jira_act_without_account_returns_clear_error_and_card_includes_fields() {
+        let sb = Sandbox::new();
+        let err = prepare_act(
+            &sb.state,
+            &JiraAct::Transition {
+                key: "DET-101".into(),
+                to: "Done".into(),
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("No Jira account configured"), "{err}");
+
+        let comment_card = act_card(&Prepared::Comment {
+            key: "DET-101".into(),
+            summary: "Fix login".into(),
+            status: "In Progress".into(),
+            body: "Opened MR !9".into(),
+        });
+        let input = comment_card.input.unwrap();
+        assert_eq!(input["op"], "comment");
+        assert_eq!(input["key"], "DET-101");
+        assert_eq!(input["summary"], "Fix login");
+        assert_eq!(input["body"], "Opened MR !9");
+
+        let create_card = act_card(&Prepared::Create {
+            project: "DET".into(),
+            issue_type: "Bug".into(),
+            summary: "Crash".into(),
+            description: "Repro steps".into(),
+        });
+        let input = create_card.input.unwrap();
+        assert_eq!(input["op"], "create");
+        assert_eq!(input["project"], "DET");
+        assert_eq!(input["summary"], "Crash");
+        assert_eq!(input["description"], "Repro steps");
     }
 }

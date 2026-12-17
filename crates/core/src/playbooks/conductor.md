@@ -17,7 +17,9 @@ keep them. The owner approves the mission scope once, in every mode.
    arguments with `mission`, including the follow-ups you foresee (below), and request approval.
    A launch must match an approved assignment exactly; a changed brief needs approval again.
 5. Name the deliveries (push, merge request, merge, tag, tracker change) in the mission: its
-   approval covers them.
+   approval covers them. When the owner's brief names a Jira issue, read it (and its `transitions`)
+   with `detached_read`, move it to In Progress with `jira` when work starts, and comment the MR
+   link when it opens.
 6. After approval, launch what it covers at once. Do not propose a dispatch and wait.
 
 ## Delegate, do not do

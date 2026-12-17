@@ -2711,6 +2711,24 @@ impl ChatView {
                     Act::Track(_) => "Updated the task list".into(),
                     Act::Name(n) => format!("Named the mission {}", n.name),
                     Act::Title(t) => format!("Titled the chat {}", t.title),
+                    Act::Jira(j) => match j {
+                        detached_core::host::JiraAct::Transition { key, to } => {
+                            format!("Moved {key} to {to}")
+                        }
+                        detached_core::host::JiraAct::Comment { key, .. } => {
+                            format!("Commented on {key}")
+                        }
+                        detached_core::host::JiraAct::Assign { key, assignee } => match assignee {
+                            detached_core::jira::Assignee::Me => format!("Assigned {key} to me"),
+                            detached_core::jira::Assignee::None => format!("Unassigned {key}"),
+                        },
+                        detached_core::host::JiraAct::Create {
+                            project,
+                            issue_type,
+                            summary,
+                            ..
+                        } => format!("Created {issue_type} in {project}: {summary}"),
+                    },
                     Act::ReportStep(report) => {
                         format!("Reported step at {}\n{}", report.sha, report.summary)
                     }
@@ -2897,6 +2915,7 @@ impl ChatView {
         let plan = tool.kind.as_deref() == Some(kernel::session::plan_loop::KIND);
         let define = tool.kind.as_deref() == Some(kernel::proc::DEFINE);
         let finish_session = tool.kind.as_deref() == Some(kernel::finish::KIND);
+        let jira = tool.kind.as_deref() == Some(kernel::jira::ACT_KIND);
         let resume_plan = plan
             && tool
                 .input
@@ -2908,12 +2927,14 @@ impl ChatView {
             .as_ref()
             .filter(|_| tool.kind.as_deref() == Some("mission"))
             .and_then(|i| serde_json::from_value::<Brief>(i["brief"].clone()).ok());
-        let state = match (council, assembly, answer) {
-            (true, _, Answer::Once) => "started",
-            (true, _, Answer::Always) => {
+        let state = match (council, assembly, jira, answer) {
+            (true, _, _, Answer::Once) => "started",
+            (true, _, _, Answer::Always) => {
                 "started; agents start a Council without asking from now on"
             }
-            (true, _, Answer::Rejected) | (_, true, Answer::Rejected) => "declined",
+            (true, _, _, Answer::Rejected)
+            | (_, true, _, Answer::Rejected)
+            | (_, _, true, Answer::Rejected) => "declined",
             _ => state,
         };
         let session_repo = self.session.read(cx).repo.clone();
@@ -2925,6 +2946,7 @@ impl ChatView {
             _ if work => format!("{name} asks to start a worker"),
             _ if define => format!("{name} asks to define a process"),
             _ if finish_session => format!("{name} asks to finish this session"),
+            _ if jira => format!("{name} asks to update Jira"),
             _ if resume_plan => format!("{name} asks to continue the plan loop"),
             _ if plan => format!("{name} asks to start a plan loop"),
             _ if brief.is_some() => format!("{name} asks to approve the mission scope"),
@@ -3387,6 +3409,14 @@ impl ChatView {
                         Answer::Rejected,
                     ))
                     .child(button("chat.assemble", "Add worktrees", true, Answer::Once)),
+                true if jira => b
+                    .child(button(
+                        "chat.jira.decline",
+                        "Decline",
+                        false,
+                        Answer::Rejected,
+                    ))
+                    .child(button("chat.jira.approve", "Approve", true, Answer::Once)),
                 true if council && blocked => b.child(button(
                     "chat.council.decline",
                     "Decline",
@@ -4657,6 +4687,9 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
         let text: Vec<_> = lines.iter().filter_map(Value::as_str).collect();
         return (!text.is_empty()).then(|| (text.join("\n"), true));
     }
+    if tool.kind.as_deref() == Some(kernel::jira::ACT_KIND) {
+        return jira_ask_input(input).map(|text| (text, true));
+    }
     if work && input.get("scope").is_some() {
         let mut lines = estimate_lines(input);
         lines.extend(
@@ -4691,6 +4724,59 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     };
     let define = tool.kind.as_deref() == Some(kernel::proc::DEFINE);
     (!text.is_empty()).then_some((text, bash || work || define))
+}
+
+fn jira_ask_input(input: &Value) -> Option<String> {
+    let op = input["op"].as_str()?;
+    let mut lines = Vec::new();
+    match op {
+        "transition" => {
+            let key = input["key"].as_str().unwrap_or_default();
+            let from = input["from"].as_str().unwrap_or_default();
+            let to = input["to"].as_str().unwrap_or_default();
+            lines.push(format!("Transition {key}: {from} -> {to}"));
+            if let Some(summary) = input["summary"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(format!("Summary: {summary}"));
+            }
+        }
+        "comment" => {
+            let key = input["key"].as_str().unwrap_or_default();
+            lines.push(format!("Comment on {key}"));
+            if let Some(summary) = input["summary"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(format!("Summary: {summary}"));
+            }
+            if let Some(body) = input["body"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(String::new());
+                lines.push(body.to_string());
+            }
+        }
+        "assign" => {
+            let key = input["key"].as_str().unwrap_or_default();
+            let who = input["assignee"].as_str().unwrap_or("none");
+            lines.push(if who == "me" {
+                format!("Assign {key} to me")
+            } else {
+                format!("Unassign {key}")
+            });
+            if let Some(summary) = input["summary"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(format!("Summary: {summary}"));
+            }
+        }
+        "create" => {
+            let project = input["project"].as_str().unwrap_or_default();
+            let kind = input["type"].as_str().unwrap_or_default();
+            lines.push(format!("Create {kind} in {project}"));
+            if let Some(summary) = input["summary"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(format!("Summary: {summary}"));
+            }
+            if let Some(desc) = input["description"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(String::new());
+                lines.push(desc.to_string());
+            }
+        }
+        _ => return None,
+    }
+    Some(lines.join("\n"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

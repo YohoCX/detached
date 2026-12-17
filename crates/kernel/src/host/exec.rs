@@ -326,6 +326,16 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
             .map_err(|e| e.to_string())?;
         Ok(Out::Rows(page.issues.iter().map(jira_issue_row).collect()))
     }),
+    ("Query", "jiraProjects", |c, _, _| {
+        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+        let projects = detached_core::jira::all_projects(core).map_err(|e| e.to_string())?;
+        Ok(Out::Rows(
+            projects
+                .into_iter()
+                .map(|p| json!({ "key": p.key, "name": p.name }))
+                .collect(),
+        ))
+    }),
     ("JiraIssue", "key", |_, n, _| {
         Ok(Out::Value(n.row()["key"].clone()))
     }),
@@ -363,6 +373,23 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let rows = n.row()["comments"].as_array().cloned().unwrap_or_default();
         Ok(Out::Rows(rows))
     }),
+    ("JiraIssue", "transitions", |c, n, _| {
+        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+        let key = n.row()["key"].as_str().unwrap_or_default();
+        let list = detached_core::jira::transitions(core, None, key).map_err(|e| e.to_string())?;
+        Ok(Out::Rows(
+            list.into_iter()
+                .map(|t| {
+                    json!({
+                        "id": t.id,
+                        "name": t.name,
+                        "toStatus": t.to_status,
+                        "toCategory": jira_status_category(t.to_category),
+                    })
+                })
+                .collect(),
+        ))
+    }),
     ("JiraComment", "id", |_, n, _| {
         Ok(Out::Value(n.row()["id"].clone()))
     }),
@@ -374,6 +401,30 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("JiraComment", "created", |_, n, _| {
         Ok(Out::Value(n.row()["created"].clone()))
+    }),
+    ("JiraTransition", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("JiraTransition", "name", |_, n, _| {
+        Ok(Out::Value(n.row()["name"].clone()))
+    }),
+    ("JiraTransition", "toStatus", |_, n, _| {
+        Ok(Out::Value(n.row()["toStatus"].clone()))
+    }),
+    ("JiraTransition", "toCategory", |_, n, _| {
+        Ok(Out::Value(n.row()["toCategory"].clone()))
+    }),
+    ("JiraProject", "key", |_, n, _| {
+        Ok(Out::Value(n.row()["key"].clone()))
+    }),
+    ("JiraProject", "name", |_, n, _| {
+        Ok(Out::Value(n.row()["name"].clone()))
+    }),
+    ("JiraProject", "issueTypes", |c, n, _| {
+        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
+        let key = n.row()["key"].as_str().unwrap_or_default();
+        let types = detached_core::jira::issue_types(core, None, key).map_err(|e| e.to_string())?;
+        val(types)
     }),
     ("Message", "id", |_, n, _| val(&n.message().id)),
     ("Message", "from", |_, n, _| val(&n.message().from)),
@@ -731,13 +782,17 @@ fn val<'a>(v: impl Serialize) -> Result<Out<'a>, String> {
     Ok(Out::Value(json!(v)))
 }
 
-fn jira_issue_row(issue: &detached_core::jira::JiraIssue) -> Value {
-    let category = match issue.status_category {
+fn jira_status_category(cat: detached_core::jira::StatusCategory) -> &'static str {
+    match cat {
         detached_core::jira::StatusCategory::Todo => "todo",
         detached_core::jira::StatusCategory::InProgress => "inProgress",
         detached_core::jira::StatusCategory::Done => "done",
         detached_core::jira::StatusCategory::Unknown => "unknown",
-    };
+    }
+}
+
+fn jira_issue_row(issue: &detached_core::jira::JiraIssue) -> Value {
+    let category = jira_status_category(issue.status_category);
     let comments: Vec<Value> = issue
         .comments
         .iter()

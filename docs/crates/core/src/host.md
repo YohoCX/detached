@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-17
 covers:
   - crates/core/src/host.rs
   - crates/core/src/host/http.rs
@@ -17,17 +17,18 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
 - `READ`, `ACT` — the tool names; `Call` — `Read(query)` or `Act(Act)`.
 - `Act` — every action, serde-tagged `{"action": "<snake_case>", "args": {...}}`: the Council reports
   (`report_*`, `done`), `proc`, `define`, `gate`, `send`, `watch`, `council`, `assemble`, `work`,
-  `loop`, `resume_loop`, `stop_loop`, `report_step`, `track`, `name`, `mission`, `finish`, `finish_session`, `title`. `Act::name()` is what `Identity::may` checks.
+  `loop`, `resume_loop`, `stop_loop`, `report_step`, `track`, `name`, `mission`, `finish`, `finish_session`, `title`, `jira`. `Act::name()` is what `Identity::may` checks.
 - `Outcome::check`, `Synthesis::check`, `Rank::check` refuse blank arguments (and a rank outside 1–5).
 - `CouncilAct` carries the caller's `intent` and `focus` (required in the schema; `council::run::start_of`
   refuses a call without them), `criteria`, `paths`, `depth` (standard when left out) and `lenses`.
 - `ProcAct`, `DefineAct`, `GateAct`, `SendAct`, `WatchAct`, `CouncilAct`, `AssembleAct`, `WorkAct`,
-  `NameAct`, `FinishAct` (goal, result, checks, remaining), `FinishSessionAct` (force), `TitleAct`, `ResumeLoop` — typed args; `define`, `gate`, `work`, `name`, `title`,
-  `resume_loop`, `finish`, `finish_session` refuse unknown fields. `repo` is optional on `proc`, `define`, `gate`, `watch`,
+  `NameAct`, `FinishAct` (goal, result, checks, remaining), `FinishSessionAct` (force), `TitleAct`, `ResumeLoop`, `JiraAct` (`op`: `transition`, `comment`, `assign`, `create`) — typed args; `define`, `gate`, `work`, `name`, `title`,
+  `resume_loop`, `finish`, `finish_session`, `jira` refuse unknown fields. `repo` is optional on `proc`, `define`, `gate`, `watch`,
   `council` and `work` (defaults to the session's sole repo in single-repo chats).
-- `Role` — `Chat`, which may `title` its own chat at any time; `Session` (any chat of a named session) adds `work`, `loop`, `resume_loop`, `stop_loop`, `finish_session`;
+- `Role` — `Chat`, which may `title` its own chat and run `jira`; `Session` (any chat of a named session) adds `work`, `loop`, `resume_loop`, `stop_loop`, `finish_session`;
   `Mission` (the session's own chat) adds `track`, `name`, `mission`, `finish` and the conductor's guidance and playbooks.
 - `Role::Step` — a plan step's worker: `detached_act` alone, with `proc` and `report_step`.
+- `Role::Participant` — a Council participant or untrusted role: `detached_read` and report actions alone (never `jira`).
 - `server(answer)` = `server_as(Role::Chat, answer)` → `backend::Tools`; `answer(Call)` returns
   the result or an error string the agent sees.
 - `http::Route::new(tools, breach)` — a private loopback URL; dropping it revokes the path,

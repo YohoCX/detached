@@ -320,3 +320,263 @@ fn multi_account_routes_projects_and_issues_across_accounts() {
         "In Progress"
     );
 }
+
+#[test]
+fn cloud_and_dc_writes_comments_assign_create_issue_types_and_transitions() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    // Give DET-102 distinct transition names vs target statuses to verify both lookup paths.
+    seed.issues[1].transitions = vec![
+        detached_forge_fake::JiraTransitionSeed {
+            id: "21".into(),
+            name: "Start Work".into(),
+            to_status: "In Progress".into(),
+            to_category: "indeterminate".into(),
+        },
+        detached_forge_fake::JiraTransitionSeed {
+            id: "31".into(),
+            name: "Send to QA".into(),
+            to_status: "In Review".into(),
+            to_category: "indeterminate".into(),
+        },
+        detached_forge_fake::JiraTransitionSeed {
+            id: "41".into(),
+            name: "Resolve".into(),
+            to_status: "Done".into(),
+            to_category: "done".into(),
+        },
+    ];
+    forge.seed_jira(seed);
+
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+    let dc = save_dc(&sb, &forge, "jira-dc-token");
+
+    let md = "## Update\n\nFixed **timeout** with *retry* in `client.rs` — see [MR !4](https://example.com/mr/4).\n\n- Added backoff\n- Updated tests\n\n1. Build\n2. Verify\n\n```rust\nlet retries = 3;\n```";
+
+    // Cloud comment posts ADF and renders back cleanly.
+    add_comment(&sb.state, Some(&cloud.id), "DET-101", md).unwrap();
+    let cloud_comment = forge
+        .writes()
+        .into_iter()
+        .find(|w| w.method == "POST" && w.path == "/jira-cloud/rest/api/3/issue/DET-101/comment")
+        .expect("cloud comment write");
+    assert_eq!(cloud_comment.body["body"]["type"], "doc");
+    assert_eq!(cloud_comment.body["body"]["version"], 1);
+    let blocks = cloud_comment.body["body"]["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["type"], "heading");
+    assert_eq!(blocks[0]["attrs"]["level"], 2);
+    assert_eq!(blocks[1]["type"], "paragraph");
+    assert_eq!(blocks[2]["type"], "bulletList");
+    assert_eq!(blocks[3]["type"], "orderedList");
+    assert_eq!(blocks[4]["type"], "codeBlock");
+    assert_eq!(blocks[4]["attrs"]["language"], "rust");
+    let rendered_cloud = markup::adf_to_markdown(&cloud_comment.body["body"]);
+    assert!(rendered_cloud.contains("## Update"), "{rendered_cloud}");
+    assert!(rendered_cloud.contains("**timeout**"), "{rendered_cloud}");
+    assert!(rendered_cloud.contains("*retry*"), "{rendered_cloud}");
+    assert!(rendered_cloud.contains("`client.rs`"), "{rendered_cloud}");
+    assert!(
+        rendered_cloud.contains("[MR !4](https://example.com/mr/4)"),
+        "{rendered_cloud}"
+    );
+    assert!(
+        rendered_cloud.contains("```rust\nlet retries = 3;\n```"),
+        "{rendered_cloud}"
+    );
+
+    // Data Center comment posts Jira wiki markup.
+    add_comment(&sb.state, Some(&dc.id), "DET-101", md).unwrap();
+    let dc_comment = forge
+        .writes()
+        .into_iter()
+        .find(|w| w.method == "POST" && w.path == "/jira-dc/rest/api/2/issue/DET-101/comment")
+        .expect("dc comment write");
+    let wiki = dc_comment.body["body"].as_str().expect("wiki string");
+    assert!(wiki.contains("h2. Update"), "{wiki}");
+    assert!(wiki.contains("*timeout*"), "{wiki}");
+    assert!(wiki.contains("_retry_"), "{wiki}");
+    assert!(wiki.contains("{{client.rs}}"), "{wiki}");
+    assert!(wiki.contains("[MR !4|https://example.com/mr/4]"), "{wiki}");
+    assert!(wiki.contains("* Added backoff"), "{wiki}");
+    assert!(wiki.contains("# Build"), "{wiki}");
+    assert!(
+        wiki.contains("{code:rust}\nlet retries = 3;\n{code}"),
+        "{wiki}"
+    );
+
+    // Assign me / none on Cloud (accountId) and Data Center (name).
+    assign(&sb.state, Some(&cloud.id), "DET-101", Assignee::None).unwrap();
+    assert_eq!(
+        get_issue(&sb.state, Some(&cloud.id), "DET-101")
+            .unwrap()
+            .assignee,
+        None
+    );
+    assign(&sb.state, Some(&cloud.id), "DET-101", Assignee::Me).unwrap();
+    assert_eq!(
+        get_issue(&sb.state, Some(&cloud.id), "DET-101")
+            .unwrap()
+            .assignee
+            .as_deref(),
+        Some("Jane Dev")
+    );
+    assert!(forge.writes().iter().any(|w| {
+        w.method == "PUT"
+            && w.path == "/jira-cloud/rest/api/3/issue/DET-101/assignee"
+            && w.body == json!({ "accountId": "user-1" })
+    }));
+
+    assign(&sb.state, Some(&dc.id), "DET-101", Assignee::None).unwrap();
+    assert_eq!(
+        get_issue(&sb.state, Some(&dc.id), "DET-101")
+            .unwrap()
+            .assignee,
+        None
+    );
+    assign(&sb.state, Some(&dc.id), "DET-101", Assignee::Me).unwrap();
+    assert_eq!(
+        get_issue(&sb.state, Some(&dc.id), "DET-101")
+            .unwrap()
+            .assignee
+            .as_deref(),
+        Some("Jane Dev")
+    );
+    assert!(forge.writes().iter().any(|w| {
+        w.method == "PUT"
+            && w.path == "/jira-dc/rest/api/2/issue/DET-101/assignee"
+            && w.body == json!({ "name": "Jane Dev" })
+    }));
+
+    // Issue types and create issue for both flavors.
+    assert_eq!(
+        issue_types(&sb.state, Some(&cloud.id), "DET").unwrap(),
+        vec!["Bug", "Story", "Task"]
+    );
+    assert_eq!(
+        issue_types(&sb.state, Some(&dc.id), "OPS").unwrap(),
+        vec!["Task", "Incident"]
+    );
+
+    let cloud_key = create_issue(
+        &sb.state,
+        Some(&cloud.id),
+        "DET",
+        "Bug",
+        "Retry hangs on DNS failure",
+        "Seen with **slow** DNS and `dig`.",
+    )
+    .unwrap();
+    assert_eq!(cloud_key, "DET-103");
+    let created_cloud = get_issue(&sb.state, Some(&cloud.id), &cloud_key).unwrap();
+    assert_eq!(created_cloud.summary, "Retry hangs on DNS failure");
+    assert_eq!(created_cloud.status, "To Do");
+    assert!(created_cloud.description.contains("**slow**"));
+    assert!(created_cloud.description.contains("`dig`"));
+
+    let dc_key = create_issue(
+        &sb.state,
+        Some(&dc.id),
+        "OPS",
+        "Incident",
+        "TLS cert alert",
+        "Run `cert-check` and see [runbook](https://example.com/rb).",
+    )
+    .unwrap();
+    assert_eq!(dc_key, "OPS-8");
+    let dc_create = forge
+        .writes()
+        .into_iter()
+        .find(|w| w.method == "POST" && w.path == "/jira-dc/rest/api/2/issue")
+        .expect("dc create write");
+    let dc_desc = dc_create.body["fields"]["description"].as_str().unwrap();
+    assert!(dc_desc.contains("{{cert-check}}"), "{dc_desc}");
+    assert!(
+        dc_desc.contains("[runbook|https://example.com/rb]"),
+        "{dc_desc}"
+    );
+
+    // Transition by transition name (case-insensitive) and by target status name.
+    let by_name = transition_issue_to(&sb.state, Some(&cloud.id), "DET-102", "start work").unwrap();
+    assert_eq!(by_name.to_status, "In Progress");
+    assert_eq!(
+        get_issue(&sb.state, Some(&cloud.id), "DET-102")
+            .unwrap()
+            .status,
+        "In Progress"
+    );
+
+    let by_status = transition_issue_to(&sb.state, Some(&dc.id), "DET-102", "in review").unwrap();
+    assert_eq!(by_status.id, "31");
+    assert_eq!(by_status.to_status, "In Review");
+    assert_eq!(
+        get_issue(&sb.state, Some(&dc.id), "DET-102")
+            .unwrap()
+            .status,
+        "In Review"
+    );
+
+    // Unknown transition lists allowed transitions.
+    let unknown = transition_issue_to(&sb.state, Some(&cloud.id), "DET-102", "Archived")
+        .unwrap_err()
+        .to_string();
+    assert!(unknown.contains("Unknown transition"), "{unknown}");
+    assert!(unknown.contains("Start Work -> In Progress"), "{unknown}");
+    assert!(unknown.contains("Resolve -> Done"), "{unknown}");
+
+    // Ambiguous target status lists allowed transitions.
+    let ambiguous = resolve_transition(
+        &[
+            JiraTransition {
+                id: "1".into(),
+                name: "Close as Fixed".into(),
+                to_status: "Closed".into(),
+                to_category: StatusCategory::Done,
+            },
+            JiraTransition {
+                id: "2".into(),
+                name: "Close as Won't Fix".into(),
+                to_status: "Closed".into(),
+                to_category: StatusCategory::Done,
+            },
+        ],
+        "closed",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(ambiguous.contains("Ambiguous transition"), "{ambiguous}");
+    assert!(ambiguous.contains("Close as Fixed"), "{ambiguous}");
+    assert!(ambiguous.contains("Close as Won't Fix"), "{ambiguous}");
+}
+
+#[test]
+fn markdown_links_after_brackets_and_unclosed_code_fences() {
+    let line = "[DET-101] Fixed in [MR !4](https://example.com/mr/4)";
+    assert_eq!(
+        markup::markdown_to_wiki(line),
+        "[DET-101] Fixed in [MR !4|https://example.com/mr/4]"
+    );
+    let adf = markup::markdown_to_adf(line);
+    assert_eq!(
+        adf["content"][0]["content"],
+        json!([
+            { "type": "text", "text": "[DET-101] Fixed in " },
+            {
+                "type": "text",
+                "text": "MR !4",
+                "marks": [{ "type": "link", "attrs": { "href": "https://example.com/mr/4" } }]
+            }
+        ])
+    );
+
+    let checkbox = "[x] Done — [MR !4](https://example.com/mr/4)";
+    assert_eq!(
+        markup::markdown_to_wiki(checkbox),
+        "[x] Done — [MR !4|https://example.com/mr/4]"
+    );
+
+    assert_eq!(
+        markup::markdown_to_wiki("```rust\nlet x = 1;"),
+        "{code:rust}\nlet x = 1;\n{code}"
+    );
+}

@@ -1592,7 +1592,7 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
     let one = ask(
         cx,
         &who,
-        r#"{ jiraIssue(key: "DET-101") { key summary status statusCategory issueType priority assignee project description url comments { author body } } }"#,
+        r#"{ jiraIssue(key: "DET-101") { key summary status statusCategory issueType priority assignee project description url comments { author body } transitions { id name toStatus toCategory } } }"#,
     );
     assert!(one.get("errors").is_none(), "{one}");
     assert_eq!(one["data"]["jiraIssue"]["key"], "DET-101");
@@ -1604,6 +1604,14 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
             .contains("## Problem")
     );
     assert_eq!(one["data"]["jiraIssue"]["comments"][0]["author"], "Alex PM");
+    let trs = one["data"]["jiraIssue"]["transitions"].as_array().unwrap();
+    assert!(
+        trs.iter().any(|t| t["id"] == "31"
+            && t["name"] == "In Review"
+            && t["toStatus"] == "In Review"
+            && t["toCategory"] == "inProgress"),
+        "{trs:?}"
+    );
 
     let ops = ask(
         cx,
@@ -1627,4 +1635,35 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
         .map(|i| i["key"].as_str().unwrap())
         .collect();
     assert_eq!(keys, ["DET-101", "DET-102"]);
+
+    let projects = ask(cx, &who, r#"{ jiraProjects { key name issueTypes } }"#);
+    assert!(projects.get("errors").is_none(), "{projects}");
+    assert_eq!(
+        projects["data"]["jiraProjects"],
+        json!([
+            { "key": "DET", "name": "Detached", "issueTypes": ["Bug", "Story", "Task"] },
+            { "key": "OPS", "name": "Operations", "issueTypes": ["Task", "Incident"] }
+        ])
+    );
+
+    let jira_act = Act::Jira(detached_core::host::JiraAct::Transition {
+        key: "DET-101".into(),
+        to: "In Review".into(),
+    });
+    assert_eq!(Identity::of(Kind::Chat, &a).may(&jira_act), Ok(()));
+    let scope = Scope {
+        run: "r1".into(),
+        participant: "bugs".into(),
+        finding: None,
+    };
+    for blocked in [
+        Identity::of(Kind::Untrusted, &a),
+        Identity::of(Kind::Verifier, &a),
+        Identity::of(Kind::Draft, &a),
+        Identity::subject(&a, None),
+        Identity::participant(&a, scope, &["jira"]),
+        Identity::fix(),
+    ] {
+        assert!(blocked.may(&jira_act).is_err(), "{blocked:?}");
+    }
 }

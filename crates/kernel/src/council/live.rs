@@ -1123,7 +1123,8 @@ impl Council {
             | Act::ReportStep(_)
             | Act::Track(_)
             | Act::Name(_)
-            | Act::Title(_) => {}
+            | Act::Title(_)
+            | Act::Jira(_) => {}
         }
     }
 

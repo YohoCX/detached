@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-17
 covers:
   - crates/kernel/src/host.rs
   - crates/kernel/src/host
@@ -18,10 +18,10 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 - `Identity::repos_in(scope, cx)` — the repos visible to `self` in `scope`, falling back to `workspace.repos_in(scope)`.
 - `Identity::owner()` — the workspace, no acts. `subject(repo, mr)` — that repo and MR alone; may
   `report_finding`, `report_verdict`, `done` (verifier and untrusted sessions).
-- `Identity::of(kind, repo)` — a chat may `proc`, `define`, `gate`, `send`, `watch`, `council`, `title`.
+- `Identity::of(kind, repo)` — a chat may `proc`, `define`, `gate`, `send`, `watch`, `council`, `title`, `jira`.
   `participant(repo, scope, can)` for Council seats; `fix()` (`proc`, `gate`, `send`, `watch`, `title`) for workers.
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless allowed; also checks a
-  verifier's finding and report payloads, and refuses `council` to any subject.
+  verifier's finding and report payloads, and refuses `council` and `jira` to any subject.
 - `query(cx, who, query)` — `{data, errors?}`, or `Err` when the query is refused.
 - `workset::assembly::start` (crate) — the `assemble` act; an empty repo list returns the workspace's repos.
 
@@ -31,7 +31,8 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    for `owner`, the chat's sole repo for single-repo agent chats, `null` in multi-repo chats), statuses as
    loaded, sessions, inbox, group and Councils (with `repo` and `councils(repo)` filter); no MRs, skills, docs or processes yet.
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
-   through `RESOLVERS` (including `jiraIssue(key)` and `jiraSearch(jql, limit)` via `detached_core::jira`). A field lacking data records a `Need` and is `null` with an error.
+   through `RESOLVERS` (including `jiraIssue(key)` with lazy `transitions`, `jiraSearch(jql, limit)`,
+   and `jiraProjects` with lazy `issueTypes` via `detached_core::jira`). A field lacking data records a `Need` and is `null` with an error.
 3. With needs, `hold` takes one `Interest` per distinct need (`forge::mrs` open or all,
    `skills::get`, `docs::get`, `proc::definitions`) and triggers `invalidate::status_in` once per
    repo for `Need::Status`, polling every `FRAME` until `ready` or 10 s.
@@ -54,6 +55,9 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    scope and asks the conductor to continue once. A queued user message takes priority.
 8. `gate` runs the checkout's check on the pool and returns `passed`, `exitCode`, `summary`,
    `logPath` and a `logQuery` for `repo.gateLog`, whose `nextOffset` pages a long log.
+9. `jira` (`kernel::jira::act`) checks that a Jira account is configured, resolves the issue/transition
+   up front, confirms through `Session::ask_action` (skipped in Auto/Full), applies the write on the pool,
+   invalidates `On::Jira` and `On::JiraIssue(key)`, and returns `{"key", "status"}`.
 
 ### Session chats
 A named session's chat runs in a scratch dir `data/workspaces/<ws>/sessions/<session>/chats/<chat>`;

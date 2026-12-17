@@ -52,6 +52,7 @@ pub enum Act {
     Mission(crate::sessions::mission::Proposal),
     Finish(FinishAct),
     FinishSession(FinishSessionAct),
+    Jira(JiraAct),
 }
 
 impl Act {
@@ -83,6 +84,7 @@ impl Act {
             Act::Mission(_) => "mission",
             Act::Finish(_) => "finish",
             Act::FinishSession(_) => "finish_session",
+            Act::Jira(_) => "jira",
         }
     }
 }
@@ -418,6 +420,32 @@ pub struct AssembleRepo {
     pub base: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JiraAct {
+    Transition {
+        key: String,
+        to: String,
+    },
+    Comment {
+        key: String,
+        body: String,
+    },
+    Assign {
+        key: String,
+        #[serde(alias = "to")]
+        assignee: crate::jira::Assignee,
+    },
+    Create {
+        project: String,
+        #[serde(rename = "type")]
+        issue_type: String,
+        summary: String,
+        #[serde(default)]
+        description: String,
+    },
+}
+
 /// Whom the tools serve, which decides the actions they advertise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Role {
@@ -428,6 +456,8 @@ pub enum Role {
     Mission,
     /// A plan step's worker: `proc` and `report_step` alone.
     Step,
+    /// A Council participant or untrusted role: reports alone.
+    Participant,
 }
 
 /// The server: `answer` takes each tool call, and its error goes back to the agent as the call's.
@@ -462,6 +492,9 @@ pub fn server_as(
                 let (text, error) = match call.and_then(|call| {
                     if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
                         return Err("A plan step can only call proc or report_step.".into());
+                    }
+                    if role == Role::Participant && matches!(call, Call::Act(Act::Jira(_))) {
+                        return Err("This session cannot jira.".into());
                     }
                     answer(call)
                 }) {
@@ -618,6 +651,39 @@ fn tools(role: Role) -> Value {
         json!({"query": s("A GraphQL query, such as { schema }")}),
         &["query"],
     );
+    let mut read_description = String::from(
+        "Reads Detached's data: its repos, their status, merge requests, Jira issues (`jiraIssue`, \
+         `jiraSearch`, `jiraProjects`), skills, docs and defined processes with their logs, the agent sessions, \
+         and this session's `inbox` and `group`. \
+         Use `inboxPage` for large queues and reports. \
+         A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
+         by text. `{ schema }` returns the schema. Recipes: `{ playbook(name: \"cookbook\") }`. \
+         Queries only, without fragments, variables, directives or introspection; at most 8 deep \
+         and 256 KB of result.",
+    );
+    if role == Role::Participant {
+        let actions = [
+            "report_finding",
+            "report_verdict",
+            "report_group",
+            "report_outcome",
+            "report_synthesis",
+            "report_idea",
+            "report_rank",
+            "done",
+        ];
+        let args = vec![
+            finding, verdict, group, outcome, synthesis, idea, rank, done,
+        ];
+        let act = object(
+            json!({"action": one_of(&actions), "args": {"anyOf": args, "description": "The action's arguments"}}),
+            &["action", "args"],
+        );
+        return json!({"tools": [
+            {"name": READ, "inputSchema": read, "description": read_description},
+            {"name": ACT, "inputSchema": act, "description": "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` at the end of the work."},
+        ]});
+    }
     let gate = object(
         json!({"repo": s("The scoped checkout's absolute path; this session's when left out")}),
         &[],
@@ -630,6 +696,18 @@ fn tools(role: Role) -> Value {
             "ready": s("A regex: the first line of output it matches makes the process ready"),
             "profile": s("The env profile it runs with")}),
         &["name", "command"],
+    );
+    let jira = object(
+        json!({"op": one_of(&["transition", "comment", "assign", "create"]),
+            "key": s("Issue key, e.g. PROJ-123 (for transition, comment, assign)"),
+            "to": s("Transition id, transition name or target status name, case-insensitive (for transition)"),
+            "body": s("Comment body in Markdown (for comment)"),
+            "assignee": one_of(&["me", "none"]),
+            "project": s("Project key from jiraProjects (for create)"),
+            "type": s("Issue type name from JiraProject.issueTypes (for create)"),
+            "summary": s("Issue summary (for create)"),
+            "description": s("Issue description in Markdown (for create)")}),
+        &["op"],
     );
     let mut actions = vec![
         "report_finding",
@@ -648,6 +726,7 @@ fn tools(role: Role) -> Value {
         "council",
         "assemble",
         "title",
+        "jira",
     ];
     let title = object(
         json!({"title": s("A few words, like a task title")}),
@@ -655,7 +734,7 @@ fn tools(role: Role) -> Value {
     );
     let mut args = vec![
         finding, verdict, group, outcome, synthesis, idea, rank, done, proc, define, gate, send,
-        watch, council, assemble, title,
+        watch, council, assemble, title, jira,
     ];
     let mut act_description = String::from(
         "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings \
@@ -676,23 +755,15 @@ fn tools(role: Role) -> Value {
          to this chat's named session after the user confirms, unless this chat is in Auto or Full \
          mode. Call it with `repos: []` to list \
          its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
-         The user confirms `council`, `assemble` and a new `define` first unless this chat is in \
+         `jira` acts on the connected Jira account (`transition`, `comment`, `assign`, `create`) and \
+         returns the issue key and new status. \
+         The user confirms `council`, `assemble`, `jira` and a new `define` first unless this chat is in \
          Auto or Full mode; in those modes they run at once, so use them on your own whenever they \
          serve the task, without asking first. Changing a defined process, giving one a `profile` or defining `check`, \
          and a Council blocked on unaccepted agent settings wait for the user in every mode. \
          `title` titles this chat in Detached's lists; retitle it when its work changes.",
     );
-    let mut read_description = String::from(
-        "Reads Detached's data: its repos, their status, merge requests, Jira issues (`jiraIssue`, \
-         `jiraSearch`), skills, docs and defined processes with their logs, the agent sessions, \
-         and this session's `inbox` and `group`. \
-         Use `inboxPage` for large queues and reports. \
-         A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
-         by text. `{ schema }` returns the schema. Recipes: `{ playbook(name: \"cookbook\") }`. \
-         Queries only, without fragments, variables, directives or introspection; at most 8 deep \
-         and 256 KB of result.",
-    );
-    if role != Role::Chat {
+    if matches!(role, Role::Session | Role::Mission) {
         actions.extend(["work", "loop", "resume_loop", "stop_loop", "finish_session"]);
         let agent = object(
             json!({"provider": one_of(&crate::adapters::PROVIDERS.map(|p| p.id)),
@@ -1298,5 +1369,54 @@ mod tests {
             json!({"action": "finish_session", "args": {"deleteBranch": true}}),
         );
         assert_eq!(bad["isError"], true);
+    }
+
+    #[test]
+    fn jira_action_is_listed_for_chats_and_hidden_from_council_participants() {
+        for (role, expected) in [
+            (Role::Chat, true),
+            (Role::Session, true),
+            (Role::Mission, true),
+            (Role::Participant, false),
+            (Role::Step, false),
+        ] {
+            let listed =
+                server_as(role, |_| Ok(Value::Null))(json!({"id": 1, "method": "tools/list"}));
+            let tools = listed["result"]["tools"].as_array().unwrap();
+            let act_tool = tools.iter().find(|t| t["name"] == ACT).unwrap();
+            let actions = act_tool["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap();
+            assert_eq!(actions.contains(&json!("jira")), expected, "{role:?}");
+        }
+        let participant = server_as(Role::Participant, |_| Ok(Value::Null));
+        let refused = call(
+            &participant,
+            ACT,
+            json!({"action": "jira", "args": {"op": "transition", "key": "DET-1", "to": "Done"}}),
+        );
+        assert_eq!(refused["isError"], true);
+
+        let chat = server_as(Role::Chat, |call| match call {
+            Call::Act(act @ Act::Jira(_)) => Ok(json!(act)),
+            _ => Err("Expected jira".into()),
+        });
+        for args in [
+            json!({"op": "transition", "key": "DET-101", "to": "In Review"}),
+            json!({"op": "comment", "key": "DET-101", "body": "Opened MR !1"}),
+            json!({"op": "assign", "key": "DET-101", "assignee": "me"}),
+            json!({"op": "assign", "key": "DET-101", "assignee": "none"}),
+            json!({"op": "create", "project": "DET", "type": "Bug", "summary": "Fix it"}),
+            json!({"op": "create", "project": "DET", "type": "Bug", "summary": "Fix it", "description": "Steps"}),
+        ] {
+            let res = call(&chat, ACT, json!({"action": "jira", "args": args}));
+            assert_eq!(res["isError"], false, "{res}");
+        }
+        let unknown = call(
+            &chat,
+            ACT,
+            json!({"action": "jira", "args": {"op": "comment", "key": "DET-101", "body": "x", "extra": 1}}),
+        );
+        assert_eq!(unknown["isError"], true);
     }
 }

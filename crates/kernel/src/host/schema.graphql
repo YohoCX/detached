@@ -14,6 +14,7 @@ type Query {
   group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group
   jiraIssue(key: String!): JiraIssue
   jiraSearch(jql: String, limit: Int): [JiraIssue!]
+  jiraProjects: [JiraProject!]
 }
 type Mission {
   revision: Int!  stage: MissionStage!  goal: String!  limits: String!  acceptance: String!
@@ -80,5 +81,8 @@ type JiraIssue {
   key: String!  summary: String!  status: String!  statusCategory: String!
   issueType: String!  priority: String  assignee: String  reporter: String
   project: String!  description: String!  url: String!  comments: [JiraComment!]!
+  transitions: [JiraTransition!]!
 }
 type JiraComment { id: ID!  author: String!  body: String!  created: String! }
+type JiraTransition { id: ID!  name: String!  toStatus: String!  toCategory: String! }
+type JiraProject { key: String!  name: String!  issueTypes: [String!]! }

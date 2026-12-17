@@ -23,6 +23,8 @@ pub struct JiraSeed {
 pub struct JiraProjectSeed {
     pub key: String,
     pub name: String,
+    #[serde(default)]
+    pub issue_types: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -74,34 +76,7 @@ impl Default for JiraSeed {
 
 impl JiraSeed {
     pub fn sample() -> Self {
-        let transitions = || {
-            vec![
-                JiraTransitionSeed {
-                    id: "11".into(),
-                    name: "To Do".into(),
-                    to_status: "To Do".into(),
-                    to_category: "new".into(),
-                },
-                JiraTransitionSeed {
-                    id: "21".into(),
-                    name: "In Progress".into(),
-                    to_status: "In Progress".into(),
-                    to_category: "indeterminate".into(),
-                },
-                JiraTransitionSeed {
-                    id: "31".into(),
-                    name: "In Review".into(),
-                    to_status: "In Review".into(),
-                    to_category: "indeterminate".into(),
-                },
-                JiraTransitionSeed {
-                    id: "41".into(),
-                    name: "Done".into(),
-                    to_status: "Done".into(),
-                    to_category: "done".into(),
-                },
-            ]
-        };
+        let transitions = default_transitions;
         Self {
             user: "Jane Dev".into(),
             email: "dev@example.com".into(),
@@ -111,10 +86,12 @@ impl JiraSeed {
                 JiraProjectSeed {
                     key: "DET".into(),
                     name: "Detached".into(),
+                    issue_types: vec!["Bug".into(), "Story".into(), "Task".into()],
                 },
                 JiraProjectSeed {
                     key: "OPS".into(),
                     name: "Operations".into(),
+                    issue_types: vec!["Task".into(), "Incident".into()],
                 },
             ],
             issues: vec![
@@ -289,6 +266,52 @@ pub(crate) fn route(seed: &mut JiraSeed, cloud: bool, req: &Req, rest: &str) -> 
                     .collect::<Vec<_>>()
             ),
         ),
+        ("GET", ["project", key]) => match find_project(seed, key) {
+            Some(p) => Reply::json(
+                200,
+                json!({
+                    "key": p.key,
+                    "name": p.name,
+                    "issueTypes": project_issue_types(p),
+                }),
+            ),
+            None => Reply::json(
+                404,
+                json!({ "errorMessages": [format!("Project {key} does not exist")] }),
+            ),
+        },
+        ("GET", ["issue", "createmeta", project, "issuetypes"]) => {
+            match find_project(seed, project) {
+                Some(p) => {
+                    let types = project_issue_types(p);
+                    let body = if cloud {
+                        json!({ "issueTypes": types })
+                    } else {
+                        json!({ "values": types })
+                    };
+                    Reply::json(200, body)
+                }
+                None => Reply::json(
+                    404,
+                    json!({ "errorMessages": [format!("Project {project} does not exist")] }),
+                ),
+            }
+        }
+        ("GET", ["issue", "createmeta"]) => {
+            let key = req.param("projectKeys").unwrap_or_default();
+            let projects: Vec<Value> = find_project(seed, &key)
+                .map(|p| {
+                    json!({
+                        "key": p.key,
+                        "name": p.name,
+                        "issuetypes": project_issue_types(p),
+                    })
+                })
+                .into_iter()
+                .collect();
+            Reply::json(200, json!({ "projects": projects }))
+        }
+        ("POST", ["issue"]) => create_issue(seed, cloud, req),
         ("GET", ["search"]) if cloud && seed.cloud_search_jql_only => Reply::json(
             410,
             json!({ "errorMessages": ["The requested API has been removed. Use /rest/api/3/search/jql"] }),
@@ -351,8 +374,215 @@ pub(crate) fn route(seed: &mut JiraSeed, cloud: bool, req: &Req, rest: &str) -> 
                 text: None,
             }
         }
+        ("POST", ["issue", key, "comment"]) => add_comment(seed, cloud, req, key),
+        ("PUT", ["issue", key, "assignee"]) => set_assignee(seed, cloud, req, key),
         _ => Reply::json(404, json!({ "errorMessages": ["Not found"] })),
     }
+}
+
+fn default_transitions() -> Vec<JiraTransitionSeed> {
+    vec![
+        JiraTransitionSeed {
+            id: "11".into(),
+            name: "To Do".into(),
+            to_status: "To Do".into(),
+            to_category: "new".into(),
+        },
+        JiraTransitionSeed {
+            id: "21".into(),
+            name: "In Progress".into(),
+            to_status: "In Progress".into(),
+            to_category: "indeterminate".into(),
+        },
+        JiraTransitionSeed {
+            id: "31".into(),
+            name: "In Review".into(),
+            to_status: "In Review".into(),
+            to_category: "indeterminate".into(),
+        },
+        JiraTransitionSeed {
+            id: "41".into(),
+            name: "Done".into(),
+            to_status: "Done".into(),
+            to_category: "done".into(),
+        },
+    ]
+}
+
+fn find_project<'a>(seed: &'a JiraSeed, key: &str) -> Option<&'a JiraProjectSeed> {
+    seed.projects
+        .iter()
+        .find(|p| p.key.eq_ignore_ascii_case(key))
+}
+
+fn project_issue_types(p: &JiraProjectSeed) -> Vec<Value> {
+    let fallback = ["Bug", "Story", "Task"];
+    let names: Vec<&str> = if p.issue_types.is_empty() {
+        fallback.to_vec()
+    } else {
+        p.issue_types.iter().map(String::as_str).collect()
+    };
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| json!({ "id": (i + 1).to_string(), "name": name, "subtask": false }))
+        .collect()
+}
+
+fn add_comment(seed: &mut JiraSeed, cloud: bool, req: &Req, key: &str) -> Reply {
+    let user = seed.user.clone();
+    let Some(issue) = seed.issues.iter_mut().find(|i| i.key == key) else {
+        return Reply::json(
+            404,
+            json!({ "errorMessages": [format!("Issue {key} does not exist")] }),
+        );
+    };
+    let (body_wiki, body_adf) = if cloud {
+        if req.body["body"]["type"].as_str() != Some("doc") {
+            return Reply::json(
+                400,
+                json!({ "errorMessages": ["Cloud comment body must be an ADF doc"] }),
+            );
+        }
+        (String::new(), req.body["body"].clone())
+    } else {
+        let Some(text) = req.body["body"].as_str() else {
+            return Reply::json(
+                400,
+                json!({ "errorMessages": ["Data Center comment body must be a string"] }),
+            );
+        };
+        (text.to_string(), Value::Null)
+    };
+    let id = format!("c-{}", issue.comments.len() + 1);
+    let created = "2026-12-17T00:00:00.000+0000".to_string();
+    let body_out = if cloud {
+        body_adf.clone()
+    } else {
+        Value::String(body_wiki.clone())
+    };
+    issue.comments.push(JiraCommentSeed {
+        id: id.clone(),
+        author: user.clone(),
+        body_wiki,
+        body_adf,
+        created: created.clone(),
+    });
+    Reply::json(
+        201,
+        json!({
+            "id": id,
+            "author": { "displayName": user },
+            "body": body_out,
+            "created": created,
+        }),
+    )
+}
+
+fn set_assignee(seed: &mut JiraSeed, cloud: bool, req: &Req, key: &str) -> Reply {
+    let user = seed.user.clone();
+    let Some(issue) = seed.issues.iter_mut().find(|i| i.key == key) else {
+        return Reply::json(
+            404,
+            json!({ "errorMessages": [format!("Issue {key} does not exist")] }),
+        );
+    };
+    let field = if cloud { "accountId" } else { "name" };
+    let Some(val) = req.body.as_object().and_then(|o| o.get(field)) else {
+        return Reply::json(
+            400,
+            json!({ "errorMessages": [format!("Missing {field}")] }),
+        );
+    };
+    issue.assignee = match val {
+        Value::Null => None,
+        Value::String(s) if cloud && s == "user-1" => Some(user),
+        Value::String(s) => Some(s.clone()),
+        _ => {
+            return Reply::json(
+                400,
+                json!({ "errorMessages": [format!("Invalid {field}")] }),
+            );
+        }
+    };
+    Reply {
+        status: 204,
+        headers: vec![],
+        body: None,
+        text: None,
+    }
+}
+
+fn create_issue(seed: &mut JiraSeed, cloud: bool, req: &Req) -> Reply {
+    let f = &req.body["fields"];
+    let Some(proj_key) = f["project"]["key"].as_str() else {
+        return Reply::json(400, json!({ "errorMessages": ["Missing project.key"] }));
+    };
+    let Some(proj_key) = find_project(seed, proj_key).map(|p| p.key.clone()) else {
+        return Reply::json(
+            400,
+            json!({ "errorMessages": [format!("Unknown project {proj_key}")] }),
+        );
+    };
+    let Some(issue_type) = f["issuetype"]["name"].as_str().filter(|s| !s.is_empty()) else {
+        return Reply::json(400, json!({ "errorMessages": ["Missing issuetype.name"] }));
+    };
+    let Some(summary) = f["summary"].as_str().filter(|s| !s.trim().is_empty()) else {
+        return Reply::json(400, json!({ "errorMessages": ["Missing summary"] }));
+    };
+    let desc = &f["description"];
+    let (description_wiki, description_adf) = if desc.is_null() {
+        (
+            String::new(),
+            json!({ "version": 1, "type": "doc", "content": [] }),
+        )
+    } else if cloud {
+        if desc["type"].as_str() != Some("doc") {
+            return Reply::json(
+                400,
+                json!({ "errorMessages": ["Cloud description must be an ADF doc"] }),
+            );
+        }
+        (String::new(), desc.clone())
+    } else {
+        let Some(text) = desc.as_str() else {
+            return Reply::json(
+                400,
+                json!({ "errorMessages": ["Data Center description must be a string"] }),
+            );
+        };
+        (text.to_string(), Value::Null)
+    };
+    let next = seed
+        .issues
+        .iter()
+        .filter(|i| i.project.eq_ignore_ascii_case(&proj_key))
+        .filter_map(|i| {
+            i.key
+                .rsplit_once('-')
+                .and_then(|(_, n)| n.parse::<u32>().ok())
+        })
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let key = format!("{proj_key}-{next}");
+    seed.issues.push(JiraIssueSeed {
+        key: key.clone(),
+        project: proj_key,
+        summary: summary.to_string(),
+        status: "To Do".into(),
+        status_category: "new".into(),
+        issue_type: issue_type.to_string(),
+        priority: Some("Medium".into()),
+        assignee: None,
+        reporter: Some(seed.user.clone()),
+        description_wiki,
+        description_adf,
+        updated: "2026-12-17T00:00:00.000+0000".into(),
+        comments: vec![],
+        transitions: default_transitions(),
+    });
+    Reply::json(201, json!({ "id": next.to_string(), "key": key }))
 }
 
 fn search(seed: &JiraSeed, cloud: bool, req: &Req) -> Reply {

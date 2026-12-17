@@ -108,7 +108,7 @@ impl Identity {
         match kind {
             Kind::Chat => Identity {
                 can: &[
-                    "proc", "define", "gate", "send", "watch", "council", "title",
+                    "proc", "define", "gate", "send", "watch", "council", "title", "jira",
                 ],
                 repo: (!repo.is_empty()).then(|| repo.into()),
                 ..Identity::owner()
@@ -205,6 +205,9 @@ impl Identity {
     pub fn may(&self, act: &Act) -> std::result::Result<(), String> {
         if matches!(act, Act::Council(_)) && self.subject.is_some() {
             return Err("A Council participant cannot start a Council.".into());
+        }
+        if matches!(act, Act::Jira(_)) && self.subject.is_some() {
+            return Err("This session cannot jira.".into());
         }
         if !self.can.contains(&act.name()) {
             return Err(format!("This session cannot {}.", act.name()));

@@ -452,3 +452,96 @@ fn jira_chip_shows_error_for_missing_issue_and_branches_picker_is_interactive(
             .any(|i| label(cx, ("branches.row.jira", i)).as_deref() == Some("DET-101 In Progress"))
     });
 }
+
+#[gpui_kit::test]
+fn agent_jira_transition_shows_confirmation_card_and_approve_applies_it(cx: &mut TestAppContext) {
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "app");
+        claude(sb, &detached_core::testutil::claude::fake());
+        detached_core::chat_settings::Preset::save(&sb.state, |p| {
+            p.choices(detached_core::adapters::CLAUDE.id).mode = Some("ask".into());
+        })
+        .unwrap();
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: cloud_url.clone(),
+                email: "dev@example.com".into(),
+                label: "Work Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+
+    // Open a chat on the repo and send a scripted detached_act jira transition.
+    let app_repo = cx.workspace(|w, _| w.repos()[0].path.clone());
+    cx.workspace(|w, cx| w.set_current(Some(app_repo), cx));
+    cx.update(|w, cx| actions::dispatch(w, cx, "agent.chat"));
+    wait_until(cx, |cx| cx.find("chat.composer").is_some());
+
+    let act = serde_json::json!({
+        "action": "jira",
+        "args": { "op": "transition", "key": "DET-101", "to": "In Review" }
+    });
+    cx.input(&format!("act {act}"));
+    cx.press("enter");
+
+    let items = |cx: &mut VisualTestContext| -> Vec<String> {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let mut all: Vec<_> = (0usize..64)
+                .map(|i| {
+                    w.try_find(("chat.item", i))
+                        .map(|e| e.label().unwrap_or_default().to_string())
+                })
+                .collect();
+            while all.last().is_some_and(Option::is_none) {
+                all.pop();
+            }
+            all.into_iter().map(Option::unwrap_or_default).collect()
+        })
+    };
+
+    wait_until(cx, |cx| {
+        items(cx)
+            .iter()
+            .any(|item| item.contains("asks to update Jira"))
+    });
+    let idx = items(cx)
+        .iter()
+        .position(|item| item.contains("asks to update Jira"))
+        .unwrap();
+    let card_input = label(cx, ("chat.ask.input", idx)).unwrap_or_default();
+    assert!(card_input.contains("Transition DET-101"), "{card_input}");
+    assert!(card_input.contains("In Review"), "{card_input}");
+    assert!(
+        card_input.contains("Fix login timeout on slow networks"),
+        "{card_input}"
+    );
+    assert_eq!(
+        label(cx, ("chat.jira.approve", idx)).as_deref(),
+        Some("Approve")
+    );
+    assert!(forge.writes().is_empty(), "must not apply before approval");
+
+    cx.click(("chat.jira.approve", idx));
+    wait_until(cx, |_| {
+        forge.writes().iter().any(|w| {
+            w.method == "POST"
+                && w.path == "/jira-cloud/rest/api/3/issue/DET-101/transitions"
+                && w.body["transition"]["id"] == "31"
+        })
+    });
+    wait_until(cx, |cx| {
+        items(cx).iter().any(|item| {
+            item.contains(r#""key":"DET-101""#) && item.contains(r#""status":"In Review""#)
+        })
+    });
+    wait_until(cx, |cx| cx.find("chat.stop").is_none());
+}
