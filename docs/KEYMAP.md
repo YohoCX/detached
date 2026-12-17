@@ -153,11 +153,15 @@ scrolling or a focus change dismisses the labels.
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
 | `tour.whatsNew` | What's new | — | 0.9.3 | tour |
 | `panel.jira` | Jira issues | Cmd+Shift+Space L | 0.9.3 | Jira |
+| `jira.board.up` / `jira.board.down` | Previous / next card on Jira board | Up / Down | 0.9.4 | Jira |
+| `jira.board.left` / `jira.board.right` | Previous / next column on Jira board | Left / Right | 0.9.4 | Jira |
+| `jira.board.open` | Open selected Jira card detail pane | Enter | 0.9.4 | Jira |
+| `jira.board.moveLeft` / `jira.board.moveRight` | Move selected Jira card left / right one column | Shift+Left / Shift+Right | 0.9.4 | Jira |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F
 (replace) in an editor. The viewer's read-only editor is the exception: there the app's chords win,
-while Cmd+F (its search) and Cmd+C stay its own. The `review.*` single keys work only in Review, and
+while Cmd+F (its search) and Cmd+C stay its own. The `review.*` single keys work only in Review, the `jira.board.*` keys work only on the Jira board, and
 N / P for `diff.next` / `diff.prev` work only in a diff, outside text fields.
 
 On macOS, a focused terminal passes every app-bound Cmd chord (except Cmd+C and Cmd+V), Ctrl+Tab,

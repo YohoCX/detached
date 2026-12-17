@@ -1,18 +1,18 @@
-//! Cached Jira projects, JQL search results and per-key issue details as kernel Resources.
+//! Cached Jira projects, JQL search results, boards, and per-key issue details as kernel Resources.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use detached_core::backend::{self, Answer, Reply, Tool};
 use detached_core::host::{Act, JiraAct};
-use detached_core::jira::{self, Assignee, JiraSearchPage};
+use detached_core::jira::{self, Assignee, JiraBoard, JiraBoardData, JiraSearchPage};
 use detached_core::state::AppState;
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
 use crate::blocking;
-use crate::calls::{JiraIssueDetail, JiraRead, JiraView, Scope, ScopeId};
+use crate::calls::{JiraBoards, JiraIssueDetail, JiraRead, JiraView, Scope, ScopeId};
 use crate::invalidate;
 use crate::resource::{self, On, Policy, Resource};
 use crate::session::Session;
@@ -35,6 +35,16 @@ const SEARCH_POLICY: Policy<JiraSearchPage> = Policy {
 };
 
 const ISSUE_POLICY: Policy<JiraIssueDetail> = Policy {
+    fresh_for: Some(FRESH_ISSUES),
+    poll: None,
+};
+
+const BOARDS_POLICY: Policy<JiraBoards> = Policy {
+    fresh_for: Some(FRESH_PROJECTS),
+    poll: None,
+};
+
+const BOARD_DATA_POLICY: Policy<JiraBoardData> = Policy {
     fresh_for: Some(FRESH_ISSUES),
     poll: None,
 };
@@ -102,6 +112,58 @@ pub fn issue(
             },
             |view| match view {
                 JiraView::IssueDetail(detail) => Some(*detail),
+                _ => None,
+            },
+        )
+    })
+}
+
+pub fn boards(
+    cx: &mut App,
+    scope: Scope,
+    account_id: Option<String>,
+) -> Entity<Resource<JiraBoards>> {
+    let acc = account_id.as_deref().unwrap_or("");
+    let key = format!("jira.boards\0{acc}");
+    let on = vec![On::Jira];
+    resource::named(cx, scope, key, BOARDS_POLICY, on, move |scope, cx| {
+        scope.jira_read(
+            cx,
+            JiraRead::Boards {
+                account_id: account_id.clone(),
+                project: None,
+            },
+            |view| match view {
+                JiraView::Boards(boards) => Some(boards),
+                _ => None,
+            },
+        )
+    })
+}
+
+pub fn board_data(
+    cx: &mut App,
+    scope: Scope,
+    account_id: Option<String>,
+    board: Option<JiraBoard>,
+    fallback_jql: String,
+) -> Entity<Resource<JiraBoardData>> {
+    let acc = account_id.as_deref().unwrap_or("");
+    let key = match &board {
+        Some(b) => format!("jira.board\0{acc}\0{}", b.id),
+        None => format!("jira.board\0{acc}\0fallback\0{fallback_jql}"),
+    };
+    let on = vec![On::Jira];
+    resource::named_for_view(cx, scope, key, BOARD_DATA_POLICY, on, move |scope, cx| {
+        scope.jira_read(
+            cx,
+            JiraRead::BoardData {
+                account_id: account_id.clone(),
+                board: board.clone(),
+                fallback_jql: fallback_jql.clone(),
+            },
+            |view| match view {
+                JiraView::BoardData(data) => Some(*data),
                 _ => None,
             },
         )
@@ -446,6 +508,31 @@ mod tests {
                 .as_ref()
                 .is_some_and(|d| d.issue.status == "In Review")
         });
+
+        let boards_res = cx.update(|cx| {
+            Interest::new(super::boards(cx, scope.clone(), Some(cloud.id.clone())), cx)
+        });
+        wait_until(cx, |cx| boards_res.read(cx).value.is_some());
+        let loaded_boards = cx.read(|cx| boards_res.read(cx).value.clone().unwrap());
+        assert_eq!(loaded_boards.me.as_deref(), Some("Jane Dev"));
+        assert_eq!(loaded_boards.boards.len(), 2);
+
+        let board_res = cx.update(|cx| {
+            Interest::new(
+                super::board_data(
+                    cx,
+                    scope.clone(),
+                    Some(cloud.id.clone()),
+                    Some(loaded_boards.boards[0].clone()),
+                    String::new(),
+                ),
+                cx,
+            )
+        });
+        wait_until(cx, |cx| board_res.read(cx).value.is_some());
+        let data = cx.read(|cx| board_res.read(cx).value.clone().unwrap());
+        assert_eq!(data.columns.len(), 4);
+        assert_eq!(data.issues[0].status, "In Review");
     }
 
     #[test]

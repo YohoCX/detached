@@ -285,6 +285,84 @@ pub(crate) fn issue_chip(
         .child(menu.button(menu_id, trigger, window, cx))
 }
 
+/// Compact chip for a local/remote git branch linked to a Jira issue on a board card.
+pub(crate) fn branch_link_chip(
+    id: impl Into<ElementId>,
+    branch: &str,
+    repo_name: &str,
+    cx: &App,
+) -> Div {
+    let t = theme(cx);
+    let label = branch.to_string();
+    let tip = format!("{repo_name} · {branch}");
+    div().flex_none().child(
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(label.clone())
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .h(ui::theme::room::chip())
+            .px(space::SM)
+            .rounded(radius::BADGE)
+            .bg(t.card_inset)
+            .border_1()
+            .border_color(t.line)
+            .text_size(text::label())
+            .text_color(t.muted)
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .child(ui::Icon::Branch.size(ui::theme::control::SMALL_ICON))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .max_w(ui::theme::control::repo_chip_max())
+                    .font_family(mono(cx))
+                    .child(label),
+            ),
+    )
+}
+
+/// Clickable chip for a merge request linked to a Jira issue on a board card.
+pub(crate) fn mr_link_chip(
+    id: impl Into<ElementId>,
+    repo: String,
+    number: u64,
+    label: String,
+    title: String,
+    cx: &App,
+) -> Div {
+    let t = theme(cx);
+    let tip = format!("{label} {title}");
+    div()
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            ui::pressable_shrink(id)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .h(ui::theme::room::chip())
+                .px(space::SM)
+                .gap(space::XS)
+                .rounded(radius::BADGE)
+                .bg(t.card_inset)
+                .border_1()
+                .border_color(t.accent.opacity(0.4))
+                .text_size(text::label())
+                .text_color(t.accent)
+                .hover(|s| s.bg(t.hover))
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .on_click(move |_, w, cx| {
+                    ui::overlay::close(w, cx);
+                    crate::forge::show_mr(cx, w, repo.clone(), number);
+                })
+                .child(ui::Icon::Mr.size(ui::theme::control::SMALL_ICON))
+                .child(div().flex_none().font_family(mono(cx)).child(label)),
+        )
+}
+
 /// Top-bar Jira chip placed right next to the current branch pill.
 pub(super) struct BranchJiraChip {
     cache: JiraKeyCache,

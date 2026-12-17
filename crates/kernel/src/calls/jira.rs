@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use detached_core::error::Result;
 use detached_core::jira::{
-    self, JiraAccount, JiraAccountInput, JiraIssue, JiraSearchPage, JiraTransition,
+    self, JiraAccount, JiraAccountInput, JiraBoard, JiraBoardData, JiraIssue, JiraSearchPage,
+    JiraTransition,
 };
 use detached_core::state::AppState;
 use detached_core::types::VerifyResult;
@@ -19,6 +20,13 @@ use crate::resource::On;
 pub struct JiraIssueDetail {
     pub issue: JiraIssue,
     pub transitions: Vec<JiraTransition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JiraBoards {
+    pub boards: Vec<JiraBoard>,
+    pub me: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -38,6 +46,19 @@ pub enum JiraRead {
         account_id: Option<String>,
         key: String,
     },
+    Transitions {
+        account_id: Option<String>,
+        key: String,
+    },
+    Boards {
+        account_id: Option<String>,
+        project: Option<String>,
+    },
+    BoardData {
+        account_id: Option<String>,
+        board: Option<JiraBoard>,
+        fallback_jql: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +68,9 @@ pub enum JiraView {
     Projects(BTreeMap<String, String>),
     Search(JiraSearchPage),
     IssueDetail(Box<JiraIssueDetail>),
+    Transitions(Vec<JiraTransition>),
+    Boards(JiraBoards),
+    BoardData(Box<JiraBoardData>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,6 +156,29 @@ pub(super) fn read(core: &AppState, read: JiraRead) -> Result<Reply> {
                 jira::transitions(core, account_id.as_deref(), &key).unwrap_or_default();
             JiraView::IssueDetail(Box::new(JiraIssueDetail { issue, transitions }))
         }
+        JiraRead::Transitions { account_id, key } => {
+            JiraView::Transitions(jira::transitions(core, account_id.as_deref(), &key)?)
+        }
+        JiraRead::Boards {
+            account_id,
+            project,
+        } => {
+            let boards = jira::boards(core, account_id.as_deref(), project.as_deref())?;
+            let me = jira::myself(core, account_id.as_deref())
+                .ok()
+                .map(|u| u.name);
+            JiraView::Boards(JiraBoards { boards, me })
+        }
+        JiraRead::BoardData {
+            account_id,
+            board,
+            fallback_jql,
+        } => JiraView::BoardData(Box::new(jira::load_board(
+            core,
+            account_id.as_deref(),
+            board.as_ref(),
+            &fallback_jql,
+        )?)),
     };
     Ok(Reply::JiraRead(Box::new(view)))
 }

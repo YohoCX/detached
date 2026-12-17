@@ -475,6 +475,29 @@ pub mod forge {
     }
 }
 
+pub mod jira {
+    use gpui_kit::{Pixels, px};
+
+    /// Status accent strip width on board cards.
+    pub const ACCENT_BAR: Pixels = px(3.);
+
+    pub fn column_w() -> Pixels {
+        super::scale(px(268.))
+    }
+
+    pub fn detail_w() -> Pixels {
+        super::scale(px(420.))
+    }
+
+    pub fn filter_w() -> Pixels {
+        super::scale(px(200.))
+    }
+
+    pub fn avatar() -> Pixels {
+        super::scale(px(20.))
+    }
+}
+
 pub mod history {
     use gpui_kit::{Pixels, px};
 

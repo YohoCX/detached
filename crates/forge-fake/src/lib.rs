@@ -25,7 +25,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use http::{Reply, Req, decode};
-pub use jira::{JiraCommentSeed, JiraIssueSeed, JiraProjectSeed, JiraSeed, JiraTransitionSeed};
+pub use jira::{
+    JiraBoardColumnSeed, JiraBoardSeed, JiraCommentSeed, JiraIssueSeed, JiraProjectSeed, JiraSeed,
+    JiraSprintSeed, JiraTransitionSeed,
+};
 pub use seed::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -229,11 +232,12 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
     }
     let missing = || Reply::json(404, json!({ "message": "404 Not Found" }));
     let under = |prefix| req.path.strip_prefix(prefix).filter(|r| r.starts_with('/'));
-    let (jc, jdc) = (
-        under("/jira-cloud/rest/api/3"),
-        under("/jira-dc/rest/api/2"),
-    );
-    if jc.is_some() || jdc.is_some() {
+    let jira_match = under("/jira-cloud/rest/api/3")
+        .map(|r| (true, false, r))
+        .or_else(|| under("/jira-dc/rest/api/2").map(|r| (false, false, r)))
+        .or_else(|| under("/jira-cloud/rest/agile/1.0").map(|r| (true, true, r)))
+        .or_else(|| under("/jira-dc/rest/agile/1.0").map(|r| (false, true, r)));
+    if let Some((cloud, agile, rest)) = jira_match {
         let path = decode(&req.path);
         s.requests.push(Request {
             method: req.method.clone(),
@@ -243,7 +247,6 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         drop(s);
         thread::sleep(delay);
         let mut s = lock(state);
-        let cloud = jc.is_some();
         if !jira::check_auth(&s.jira, cloud, req) {
             return Reply::json(401, json!({ "errorMessages": ["Unauthorized"] }));
         }
@@ -251,8 +254,11 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
             let (method, body) = (req.method.clone(), req.body.clone());
             s.writes.push(Write { method, path, body });
         }
-        let rest = jc.or(jdc).unwrap_or_default();
-        return jira::route(&mut s.jira, cloud, req, rest);
+        return if agile {
+            jira::route_agile(&mut s.jira, cloud, req, rest)
+        } else {
+            jira::route(&mut s.jira, cloud, req, rest)
+        };
     }
     let (gl, gh, glq) = (
         under("/gitlab/api/v4"),

@@ -31,6 +31,7 @@ const MAC: bool = cfg!(target_os = "macos");
 pub const CONTEXT: &str = "Detached";
 pub const REVIEW: &str = "Review";
 pub const DIFF: &str = "Diff";
+pub const JIRA_BOARD: &str = "JiraBoard";
 const NAVIGATION: &str = "Detached && !Input && !Terminal";
 
 pub(crate) fn navigating(window: &Window) -> bool {
@@ -128,6 +129,13 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("keymap.sheet", "?"),
     ("chat.stop", "Cmd+."),
     ("room.ci", "Cmd+I"),
+    ("jira.board.up", "Up"),
+    ("jira.board.down", "Down"),
+    ("jira.board.left", "Left"),
+    ("jira.board.right", "Right"),
+    ("jira.board.open", "Enter"),
+    ("jira.board.moveLeft", "Shift+Left"),
+    ("jira.board.moveRight", "Shift+Right"),
 ];
 
 const LEADER: &str = "Cmd+Shift+Space";
@@ -1097,6 +1105,12 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
             .ok()
             .map(Rc::new),
     ];
+    let jira_board =
+        [
+            KeyBindingContextPredicate::parse("JiraBoard && !Input && !Terminal && !DrawnMenu")
+                .ok()
+                .map(Rc::new),
+        ];
     let navigation = [KeyBindingContextPredicate::parse(NAVIGATION)
         .ok()
         .map(Rc::new)];
@@ -1115,6 +1129,8 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
         let nav_only = is_navigation_only(c);
         let scopes = if id.starts_with("review.") {
             &review[..]
+        } else if id.starts_with("jira.board.") {
+            &jira_board[..]
         } else if matches!(*id, "diff.next" | "diff.prev")
             && nav_only
             && !config.overrides.contains_key(*id)
@@ -1181,6 +1197,20 @@ fn strokes(chord: &Chord) -> Vec<String> {
         Chord::Sequence(keys) => keys.iter().map(Keys::keystroke).collect(),
         Chord::DoubleShift => vec!["Double Shift".into()],
     }
+}
+
+fn disjoint_scopes(a: &str, b: &str) -> bool {
+    let scope = |id: &str| {
+        if id.starts_with("review.") {
+            "review"
+        } else if id.starts_with("jira.board.") {
+            "jira.board"
+        } else {
+            ""
+        }
+    };
+    let (sa, sb) = (scope(a), scope(b));
+    !sa.is_empty() && !sb.is_empty() && sa != sb
 }
 
 fn conflict(candidate: &Chord, existing: &Chord) -> bool {
@@ -1423,9 +1453,12 @@ impl Page {
                 cx.notify();
                 return;
             }
-            if let Some((other, other_chord)) = bindings(&current.overrides, MAC)
-                .into_iter()
-                .find(|(other, keys)| *other != id && conflict(&candidate, keys))
+            if let Some((other, other_chord)) =
+                bindings(&current.overrides, MAC)
+                    .into_iter()
+                    .find(|(other, keys)| {
+                        *other != id && !disjoint_scopes(id, other) && conflict(&candidate, keys)
+                    })
             {
                 let title = actions::find(other).map_or(other, |a| a.title);
                 self.error = Some(format!(
@@ -1459,9 +1492,9 @@ impl Page {
             .iter()
             .filter(|(action, _)| *action == id)
             .find_map(|(_, candidate)| {
-                active
-                    .iter()
-                    .find(|(other, keys)| *other != id && conflict(candidate, keys))
+                active.iter().find(|(other, keys)| {
+                    *other != id && !disjoint_scopes(id, other) && conflict(candidate, keys)
+                })
             })
         {
             let title = actions::find(other).map_or(*other, |a| a.title);

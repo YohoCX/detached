@@ -95,6 +95,47 @@ pub fn mr(cx: &mut App, scope: Scope, repo: &str, number: u64) -> Entity<Resourc
     })
 }
 
+pub fn loaded_mrs(cx: &App, scope: &crate::calls::ScopeId, repo: &str) -> Vec<MergeRequest> {
+    let mut out = Vec::new();
+    for filter in [
+        MrFilter::Open,
+        MrFilter::Mine,
+        MrFilter::ReviewRequested,
+        MrFilter::Assigned,
+        MrFilter::All,
+    ] {
+        let key = format!("mrs\0{repo}\0{filter:?}");
+        if let Some(res) = resource::find_named::<Listed>(cx, scope, &key)
+            && let Some(Listed::Mrs(list)) = &res.read(cx).value
+        {
+            for mr in list {
+                if !out.iter().any(|m: &MergeRequest| m.number == mr.number) {
+                    out.push(mr.clone());
+                }
+            }
+        }
+    }
+    if let Some(st) = crate::repo::Repo::get_in(cx, scope, repo).and_then(crate::repo::Repo::status)
+        && let Some(branch) = &st.branch
+    {
+        // Views key current_mr by "{branch}\0{upstream}"; direct callers may key by "{branch}".
+        let mut keys = Vec::with_capacity(2);
+        if let Some(upstream) = &st.upstream {
+            keys.push(format!("mr\0{repo}\0{branch}\0{upstream}"));
+        }
+        keys.push(format!("mr\0{repo}\0{branch}"));
+        for key in keys {
+            if let Some(res) = resource::find_named::<Option<MergeRequest>>(cx, scope, &key)
+                && let Some(Some(mr)) = &res.read(cx).value
+                && !out.iter().any(|m| m.number == mr.number)
+            {
+                out.push(mr.clone());
+            }
+        }
+    }
+    out
+}
+
 pub fn loaded_pipelines(cx: &App, repo: &str) -> Option<Entity<Resource<Vec<Pipeline>>>> {
     resource::find_named(
         cx,
@@ -673,5 +714,132 @@ mod tests {
             says(h(Some("a"), false, Some("up"))),
             "Remote up is not on a forge."
         );
+    }
+
+    #[gpui::test]
+    fn loaded_mrs_reads_current_mr_and_all_filters(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let forge = Forge::start().unwrap();
+        let dir = sb.path("repos/app");
+        std::fs::create_dir_all(&dir).unwrap();
+        sb.git(&dir, &["init", "-q"]);
+        sb.commit(&dir, "f", "x\n", "initial");
+        let sha = sb.git(&dir, &["rev-parse", "HEAD"]);
+        sb.git(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("{}/group/app.git", forge.gitlab()),
+            ],
+        );
+        sb.git(
+            &dir,
+            &["update-ref", "refs/remotes/origin/DET-101-login", "HEAD"],
+        );
+        sb.git(
+            &dir,
+            &[
+                "switch",
+                "-c",
+                "DET-101-login",
+                "--track",
+                "origin/DET-101-login",
+            ],
+        );
+        forge.reset(Seed {
+            user: "tester".into(),
+            projects: vec![Project {
+                forge: Kind::Gitlab,
+                path: "group/app".into(),
+                default_branch: "main".into(),
+                mrs: vec![
+                    Mr {
+                        number: 1,
+                        title: "DET-101 Login".into(),
+                        description: String::new(),
+                        author: "tester".into(),
+                        state: MrState::Open,
+                        draft: false,
+                        source_branch: "DET-101-login".into(),
+                        target_branch: "main".into(),
+                        base_sha: sha.clone(),
+                        head_sha: sha.clone(),
+                        source: None,
+                    },
+                    Mr {
+                        number: 2,
+                        title: "DET-102 Search".into(),
+                        description: String::new(),
+                        author: "tester".into(),
+                        state: MrState::Open,
+                        draft: false,
+                        source_branch: "DET-102-search".into(),
+                        target_branch: "main".into(),
+                        base_sha: sha.clone(),
+                        head_sha: sha,
+                        source: None,
+                    },
+                ],
+                pipelines: vec![],
+                issues: vec![],
+                git: None,
+            }],
+        });
+        api::save_account(
+            &sb.state,
+            AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                base_url: forge.gitlab(),
+                username: "tester".into(),
+                label: "GitLab".into(),
+                token: Some("gitlab-token".into()),
+            },
+        )
+        .unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        let folder = dir.parent().unwrap().display().to_string();
+        state.add_folder(None, folder).unwrap();
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| Workspace::get(cx).current().is_some());
+        let (path, scope) = cx.read(|cx| {
+            let w = Workspace::get(cx);
+            (w.current().unwrap().to_string(), w.scope().clone())
+        });
+        wait_until(cx, |cx| {
+            crate::repo::Repo::get_in(cx, scope.id(), &path)
+                .and_then(crate::repo::Repo::status)
+                .and_then(|s| s.branch.as_deref())
+                == Some("DET-101-login")
+        });
+
+        let cur = cx.update(|cx| {
+            Interest::new(
+                super::current_mr(cx, scope.clone(), &path, "DET-101-login"),
+                cx,
+            )
+        });
+        settle(cx, &cur);
+        let nums: Vec<u64> = cx.read(|cx| {
+            super::loaded_mrs(cx, scope.id(), &path)
+                .into_iter()
+                .map(|m| m.number)
+                .collect()
+        });
+        assert_eq!(nums, vec![1]);
+
+        let mine =
+            cx.update(|cx| Interest::new(super::mrs(cx, scope.clone(), &path, MrFilter::Mine), cx));
+        settle(cx, &mine);
+        let mut nums: Vec<u64> = cx.read(|cx| {
+            super::loaded_mrs(cx, scope.id(), &path)
+                .into_iter()
+                .map(|m| m.number)
+                .collect()
+        });
+        nums.sort();
+        assert_eq!(nums, vec![1, 2]);
     }
 }
