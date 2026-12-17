@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use detached_core::sessions::ComparisonBase;
 use detached_core::types::{FileChange, InProgress, RepoInfo, RepoStatus, WorkingLineCounts};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -22,9 +22,9 @@ use kernel::{
 
 use crate::files::{Compared, DiffDoc, DiffView, Side, compared, show_diff};
 use crate::repos::status::CheckoutStatus;
-use crate::{dock, keymap, util};
+use crate::{dock, util};
 use ui::key_hints::HintClick;
-use ui::theme::{mono, segment};
+use ui::theme::{control, mono, segment};
 use ui::{self, Row, Signal, Status, space, text, theme};
 
 use super::screens::screen_repos;
@@ -45,6 +45,7 @@ pub(super) struct WorkingChanges {
     hide_detail: bool,
     selected: Option<DiffDoc>,
     diff: Option<Entity<DiffView>>,
+    _diff: Option<Subscription>,
     review: Option<Review>,
     notes_open: bool,
     notes_destination: Option<(notes::Destination, String)>,
@@ -76,6 +77,7 @@ impl WorkingChanges {
             hide_detail: false,
             selected: None,
             diff: None,
+            _diff: None,
             review,
             notes_open: false,
             notes_destination: None,
@@ -105,6 +107,7 @@ impl WorkingChanges {
             if self.active {
                 self.active = false;
                 self.diff = None;
+                self._diff = None;
                 self.selected = None;
                 self.comparisons.clear();
                 self.counts.clear();
@@ -192,9 +195,14 @@ impl WorkingChanges {
             (Some(doc), Some(view)) => view.update(cx, |v, cx| v.show(doc, cx)),
             (Some(doc), None) => {
                 let options = self.review_options(cx);
-                self.diff = Some(cx.new(|cx| DiffView::new(doc, options, cx)));
+                let view = cx.new(|cx| DiffView::new(doc, options, cx));
+                self._diff = Some(cx.observe(&view, |_, _, cx| cx.notify()));
+                self.diff = Some(view);
             }
-            (None, _) => self.diff = None,
+            (None, _) => {
+                self.diff = None;
+                self._diff = None;
+            }
         }
         self.annotate(cx);
         cx.notify();
@@ -364,7 +372,16 @@ impl WorkingChanges {
             && let (Some(doc), Some(diff)) = (self.selected.clone(), self.diff.clone())
         {
             let repo_name = work.name_of(&doc.repo).to_string();
-            let base = self.base_label(&doc.repo, cx);
+            let base = self
+                .base_label(&doc.repo, cx)
+                .unwrap_or_else(|| "HEAD → worktree".into());
+            let name = util::base_name(&doc.path).to_string();
+            let dir = util::dir_name(&doc.path).to_string();
+            let path_tip: SharedString = format!(
+                "{repo_name}/{}",
+                ui::change_tip(&doc.path, doc.orig_path.as_deref())
+            )
+            .into();
             let stats = self.line_counts(&doc, cx).map(|counts| match counts {
                 Some((added, deleted)) => div()
                     .id(SharedString::from(format!(
@@ -386,6 +403,8 @@ impl WorkingChanges {
                     .child(div().text_color(t.deleted).child(format!("−{deleted}")))
                     .into_any_element(),
                 None => div()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_size(text::label())
                     .text_color(t.muted)
                     .child("Binary")
@@ -393,7 +412,9 @@ impl WorkingChanges {
             });
             let open_doc = doc.clone();
             let full = ui::titled(
-                ui::quiet_button("overview.fullDiff", "Open full diff", cx).h(segment::height()),
+                ui::quiet_button("overview.fullDiff", "Open full diff", cx)
+                    .h(segment::height())
+                    .px(space::SM),
                 "Alt-click to open beside",
             )
             .test_support()
@@ -407,27 +428,30 @@ impl WorkingChanges {
                     show_diff(cx, open_doc.clone(), true);
                 }
             });
-            let keys: Vec<_> = ["diff.next", "diff.prev"]
-                .map(|id| keymap::chord_for(id, cx))
-                .into_iter()
-                .filter(|c| !c.is_empty())
-                .map(|c| ui::kbd(c, cx))
-                .collect();
+            let controls = diff.read(cx).controls(diff.downgrade(), true, cx);
             let state = CheckoutStatus::read(&doc.repo, cx).value().and_then(|st| {
                 let branch = Self::repo_branch(st, shared);
                 self.state_line(0, st, &branch, cx)
             });
+            let tip_el = |tip: SharedString| {
+                move |w: &mut Window, cx: &mut App| {
+                    let tip = tip.clone();
+                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(w, cx)
+                }
+            };
+            let base_tip: SharedString = base.clone().into();
             let bar = div()
                 .id("room.changes.bar")
                 .test_support()
                 .flex()
                 .flex_none()
                 .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_between()
                 .gap(space::SM)
+                .h(control::height() + space::XS)
                 .px(space::LG)
-                .py(space::SM)
                 .border_b_1()
                 .border_color(t.line)
                 .child(
@@ -435,34 +459,72 @@ impl WorkingChanges {
                         .flex()
                         .flex_1()
                         .min_w_0()
-                        .flex_wrap()
+                        .overflow_hidden()
                         .items_center()
                         .gap(space::SM)
                         .child(
                             div()
+                                .id("room.changes.repo")
+                                .test_support()
+                                .aria_label(repo_name.clone())
+                                .min_w_0()
+                                .map(|mut d| {
+                                    d.style().flex_shrink = Some(3.);
+                                    d
+                                })
+                                .truncate()
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .tooltip(tip_el(path_tip.clone()))
+                                .child(repo_name),
+                        )
+                        .child(
+                            div()
+                                .id("room.changes.path")
+                                .test_support()
+                                .aria_label(name.clone())
+                                .aria_description(path_tip.clone())
                                 .min_w_0()
                                 .truncate()
                                 .text_size(text::small())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.fg)
-                                .child(repo_name),
+                                .tooltip(tip_el(path_tip.clone()))
+                                .child(name),
                         )
-                        .when_some(base, |d, b| {
-                            let tip = b.clone();
+                        .when(!dir.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .id("room.base")
-                                    .test_support()
-                                    .aria_label(b.clone())
+                                    .id("room.changes.dir")
                                     .min_w_0()
+                                    .map(|mut d| {
+                                        d.style().flex_shrink = Some(3.);
+                                        d
+                                    })
                                     .truncate()
-                                    .font_family(mono(cx))
                                     .text_size(text::label())
                                     .text_color(t.muted)
-                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                                    .child(b),
+                                    .tooltip(tip_el(path_tip.clone()))
+                                    .child(dir),
                             )
                         })
+                        .child(
+                            div()
+                                .id("room.base")
+                                .test_support()
+                                .aria_label(base.clone())
+                                .min_w_0()
+                                .map(|mut d| {
+                                    d.style().flex_shrink = Some(2.);
+                                    d
+                                })
+                                .truncate()
+                                .font_family(mono(cx))
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .tooltip(tip_el(base_tip))
+                                .child(base),
+                        )
                         .children(stats),
                 )
                 .child(
@@ -470,8 +532,8 @@ impl WorkingChanges {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(space::SM)
-                        .children(keys)
+                        .gap(space::XS)
+                        .children(controls)
                         .child(full),
                 );
             return div()

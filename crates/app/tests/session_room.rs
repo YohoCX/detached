@@ -365,6 +365,8 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     wait_until(app, |cx| cx.find("room.notes.toggle").is_some());
     app.click("room.notes.toggle");
     wait_until(app, |cx| cx.find(("room.notes.row", 0usize)).is_some());
+    app.update(|w, cx| w.hover(("room.notes.row", 0usize), cx));
+    settle(app);
     app.update(|w, cx| {
         w.within(("room.notes.row", 0usize))
             .click("room.note.resolve", cx);
@@ -3920,4 +3922,214 @@ fn room_screens_ci_council_and_processes_use_dense_details(cx: &mut TestAppConte
         painted_contains(app, "src/deeply/nested/touched.rs"),
         "truncated touched-file header tooltip carries the full path"
     );
+}
+
+fn assert_hover_tip(app: &mut VisualTestContext, id: impl Into<ElementId>, needle: &str) {
+    app.update(|w, cx| w.hover(id, cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w).iter().any(|t| {
+                t.visible()
+                    && t.path().contains(&"tooltip-popup".into())
+                    && t.text().contains(needle)
+            }),
+            "missing tooltip containing {needle:?}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn changes_screen_uses_one_embedded_diff_bar_with_chord_and_path_tooltips(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let mut api_path = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        std::fs::create_dir_all(api.join("src/nested")).unwrap();
+        sb.commit(
+            &api,
+            "src/nested/feature.txt",
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n",
+            "Add nested file",
+        );
+        sb.git(&api, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        write(
+            &api,
+            [(
+                "src/nested/feature.txt",
+                "one edited\ntwo\nthree\nfour\nfive\nsix\nseven\neight edited\n",
+            )],
+        );
+        api_path = api.display().to_string();
+        session_id = sessions::adopt(&sb.state, &ws, "Bar", &[api_path.clone()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.press("secondary-3");
+    let stats_id = SharedString::from(format!("overview.lines.{api_path}/src/nested/feature.txt"));
+    wait_until(app, |cx| {
+        cx.find("room.changes.bar").is_some()
+            && label(cx, "diff.count").as_deref() == Some("1 of 2")
+            && cx.find(stats_id.clone()).is_some()
+    });
+
+    assert!(app.find("viewer.header").is_none());
+    assert!(app.find("viewer.name").is_none());
+    assert!(app.find("viewer.repo").is_none());
+    assert!(app.find("diff.pill").is_none());
+
+    let bar = app.find("room.changes.bar").unwrap().bounds();
+    assert!(
+        bar.size.height <= ui::theme::control::height() + ui::space::XS + px(1.),
+        "embedded bar must stay one 32px row: {bar:?}"
+    );
+    let ids: [ElementId; 8] = [
+        "room.changes.repo".into(),
+        "room.changes.path".into(),
+        "room.base".into(),
+        stats_id.into(),
+        "diff.count".into(),
+        "diff.prev".into(),
+        "diff.next".into(),
+        "overview.fullDiff".into(),
+    ];
+    for id in ids {
+        let b = app.find(id.clone()).unwrap().bounds();
+        assert!(
+            b.top() >= bar.top() - px(1.) && b.bottom() <= bar.bottom() + px(1.),
+            "{id:?} must stay on one bar row: item={b:?} bar={bar:?}"
+        );
+    }
+    let mode = app
+        .update(|w, _| w.within("diff.mode").find(1usize))
+        .bounds();
+    assert!(
+        mode.top() >= bar.top() - px(1.) && mode.bottom() <= bar.bottom() + px(1.),
+        "diff.mode must stay on one bar row: mode={mode:?} bar={bar:?}"
+    );
+
+    app.click("diff.next");
+    wait_until(app, |cx| {
+        label(cx, "diff.count").as_deref() == Some("2 of 2")
+    });
+    app.press("shift-f7");
+    wait_until(app, |cx| {
+        label(cx, "diff.count").as_deref() == Some("1 of 2")
+    });
+
+    let next_chord = app.update(|_, cx| detached_app::keymap::chord_for("diff.next", cx));
+    let prev_chord = app.update(|_, cx| detached_app::keymap::chord_for("diff.prev", cx));
+    assert!(!next_chord.is_empty() && !prev_chord.is_empty());
+    assert_hover_tip(app, "diff.next", &next_chord);
+    assert_hover_tip(app, "diff.prev", &prev_chord);
+    assert_hover_tip(app, "room.changes.path", "api/src/nested/feature.txt");
+    assert_hover_tip(app, "room.base", "origin/HEAD → worktree");
+}
+
+#[gpui_kit::test]
+fn inline_diff_note_card_is_two_lines_and_footer_stays_one_row_with_tooltips(
+    cx: &mut TestAppContext,
+) {
+    let mut session_id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        let web = worktree(sb, "web", "topic");
+        write(&api, [("README.md", "edited\n")]);
+        write(&web, [("web.txt", "web added\n")]);
+        session_id = sessions::adopt(
+            &sb.state,
+            &ws,
+            "Notes",
+            &[api.display().to_string(), web.display().to_string()],
+        )
+        .unwrap()
+        .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.press("secondary-3");
+    let find_row = |app: &mut VisualTestContext, wanted: &str| {
+        (0usize..6)
+            .map(|i| ("room.changes.row", i))
+            .find(|&id| label(app, id).as_deref() == Some(wanted))
+    };
+    let has_line = |app: &mut VisualTestContext, source: &str| {
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some(source))
+        })
+    };
+    wait_until(app, |cx| {
+        find_row(cx, "README.md").is_some() && find_row(cx, "web.txt").is_some()
+    });
+    let api_row = find_row(app, "README.md").unwrap();
+    app.click(api_row);
+    wait_until(app, |cx| has_line(cx, "edited"));
+    app.update(|w, cx| w.within(("new", 0usize)).click(("line", 0usize), cx));
+    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    app.input("Short inline note.");
+    app.click("room.notes.save");
+    wait_until(app, |cx| cx.find("room.note.card").is_some());
+
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            !texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text().contains("queued for batch")),
+            "inline note card must drop 'queued for batch'"
+        );
+    });
+    let card = app.find("room.note.card").unwrap().bounds();
+    assert!(!app.find("room.note.edit").unwrap().visible());
+    assert!(!app.find("room.note.resolve").unwrap().visible());
+    app.update(|w, cx| w.hover("room.note.card", cx));
+    settle(app);
+    assert!(app.find("room.note.edit").unwrap().visible());
+    assert!(app.find("room.note.resolve").unwrap().visible());
+    let resolve = app.find("room.note.resolve").unwrap().bounds();
+    let body = app.find("room.note.body").unwrap().bounds();
+    assert!(
+        resolve.right() <= card.right() + px(1.)
+            && body.top() >= resolve.bottom()
+            && (body.top() - resolve.bottom()) <= ui::space::MD,
+        "note card must stack 2 tight lines: card={card:?} resolve={resolve:?} body={body:?}"
+    );
+
+    let send = app.find("room.notes.send").unwrap().bounds();
+    for id in [
+        "room.notes.toggle",
+        "room.notes.place",
+        "room.notes.clear",
+        "room.notes.choose",
+    ] {
+        let b = app.find(id).unwrap().bounds();
+        assert!(
+            (b.center().y - send.center().y).abs() <= px(4.),
+            "{id} must sit on the same footer row as send: item={b:?} send={send:?}"
+        );
+    }
+    assert_hover_tip(app, "room.notes.toggle", "api/README.md (L1)");
+    assert_hover_tip(app, "room.notes.clear", "Clear 1 note");
+
+    let web_row = find_row(app, "web.txt").unwrap();
+    app.click(web_row);
+    wait_until(app, |cx| has_line(cx, "web added"));
+    app.update(|w, cx| w.within(("new", 0usize)).click(("line", 0usize), cx));
+    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    app.input("Second file note.");
+    app.click("room.notes.save");
+    wait_until(app, |cx| {
+        label(cx, "room.notes.place").as_deref() == Some("2 files")
+    });
+    assert_hover_tip(app, "room.notes.toggle", "api/README.md, web/web.txt");
 }
