@@ -1,4 +1,4 @@
-.PHONY: check check-linux-docker linux-stand app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign clean-build clean-runs
+.PHONY: check check-linux-docker linux-stand app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign plugins-sign clean-build clean-runs
 
 # The tests' sandboxes go on the RAM disk when `make ramdisk` made one: a quarter faster. The build
 # runs first without it, so the linker's temp files stay off it.
@@ -99,6 +99,11 @@ e2e-app:
 # outside the repo on first use; entry=<entry.json> from an adapters-* release adds that entry first.
 adapters-sign:
 	./scripts/adapters-sign.sh $(entry)
+
+# The fallback to plugins.yml's signing: signs plugins/plugins.json with the catalog's key, made
+# outside the repo on first use; entry=<entry.json> adds or replaces that entry first.
+plugins-sign:
+	sh ./scripts/plugins-sign.sh $(entry)
 
 # Tags v<version from Cargo.toml> once Check passed on HEAD; release.yml signs and publishes Check's packages.
 release:

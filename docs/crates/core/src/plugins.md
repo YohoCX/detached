@@ -2,6 +2,7 @@
 checked: 2026-12-17
 covers:
   - crates/core/src/plugins.rs
+  - crates/core/src/plugins/catalog.rs
   - crates/core/src/plugins/mcp.rs
   - crates/core/src/git/worktree.rs
 ---
@@ -14,8 +15,12 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 
 ## Public API
 - `Manifest` — `plugin.toml`: `detached = 1` (`id`, `name`, optional `tabs`, `worktree`, `themes`),
-  or `detached = 2` (adds `[mcp]` with `run`, optional `prefix` ≤ 16, `tools`, `always_confirm` and
-  `[[secrets]]` with optional `default`).
+  or `detached = 2` (adds `[mcp]` with `run`, optional `prefix` ≤ 16, `tools`, `always_confirm`,
+  `binary.<target>` (`url`, `sha256`, `size`) and `[[secrets]]` with optional `default`).
+- `plugins::catalog` — Minisign-verified `plugins.json` catalog (`fetch` with monotonic `serial`
+  anti-rollback, stored under `data_dir/plugins/catalog.json`), SHA-256 verified `.tar.gz` archive
+  `install`/`update` into a temp dir (entering consent), and `ensure_binary`/`verify_binary` caching
+  `[mcp.binary.<target>]` executables under `data_dir/plugin-bins/<sha256>/`.
 - `plugins::mcp` — one stdio MCP process per `(scope, id)`, disk-cached `tools/list` under
   `cache_dir/plugin-mcp` keyed by scope, id and plugin hash, 36-char `<prefix>__<tool>` cap, and
   redacted stderr logs.
@@ -59,9 +64,11 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - A provider that is off or needs review stops the operation with its name. A failed provider
   teardown keeps the checkout, even with force.
 - Ids are `a-z`, `0-9`, `-`, at most 40; the folder must be named by the id.
-- `[mcp] run` expands `{plugin_dir}` in args, runs with the plugin folder as `cwd`, requires pinned
-  versions for `uvx` (`==<version>`) and `npx` (`@<version>`), and receives scoped secrets from
-  `plugin:global:<id>` / `plugin:ws:<ws>:<id>` (redacted from its stderr log and deleted on remove).
+- `[mcp] run` expands `{plugin_dir}` in args, may name `{binary}` when `[mcp.binary.<target>]` is
+  set (downloaded on first use and SHA-256 verified before every spawn), runs with the plugin folder
+  as `cwd`, requires pinned versions for `uvx` (`==<version>`) and `npx` (`@<version>`), and
+  receives scoped secrets from `plugin:global:<id>` / `plugin:ws:<ws>:<id>` (redacted from its
+  stderr log and deleted on remove).
 
 ## Tests
 - `crates/core/src/plugins.rs`: manifest parsing, install/update/remove, scopes and shadowing,

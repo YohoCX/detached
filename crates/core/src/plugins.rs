@@ -1,6 +1,7 @@
-//! Plugins from a folder: themes, tabs, commands and MCP servers, installed as a copy,
-//! global or a workspace's own. Commands run only through `spec`, while on and accepted.
+//! Plugins from a folder or signed catalog: themes, tabs, commands and MCP servers, installed
+//! as a copy, global or a workspace's own. Commands run only through `spec`, while on and accepted.
 
+pub mod catalog;
 pub mod mcp;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +59,16 @@ pub struct Mcp {
     pub tools: Option<Vec<String>>,
     #[serde(default)]
     pub always_confirm: Vec<String>,
+    #[serde(default)]
+    pub binary: BTreeMap<String, Binary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binary {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -158,6 +169,9 @@ pub struct Plugin {
     pub state: State,
     /// A global plugin the workspace's own install of its id hides.
     pub shadowed: bool,
+    /// Installed or updated from the signed catalog.
+    #[serde(default)]
+    pub from_catalog: bool,
 }
 
 pub type Row = serde_json::Map<String, Value>;
@@ -337,6 +351,17 @@ impl Output {
 /// A copy of the folder `from` into `scope`, off.
 pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     let from = from.canonicalize()?;
+    let source = Some(from.display().to_string());
+    install_from(state, &from, scope, source)
+}
+
+pub(crate) fn install_from(
+    state: &AppState,
+    from: &Path,
+    scope: &Scope,
+    source: Option<String>,
+) -> Result<Plugin> {
+    let from = from.canonicalize()?;
     let (files, links) = store::read_capped(&from, MAX)?;
     let m = manifest(&files, &links)?;
     let settings = crate::sessions::lock(state)?;
@@ -349,7 +374,6 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     }
     fs::create_dir_all(&root)?;
     store::copy(&from, &dir, &files, &links)?;
-    let source = Some(from.display().to_string());
     let entry = |e: &mut Option<Entry>| {
         *e = Some(Entry {
             source,
@@ -364,6 +388,17 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
 }
 
 pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
+    let from = from.canonicalize()?;
+    let source = Some(from.display().to_string());
+    update_from(state, p, &from, source)
+}
+
+pub(crate) fn update_from(
+    state: &AppState,
+    p: &Plugin,
+    from: &Path,
+    source: Option<String>,
+) -> Result<()> {
     let dir = home(state, p)?;
     let from = from.canonicalize()?;
     let (files, links) = store::read_capped(&from, MAX)?;
@@ -388,7 +423,7 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
             return Err(e.into());
         }
         if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| {
-            entry.get_or_insert_default().source = Some(from.display().to_string());
+            entry.get_or_insert_default().source = source;
         }) {
             fs::rename(&dir, new)?;
             fs::rename(&old, dir)?;
@@ -467,13 +502,26 @@ pub fn with_spec<T>(
     cwd: &Path,
     start: impl FnOnce(proc::Spec) -> Result<T>,
 ) -> Result<T> {
-    with_spec_inner(state, p, cmd, cwd, |spec, _| start(spec))
+    with_spec_inner(state, p, cmd, cwd, &Cancel::default(), None, |spec, _| {
+        start(spec)
+    })
 }
 
-pub(super) fn mcp_spec(state: &AppState, p: &Plugin) -> Result<(proc::Spec, Vec<String>)> {
-    with_spec_inner(state, p, Cmd::Mcp, &p.dir, |spec, redact| {
-        Ok((spec, redact))
-    })
+pub(super) fn mcp_spec(
+    state: &AppState,
+    p: &Plugin,
+    cancel: &Cancel,
+    stop: &Cancel,
+) -> Result<(proc::Spec, Vec<String>)> {
+    with_spec_inner(
+        state,
+        p,
+        Cmd::Mcp,
+        &p.dir,
+        cancel,
+        Some(stop),
+        |spec, redact| Ok((spec, redact)),
+    )
 }
 
 pub(super) fn verify_mcp(state: &AppState, p: &Plugin) -> Result<()> {
@@ -499,11 +547,13 @@ fn with_spec_inner<T>(
     p: &Plugin,
     cmd: Cmd<'_>,
     cwd: &Path,
+    cancel: &Cancel,
+    stop: Option<&Cancel>,
     start: impl FnOnce(proc::Spec, Vec<String>) -> Result<T>,
 ) -> Result<T> {
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
+    let guard = lock.lock().unwrap();
     let (m, hash) = load(&dir)?;
     let entry = entry(state, &p.scope, &m.id);
     if !entry.on {
@@ -514,6 +564,13 @@ fn with_spec_inner<T>(
     }
     let none = || other(format!("{} has no such command", m.name));
     let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
+    let mcp_binary = match cmd {
+        Cmd::Mcp => m
+            .mcp
+            .as_ref()
+            .and_then(|mcp| catalog::select_binary(&mcp.binary).cloned()),
+        _ => None,
+    };
     let argv = match cmd {
         Cmd::Source(t) => tab(t)?.source.clone(),
         Cmd::Tui(t) => tab(t)?.tui.clone(),
@@ -560,6 +617,19 @@ fn with_spec_inner<T>(
         .iter()
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.as_os_str());
+    let program = if matches!(cmd, Cmd::Mcp) && argv[0] == "{binary}" {
+        let binary = mcp_binary.as_ref().ok_or_else(|| {
+            other(format!(
+                "{} has no MCP binary for {}",
+                m.name,
+                crate::update::platform()
+            ))
+        })?;
+        drop(guard);
+        catalog::ensure_binary(state, binary, cancel, stop)?
+    } else {
+        program(&dir, &argv[0], path.unwrap_or_default())?
+    };
     let args = if matches!(cmd, Cmd::Mcp) {
         argv[1..]
             .iter()
@@ -575,7 +645,7 @@ fn with_spec_inner<T>(
     };
     start(
         proc::Spec {
-            program: program(&dir, &argv[0], path.unwrap_or_default())?,
+            program,
             args,
             cwd,
             env,
@@ -730,6 +800,7 @@ fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
         hash,
         state,
         shadowed: false,
+        from_catalog: entry.source.as_deref() == Some(catalog::CATALOG_SOURCE),
     }
 }
 
@@ -814,8 +885,16 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             }
         }
     }
+    let mcp_run = m.mcp.as_ref().map(|mcp| &mcp.run);
+    let has_mcp_binary = m.mcp.as_ref().is_some_and(|mcp| !mcp.binary.is_empty());
     for argv in m.commands() {
         let program = argv.first().ok_or_else(|| other("A command is empty"))?;
+        if mcp_run.is_some_and(|r| std::ptr::eq(r, argv)) && program == "{binary}" {
+            if !has_mcp_binary {
+                return Err(other("{binary} requires [mcp.binary.<target>]"));
+            }
+            continue;
+        }
         if program.contains('{') {
             return Err(other(format!(
                 "{program}: a program cannot be a placeholder"
@@ -881,6 +960,24 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         for tool in &mcp.always_confirm {
             if tool.is_empty() {
                 return Err(other("An [mcp] always_confirm entry cannot be empty"));
+            }
+        }
+        for (target, bin) in &mcp.binary {
+            if target.is_empty() {
+                return Err(other("An [mcp.binary] target cannot be empty"));
+            }
+            if bin.url.is_empty() {
+                return Err(other(format!("[mcp.binary.{target}] needs a url")));
+            }
+            if bin.size == 0 {
+                return Err(other(format!(
+                    "[mcp.binary.{target}] needs a non-zero size"
+                )));
+            }
+            if !catalog::is_valid_sha256(&bin.sha256) {
+                return Err(other(format!(
+                    "[mcp.binary.{target}] needs a 64-char hex sha256"
+                )));
             }
         }
     }
@@ -1974,6 +2071,55 @@ mod tests {
             crate::secrets::plugin_names(&sb.state, &Scope::Global, "dir-demo")
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn mcp_binary_manifest_validation() {
+        let base = "detached = 2\nid = \"bin-demo\"\nname = \"Bin\"\n";
+        let sha = "a".repeat(64);
+        assert!(
+            err(parse(
+                &format!("{base}[mcp]\nrun = [\"{{binary}}\"]\n"),
+                &[]
+            ))
+            .contains("[mcp.binary.<target>]")
+        );
+        assert!(
+            err(parse(
+                &format!(
+                    "{base}[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"short\"\nsize = 10\n"
+                ),
+                &[],
+            ))
+            .contains("64-char hex sha256")
+        );
+        assert!(
+            err(parse(
+                &format!(
+                    "{base}[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 0\n"
+                ),
+                &[],
+            ))
+            .contains("non-zero size")
+        );
+        assert!(
+            err(parse(
+                &format!(
+                    "{base}[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"{{binary}}\"]\n[mcp]\nrun = [\"{{binary}}\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 42\n"
+                ),
+                &[],
+            ))
+            .contains("cannot be a placeholder")
+        );
+        assert!(
+            parse(
+                &format!(
+                    "{base}[mcp]\nrun = [\"{{binary}}\", \"--flag\"]\n[mcp.binary.linux-x86_64]\nurl = \"https://x/b\"\nsha256 = \"{sha}\"\nsize = 42\n"
+                ),
+                &[],
+            )
+            .is_ok()
         );
     }
 }

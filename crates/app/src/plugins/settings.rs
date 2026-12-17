@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
+use detached_core::adapters;
 use detached_core::error::{Error, Result};
+use detached_core::plugins::catalog::{Catalog, Version};
 use detached_core::plugins::{Plugin, Scope, Secret, State, mcp::ToolInfo};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
@@ -22,16 +24,35 @@ use ui::{text, theme::space};
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     let scope = Workspace::get(cx).scope().clone();
     let ws = Workspace::get(cx).id().map(str::to_owned);
-    cx.new(|cx| Page {
-        ws,
-        list: Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
-        scope,
-        source: None,
-        path: cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path on host")),
-        secrets: None,
-        tested: None,
-        busy: false,
-        error: None,
+    cx.new(|cx| {
+        let stored = scope.plugin_catalog(cx, false);
+        cx.spawn(async move |page, cx| {
+            if let Ok(Some(cat)) = stored.await {
+                let _ = page.update(cx, |p: &mut Page, cx| {
+                    if p.catalog.is_none() && !p.catalog_loading {
+                        p.catalog = Some(cat);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        Page {
+            ws,
+            list: Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
+            scope,
+            source: None,
+            path: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Absolute folder path on host")),
+            secrets: None,
+            tested: None,
+            catalog: None,
+            catalog_open: false,
+            catalog_loading: false,
+            catalog_error: None,
+            busy: false,
+            error: None,
+        }
     })
     .into()
 }
@@ -65,6 +86,10 @@ struct Page {
     list: Interest<Vec<Plugin>>,
     secrets: Option<SecretsForm>,
     tested: Option<TestResult>,
+    catalog: Option<Catalog>,
+    catalog_open: bool,
+    catalog_loading: bool,
+    catalog_error: Option<String>,
     busy: bool,
     error: Option<String>,
 }
@@ -73,6 +98,8 @@ struct Page {
 enum Change {
     Add(Scope),
     Update(Plugin),
+    InstallCatalog(Scope, String, Version),
+    UpdateCatalog(Plugin, Version),
     Enable(Plugin),
     Disable(Plugin),
     Review(Plugin),
@@ -109,7 +136,7 @@ impl Page {
         let scope = self.scope.clone();
         let clear_for = match &change {
             Change::Remove(p) => Some((p.scope.clone(), p.manifest.id.clone(), true)),
-            Change::Disable(p) | Change::Update(p) => {
+            Change::Disable(p) | Change::Update(p) | Change::UpdateCatalog(p, _) => {
                 Some((p.scope.clone(), p.manifest.id.clone(), false))
             }
             _ => None,
@@ -193,6 +220,10 @@ impl Page {
                 let edit = match change {
                     Change::Add(scope) => Edit::Add(scope, folder.ok_or(Error::Cancelled)?),
                     Change::Update(p) => Edit::Update((&p).into(), folder.ok_or(Error::Cancelled)?),
+                    Change::InstallCatalog(scope, id, version) => {
+                        Edit::InstallCatalog(scope, id, version)
+                    }
+                    Change::UpdateCatalog(p, version) => Edit::UpdateCatalog((&p).into(), version),
                     Change::Enable(p) => Edit::Enable((&p).into(), true),
                     Change::Disable(p) => Edit::Enable((&p).into(), false),
                     Change::Remove(p) => Edit::Remove((&p).into()),
@@ -246,12 +277,23 @@ impl Page {
         cx: &mut AsyncWindowContext,
     ) -> Result<()> {
         let title = format!("Allow {} to run code?", plugin.manifest.name);
-        let commands = plugin
+        let mut commands = plugin
             .manifest
             .commands()
             .map(|c| format!("{c:?}"))
             .collect::<Vec<_>>()
             .join("\n");
+        if let Some(mcp) = &plugin.manifest.mcp {
+            if scope.id().is_local() {
+                if let Some(bin) = detached_core::plugins::catalog::select_binary(&mcp.binary) {
+                    commands.push_str(&format!("\nBinary: {}", bin.url));
+                }
+            } else {
+                for (target, bin) in &mcp.binary {
+                    commands.push_str(&format!("\nBinary ({target}): {}", bin.url));
+                }
+            }
+        }
         let machine = if scope.id().is_local() {
             "this machine"
         } else {
@@ -599,11 +641,146 @@ impl Page {
         card(Some(&title), None, rows, cx).into_any_element()
     }
 
+    fn browse_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.catalog_loading {
+            return;
+        }
+        self.catalog_open = true;
+        self.catalog_loading = true;
+        self.catalog_error = None;
+        let task = self.scope.plugin_catalog(cx, true);
+        cx.spawn(async move |page, cx| {
+            let done = task.await;
+            let _ = page.update(cx, |p, cx| {
+                p.catalog_loading = false;
+                match done {
+                    Ok(cat) => p.catalog = cat,
+                    Err(e) => p.catalog_error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn catalog_card(&self, cx: &Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if self.catalog_loading {
+            rows.push(item(muted("Loading catalog…", cx), None, cx).into_any_element());
+        } else if let Some(err) = &self.catalog_error {
+            rows.push(error("plugins.catalog.error", err.clone(), cx));
+        } else if let Some(cat) = &self.catalog {
+            let app = adapters::app_version();
+            let entries = cat.compatible(&app);
+            let installed = self.list.read(cx).value.as_deref().unwrap_or(&[]);
+            if entries.is_empty() {
+                rows.push(
+                    item(muted("No compatible plugins in the catalog.", cx), None, cx)
+                        .into_any_element(),
+                );
+            } else {
+                for entry in entries {
+                    let detail = [entry.description.as_str(), &entry.version.to_string()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    let label = labeled(
+                        SharedString::from(format!("plugins.catalog.item.{}", entry.id)),
+                        entry.name.clone(),
+                    );
+                    let row = item(label, Some(detail.into()), cx);
+                    let existing = installed
+                        .iter()
+                        .find(|p| p.scope == Scope::Global && p.manifest.id == entry.id);
+                    let mut actions: Vec<AnyElement> = Vec::new();
+                    if let Some(p) = existing {
+                        if let Some(next) = cat.update_for(p, &app) {
+                            let status_id =
+                                SharedString::from(format!("plugins.catalog.status.{}", entry.id));
+                            let update_id =
+                                SharedString::from(format!("plugins.catalog.update.{}", entry.id));
+                            let p = p.clone();
+                            let version = next.version.clone();
+                            actions.push(
+                                tag(status_id, "Update available", cx)
+                                    .aria_label("Update available")
+                                    .test_support()
+                                    .into_any_element(),
+                            );
+                            actions.push(
+                                primary(update_id, "Update", !self.busy, cx, move |page, w, cx| {
+                                    page.change(
+                                        Change::UpdateCatalog(p.clone(), version.clone()),
+                                        w,
+                                        cx,
+                                    );
+                                })
+                                .into_any_element(),
+                            );
+                        } else {
+                            let status_id =
+                                SharedString::from(format!("plugins.catalog.status.{}", entry.id));
+                            actions.push(
+                                tag(status_id, "Installed", cx)
+                                    .aria_label("Installed")
+                                    .test_support()
+                                    .into_any_element(),
+                            );
+                        }
+                    } else {
+                        let install_id =
+                            SharedString::from(format!("plugins.catalog.install.{}", entry.id));
+                        let id = entry.id.clone();
+                        let version = entry.version.clone();
+                        actions.push(
+                            primary(install_id, "Install", !self.busy, cx, move |page, w, cx| {
+                                page.change(
+                                    Change::InstallCatalog(
+                                        Scope::Global,
+                                        id.clone(),
+                                        version.clone(),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
+                        );
+                    }
+                    rows.push(item_actions(row, actions).into_any_element());
+                }
+            }
+        }
+        rows.push(
+            item(
+                button(
+                    "plugins.catalog.close",
+                    "Close",
+                    !self.busy && !self.catalog_loading,
+                    cx,
+                    |p, _, cx| {
+                        p.catalog_open = false;
+                        p.catalog_error = None;
+                        cx.notify();
+                    },
+                ),
+                None,
+                cx,
+            )
+            .into_any_element(),
+        );
+        card(Some("Catalog"), None, rows, cx).into_any_element()
+    }
+
     fn section(&self, title: &str, scope: Scope, cx: &Context<Self>) -> AnyElement {
         let list = self.list.read(cx);
+        let app = adapters::app_version();
         let mut rows = Vec::new();
         for p in list.value.iter().flatten().filter(|p| p.scope == scope) {
             let id = |what| SharedString::from(format!("plugins.{what}.{}", p.manifest.id));
+            let update = self.catalog.as_ref().and_then(|c| c.update_for(p, &app));
             let parts = [
                 (
                     p.manifest
@@ -652,8 +829,29 @@ impl Page {
                         .into(),
                 ),
                 cx,
-            );
+            )
+            .children(update.map(|_| {
+                tag(id("update_available"), "Update available", cx)
+                    .aria_label("Update available")
+                    .test_support()
+            }));
             let mut actions: Vec<AnyElement> = Vec::new();
+            if let Some(next) = update {
+                let p = p.clone();
+                let version = next.version.clone();
+                actions.push(
+                    primary(
+                        id("catalog_update"),
+                        "Update",
+                        !self.busy,
+                        cx,
+                        move |page, w, cx| {
+                            page.change(Change::UpdateCatalog(p.clone(), version.clone()), w, cx);
+                        },
+                    )
+                    .into_any_element(),
+                );
+            }
             let toggle: (_, _, fn(Plugin) -> Change) = match p.state {
                 State::Off => ("enable", "Turn on", Change::Enable),
                 State::Consent => ("review", "Review", Change::Review),
@@ -806,59 +1004,72 @@ fn secret_placeholder(secret: &Secret, saved: bool) -> String {
 
 impl gpui_kit::Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let browse = button(
+            "plugins.catalog.browse",
+            if self.catalog_open {
+                "Refresh catalog"
+            } else {
+                "Browse catalog"
+            },
+            !self.busy && !self.catalog_loading,
+            cx,
+            |p, _, cx| p.browse_catalog(cx),
+        )
+        .into_any_element();
         let mut page = layout(
             "settings.plugins",
             "Plugins",
-            "Install plugins from a folder.",
-            None,
+            "Install plugins from a folder or the signed catalog.",
+            Some(browse),
             cx,
         );
         if let Machine::Host(host) = &self.scope.id().machine {
             page = page.child(tag("settings.plugins.host", host.clone(), cx));
         }
-        page.children(self.source.as_ref().map(|_| {
-            item(ui::input(&self.path, cx).id("plugins.hostPath"), None, cx)
-                .child(button(
-                    "plugins.useHostPath",
-                    "Use folder",
-                    !self.busy,
+        page.children(self.catalog_open.then(|| self.catalog_card(cx)))
+            .children(self.source.as_ref().map(|_| {
+                item(ui::input(&self.path, cx).id("plugins.hostPath"), None, cx)
+                    .child(button(
+                        "plugins.useHostPath",
+                        "Use folder",
+                        !self.busy,
+                        cx,
+                        |p, w, cx| {
+                            if let Some(change) = p.source.clone() {
+                                let folder = PathBuf::from(p.path.read(cx).value().trim());
+                                p.apply(change, Some(folder), w, cx);
+                            }
+                        },
+                    ))
+                    .child(button(
+                        "plugins.cancelHostPath",
+                        "Cancel",
+                        !self.busy,
+                        cx,
+                        |p, _, cx| {
+                            p.source = None;
+                            p.error = None;
+                            cx.notify();
+                        },
+                    ))
+            }))
+            .children(self.secrets.as_ref().map(|f| self.secrets_card(f, cx)))
+            .children(self.tested.as_ref().map(|r| self.tested_card(r, cx)))
+            .child(self.section("Global", Scope::Global, cx))
+            .children(self.ws.as_ref().map(|ws| {
+                self.section(
+                    Settings::in_scope(cx, self.scope.id())
+                        .and_then(|s| s.workspaces.iter().find(|w| &w.id == ws))
+                        .map_or("This workspace", |w| w.name.as_str()),
+                    Scope::Workspace(ws.clone()),
                     cx,
-                    |p, w, cx| {
-                        if let Some(change) = p.source.clone() {
-                            let folder = PathBuf::from(p.path.read(cx).value().trim());
-                            p.apply(change, Some(folder), w, cx);
-                        }
-                    },
-                ))
-                .child(button(
-                    "plugins.cancelHostPath",
-                    "Cancel",
-                    !self.busy,
-                    cx,
-                    |p, _, cx| {
-                        p.source = None;
-                        p.error = None;
-                        cx.notify();
-                    },
-                ))
-        }))
-        .children(self.secrets.as_ref().map(|f| self.secrets_card(f, cx)))
-        .children(self.tested.as_ref().map(|r| self.tested_card(r, cx)))
-        .child(self.section("Global", Scope::Global, cx))
-        .children(self.ws.as_ref().map(|ws| {
-            self.section(
-                Settings::in_scope(cx, self.scope.id())
-                    .and_then(|s| s.workspaces.iter().find(|w| &w.id == ws))
-                    .map_or("This workspace", |w| w.name.as_str()),
-                Scope::Workspace(ws.clone()),
-                cx,
+                )
+            }))
+            .children(
+                self.error
+                    .as_ref()
+                    .or(self.list.read(cx).error.as_ref())
+                    .map(|e| error("plugins.error", e.clone(), cx)),
             )
-        }))
-        .children(
-            self.error
-                .as_ref()
-                .or(self.list.read(cx).error.as_ref())
-                .map(|e| error("plugins.error", e.clone(), cx)),
-        )
     }
 }

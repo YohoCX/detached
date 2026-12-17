@@ -1,0 +1,158 @@
+# Signed plugins catalog.
+# - Packages every plugin folder under docs/plugins/* into <id>-<version>.tar.gz and generates
+#   its catalog entry.
+# - sign, in the `plugins` environment, merges entries into plugins/plugins.json, signs with
+#   PLUGINS_SIGNING_KEY, uploads archives to the rolling `plugins` release when changed, verifies
+#   serial and archive size/sha256, commits plugins.json + plugins.json.minisig to main and
+#   publishes both.
+# Neither release is marked latest: the app's updater reads the latest release.
+name: Plugins
+
+on:
+  push:
+    branches: [main]
+    paths: [docs/plugins/**, plugins/plugins.json, plugins/plugins.json.minisig]
+    tags: ['plugins-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: ${{ !github.event.repository.fork }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      COPYFILE_DISABLE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: On main
+        run: |
+          git fetch -q origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_SHA is not on main."; exit 1; }
+      - name: Package plugins
+        run: |
+          mkdir -p out
+          : > out/entries.json
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/plugins"
+          app=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          for dir in docs/plugins/*; do
+            [ -f "$dir/plugin.toml" ] || continue
+            meta=$(python3 - "$dir/plugin.toml" "$app" <<'PY'
+          import json, sys, tomllib
+          with open(sys.argv[1], "rb") as f:
+              m = tomllib.load(f)
+          print(json.dumps({
+              "id": m["id"],
+              "name": m.get("name", m["id"]),
+              "description": m.get("description", ""),
+              "version": m["version"],
+              "min_app": m.get("min_app", sys.argv[2]),
+          }))
+          PY
+          )
+            id=$(jq -r .id <<< "$meta")
+            version=$(jq -r .version <<< "$meta")
+            file="$id-$version.tar.gz"
+            tar -C "$dir" --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+              -cf - . | gzip -n > "out/$file"
+            size=$(wc -c < "out/$file")
+            sha=$(sha256sum "out/$file" | cut -d' ' -f1)
+            jq -c --arg url "$base/$file" --arg sha "$sha" --argjson size "$size" \
+              '. + {url: $url, sha256: $sha, size: $size}' <<< "$meta" >> out/entries.json
+          done
+          { echo '### Entries the sign job adds to the plugins catalog'; echo '```json'; jq -s . out/entries.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugins-package
+          path: out/
+          if-no-files-found: error
+
+  sign:
+    needs: package
+    if: ${{ !cancelled() && !github.event.repository.fork && needs.package.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: plugins
+    concurrency: plugins-catalog
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugins-package
+          path: ${{ runner.temp }}/out
+      - name: Sign
+        env:
+          SECRET: ${{ secrets.PLUGINS_SIGNING_KEY }}
+        run: |
+          catalog=plugins/plugins.json
+          src=crates/core/src/plugins/catalog.rs
+          key=$(sed -n 's/^pub const CATALOG_KEY: &str = "\(.*\)";$/\1/p' "$src")
+          [ -n "$key" ] || { echo "::error::Set CATALOG_KEY in $src."; exit 1; }
+          echo "key=$key" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          jq --slurpfile e "$RUNNER_TEMP/out/entries.json" \
+            '.plugins |= (map(. as $x | select($e | all(.id != $x.id or .version != $x.version))) + $e)' \
+            "$catalog" > "$RUNNER_TEMP/catalog.json"
+          mv "$RUNNER_TEMP/catalog.json" "$catalog"
+          if git diff --quiet "$catalog" && [ -f "$catalog.minisig" ] && minisign -V -q -P "$key" -m "$catalog"; then
+            exit 0
+          fi
+          [ -n "$SECRET" ] || { echo "::error::Set PLUGINS_SIGNING_KEY in the plugins environment."; exit 1; }
+          dir=$RUNNER_TEMP/key
+          mkdir -m 700 "$dir"
+          printf '%s\n' "$SECRET" > "$dir/plugins.key"
+          printf 'untrusted comment: CATALOG_KEY\n%s\n' "$key" > "$dir/plugins.pub"
+          echo | DETACHED_PLUGINS_KEY_DIR=$dir sh scripts/plugins-sign.sh
+          rm -r "$dir"
+          echo "changed=1" >> "$GITHUB_ENV"
+      - name: Upload archives
+        run: |
+          if [ "${changed:-}" != 1 ] && gh release view plugins > /dev/null 2>&1; then
+            exit 0
+          fi
+          gh release view plugins > /dev/null 2>&1 || gh release create plugins --prerelease --latest=false \
+            --title "Plugins catalog" --notes "The signed plugins.json and archives that Detached reads."
+          shopt -s nullglob
+          archives=("$RUNNER_TEMP"/out/*.tar.gz)
+          if [ ${#archives[@]} -gt 0 ]; then
+            gh release upload plugins "${archives[@]}" --clobber
+          fi
+      - name: Check
+        run: |
+          catalog=plugins/plugins.json
+          minisign -V -q -P "$key" -m "$catalog"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/plugins/plugins.json"
+          if published=$(curl -fsSL "$url"); then
+            old=$(jq .serial <<< "$published")
+            [ "$(jq .serial "$catalog")" -ge "$old" ] || { echo "::error::The serial is below the published $old."; exit 1; }
+          fi
+          jq -r '.plugins[] | "\(.url) \(.size) \(.sha256)"' "$catalog" |
+            while read -r u size sha; do
+              curl -fsSL -o "$RUNNER_TEMP/a" "$u"
+              [ "$(wc -c < "$RUNNER_TEMP/a")" = "$size" ] && [ "$(sha256sum "$RUNNER_TEMP/a" | cut -d' ' -f1)" = "$sha" ] \
+                || { echo "::error::$u does not match its size or sha256."; exit 1; }
+            done
+      - name: Publish
+        run: |
+          git add plugins/plugins.json plugins/plugins.json.minisig
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -m "Plugins catalog signed at serial $(jq .serial plugins/plugins.json)"
+            git push origin HEAD:main
+          fi
+          gh release upload plugins plugins/plugins.json plugins/plugins.json.minisig --clobber
