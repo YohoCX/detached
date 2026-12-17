@@ -517,23 +517,20 @@ impl AskSheet {
         let t = theme(cx);
         let items = self.items(cx);
         let count = items.len();
-        let (dot, kicker, tag) = match self.current(&items, cx) {
+        let (dot, kicker) = match self.current(&items, cx) {
             Some(idx) => {
-                let (label, signal) = match &items[idx] {
-                    SheetItem::Waiting(entry) => {
-                        let (label, _, signal) = waiting::label(entry, cx);
-                        (label, signal)
-                    }
-                    SheetItem::Attention(attn) => attn.label(),
+                let signal = match &items[idx] {
+                    SheetItem::Waiting(entry) => waiting::label(entry, cx).2,
+                    SheetItem::Attention(attn) => attn.label().1,
                 };
                 let kicker = if self.native {
                     format!("Needs you · {count}")
                 } else {
                     format!("Needs you · {} of {count}", idx + 1)
                 };
-                (signal, kicker, label)
+                (signal, kicker)
             }
-            None => (Signal::Ready, "Needs you · 0 remaining".into(), "Caught up"),
+            None => (Signal::Ready, "Needs you · 0 remaining".into()),
         };
         let prev_me = me.clone();
         let next_me = me;
@@ -546,8 +543,9 @@ impl AskSheet {
             .gap(space::MD)
             .child(
                 div()
+                    .id("ask.sheet.headerLeft")
+                    .test_support()
                     .flex()
-                    .flex_1()
                     .min_w_0()
                     .items_center()
                     .gap(space::MD)
@@ -563,17 +561,7 @@ impl AskSheet {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(kicker),
-                    )
-                    .when(!self.native, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(tag),
-                        )
-                    }),
+                    ),
             )
             .when(count > 1, |h| {
                 h.child(
@@ -658,21 +646,19 @@ impl AskSheet {
                                 None => SelectableText::new("ask.sheet.cmdText", command.clone())
                                     .into_any_element(),
                             };
-                            detail = detail
-                                .child(section_label("Whole command / action", cx))
-                                .child(
-                                    ui::card_inset(div(), cx)
-                                        .id("ask.sheet.command")
-                                        .test_support()
-                                        .aria_label(command)
-                                        .max_h(space::PAGE * 6.)
-                                        .overflow_y_scroll()
-                                        .px(space::MD)
-                                        .py(space::SM)
-                                        .font_family(mono(cx))
-                                        .text_size(text::small())
-                                        .child(body),
-                                );
+                            detail = detail.child(
+                                ui::card_inset(div(), cx)
+                                    .id("ask.sheet.command")
+                                    .test_support()
+                                    .aria_label(command)
+                                    .max_h(space::PAGE * 6.)
+                                    .overflow_y_scroll()
+                                    .px(space::MD)
+                                    .py(space::SM)
+                                    .font_family(mono(cx))
+                                    .text_size(text::small())
+                                    .child(body),
+                            );
                         }
                     }
                 }

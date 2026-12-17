@@ -1,6 +1,8 @@
 //! Mission peek: centered sheet over Overview (↑/↓ switches cards, ↵ opens room, Accept/Rework).
 
-use gpui_kit::base::TestSupportExt;
+use std::collections::HashSet;
+
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -13,13 +15,14 @@ use crate::shell::data::{self, MissionCard, MissionPeekData};
 use crate::shell::rails::section_label;
 use ui::key_hints::HintClick;
 use ui::overlay::{Kind, Layer, size};
-use ui::theme::{mono, segment};
-use ui::{self, radius, space, text, theme};
+use ui::theme::{control, mono, room, segment};
+use ui::{self, Icon, radius, space, text, theme};
 
 pub(crate) const ID: &str = "popup.missionPeek";
 
 pub(crate) struct MissionPeek {
     session_id: String,
+    expanded_repos: HashSet<String>,
     _shell: Option<Subscription>,
 }
 
@@ -27,7 +30,11 @@ impl MissionPeek {
     fn new(session_id: String, window: &Window, cx: &mut Context<Self>) -> Self {
         let _shell =
             crate::shell::shell(window, cx).map(|shell| cx.observe(&shell, |_, _, cx| cx.notify()));
-        Self { session_id, _shell }
+        Self {
+            session_id,
+            expanded_repos: HashSet::new(),
+            _shell,
+        }
     }
 
     fn all_cards(cx: &App) -> Vec<MissionCard> {
@@ -56,6 +63,7 @@ impl MissionPeek {
         let len = cards.len() as isize;
         let next = ((cur + delta) % len + len) as usize % cards.len();
         self.session_id = cards[next].session_id.clone();
+        self.expanded_repos.clear();
         crate::shell::set_focused_card(Some(self.session_id.clone()), window, cx);
         cx.notify();
     }
@@ -253,7 +261,8 @@ impl Render for MissionPeek {
             .flex()
             .flex_col()
             .gap(space::SM)
-            .p(space::LG)
+            .px(space::LG)
+            .py(space::MD)
             .child(section_label("Session summary", cx))
             .child(
                 div()
@@ -294,7 +303,8 @@ impl Render for MissionPeek {
                         .flex()
                         .flex_col()
                         .gap(space::XS)
-                        .p(space::LG)
+                        .px(space::LG)
+                        .py(space::MD)
                         .child(
                             div()
                                 .flex()
@@ -343,87 +353,158 @@ impl Render for MissionPeek {
         });
 
         let repos_section = (!peek.repos.is_empty()).then(|| {
+            const COL_WEIGHTS: [f32; 3] = [1.2, 1.0, 1.8];
             div()
                 .flex()
                 .flex_col()
                 .gap(space::SM)
                 .child(section_label("Changes per repo", cx))
-                .children(peek.repos.iter().enumerate().map(|(i, r)| {
-                    let files_line = if r.files.is_empty() {
-                        None
-                    } else {
-                        let shown: Vec<&str> = r.files.iter().take(6).map(String::as_str).collect();
-                        let extra = r.files.len().saturating_sub(shown.len());
-                        let mut text = shown.join(" · ");
-                        if extra > 0 {
-                            text.push_str(&format!(" · +{extra} more"));
-                        }
-                        Some(text)
-                    };
+                .child(
                     ui::card(div(), cx)
-                        .id(("mission.peek.repo", i))
                         .flex()
                         .flex_col()
-                        .gap(space::SM)
-                        .p(space::LG)
+                        .px(space::LG)
+                        .py(space::XS)
                         .child(
                             div()
                                 .flex()
-                                .min_w_0()
-                                .items_center()
-                                .justify_between()
                                 .gap(space::MD)
+                                .py(space::XS)
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .children(
+                                    ["Repository", "Branch", "Status"]
+                                        .into_iter()
+                                        .zip(COL_WEIGHTS)
+                                        .map(|(h, w)| {
+                                            div()
+                                                .flex_1()
+                                                .flex_grow(w)
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(h)
+                                        }),
+                                ),
+                        )
+                        .children(peek.repos.iter().enumerate().map(|(i, r)| {
+                            let has_files = !r.files.is_empty();
+                            let expanded = has_files && self.expanded_repos.contains(&r.name);
+                            let files_line = has_files.then(|| {
+                                let shown: Vec<&str> =
+                                    r.files.iter().take(6).map(String::as_str).collect();
+                                let extra = r.files.len().saturating_sub(shown.len());
+                                let mut text = shown.join(" · ");
+                                if extra > 0 {
+                                    text.push_str(&format!(" · +{extra} more"));
+                                }
+                                text
+                            });
+                            let mut tip = format!("{} ({})\n{}", r.name, r.branch, r.status);
+                            if let Some(files) = &files_line {
+                                tip.push_str(&format!("\nFiles: {files}"));
+                            }
+                            let repo_key = r.name.clone();
+                            let row = div()
+                                .id(("mission.peek.repo", i))
+                                .test_support()
+                                .aria_label(format!("{} · {} · {}", r.name, r.branch, r.status))
+                                .aria_description(tip.clone())
+                                .flex()
+                                .items_center()
+                                .gap(space::MD)
+                                .h(room::row())
+                                .border_t_1()
+                                .border_color(t.line)
+                                .when(has_files, |d| {
+                                    d.role(Role::Button)
+                                        .tab_index(0)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.hover))
+                                        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                                        .on_hint_click(cx.listener(move |this, _, _, cx| {
+                                            if !this.expanded_repos.remove(&repo_key) {
+                                                this.expanded_repos.insert(repo_key.clone());
+                                            }
+                                            cx.notify();
+                                        }))
+                                })
+                                .tooltip(move |w, cx| {
+                                    let tip = SharedString::from(tip.clone());
+                                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                        .build(w, cx)
+                                })
                                 .child(
                                     div()
-                                        .id(("mission.peek.repo.name", i))
+                                        .flex()
                                         .flex_1()
+                                        .flex_grow(COL_WEIGHTS[0])
                                         .min_w_0()
-                                        .truncate()
-                                        .font_family(mono(cx))
-                                        .text_size(text::small())
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.fg)
-                                        .tooltip({
-                                            let tip = r.name.clone();
-                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                                        .items_center()
+                                        .gap(space::XS)
+                                        .when(has_files, |d| {
+                                            d.child(
+                                                div().flex_none().text_color(t.muted).child(
+                                                    if expanded {
+                                                        Icon::Down
+                                                    } else {
+                                                        Icon::Chevron
+                                                    }
+                                                    .size(control::CHEVRON),
+                                                ),
+                                            )
                                         })
-                                        .child(r.name.clone()),
+                                        .child(
+                                            div()
+                                                .id(("mission.peek.repo.name", i))
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(mono(cx))
+                                                .text_size(text::small())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.fg)
+                                                .child(r.name.clone()),
+                                        ),
                                 )
                                 .child(
                                     div()
                                         .id(("mission.peek.repo.branch", i))
+                                        .flex_1()
+                                        .flex_grow(COL_WEIGHTS[1])
                                         .min_w_0()
-                                        .max_w(relative(0.5))
                                         .truncate()
                                         .font_family(mono(cx))
                                         .text_size(text::label())
                                         .text_color(t.muted)
-                                        .tooltip({
-                                            let tip = r.branch.clone();
-                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
-                                        })
                                         .child(r.branch.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(r.status.clone()),
-                        )
-                        .when_some(files_line, |c, line| {
-                            c.child(
-                                ui::card_inset(div(), cx)
-                                    .px(space::MD)
-                                    .py(space::SM)
-                                    .font_family(mono(cx))
-                                    .text_size(text::label())
-                                    .text_color(t.muted)
-                                    .child(line),
-                            )
-                        })
-                }))
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex_grow(COL_WEIGHTS[2])
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text::small())
+                                        .text_color(t.muted)
+                                        .child(r.status.clone()),
+                                );
+                            div().flex().flex_col().child(row).when(expanded, |d| {
+                                d.when_some(files_line, |d, line| {
+                                    d.child(
+                                        div()
+                                            .id(("mission.peek.repo.files", i))
+                                            .test_support()
+                                            .aria_label(line.clone())
+                                            .pl(space::XL)
+                                            .pb(space::SM)
+                                            .font_family(mono(cx))
+                                            .text_size(text::label())
+                                            .text_color(t.muted)
+                                            .child(line),
+                                    )
+                                })
+                            })
+                        })),
+                )
         });
 
         let body = div()

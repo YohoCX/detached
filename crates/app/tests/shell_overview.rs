@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::common::*;
 use detached_app::{actions, chat};
@@ -7,6 +8,7 @@ use detached_core::backend::Limit;
 use detached_core::limits;
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     ElementId, ScrollDelta, SharedString, TestAppContext, VisualTestContext, point, px, size,
@@ -1007,10 +1009,11 @@ fn overview_header_waiting_and_completed_cards_stay_bounded_at_narrow_130_percen
     let page = app.find("overview.page").unwrap().bounds();
     let finish = app.find("overview.finish").unwrap().bounds();
     let history = app.find("overview.history").unwrap().bounds();
-    let jump = app.find("overview.jump").unwrap().bounds();
+    let dispatch = app.find("overview.dispatch").unwrap().bounds();
+    assert!(app.find("overview.jump").is_none());
     assert!((finish.center().y - history.center().y).abs() < px(2.));
-    assert!((history.center().y - jump.center().y).abs() < px(2.));
-    assert!(jump.right() <= page.right() + px(1.));
+    assert!((history.center().y - dispatch.center().y).abs() < px(2.));
+    assert!(dispatch.right() <= page.right() + px(1.));
 
     let needs_zero = app.find("title.needs").unwrap().bounds();
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
@@ -1170,4 +1173,95 @@ fn docs_and_archive_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestA
     app.press("shift-enter");
     assert!(app.find("archive.screen").is_none());
     wait_until(app, |cx| cx.find("sessions.archive.page").is_some());
+}
+
+#[gpui_kit::test]
+fn overview_hides_zero_summary_duplicate_jump_and_neutral_pills_and_docks_dispatch(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let idle = worktree(sb, "api", "idle");
+        sessions::adopt(&sb.state, &ws, "Idle", &[idle.display().to_string()]).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| app.find("overview.working.0").is_some());
+
+    assert!(app.find("overview.jump").is_none());
+    assert!(app.find("overview.summary").is_none());
+
+    let heading = app.find("overview.heading").unwrap().bounds();
+    let dispatch_el = app.find("overview.dispatch").unwrap();
+    assert_eq!(dispatch_el.role(), Some(gpui_kit::Role::Button));
+    let dispatch = dispatch_el.bounds();
+    assert!((heading.center().y - dispatch.center().y).abs() < px(4.));
+
+    app.update(|w, cx| w.hover("overview.dispatch", cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text().contains("Find a session, chat, tab, or !123")
+        }));
+    });
+
+    assert!(app.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("overview.working.0")
+            .try_find("overview.pill")
+            .is_none()
+    }));
+    assert!(
+        app.find("overview.working.0")
+            .unwrap()
+            .description()
+            .is_some_and(|d| d.contains("No activity"))
+    );
+
+    let idle_tree = app.sb.path("api-idle");
+    app.sb.commit(&idle_tree, "work.txt", "done\n", "ready");
+    let canonical = detached_core::os::canonical(&idle_tree).unwrap();
+    app.update(|_, cx| kernel::invalidate::status(cx, canonical.to_str().unwrap()).detach());
+    wait_until(app, |app| app.find("overview.ready.0").is_some());
+
+    assert_eq!(
+        label(app, "overview.summary").as_deref(),
+        Some("1 ready for review")
+    );
+    let heading = app.find("overview.heading").unwrap().bounds();
+    let summary = app.find("overview.summary").unwrap().bounds();
+    assert!((heading.center().y - summary.center().y).abs() < px(6.));
+    app.update(|w, cx| w.hover("overview.summary", cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text() == "1 ready for review"
+        }));
+    });
+    let heading_text = label(app, "overview.heading").unwrap();
+    app.update(|w, cx| w.hover("overview.heading", cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible() && t.path().contains(&"tooltip-popup".into()) && t.text() == heading_text
+        }));
+    });
+    assert!(app.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("overview.ready.0")
+            .try_find("overview.pill")
+            .is_some_and(|p| p.label() == Some("Ready for review"))
+    }));
 }
