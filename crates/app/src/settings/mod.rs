@@ -239,6 +239,39 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             ],
         },
     );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "project-settings",
+            since: "0.9.4",
+            welcome: false,
+            order: 30,
+            title: "Project and workspace settings",
+            steps: vec![
+                crate::tour::Step {
+                    target: "settings.nav.workspace",
+                    title: "One workspace page",
+                    body: "Workspace settings gathers repositories, knowledge base repos, and defaults for the current workspace in one page.",
+                    chord: Some(crate::tour::Chord::Action("app.settings")),
+                    prepare: Some(|w, cx| crate::tour::prepare_settings("workspace", w, cx)),
+                },
+                crate::tour::Step {
+                    target: "settings.nav.filter",
+                    title: "Projects in Settings",
+                    body: "Each repository appears under Projects in the sidebar. Filter here by page or repository name, or run \"Project Settings…\" from Find Action.",
+                    chord: None,
+                    prepare: Some(|w, cx| crate::tour::prepare_settings("project", w, cx)),
+                },
+                crate::tour::Step {
+                    target: "project.overview",
+                    title: "Everything for one project",
+                    body: "Accounts, worktrees, env profiles, processes, hidden files, skills, and sharing live together on the project page, with a Changed badge on sections that differ from defaults.",
+                    chord: None,
+                    prepare: Some(|w, cx| crate::tour::prepare_settings("project", w, cx)),
+                },
+            ],
+        },
+    );
     let mut regs = crate::appearance::register(cx);
     regs.push(crate::actions::register_when(
         cx,
@@ -746,9 +779,11 @@ impl Dialog {
             )
             .child(
                 div()
+                    .relative()
                     .key_context("SettingsFilter")
                     .px(ui::space::XS)
-                    .child(ui::input(&self.filter, cx).id("settings.nav.filter")),
+                    .child(ui::input(&self.filter, cx).id("settings.nav.filter"))
+                    .child(ui::anchor("settings.nav.filter")),
             );
         let mut nav = div()
             .id("settings.nav")
@@ -796,6 +831,9 @@ impl Dialog {
                     .aria_label(title)
                     .aria_selected(on)
                     .when(on, |r| r.font_weight(FontWeight::SEMIBOLD))
+                    .when(id == "workspace", |r| {
+                        r.relative().child(ui::anchor("settings.nav.workspace"))
+                    })
                     .on_hint_click(cx.listener(move |this, _, _, cx| this.show(id, cx)))
                     .child(title),
             );

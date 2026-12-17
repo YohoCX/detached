@@ -1523,11 +1523,16 @@ impl Render for PlacesPopover {
                     .child(Icon::Search.size(control::ICON)),
             )
             .child(
-                div().flex_1().min_w_0().child(
-                    ui::input(&self.filter, cx)
-                        .id("places.filter")
-                        .aria_label("Filter places"),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        ui::input(&self.filter, cx)
+                            .id("places.filter")
+                            .aria_label("Filter places"),
+                    )
+                    .child(ui::anchor("places.filter")),
             );
 
         let list_body: AnyElement = if count == 0 {
@@ -1818,6 +1823,7 @@ impl Render for PlacesPopover {
         let footer = div()
             .id("places.footer")
             .test_support()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -1826,7 +1832,8 @@ impl Render for PlacesPopover {
             .py(space::XS)
             .border_t_1()
             .border_color(t.line)
-            .children(hints);
+            .children(hints)
+            .child(ui::anchor("places.footer"));
 
         div()
             .id(SCREEN_ID)

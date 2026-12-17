@@ -271,11 +271,15 @@ impl UsageView {
             },
             cx,
         )
-        .test_support();
+        .test_support()
+        .relative()
+        .child(ui::anchor("usage.period"));
         let export = ui::button("usage.export", "Export CSV", cx)
             .test_support()
             .role(Role::Button)
             .aria_label("Export CSV")
+            .relative()
+            .child(ui::anchor("usage.export"))
             .on_hint_click(cx.listener(|this, _, _, cx| this.export_csv(cx)));
         let pricing = ui::quiet_button("usage.pricing", "Pricing…", cx)
             .test_support()

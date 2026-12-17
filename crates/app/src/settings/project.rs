@@ -191,6 +191,9 @@ impl Page {
                         .test_support()
                         .aria_label("Changed"),
                 )
+            })
+            .when(id == "overview", |d| {
+                d.relative().child(ui::anchor("project.overview"))
             });
         div()
             .id(SharedString::from(format!("project.section.{id}")))
@@ -409,7 +412,12 @@ impl Render for Page {
                 None,
                 cx,
             )
-            .child(muted("No project selected.", cx));
+            .child(
+                div()
+                    .relative()
+                    .child(muted("No project selected.", cx))
+                    .child(ui::anchor("project.overview")),
+            );
         };
         let w = Workspace::get(cx);
         let name = w.name_of_in(&scope, &repo).to_owned();

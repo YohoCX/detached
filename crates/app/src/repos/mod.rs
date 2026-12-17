@@ -156,6 +156,43 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             ],
         },
     );
+    crate::tour::register_guide(
+        cx,
+        crate::tour::Guide {
+            id: "places-switcher",
+            since: "0.9.4",
+            welcome: false,
+            order: 20,
+            title: "Places switcher",
+            steps: vec![
+                crate::tour::Step {
+                    target: "workspaces",
+                    title: "Places switcher",
+                    body: "Click the Places pill or press the shortcut to switch machines, workspaces, and sessions from one compact popover.",
+                    chord: Some(crate::tour::Chord::Action("workspace.switch")),
+                    prepare: Some(crate::tour::prepare_overview),
+                },
+                crate::tour::Step {
+                    target: "places.filter",
+                    title: "Filter across every place",
+                    body: "Type to filter local workspaces, paired remote hosts, and their sessions. Press Enter to switch right away.",
+                    chord: None,
+                    prepare: Some(|w, cx| {
+                        crate::tour::prepare_screen("places", "workspace.switch", w, cx)
+                    }),
+                },
+                crate::tour::Step {
+                    target: "places.footer",
+                    title: "Drill into sessions",
+                    body: "Press Right on any workspace to browse its sessions, or open a row menu to rename, create, or pair a host.",
+                    chord: None,
+                    prepare: Some(|w, cx| {
+                        crate::tour::prepare_screen("places", "workspace.switch", w, cx)
+                    }),
+                },
+            ],
+        },
+    );
     vec![]
 }
 

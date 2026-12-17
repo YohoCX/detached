@@ -225,7 +225,7 @@ fn whats_new_shows_only_newer_guides_and_stores_version(cx: &mut TestAppContext)
     wait_until(app, |app| app.find("tour.card").is_some());
 
     let mut seen = Vec::new();
-    for _ in 0..40 {
+    for _ in 0..60 {
         wait_until(app, |app| app.find("tour.title").is_some());
         let title = current_title(app);
         assert_card_in_window_and_next_to_target(app, &title);
@@ -409,52 +409,9 @@ fn tab_enter_activates_focused_button_and_folded_rail_keeps_go_to_file(cx: &mut 
     wait_until(app, |app| app.find("tour.card").is_none());
 }
 
-#[gpui_kit::test]
-fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppContext) {
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "app");
-    });
-    app.simulate_resize(size(px(1280.), px(800.)));
-    settle(app);
-
-    let guides = app.update(|_, cx| tour::whats_new_guides(cx, Some("0.9.2")));
-    let ids: Vec<&str> = guides.iter().map(|g| g.id).collect();
-    assert_eq!(
-        ids,
-        vec![
-            "jira",
-            "council-ci",
-            "rail-events",
-            "main-chat",
-            "knowledge-base",
-            "antigravity-usage",
-            "finish-session",
-        ]
-    );
-    for g in &guides {
-        assert_eq!(g.since, "0.9.3", "guide {}", g.id);
-        assert!(
-            (2..=4).contains(&g.steps.len()),
-            "guide {} should have 2..=4 steps, got {}",
-            g.id,
-            g.steps.len()
-        );
-    }
-    let expected_titles: Vec<String> = guides
-        .iter()
-        .flat_map(|g| g.steps.iter().map(|s| s.title.to_string()))
-        .collect();
-
-    assert!(app.find("right.events").is_none());
-    app.update(|_, cx| {
-        ui_state::set(tour::SEEN_VERSION_KEY, "0.9.2", cx);
-        ui_state::set(tour::COMPLETED_KEY, vec![tour::WELCOME_ID], cx);
-    });
-    app.update(tour::auto_start_in);
-    wait_until(app, |app| app.find("tour.card").is_some());
-
+fn walk_all_steps(app: &mut TestApp, limit: usize) -> Vec<String> {
     let mut seen = Vec::new();
-    for _ in 0..expected_titles.len() + 2 {
+    for _ in 0..limit {
         wait_until(app, |app| app.find("tour.title").is_some());
         let title = current_title(app);
         assert_card_in_window_and_next_to_target(app, &title);
@@ -481,11 +438,67 @@ fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppCont
             break;
         }
     }
+    seen
+}
 
+#[gpui_kit::test]
+fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "app");
+    });
+    app.simulate_resize(size(px(1280.), px(800.)));
+    settle(app);
+
+    let guides = app.update(|_, cx| tour::whats_new_guides(cx, Some("0.9.2")));
+    let ids_093: Vec<&str> = guides
+        .iter()
+        .filter(|g| g.since == "0.9.3")
+        .map(|g| g.id)
+        .collect();
+    assert_eq!(
+        ids_093,
+        vec![
+            "jira",
+            "council-ci",
+            "rail-events",
+            "main-chat",
+            "knowledge-base",
+            "antigravity-usage",
+            "finish-session",
+        ]
+    );
+    for g in &guides {
+        assert!(
+            matches!(g.since, "0.9.3" | "0.9.4"),
+            "unexpected release {} for guide {}",
+            g.since,
+            g.id
+        );
+        assert!(
+            (2..=4).contains(&g.steps.len()),
+            "guide {} should have 2..=4 steps, got {}",
+            g.id,
+            g.steps.len()
+        );
+    }
+    let expected_titles: Vec<String> = guides
+        .iter()
+        .flat_map(|g| g.steps.iter().map(|s| s.title.to_string()))
+        .collect();
+
+    assert!(app.find("right.events").is_none());
+    app.update(|_, cx| {
+        ui_state::set(tour::SEEN_VERSION_KEY, "0.9.2", cx);
+        ui_state::set(tour::COMPLETED_KEY, vec![tour::WELCOME_ID], cx);
+    });
+    app.update(tour::auto_start_in);
+    wait_until(app, |app| app.find("tour.card").is_some());
+
+    let seen = walk_all_steps(app, expected_titles.len() + 2);
     assert_eq!(seen, expected_titles);
     assert_eq!(
         app.update(|_, cx| tour::seen_version(cx)).as_deref(),
-        Some("0.9.3")
+        Some("0.9.4")
     );
     assert!(app.find("right.events").is_none());
     assert_eq!(
@@ -498,7 +511,13 @@ fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppCont
     );
 
     // Escaping on a Settings-backed step closes both the tour and Settings.
-    app.update(|w, cx| actions::dispatch(w, cx, "tour.whatsNew"));
+    let jira_steps = guides
+        .iter()
+        .find(|g| g.id == "jira")
+        .expect("jira guide")
+        .steps
+        .clone();
+    app.update(|w, cx| tour::start_steps(vec!["jira"], jira_steps, None, w, cx));
     wait_until(app, |app| {
         app.find("tour.card").is_some() && app.find("settings").is_some()
     });
@@ -545,6 +564,69 @@ fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppCont
         app.update(|_, cx| ui_state::get::<bool>("shell.left", cx)),
         Some(false)
     );
+
+    app.update(tour::auto_start_in);
+    settle(app);
+    assert!(app.find("tour.card").is_none());
+}
+
+#[gpui_kit::test]
+fn update_from_0_9_3_to_0_9_4_lists_all_new_guides_in_order(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "app");
+    });
+    app.simulate_resize(size(px(1280.), px(800.)));
+    settle(app);
+
+    let guides = app.update(|_, cx| tour::whats_new_guides(cx, Some("0.9.3")));
+    let ids: Vec<&str> = guides.iter().map(|g| g.id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "usage-report",
+            "places-switcher",
+            "project-settings",
+            "plugins-v2",
+        ]
+    );
+    for g in &guides {
+        assert_eq!(g.since, "0.9.4", "guide {}", g.id);
+        assert!(
+            (2..=4).contains(&g.steps.len()),
+            "guide {} should have 2..=4 steps, got {}",
+            g.id,
+            g.steps.len()
+        );
+    }
+    let expected_titles: Vec<String> = guides
+        .iter()
+        .flat_map(|g| g.steps.iter().map(|s| s.title.to_string()))
+        .collect();
+
+    app.update(|_, cx| {
+        ui_state::set(tour::SEEN_VERSION_KEY, "0.9.3", cx);
+        ui_state::set(tour::COMPLETED_KEY, vec![tour::WELCOME_ID], cx);
+    });
+    app.update(tour::auto_start_in);
+    wait_until(app, |app| app.find("tour.card").is_some());
+
+    let seen = walk_all_steps(app, expected_titles.len() + 2);
+    assert_eq!(seen, expected_titles);
+    assert_eq!(
+        app.update(|_, cx| tour::seen_version(cx)).as_deref(),
+        Some("0.9.4")
+    );
+    assert!(app.find("settings").is_none());
+    assert!(app.find("usage").is_none());
+
+    // Reopening What's new after 0.9.4 replays the 0.9.4 set and Escape closes its screen.
+    app.update(|w, cx| actions::dispatch(w, cx, "tour.whatsNew"));
+    wait_until(app, |app| {
+        app.find("tour.card").is_some() && app.find("usage").is_some()
+    });
+    app.press("escape");
+    wait_until(app, |app| app.find("tour.card").is_none());
+    assert!(app.find("usage").is_none());
 
     app.update(tour::auto_start_in);
     settle(app);

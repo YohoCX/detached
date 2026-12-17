@@ -242,13 +242,18 @@ impl Render for Page {
                         .child(div().text_size(text::label()).text_color(t.muted).child(
                             "USD per million tokens. Empty by default; no prices are guessed.",
                         ))
-                        .child(primary(
-                            "usage.price.add",
-                            "Save price",
-                            !self.busy,
-                            cx,
-                            Self::save_row,
-                        )),
+                        .child(
+                            div()
+                                .relative()
+                                .child(primary(
+                                    "usage.price.add",
+                                    "Save price",
+                                    !self.busy,
+                                    cx,
+                                    Self::save_row,
+                                ))
+                                .child(ui::anchor("usage.price.add")),
+                        ),
                 );
 
         let table_title = format!("Configured models ({})", self.pricing.models.len());
