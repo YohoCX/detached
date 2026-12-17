@@ -48,7 +48,7 @@ pub use icon::{Icon, spinner};
 pub use menu::Menu;
 pub use overlay::{Layer, Overlay, pinned};
 pub use popup::{DrawnMenu, popup};
-pub use quota_meter::{QuotaLayout, quota_meter};
+pub use quota_meter::{QuotaLayout, quota_meter, quota_summary};
 pub use repo_picker::{RepoScope, repo_chip, repo_picker};
 pub use screen::{Row, Screen};
 pub use segmented::{segmented, segmented_fill, segmented_tips};
@@ -1093,10 +1093,10 @@ mod tests {
                         div()
                             .id("quota.rail.box")
                             .test_support()
-                            .w(px(110.))
+                            .w(px(170.))
                             .flex()
                             .flex_col()
-                            .child(quota_meter(&limit, QuotaLayout::Rail(&CLAUDE), cx)),
+                            .children(quota_summary(&[(&CLAUDE, &limit)], cx)),
                     )
                     .child(
                         div()
@@ -1155,7 +1155,6 @@ mod tests {
         let quota_menu_age = bounds(cx, "chat.limit.Weekly quota window.age");
         let quota_rail_box = bounds(cx, "quota.rail.box");
         let quota_rail = bounds(cx, "rail.limit.claude.Weekly quota window");
-        let quota_rail_age = bounds(cx, "rail.limit.claude.Weekly quota window.age");
         let inline_a = bounds(cx, "chat.limit.5h");
         let inline_next_a = bounds(cx, "inline.next");
 
@@ -1218,8 +1217,8 @@ mod tests {
             "quota Rail fits narrow box: {quota_rail:?} vs {quota_rail_box:?}"
         );
         assert!(
-            quota_rail_age.right() <= quota_rail_box.right() + px(1.),
-            "quota Rail data_age truncates inside box: {quota_rail_age:?} vs {quota_rail_box:?}"
+            quota_rail.size.height <= theme::rail::meta_row() + px(1.),
+            "quota Rail stays one line: {quota_rail:?}"
         );
 
         // Swap spinner -> icon and "9% left" -> "100% left": neighbors must not move.

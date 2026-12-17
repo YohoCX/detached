@@ -232,38 +232,40 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .iter()
         .filter(|p| p.state == PluginState::On && !p.shadowed && !p.manifest.tabs.is_empty())
         .collect();
-    let plugins_section = div()
-        .id("rail.plugins")
-        .test_support()
-        .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .gap(space::XXS)
-        .child(
-            div()
-                .px(space::MD)
-                .py(space::XXS)
-                .child(section_label("Plugins", cx)),
-        )
-        .children(enabled_plugins.into_iter().map(|p| plugin_row(p, cx)))
-        .child(
-            ui::pressable_shrink("rail.plugins.manage")
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Manage plugins")
-                .w_full()
-                .h(rail::row())
-                .px(space::MD)
-                .gap(space::MD)
-                .rounded(radius::ITEM)
-                .text_size(text::body())
-                .text_color(t.muted)
-                .hover(|s| s.bg(t.hover).text_color(t.fg))
-                .on_hint_click(|_, _, cx| settings::open(cx, "plugins"))
-                .child(Icon::Gear.size(control::ICON))
-                .child(div().flex_1().min_w_0().truncate().child("Manage plugins…")),
-        );
+    let plugins_section = (!enabled_plugins.is_empty()).then(|| {
+        div()
+            .id("rail.plugins")
+            .test_support()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(space::XXS)
+            .child(
+                div()
+                    .px(space::MD)
+                    .py(space::XXS)
+                    .child(section_label("Plugins", cx)),
+            )
+            .children(enabled_plugins.into_iter().map(|p| plugin_row(p, cx)))
+            .child(
+                ui::pressable_shrink("rail.plugins.manage")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Manage plugins")
+                    .w_full()
+                    .h(rail::row())
+                    .px(space::MD)
+                    .gap(space::MD)
+                    .rounded(radius::ITEM)
+                    .text_size(text::body())
+                    .text_color(t.muted)
+                    .hover(|s| s.bg(t.hover).text_color(t.fg))
+                    .on_hint_click(|_, _, cx| settings::open(cx, "plugins"))
+                    .child(Icon::Gear.size(control::ICON))
+                    .child(div().flex_1().min_w_0().truncate().child("Manage plugins…")),
+            )
+    });
 
     let middle = div()
         .id("rail.scroll")
@@ -339,7 +341,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                 .child(sessions_head)
                 .child(sessions_rows),
         )
-        .child(plugins_section);
+        .children(plugins_section);
 
     let archive_count = dock::archived_tabs(cx).len()
         + w.sessions().iter().filter(|s| s.archived.is_some()).count();
@@ -395,7 +397,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         })
         .child(ui::anchor("rail.settings"));
 
-    let quota: Vec<_> = d
+    let quota_windows: Vec<_> = d
         .quota
         .into_iter()
         .flat_map(|snapshot| {
@@ -409,12 +411,19 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     )
                 })
                 .flat_map(|provider| {
-                    snapshot.current(provider.id).iter().map(move |window| {
-                        ui::quota_meter(window, ui::QuotaLayout::Rail(provider), cx)
-                    })
+                    snapshot
+                        .current(provider.id)
+                        .iter()
+                        .map(move |window| (provider, window))
                 })
         })
         .collect();
+    let quota = ui::quota_summary(&quota_windows, cx).map(|row| {
+        row.role(Role::Button)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover))
+            .on_hint_click(|_, _, cx| settings::open(cx, "agents"))
+    });
     let keyboard_summary = focused_summary.map(|(id, lines)| {
         div()
             .id(SharedString::from(format!("sessions.row.{id}.summary")))
@@ -443,7 +452,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .justify_between()
         .gap(space::XS)
         .pt(space::SM)
-        .when(!quota.is_empty() || keyboard_summary.is_some(), |f| {
+        .when(quota.is_some() || keyboard_summary.is_some(), |f| {
             f.border_t_1().border_color(t.line)
         })
         .child(archive_btn)
@@ -456,8 +465,8 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .flex_none()
-        .gap(space::MD)
-        .pt(space::MD)
+        .gap(space::SM)
+        .pt(space::SM)
         .border_t_1()
         .border_color(t.line)
         .children(keyboard_summary)
@@ -1479,20 +1488,38 @@ fn session_row(
             let active = active_chat(&c);
             let state = c.state(cx);
             let title = c.title(cx);
-            let role = if c.conductor { "Conductor · " } else { "" };
-            let title = format!("{role}{title}");
             let row_id = if c.past_only {
                 format!("sessions.chat.{id}.{}", c.key(cx))
             } else {
                 format!("sessions.chat.{id}.{}.{}", c.tab.repo, c.tab.n)
             };
+            let desc = if c.conductor {
+                format!("Conductor · {state:?} · {}", c.tab.place)
+            } else {
+                format!("{state:?} · {}", c.tab.place)
+            };
+            let tip = if c.conductor {
+                format!("Conductor · {title}\n{state:?} · {}", c.tab.place)
+            } else {
+                format!("{title}\n{state:?} · {}", c.tab.place)
+            };
+            let conductor_icon = c.conductor.then(|| {
+                div()
+                    .id(SharedString::from(format!("{row_id}.conductor")))
+                    .test_support()
+                    .aria_label("Conductor")
+                    .flex_none()
+                    .text_color(t.muted)
+                    .child(Icon::Conductor.size(control::SMALL_ICON))
+            });
             let context = c.clone();
             ui::pressable(SharedString::from(row_id))
                 .test_support()
                 .tab_index(0)
                 .role(Role::ListItem)
                 .aria_label(title.clone())
-                .aria_description(format!("{state:?} · {}", c.tab.place))
+                .aria_description(desc)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .aria_selected(active)
                 .gap(space::SM)
                 .pl(space::XL)
@@ -1504,6 +1531,7 @@ fn session_row(
                 .hover(|d| d.bg(t.hover))
                 .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
                 .child(chat::state_icon(state, cx))
+                .children(conductor_icon)
                 .child(div().min_w_0().truncate().child(title))
                 .on_context_menu(move |cx| context.menu(cx))
                 .on_hint_click(move |_, w, cx| {
@@ -1681,7 +1709,6 @@ fn session_row(
     let sub_right_text: SharedString = if narrow {
         match meta.sub_right.as_str() {
             "Status unavailable" => "Unavailable".into(),
-            "Ready for review" => "Review".into(),
             "Loading status…" => "Loading…".into(),
             "Host offline" => "Offline".into(),
             _ => meta.sub_right.into(),
@@ -1695,33 +1722,50 @@ fn session_row(
         rail::sub_right_max()
     };
 
-    let sub_right = if meta.changed > 0 && meta.sub_right_signal.is_none() {
+    let trailing_right = if meta.changed > 0 && meta.sub_right_signal.is_none() {
         let s = if meta.changed == 1 { "" } else { "s" };
-        div()
-            .id(SharedString::from(format!(
-                "sessions.row.{label_id}.changed"
-            )))
-            .test_support()
-            .aria_label(SharedString::from(format!(
-                "{} changed file{s}",
-                meta.changed
-            )))
-            .min_w_0()
-            .max_w(sub_right_max)
-            .truncate()
-            .font_family(mono(cx))
-            .text_color(sub_right_color)
-            .child(sub_right_text)
-            .into_any_element()
+        Some(
+            div()
+                .id(SharedString::from(format!(
+                    "sessions.row.{label_id}.changed"
+                )))
+                .test_support()
+                .aria_label(SharedString::from(format!(
+                    "{} changed file{s}",
+                    meta.changed
+                )))
+                .min_w_0()
+                .max_w(sub_right_max)
+                .truncate()
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(sub_right_color)
+                .child(sub_right_text)
+                .into_any_element(),
+        )
+    } else if meta.active {
+        Some(
+            div()
+                .min_w_0()
+                .max_w(sub_right_max)
+                .truncate()
+                .font_family(mono(cx))
+                .text_color(sub_right_color)
+                .child(sub_right_text)
+                .into_any_element(),
+        )
+    } else if meta.sub_right_signal == Some(Signal::Ready) {
+        Some(
+            div()
+                .flex_none()
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(t.ready)
+                .child("Ready")
+                .into_any_element(),
+        )
     } else {
-        div()
-            .min_w_0()
-            .max_w(sub_right_max)
-            .truncate()
-            .font_family(mono(cx))
-            .text_color(sub_right_color)
-            .child(sub_right_text)
-            .into_any_element()
+        None
     };
 
     let leading: AnyElement = if editable {
@@ -1731,6 +1775,187 @@ fn session_row(
             .text_color(t.muted)
             .child(Icon::Home.size(control::ICON))
             .into_any_element()
+    };
+
+    let expand_btn = ui::pressable(SharedString::from(format!("sessions.expand.{label_id}")))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(format!("Expand or collapse {title}"))
+        .aria_expanded(expanded)
+        .child(ui::tree::chevron(expanded))
+        .on_hint_click(move |_, window, cx| {
+            sessions::set_expanded(&toggle_id, !expanded, cx);
+            window.refresh();
+            cx.stop_propagation();
+        });
+    let title_el = div()
+        .id(SharedString::from(format!("sessions.row.{label_id}.title")))
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(text::body())
+        .font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .child(title.clone());
+    let slot = ui::hover_slot_tabbable(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::SM)
+            .children(progress)
+            .children(badge_el)
+            .children(trailing_right),
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::XXS)
+            .children(rename_button)
+            .child(chat_button),
+        if selected {
+            t.active_bg
+        } else {
+            t.panel_bg.blend(t.hover)
+        },
+        focus.action_focused,
+    );
+
+    let row = ui::pressable(SharedString::from(format!("sessions.row.{id}")))
+        .test_support()
+        .track_focus(&focus.row)
+        .group(ui::HOVER)
+        .relative()
+        .role(Role::ListItem)
+        .aria_label(title)
+        .aria_description(detail.clone())
+        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+        .aria_selected(selected)
+        .rounded(radius::ITEM)
+        .when(selected, |d| d.bg(t.active_bg))
+        .when(!selected, |d| d.hover(|d| d.bg(t.hover)))
+        .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
+        .on_key_down(move |e, window, cx| {
+            if row_focus.is_focused(window)
+                && !e.keystroke.modifiers.modified()
+                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+            {
+                cx.stop_propagation();
+            }
+        })
+        .on_hint_click(move |_, window, cx| sessions::select_from_rail(&id, window, cx))
+        .when(set.is_none(), |d| d.child(ui::anchor("sessions.row.main")))
+        .on_context_menu(move |_| {
+            let mut menu = ui::Menu::default().item("New chat", menu_chat.clone());
+            if has_repos {
+                menu = menu.item("New chat in a repo…", menu_repo_chat.clone());
+            }
+            if let Some(set) = operations.clone() {
+                let add = set.id.clone();
+                let archive = set.id.clone();
+                let cleanup = set.clone();
+                menu = menu
+                    .separator()
+                    .item("Rename…", context.clone())
+                    .item("Add repository…", move |window, cx| {
+                        sessions::select(&add, window, cx);
+                        sessions::provision::add(window, cx);
+                    })
+                    .item("Archive…", move |window, cx| {
+                        sessions::select(&archive, window, cx);
+                        sessions::provision::archive(window, cx);
+                    });
+                if set.members.iter().any(|member| member.claims_path()) {
+                    menu = menu.item("Remove worktrees…", move |window, cx| {
+                        sessions::provision::cleanup(cleanup.clone(), window, cx)
+                    });
+                }
+                if set
+                    .members
+                    .iter()
+                    .any(|m| !m.state.usable() || m.stage != Stage::Ready)
+                {
+                    let missing: Vec<_> = set
+                        .members
+                        .iter()
+                        .filter(|m| !m.state.usable())
+                        .map(|m| m.repo.clone())
+                        .collect();
+                    if !missing.is_empty() {
+                        let drop_id = set.id.clone();
+                        menu = menu.item("Drop from session", move |_, cx| {
+                            sessions::provision::drop_members_now(
+                                drop_id.clone(),
+                                missing.clone(),
+                                cx,
+                            );
+                        });
+                    }
+                    menu = menu.item("Provisioning details…", move |window, cx| {
+                        sessions::provision::recover(set.clone(), window, cx)
+                    });
+                }
+            }
+            menu
+        });
+
+    let row = if meta.active {
+        row.flex_col()
+            .items_start()
+            .gap(space::XXS)
+            .px(space::MD)
+            .py(space::SM)
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(expand_btn)
+                    .child(leading)
+                    .child(title_el),
+            )
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(rail::meta_row())
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SM)
+                    .pl(space::LG)
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .font_family(mono(cx))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "sessions.row.{label_id}.subLeft"
+                            )))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(meta.sub_left),
+                    )
+                    .child(slot),
+            )
+    } else {
+        row.w_full()
+            .min_w_0()
+            .h(rail::row())
+            .gap(space::SM)
+            .px(space::MD)
+            .child(expand_btn)
+            .child(leading)
+            .child(title_el)
+            .child(slot.h_full())
     };
 
     div()
@@ -1744,177 +1969,7 @@ fn session_row(
         } else {
             transparent_black()
         })
-        .child(
-            ui::pressable(SharedString::from(format!("sessions.row.{id}")))
-                .test_support()
-                .track_focus(&focus.row)
-                .group(ui::HOVER)
-                .relative()
-                .role(Role::ListItem)
-                .aria_label(title.clone())
-                .aria_description(detail.clone())
-                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-                .aria_selected(selected)
-                .flex_col()
-                .items_start()
-                .gap(space::XXS)
-                .px(space::MD)
-                .py(space::SM)
-                .rounded(radius::ITEM)
-                .when(selected, |d| d.bg(t.active_bg))
-                .when(!selected, |d| d.hover(|d| d.bg(t.hover)))
-                .focus_visible(|d| d.bg(t.hover).shadow(vec![ui::marker(cx)]))
-                .on_key_down(move |e, window, cx| {
-                    if row_focus.is_focused(window)
-                        && !e.keystroke.modifiers.modified()
-                        && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                    {
-                        cx.stop_propagation();
-                    }
-                })
-                .on_hint_click(move |_, window, cx| sessions::select_from_rail(&id, window, cx))
-                .when(set.is_none(), |d| d.child(ui::anchor("sessions.row.main")))
-                .on_context_menu(move |_| {
-                    let mut menu = ui::Menu::default().item("New chat", menu_chat.clone());
-                    if has_repos {
-                        menu = menu.item("New chat in a repo…", menu_repo_chat.clone());
-                    }
-                    if let Some(set) = operations.clone() {
-                        let add = set.id.clone();
-                        let archive = set.id.clone();
-                        let cleanup = set.clone();
-                        menu = menu
-                            .separator()
-                            .item("Rename…", context.clone())
-                            .item("Add repository…", move |window, cx| {
-                                sessions::select(&add, window, cx);
-                                sessions::provision::add(window, cx);
-                            })
-                            .item("Archive…", move |window, cx| {
-                                sessions::select(&archive, window, cx);
-                                sessions::provision::archive(window, cx);
-                            });
-                        if set.members.iter().any(|member| member.claims_path()) {
-                            menu = menu.item("Remove worktrees…", move |window, cx| {
-                                sessions::provision::cleanup(cleanup.clone(), window, cx)
-                            });
-                        }
-                        if set
-                            .members
-                            .iter()
-                            .any(|m| !m.state.usable() || m.stage != Stage::Ready)
-                        {
-                            let missing: Vec<_> = set
-                                .members
-                                .iter()
-                                .filter(|m| !m.state.usable())
-                                .map(|m| m.repo.clone())
-                                .collect();
-                            if !missing.is_empty() {
-                                let drop_id = set.id.clone();
-                                menu = menu.item("Drop from session", move |_, cx| {
-                                    sessions::provision::drop_members_now(
-                                        drop_id.clone(),
-                                        missing.clone(),
-                                        cx,
-                                    );
-                                });
-                            }
-                            menu = menu.item("Provisioning details…", move |window, cx| {
-                                sessions::provision::recover(set.clone(), window, cx)
-                            });
-                        }
-                    }
-                    menu
-                })
-                .child(
-                    div()
-                        .flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            ui::pressable(SharedString::from(format!(
-                                "sessions.expand.{label_id}"
-                            )))
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label(format!("Expand or collapse {title}"))
-                            .aria_expanded(expanded)
-                            .child(ui::tree::chevron(expanded))
-                            .on_hint_click(move |_, window, cx| {
-                                sessions::set_expanded(&toggle_id, !expanded, cx);
-                                window.refresh();
-                                cx.stop_propagation();
-                            }),
-                        )
-                        .child(leading)
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("sessions.row.{label_id}.title")))
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::body())
-                                .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .child(title),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .w_full()
-                        .min_w_0()
-                        .min_h(rail::meta_row())
-                        .items_center()
-                        .justify_between()
-                        .gap(space::SM)
-                        .pl(space::LG)
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .font_family(mono(cx))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "sessions.row.{label_id}.subLeft"
-                                )))
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(meta.sub_left),
-                        )
-                        .child(ui::hover_slot_tabbable(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(space::SM)
-                                .children(progress)
-                                .children(badge_el)
-                                .child(sub_right),
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(space::XXS)
-                                .children(rename_button)
-                                .child(chat_button),
-                            if selected {
-                                t.active_bg
-                            } else {
-                                t.panel_bg.blend(t.hover)
-                            },
-                            focus.action_focused,
-                        )),
-                ),
-        )
+        .child(row)
         .when(expanded && (has_chats || !members.is_empty()), |d| {
             d.child(
                 div()

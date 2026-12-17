@@ -779,6 +779,7 @@ pub struct SessionRowMeta {
     pub sub_right_signal: Option<Signal>,
     pub repository_detail: String,
     pub changed: usize,
+    pub active: bool,
 }
 
 pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta {
@@ -812,8 +813,9 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         }
     }
     let total = seen.len();
+    let listing = (total == 0).then(|| listing_note(cx)).flatten();
     let repo_label = match total {
-        0 => listing_note(cx).unwrap_or("No repos").into(),
+        0 => listing.unwrap_or("No repos").into(),
         1 => "1 repo".into(),
         n => format!("{n} repos"),
     };
@@ -834,7 +836,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     };
     let location = sub_left.clone();
     let partial = (checked > 0 && checked < total).then(|| format!("{checked}/{total} checked"));
-    let (sub_right, sub_right_signal) = if let Some(partial) = &partial {
+    let (sub_right, sub_right_signal, repo_active) = if let Some(partial) = &partial {
         let (state, signal) = if failed {
             ("Unavailable", Signal::Fail)
         } else {
@@ -845,21 +847,21 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         } else {
             state.into()
         };
-        (partial.clone(), Some(signal))
+        (partial.clone(), Some(signal), true)
     } else if total == 0 {
-        (String::new(), None)
+        (String::new(), None, listing.is_some())
     } else if !w.scope().is_connected() {
-        ("Host offline".into(), None)
+        ("Host offline".into(), None, true)
     } else if failed {
-        ("Status unavailable".into(), Some(Signal::Fail))
+        ("Status unavailable".into(), Some(Signal::Fail), true)
     } else if checked < total {
-        ("Loading status…".into(), None)
+        ("Loading status…".into(), None, true)
     } else if changed > 0 {
-        (format!("●{changed}"), None)
+        (format!("●{changed}"), None, false)
     } else if set.is_some_and(|s| has_commits_ahead(s, cx)) {
-        ("Ready for review".into(), Some(Signal::Ready))
+        ("Ready for review".into(), Some(Signal::Ready), false)
     } else {
-        ("clean".into(), None)
+        ("clean".into(), None, false)
     };
     let repository_detail = if gone {
         format!("{location} · Worktree removed")
@@ -870,6 +872,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     } else {
         format!("{sub_left} · {sub_right}")
     };
+    let active = work.is_some() || repo_active;
     let (sub_left, sub_right, sub_right_signal) = if let Some((signal, label)) = work {
         (partial.unwrap_or(location), label, Some(signal))
     } else {
@@ -882,6 +885,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         sub_right_signal,
         repository_detail,
         changed,
+        active,
     }
 }
 
@@ -1661,29 +1665,29 @@ mod tests {
                     w.project_status(scope.id(), path, result, cx);
                 })
             };
-            let row = |cx: &App, left: &str, right: &str| {
+            let row = |cx: &App, left: &str, right: &str, active: bool| {
                 let meta = session_signal(cx, None);
                 assert_eq!(
-                    (meta.sub_left.as_str(), meta.sub_right.as_str()),
-                    (left, right)
+                    (meta.sub_left.as_str(), meta.sub_right.as_str(), meta.active),
+                    (left, right, active)
                 );
             };
             ws.update(cx, |w, cx| w.open_scope(scope.clone(), cx));
-            row(cx, "Loading repositories…", "");
+            row(cx, "Loading repositories…", "", true);
             listing(vec![], cx);
-            row(cx, "No repos", "");
+            row(cx, "No repos", "", false);
             listing(repos, cx);
-            row(cx, "2 repos", "Loading status…");
+            row(cx, "2 repos", "Loading status…", true);
             status(&a, Ok(dirty), cx);
-            row(cx, "●1 · Loading…", "1/2 checked");
+            row(cx, "●1 · Loading…", "1/2 checked", true);
             status(&b, Err("Cannot read index".into()), cx);
-            row(cx, "●1 · Unavailable", "1/2 checked");
+            row(cx, "●1 · Unavailable", "1/2 checked", true);
             status(&a, Err("Cannot read index".into()), cx);
-            row(cx, "2 repos", "Status unavailable");
+            row(cx, "2 repos", "Status unavailable", true);
             status(&a, Ok(clean.clone()), cx);
-            row(cx, "Unavailable", "1/2 checked");
+            row(cx, "Unavailable", "1/2 checked", true);
             status(&b, Ok(clean), cx);
-            row(cx, "2 repos", "clean");
+            row(cx, "2 repos", "clean", false);
         });
     }
 
