@@ -22,16 +22,25 @@ use ui::{
 };
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
+    page_in(None, cx)
+}
+
+pub(super) fn project_page(_: &mut Window, cx: &mut App) -> AnyView {
+    page_in(Some(Scope::Repository), cx)
+}
+
+fn page_in(default_scope: Option<Scope>, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let route = Workspace::get(cx).scope().clone();
         let mut page = Page {
             observed: None,
             target: (route.id().clone(), None),
             route,
+            default_scope,
             pending: None,
             removing: None,
             layers: None,
-            scope: None,
+            scope: default_scope,
             form: None,
             busy: false,
             error: None,
@@ -61,6 +70,7 @@ struct Destination {
 struct Page {
     observed: Option<(ScopeId, Option<String>)>,
     route: Route,
+    default_scope: Option<Scope>,
     pending: Option<Destination>,
     removing: Option<String>,
     target: (ScopeId, Option<String>),
@@ -81,11 +91,12 @@ impl Page {
         if self.observed.as_ref() != Some(&target) {
             self.observed = Some(target.clone());
             if self.target != target {
+                let scope = checkout.as_ref().and(self.default_scope);
                 self.navigate(
                     Destination {
                         route,
                         checkout,
-                        scope: None,
+                        scope,
                     },
                     cx,
                 );

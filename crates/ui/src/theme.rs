@@ -626,12 +626,19 @@ pub mod keymap {
 pub mod settings {
     use gpui_kit::{Pixels, px};
 
+    pub const CONTENT_MAX: Pixels = px(760.);
+    pub const ROW_MIN_H: Pixels = px(36.);
+
     pub fn git_binary_input() -> Pixels {
         super::scale(px(280.))
     }
 
     pub fn auto_fetch_input() -> Pixels {
         super::scale(px(88.))
+    }
+
+    pub fn limit_input() -> Pixels {
+        super::scale(px(72.))
     }
 
     pub fn cli_install_min() -> Pixels {

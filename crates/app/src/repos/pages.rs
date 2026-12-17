@@ -16,16 +16,16 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
-use super::{say, workspace_then};
+use super::say;
 use crate::settings::{Group, register_page};
-use kernel::calls::{JiraEdit, Machine, Scope, ScopeId, SettingsEdit, SettingsPage, WorkspaceEdit};
+use kernel::calls::{JiraEdit, Machine, Scope, ScopeId, SettingsEdit, SettingsPage};
 use kernel::settings::Settings as Snapshot;
 use kernel::workspace::Workspace;
 use ui::page::{
     Opt, Pick, Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path,
     primary, select, tag,
 };
-use ui::{self, Icon, radius, text, theme, theme::mono};
+use ui::{self, radius, text, theme, theme::mono};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -118,15 +118,18 @@ impl Render for Page {
                         ),
                         None => "Repository".into(),
                     };
-                    let about = "The accounts and remote this repository uses, and the \
-                                 repositories taken off the sidebar.";
+                    let about = "The accounts and remote this repository uses.";
                     page.child(
                         layout("settings.repository", &title, about, None, cx)
                             .aria_label(title)
-                            .child(m.knowledge_view(repo.as_deref(), cx))
+                            .when(repo.is_none(), |d| {
+                                d.child(muted(
+                                    "Select a project to configure its accounts and merge requests.",
+                                    cx,
+                                ))
+                            })
                             .children(repo.map(|r| m.repo_view(&r, cx)))
-                            .children(mrs.map(|r| m.mrs_view(&r, cx)))
-                            .child(m.removed_view(cx)),
+                            .children(mrs.map(|r| m.mrs_view(&r, cx))),
                     )
                 }
                 Kind::Git => page.child(m.git_view(cx)),
@@ -1182,111 +1185,6 @@ impl Model {
             )
     }
 
-    fn knowledge_view(
-        &self,
-        repo: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let scope = &self.scope;
-        let mut rows = Vec::new();
-        if let Some(repo) = repo {
-            let w = Workspace::get(cx);
-            let name = w.name_of_in(scope.id(), repo).to_owned();
-            let read_only = w.is_read_only_in(scope.id(), repo);
-            let label = div()
-                .flex()
-                .items_center()
-                .gap(ui::space::SM)
-                .child(
-                    div()
-                        .text_color(t.muted)
-                        .child(Icon::Book.size(ui::theme::control::ICON)),
-                )
-                .child(name)
-                .children(read_only.then(|| ui::badge("Read only", t.muted, cx)));
-            let about = if read_only {
-                "Read-only knowledge base: agents can read it; Detached and agents never write to it."
-            } else {
-                "Writable repository: mark as knowledge base to keep it read-only for agents."
-            };
-            let p = repo.to_string();
-            let scope = scope.clone();
-            let btn = button(
-                "settings.repo.knowledge",
-                if read_only {
-                    "Make writable"
-                } else {
-                    "Use as knowledge base"
-                },
-                true,
-                cx,
-                move |_, _, cx| {
-                    let edit = WorkspaceEdit::SetReadOnly {
-                        path: p.clone(),
-                        read_only: !read_only,
-                    };
-                    workspace_then(&scope, edit, cx, |_, _| {}).detach();
-                },
-            );
-            rows.push(
-                item(label, Some(about.into()), cx)
-                    .id("settings.knowledge.current")
-                    .test_support()
-                    .child(btn)
-                    .into_any_element(),
-            );
-        }
-        let ws_id = scope.id().workspace.as_str();
-        let entries = Snapshot::in_scope(cx, scope.id())
-            .map(|s| detached_core::knowledge::paths(s, ws_id))
-            .unwrap_or_default();
-        for (i, entry) in entries.into_iter().enumerate() {
-            let p = entry.clone();
-            let scope = scope.clone();
-            rows.push(
-                item(path("path", entry.clone(), cx), None, cx)
-                    .id(("settings.knowledge.entry", i))
-                    .test_support()
-                    .aria_label(entry)
-                    .child(ui::badge("Read only", t.muted, cx))
-                    .child(button(
-                        "writable",
-                        "Make writable",
-                        true,
-                        cx,
-                        move |_, _, cx| {
-                            let edit = WorkspaceEdit::SetReadOnly {
-                                path: p.clone(),
-                                read_only: false,
-                            };
-                            workspace_then(&scope, edit, cx, |_, _| {}).detach();
-                        },
-                    ))
-                    .into_any_element(),
-            );
-        }
-        if rows.is_empty() {
-            rows.push(
-                item(
-                    muted(
-                        "No read-only knowledge base repositories in this workspace.",
-                        cx,
-                    ),
-                    None,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        let about = "Agents read knowledge base repositories for context; nothing writes to them.";
-        card(Some("Knowledge base"), Some(about.into()), rows, cx)
-            .id("settings.knowledge")
-            .test_support()
-            .relative()
-            .child(ui::anchor("settings.knowledge"))
-    }
-
     fn repo_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = Workspace::get(cx).name_of_in(self.scope.id(), repo);
         let rows = self.data.hosts.iter().zip(&self.picks.hosts).enumerate();
@@ -1321,46 +1219,6 @@ impl Model {
         let rows = rows.map(|(i, (h, p))| host(h, select(p, ("settings.forgeAccount", i), cx), cx));
         card(Some(&title), None, std::iter::once(remote).chain(rows), cx)
             .id("settings.mrs")
-            .test_support()
-    }
-
-    fn removed_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let scope = &self.scope;
-        let workspaces =
-            Snapshot::in_scope(cx, scope.id()).map_or(&[][..], |s| s.workspaces.as_slice());
-        let several = workspaces.len() > 1;
-        let excluded = workspaces.iter().flat_map(|w| {
-            w.excluded_repos
-                .iter()
-                .map(move |p| (w.name.clone(), w.id.clone(), p.clone()))
-        });
-        let mut rows: Vec<_> = excluded
-            .enumerate()
-            .map(|(i, (ws, id, path_))| {
-                let (w, p) = (id, path_.clone());
-                let scope = scope.clone();
-                item(path("path", path_.clone(), cx), None, cx)
-                    .id(("settings.excluded", i))
-                    .test_support()
-                    .aria_label(path_)
-                    .when(several, |r| r.child(tag("workspace", ws, cx)))
-                    .child(button("restore", "Restore", true, cx, move |_, _, cx| {
-                        let edit = WorkspaceEdit::IncludeRepo {
-                            workspace: w.clone(),
-                            path: p.clone(),
-                        };
-                        workspace_then(&scope, edit, cx, |_, _| {}).detach();
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        if rows.is_empty() {
-            let none = item(muted("None.", cx), None, cx);
-            rows.push(none.into_any_element());
-        }
-        let about = "Taken off the sidebar; Restore lists one again.";
-        card(Some("Removed repositories"), Some(about.into()), rows, cx)
-            .id("settings.removed")
             .test_support()
     }
 

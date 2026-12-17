@@ -1,14 +1,18 @@
-//! The Settings layer: a modal over the window with the pages features register, listed by group.
+//! The Settings layer: a modal over the window with App, Workspace, and Projects scopes.
 
 mod agents;
 mod api;
 mod cli;
 mod env;
+mod project;
 mod remote;
 mod sharing;
 mod skills;
 mod updates;
+mod workspace;
 mod worktrees;
+
+pub(super) const PROJECT_PAGE: &str = "project";
 
 use std::collections::{HashMap, HashSet};
 
@@ -175,6 +179,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_page(cx, "remote", "Remote", Group::App, remote::page);
     register_page(cx, "cli", "Command line", Group::App, cli::page);
     register_page(cx, "env", "Env profiles", Group::App, env::page);
+    register_page(
+        cx,
+        "workspace",
+        "Workspace settings",
+        Group::Workspace,
+        workspace::page,
+    );
     register_page(cx, "sharing", "Sharing", Group::Repo, sharing::page);
     register_page(cx, "skills", "Skills", Group::Repo, skills::page);
     register_page(cx, "worktrees", "Worktrees", Group::Repo, worktrees::page);
@@ -228,7 +239,26 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             ],
         },
     );
-    crate::appearance::register(cx)
+    let mut regs = crate::appearance::register(cx);
+    regs.push(crate::actions::register_when(
+        cx,
+        "settings.project",
+        "Project Settings…",
+        crate::actions::Group::View,
+        |cx| {
+            crate::dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty()
+        },
+        |w, cx| {
+            ui::overlay::close(w, cx);
+            crate::dock::with_active_repo(
+                "Choose project for settings",
+                |repo, _, cx| open_project(cx, repo),
+                w,
+                cx,
+            );
+        },
+    ));
+    regs
 }
 
 /// Holds the dialog while it is open; it takes no room.
@@ -329,7 +359,7 @@ impl Host {
         set_repo_target(target, cx);
         let drafts = self.drafts.remove(&key).unwrap_or_default();
         let dialog = cx.new(|cx| Dialog::new(e.0, key, drafts, return_focus, window, cx));
-        set_active_pages(dialog.read(cx).page_ids(), cx);
+        set_active_pages(dialog.read(cx).page_ids(cx), cx);
         dialog.update(cx, |d, cx| d.open(e, window, cx));
         let closed = cx.subscribe_in(
             &dialog,
@@ -395,9 +425,14 @@ impl Render for Host {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum NavTarget {
+    Page(&'static str),
+    Project(String),
+}
+
 struct Dialog {
     context: DraftContext,
-    repo_scope: ui::RepoScope,
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     filter: Entity<InputState>,
@@ -406,6 +441,7 @@ struct Dialog {
     page: &'static str,
     /// By group, each page's view made when the dialog opened.
     pages: Vec<(Page, AnyView)>,
+    project: Entity<project::Page>,
     agent_pages: HashMap<AgentPageKey, AnyView>,
     agent_target: Option<AgentPageKey>,
     _filter: Subscription,
@@ -425,14 +461,16 @@ impl Dialog {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter pages…"));
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter pages & projects…"));
         let _filter = cx.subscribe(&filter, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
-                let visible = this.visible_page_ids(cx);
-                if !visible.contains(&this.page)
-                    && let Some(&first) = visible.first()
+                let visible = this.visible_nav(cx);
+                let cur = this.selected_nav(cx);
+                if cur.as_ref().is_none_or(|c| !visible.contains(c))
+                    && let Some(first) = visible.first().cloned()
                 {
-                    this.show(first, cx);
+                    this.select_nav(first, cx);
                 } else {
                     cx.notify();
                 }
@@ -450,22 +488,38 @@ impl Dialog {
                 (p, view)
             })
             .collect();
+        let view_of = |id: &str| {
+            pages
+                .iter()
+                .find(|(p, _)| p.id == id)
+                .map(|(_, v)| v.clone())
+        };
+        let embedded = project::Embedded {
+            repository: view_of("repository"),
+            worktrees: view_of("worktrees"),
+            env: env::project_page(window, cx),
+            files: view_of("files"),
+            skills: view_of("skills"),
+            sharing: view_of("sharing"),
+        };
+        let project = cx.new(|cx| project::Page::new(embedded, cx));
         let known = pages.iter().find(|p| p.0.id == id);
-        let repo_scope = match current_repo_target(cx) {
-            Some(RepoTarget::Pinned(repo)) => ui::RepoScope::Pinned(repo),
-            _ => ui::RepoScope::Follow,
+        let initial_page = if id == PROJECT_PAGE {
+            PROJECT_PAGE
+        } else {
+            known.or(pages.first()).map_or(id, |p| p.0.id)
         };
         let _workspace = Workspace::observe(cx, |_, cx| cx.notify());
         Dialog {
             context,
-            repo_scope,
             focus,
             return_focus,
             filter,
             scroll: ScrollHandle::new(),
             offsets: HashMap::new(),
-            page: known.or(pages.first()).map_or(id, |p| p.0.id),
+            page: initial_page,
             pages,
+            project,
             agent_pages: drafts.agents,
             agent_target: None,
             _filter,
@@ -473,34 +527,108 @@ impl Dialog {
         }
     }
 
-    fn visible_page_ids(&self, cx: &App) -> Vec<&'static str> {
-        let query = self.filter.read(cx).value();
-        let query = query.trim();
-        if query.is_empty() {
-            return self.pages.iter().map(|(p, _)| p.id).collect();
-        }
-        let matched: HashSet<&'static str> =
-            ui::fuzzy::filter(&self.pages, query, |(p, _)| p.title)
-                .into_iter()
-                .map(|hit| hit.item.0.id)
-                .collect();
-        self.pages
+    fn projects(&self, cx: &App) -> Vec<detached_core::types::RepoInfo> {
+        Workspace::get(cx)
+            .repos()
             .iter()
-            .filter(|(p, _)| matched.contains(p.id))
-            .map(|(p, _)| p.id)
+            .filter(|r| r.worktree_of.is_none())
+            .cloned()
             .collect()
     }
 
+    fn is_repo_page(&self, id: &str) -> bool {
+        self.pages
+            .iter()
+            .any(|(p, _)| p.id == id && p.group == Group::Repo)
+    }
+
+    fn active_project(&self, cx: &App) -> Option<String> {
+        Some(project_of(target_repo(cx)?, cx))
+    }
+
+    fn selected_nav(&self, cx: &App) -> Option<NavTarget> {
+        if self.page == PROJECT_PAGE {
+            self.active_project(cx).map(NavTarget::Project)
+        } else {
+            Some(NavTarget::Page(self.page))
+        }
+    }
+
+    fn visible_nav(&self, cx: &App) -> Vec<NavTarget> {
+        let query = self.filter.read(cx).value();
+        let query = query.trim();
+        let nav_pages: Vec<_> = self
+            .pages
+            .iter()
+            .filter(|(p, _)| p.group != Group::Repo)
+            .collect();
+        let projects = self.projects(cx);
+        if query.is_empty() {
+            return nav_pages
+                .into_iter()
+                .map(|(p, _)| NavTarget::Page(p.id))
+                .chain(projects.into_iter().map(|r| NavTarget::Project(r.path)))
+                .collect();
+        }
+        let matched_pages: HashSet<&'static str> =
+            ui::fuzzy::filter(&nav_pages, query, |(p, _)| p.title)
+                .into_iter()
+                .map(|hit| hit.item.0.id)
+                .collect();
+        let matched_projects: HashSet<String> =
+            ui::fuzzy::filter(&projects, query, |r| r.name.as_str())
+                .into_iter()
+                .map(|hit| hit.item.path.clone())
+                .collect();
+        nav_pages
+            .into_iter()
+            .filter(|(p, _)| matched_pages.contains(p.id))
+            .map(|(p, _)| NavTarget::Page(p.id))
+            .chain(
+                projects
+                    .into_iter()
+                    .filter(|r| matched_projects.contains(&r.path))
+                    .map(|r| NavTarget::Project(r.path)),
+            )
+            .collect()
+    }
+
+    fn select_nav(&mut self, target: NavTarget, cx: &mut Context<Self>) {
+        match target {
+            NavTarget::Page(id) => self.show(id, cx),
+            NavTarget::Project(repo) => self.select_project(repo, None, cx),
+        }
+    }
+
+    fn select_project(
+        &mut self,
+        repo: String,
+        focus_section: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.offsets.insert(self.page, self.scroll.offset());
+        self.context.1 = Some(repo.clone());
+        set_repo_target(RepoTarget::Pinned(repo), cx);
+        self.page = PROJECT_PAGE;
+        self.project
+            .update(cx, |p, cx| p.set_focus_section(focus_section, cx));
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     fn step_page(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let visible = self.visible_page_ids(cx);
+        let visible = self.visible_nav(cx);
         if visible.is_empty() {
             return;
         }
-        let cur = visible.iter().position(|id| *id == self.page).unwrap_or(0);
+        let cur = self
+            .selected_nav(cx)
+            .and_then(|c| visible.iter().position(|t| *t == c))
+            .unwrap_or(0);
         let next = cur
             .saturating_add_signed(delta)
             .min(visible.len().saturating_sub(1));
-        self.show(visible[next], cx);
+        self.select_nav(visible[next].clone(), cx);
     }
 
     fn filter_focused(&self, window: &Window, cx: &App) -> bool {
@@ -517,8 +645,11 @@ impl Dialog {
         }
     }
 
-    fn page_ids(&self) -> HashSet<EntityId> {
-        self.pages.iter().map(|(_, v)| v.entity_id()).collect()
+    fn page_ids(&self, cx: &App) -> HashSet<EntityId> {
+        let mut ids: HashSet<_> = self.pages.iter().map(|(_, v)| v.entity_id()).collect();
+        ids.insert(self.project.entity_id());
+        ids.insert(self.project.read(cx).env_entity_id());
+        ids
     }
 
     fn sharing(&self) -> Option<Entity<sharing::Page>> {
@@ -527,7 +658,31 @@ impl Dialog {
     }
 
     fn open(&mut self, request: &Open, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(request.0, cx);
+        if request.0 == PROJECT_PAGE {
+            let repo = self
+                .active_project(cx)
+                .or_else(|| self.projects(cx).first().map(|r| r.path.clone()));
+            if let Some(repo) = repo {
+                self.select_project(repo, None, cx);
+            } else {
+                self.page = PROJECT_PAGE;
+                self.project
+                    .update(cx, |p, cx| p.set_focus_section(None, cx));
+            }
+        } else if self.is_repo_page(request.0) {
+            if let Some(repo) = target_repo(cx) {
+                self.offsets.insert(self.page, self.scroll.offset());
+                self.context.1 = Some(repo);
+                self.page = PROJECT_PAGE;
+                self.project
+                    .update(cx, |p, cx| p.set_focus_section(Some(request.0), cx));
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            } else {
+                self.show(request.0, cx);
+            }
+        } else {
+            self.show(request.0, cx);
+        }
         match &request.2 {
             Some(OpenTarget::Agent { scope, provider }) => {
                 let key = (scope.id().clone(), *provider);
@@ -557,9 +712,23 @@ impl Dialog {
         cx.notify();
     }
 
-    fn nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn nav(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let visible: HashSet<&'static str> = self.visible_page_ids(cx).into_iter().collect();
+        let visible = self.visible_nav(cx);
+        let visible_pages: HashSet<&'static str> = visible
+            .iter()
+            .filter_map(|t| match t {
+                NavTarget::Page(id) => Some(*id),
+                NavTarget::Project(_) => None,
+            })
+            .collect();
+        let visible_projects: HashSet<&str> = visible
+            .iter()
+            .filter_map(|t| match t {
+                NavTarget::Project(path) => Some(path.as_str()),
+                NavTarget::Page(_) => None,
+            })
+            .collect();
         let header = div()
             .flex()
             .flex_none()
@@ -593,14 +762,14 @@ impl Dialog {
             .px(ui::space::MD);
         let mut group = None;
         for (p, _) in &self.pages {
-            if !visible.contains(p.id) {
+            if p.group == Group::Repo || !visible_pages.contains(p.id) {
                 continue;
             }
             if group != Some(p.group) {
                 let title = p.group.title();
                 let id = ("settings.group", p.group as usize);
                 let top = if group.is_some() {
-                    ui::space::XL
+                    ui::space::LG
                 } else {
                     ui::space::XS
                 };
@@ -614,31 +783,6 @@ impl Dialog {
                         .pb(ui::space::XS)
                         .px(ui::space::MD),
                 );
-                if p.group == Group::Repo
-                    && let Some(picker) = ui::repo_picker(
-                        "settings.repoPicker",
-                        &self.repo_scope,
-                        false,
-                        {
-                            let this = cx.weak_entity();
-                            move |next, _, cx| {
-                                if let ui::RepoScope::Pinned(repo) = &next {
-                                    let repo = repo.clone();
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.repo_scope = next;
-                                        this.context.1 = Some(repo.clone());
-                                        set_repo_target(RepoTarget::Pinned(repo), cx);
-                                        cx.notify();
-                                    });
-                                }
-                            }
-                        },
-                        window,
-                        cx,
-                    )
-                {
-                    nav = nav.child(div().px(ui::space::MD).pb(ui::space::XS).child(picker));
-                }
             }
             let (id, title, on) = (p.id, p.title, self.page == p.id);
             nav = nav.child(
@@ -656,6 +800,60 @@ impl Dialog {
                     .child(title),
             );
         }
+        let projects = self.projects(cx);
+        let active_project = (self.page == PROJECT_PAGE)
+            .then(|| self.active_project(cx))
+            .flatten();
+        let shown_projects: Vec<_> = projects
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| visible_projects.contains(r.path.as_str()))
+            .collect();
+        if !shown_projects.is_empty() {
+            let top = if group.is_some() {
+                ui::space::LG
+            } else {
+                ui::space::XS
+            };
+            nav = nav.child(
+                page::heading("Projects", cx)
+                    .id(("settings.group", Group::Repo as usize))
+                    .test_support()
+                    .aria_label("Projects")
+                    .pt(top)
+                    .pb(ui::space::XS)
+                    .px(ui::space::MD),
+            );
+            for (i, repo) in shown_projects {
+                let path = repo.path.clone();
+                let on = active_project.as_deref() == Some(repo.path.as_str());
+                nav = nav.child(
+                    ui::row(("settings.nav.project", i), on, cx)
+                        .test_support()
+                        .flex_none()
+                        .h(ui::theme::control::height())
+                        .tab_index(0)
+                        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                        .role(Role::Tab)
+                        .aria_label(repo.name.clone())
+                        .aria_description(repo.path.clone())
+                        .aria_selected(on)
+                        .when(on, |r| r.font_weight(FontWeight::SEMIBOLD))
+                        .on_hint_click(cx.listener(move |this, _, _, cx| {
+                            this.select_project(path.clone(), None, cx);
+                        }))
+                        .when(repo.read_only, |r| {
+                            r.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(t.muted)
+                                    .child(Icon::Book.size(ui::theme::control::SMALL_ICON)),
+                            )
+                        })
+                        .child(div().min_w_0().truncate().child(repo.name.clone())),
+                );
+            }
+        }
         if visible.is_empty() {
             nav = nav.child(
                 div()
@@ -663,7 +861,7 @@ impl Dialog {
                     .py(ui::space::SM)
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child("No matching pages"),
+                    .child("No matching pages or projects"),
             );
         }
         ui::pane("settings.nav", Edge::Right, 200., 160., 320.)
@@ -695,17 +893,21 @@ impl Render for Dialog {
         let t = theme(cx);
         let vp = window.viewport_size();
         let w = px(980.).min(vp.width * 0.92);
-        let shown = self
-            .agent_target
-            .as_ref()
-            .filter(|_| self.page == "agents")
-            .and_then(|key| self.agent_pages.get(key))
-            .or_else(|| {
-                self.pages
-                    .iter()
-                    .find(|(p, _)| p.id == self.page)
-                    .map(|(_, view)| view)
-            });
+        let shown: Option<AnyView> = if self.page == PROJECT_PAGE {
+            Some(self.project.clone().into())
+        } else {
+            self.agent_target
+                .as_ref()
+                .filter(|_| self.page == "agents")
+                .and_then(|key| self.agent_pages.get(key))
+                .or_else(|| {
+                    self.pages
+                        .iter()
+                        .find(|(p, _)| p.id == self.page)
+                        .map(|(_, view)| view)
+                })
+                .cloned()
+        };
         let page = div()
             .id("settings.body")
             .test_support()
@@ -713,16 +915,14 @@ impl Render for Dialog {
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
             .size_full()
-            .pt(ui::space::XXL)
-            .pr(ui::space::PAGE + ui::space::XXL)
-            .pb(ui::space::PAGE + ui::space::MD)
-            .pl(ui::space::PAGE)
+            .p(ui::space::XL)
+            .pr(ui::space::XXL)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .max_w(px(660.))
-                    .children(shown.cloned()),
+                    .max_w(ui::theme::settings::CONTENT_MAX)
+                    .children(shown),
             );
         let close = ui::titled(ui::icon_button("settings.close", Icon::Close, cx), "Close")
             .test_support()

@@ -36,6 +36,11 @@ fn click_in_settings(cx: &mut TestApp, id: impl Into<ElementId>) {
             let dy = body.center().y - target.center().y;
             cx.update(|w, cx| {
                 w.scroll("settings.body", ScrollDelta::Pixels(point(px(0.), dy)), cx);
+                w.render_frame(cx);
+            });
+            wait_until(cx, |cx| {
+                cx.find(id.clone())
+                    .is_some_and(|el| el.visible() && body.contains(&el.bounds().center()))
             });
         }
     }
@@ -461,8 +466,10 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
         app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
         Some(host_key.as_str())
     );
+    assert!(app.find("settings.remote.tty.commands").is_none());
+    app.click("settings.remote.tty");
     assert!(
-        label(&mut app, "settings.remote.tty")
+        label(&mut app, "settings.remote.tty.commands")
             .unwrap_or_default()
             .contains("detached-cli pair")
     );
@@ -791,6 +798,16 @@ fn guarded_confirmations_protect_revoke_update_and_remote_off(cx: &mut TestAppCo
             .is_some_and(|s| s.contains("Fake package manager refused"))
     });
     assert_eq!(*calls.lock().unwrap(), ["install:9.9.9"]);
+
+    // Clear the async revocation toast so it does not cover Turn remote off.
+    app.update(|_, cx| {
+        kernel::activity::Activity::global(cx).update(cx, |a, cx| {
+            let ids: Vec<_> = a.notices.iter().map(|n| n.id).collect();
+            for id in ids {
+                a.dismiss(id, cx);
+            }
+        });
+    });
 
     // Turn remote off: cancel keeps remote on, confirm turns it off and drops link.
     click_in_settings(&mut app, "settings.remote.off");

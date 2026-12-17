@@ -1,4 +1,4 @@
-//! The Settings layer: its pages by group and by id.
+//! The Settings layer: App, Workspace, and Projects scopes and pages.
 
 use std::time::Duration;
 
@@ -112,10 +112,7 @@ fn each_page_opens_by_its_id(cx: &mut TestAppContext) {
         ("chat", "settings.chat"),
         ("remote", "settings.remote"),
         ("cli", "settings.cli"),
-        ("repository", "settings.removed"),
-        ("sharing", "settings.sharing"),
-        ("skills", "settings.skills"),
-        ("worktrees", "settings.worktrees"),
+        ("workspace", "settings.workspace"),
         ("files", "settings.files"),
         ("plugins", "settings.plugins"),
     ];
@@ -215,13 +212,10 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         "Files",
         "Plugins",
         "Help",
+        "Workspace",
+        "Workspace settings",
         "Modules",
         "Stub",
-        "Repository",
-        "Repository",
-        "Sharing",
-        "Skills",
-        "Worktrees",
     ];
     assert_eq!(nav(cx), groups);
     assert!(cx.find("stub").is_none());
@@ -866,45 +860,36 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     app.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     settle(app);
 
-    let pick_settings_repo = |app: &mut VisualTestContext, name: &str| {
-        app.click("settings.repoPicker");
-        let item = (0usize..4)
+    let pick_project = |app: &mut VisualTestContext, name: &str| {
+        let item = (0usize..8)
             .find(|&i| {
-                app.find(("menu.item", i))
+                app.find(("settings.nav.project", i))
                     .and_then(|e| e.label().map(str::to_owned))
                     .as_deref()
                     == Some(name)
             })
-            .expect("repo menu item");
-        app.click(("menu.item", item));
+            .expect("project nav item");
+        app.click(("settings.nav.project", item));
     };
 
-    // Switch Settings RepoPicker to `web`: Repository page reloads in place and saves to `web`.
+    // Switch Projects nav to `web`: Project page reloads in place and saves to `web`.
     app.update(|_, cx| settings::open(cx, "repository"));
     wait_until(app, |cx| {
-        cx.find("settings.repoPicker").is_some()
-            && cx
-                .find("settings.repository")
-                .is_some_and(|e| e.label() == Some("Repository · api"))
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · api"))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("API Account"))
     });
-    assert_eq!(
-        app.find("settings.repoPicker").unwrap().label(),
-        Some("api")
-    );
-    pick_settings_repo(app, "web");
+    pick_project(app, "web");
     wait_until(app, |cx| {
-        cx.find("settings.repoPicker")
-            .is_some_and(|e| e.label() == Some("web"))
-            && cx
-                .find("settings.repository")
-                .is_some_and(|e| e.label() == Some("Repository · web"))
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · web"))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("Web Account"))
     });
+    reveal_setting(app, "settings.repo");
     let option = gpui_kit::ElementId::Name("option:Web Account".into());
     wait_until(app, |cx| {
         cx.click(("settings.account", 0usize));
@@ -949,11 +934,8 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
     // Reopening Repository on `api` must not reuse the cached model mutated to `web`.
     app.update(|_, cx| settings::open(cx, "repository"));
     wait_until(app, |cx| {
-        cx.find("settings.repoPicker")
-            .is_some_and(|e| e.label() == Some("api"))
-            && cx
-                .find("settings.repository")
-                .is_some_and(|e| e.label() == Some("Repository · api"))
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · api"))
             && cx
                 .find(("settings.account", 0usize))
                 .is_some_and(|e| e.value() == Some("API Account"))
@@ -976,12 +958,11 @@ fn settings_repo_picker_switches_repository_env_and_follows_focused_view(cx: &mu
         cx.find("log.repo")
             .is_some_and(|e| e.label() == Some("web"))
     });
-    app.update(|_, cx| settings::open(cx, "env"));
-    wait_until(app, |cx| cx.find("settings.repoPicker").is_some());
-    assert_eq!(
-        app.find("settings.repoPicker").unwrap().label(),
-        Some("web")
-    );
+    app.update(|_, cx| settings::open(cx, "repository"));
+    wait_until(app, |cx| {
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · web"))
+    });
     assert_eq!(
         app.workspace(|w, _| w.current().map(String::from)),
         Some(api)
@@ -1059,11 +1040,15 @@ fn settings_layout_and_multi_button_rows_stay_reachable_at_720x480_with_large_te
     assert_reachable(cx, "worktrees.force.0");
     assert_reachable(cx, "worktrees.remove.0");
 
-    // Agents: CLI row + custom path row.
+    // Agents: CLI row + custom path disclosure and save row.
     cx.update(|_, cx| settings::open(cx, "agents"));
     wait_until(cx, |cx| cx.find("agents.claude.rescan").is_some());
     reveal_setting(cx, "agents.claude.rescan");
     assert_reachable(cx, "agents.claude.rescan");
+    reveal_setting(cx, "agents.claude.customPath");
+    assert_reachable(cx, "agents.claude.customPath");
+    cx.click("agents.claude.customPath");
+    wait_until(cx, |cx| cx.find("agents.claude.save").is_some());
     reveal_setting(cx, "agents.claude.save");
     assert_reachable(cx, "agents.claude.save");
 }
@@ -1125,4 +1110,288 @@ fn settings_nav_moves_with_j_k_filters_pages_and_traps_focus(cx: &mut TestAppCon
     }
     cx.press("escape");
     assert!(cx.find("settings").is_none());
+}
+
+#[gpui_kit::test]
+fn project_list_filters_in_settings_nav(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+        repo(sb, "docs");
+    });
+    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 3));
+    cx.press("secondary-,");
+    wait_until(cx, |cx| cx.find("settings").is_some());
+    let items = nav(cx);
+    assert!(items.contains(&"Projects".to_string()));
+    assert!(items.contains(&"api".to_string()));
+    assert!(items.contains(&"web".to_string()));
+    assert!(items.contains(&"docs".to_string()));
+
+    cx.press("/");
+    cx.input("web");
+    wait_until(cx, |cx| {
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · web"))
+    });
+    let filtered = nav(cx);
+    assert!(filtered.contains(&"Projects".to_string()));
+    assert!(filtered.contains(&"web".to_string()));
+    assert!(!filtered.contains(&"api".to_string()));
+    assert!(!filtered.contains(&"docs".to_string()));
+}
+
+#[gpui_kit::test]
+fn project_page_shows_its_sections_for_the_selected_repo(cx: &mut TestAppContext) {
+    use detached_core::processes::{self, Definition};
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let a = repo(sb, "api");
+        repo(sb, "web");
+        processes::create(
+            &sb.state,
+            &a,
+            &Definition {
+                name: "dev".into(),
+                command: "cargo run".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    let (api, web) = cx.workspace(|w, _| {
+        let find = |n| w.repos().iter().find(|r| r.name == n).unwrap().path.clone();
+        (find("api"), find("web"))
+    });
+
+    cx.update(|_, cx| settings::open_project(cx, api.clone()));
+    wait_until(cx, |cx| {
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · api"))
+            && cx.find(("project.proc", 0usize)).is_some()
+    });
+    for sec in [
+        "project.section.overview",
+        "project.section.repository",
+        "project.section.worktrees",
+        "project.section.env",
+        "project.section.processes",
+        "project.section.files",
+        "project.section.skills",
+        "project.section.sharing",
+    ] {
+        assert!(cx.find(sec).is_some(), "missing {sec}");
+    }
+    assert_eq!(
+        cx.find("project.overview.path")
+            .and_then(|e| e.label().map(String::from)),
+        Some(api)
+    );
+    assert_eq!(
+        cx.find(("project.proc", 0usize))
+            .and_then(|e| e.label().map(String::from)),
+        Some("dev".into())
+    );
+
+    let web_idx = (0usize..4)
+        .find(|&i| {
+            cx.find(("settings.nav.project", i))
+                .and_then(|e| e.label().map(str::to_owned))
+                .as_deref()
+                == Some("web")
+        })
+        .unwrap();
+    cx.click(("settings.nav.project", web_idx));
+    wait_until(cx, |cx| {
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · web"))
+            && cx
+                .find("project.overview.path")
+                .is_some_and(|e| e.label() == Some(web.as_str()))
+    });
+    assert!(cx.find(("project.proc", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
+fn project_settings_from_repo_context_menu_and_palette_opens_that_repo(cx: &mut TestAppContext) {
+    use gpui_kit::{ElementId, Role};
+    use ui::menu;
+
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+    });
+    let (api, web) = cx.workspace(|w, _| {
+        let find = |n| w.repos().iter().find(|r| r.name == n).unwrap().path.clone();
+        (find("api"), find("web"))
+    });
+    cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
+    open_tab(cx, "tab.repos");
+    wait_until(cx, |cx| cx.find(("sidebar.row", 1usize)).is_some());
+
+    let web_row = cx.update(|w, cx| {
+        w.render_frame(cx);
+        (0usize..)
+            .map_while(|i| {
+                let id = ElementId::from(("sidebar.row", i));
+                Some((id.clone(), w.try_find(id)?))
+            })
+            .find_map(|(id, row)| {
+                (row.role() == Some(Role::ListItem)
+                    && row
+                        .description()
+                        .is_some_and(|d| d.lines().next() == Some(web.as_str())))
+                .then_some(id)
+            })
+            .expect("sidebar row for web")
+    });
+    cx.update(|w, cx| w.right_click(web_row, cx));
+    cx.update(|w, cx| assert!(menu::pick("Project settings…", w, cx)));
+    wait_until(cx, |cx| {
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · web"))
+    });
+    assert_eq!(
+        cx.workspace(|w, _| w.current().map(String::from)),
+        Some(api.clone())
+    );
+
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("settings").is_none());
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "settings.project"));
+    wait_until(cx, |cx| {
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · api"))
+    });
+}
+
+#[gpui_kit::test]
+fn project_section_is_marked_changed_after_editing_it(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+    });
+    let api = cx.workspace(|w, _| w.repos()[0].path.clone());
+    cx.update(|_, cx| settings::open_project(cx, api));
+    wait_until(cx, |cx| cx.find("settings.repo.knowledge").is_some());
+    assert!(cx.find("project.changed.overview").is_none());
+    assert!(cx.find("project.changed.sharing").is_none());
+
+    cx.click("settings.repo.knowledge");
+    wait_until(cx, |cx| cx.find("project.changed.overview").is_some());
+    assert_eq!(
+        cx.find("project.changed.overview")
+            .and_then(|e| e.label().map(String::from)),
+        Some("Changed".into())
+    );
+
+    cx.click("settings.repo.knowledge");
+    wait_until(cx, |cx| cx.find("project.changed.overview").is_none());
+
+    cx.click("project.overview.trust");
+    wait_until(cx, |cx| {
+        cx.find("project.changed.overview").is_some()
+            && cx.find("project.changed.sharing").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn off_agent_providers_are_folded_to_one_line(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    cx.update(|_, cx| settings::open(cx, "agents"));
+    wait_until(cx, |cx| cx.find("agents.claude.cli").is_some());
+    assert_eq!(
+        cx.find("agents.codex.login-status")
+            .and_then(|e| e.label().map(String::from)),
+        Some("Off".into())
+    );
+    assert!(cx.find("agents.codex.cli").is_none());
+    assert!(cx.find("agents.codex.path").is_none());
+    assert!(cx.find("agents.codex.backend").is_none());
+    assert!(cx.find("agents.antigravity.cli").is_none());
+    let codex_h = cx.find("agents.codex.header").unwrap().bounds().size.height;
+    assert!(
+        codex_h <= px(44.),
+        "folded Off provider is 1 line: {codex_h:?}"
+    );
+
+    cx.click("agents.codex.enabled");
+    wait_until(cx, |cx| {
+        cx.find("agents.codex.cli").is_some() && cx.find("agents.codex.backend").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn project_settings_action_is_disabled_in_an_empty_workspace(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    assert!(cx.update(|_, cx| {
+        detached_app::actions::all(cx)
+            .into_iter()
+            .any(|(a, on)| a.id == "settings.project" && !on)
+    }));
+}
+
+#[gpui_kit::test]
+fn project_settings_normalizes_worktrees_to_their_main_repo(cx: &mut TestAppContext) {
+    use detached_core::council::marks::{self, Mark};
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let main = repo(sb, "api");
+        let wt = sb.path("repos/api-wt");
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "feat", wt.to_str().unwrap()],
+        );
+        let main_path = main.display().to_string();
+        marks::change(&sb.state, |c| {
+            c.repos.push(Mark {
+                name: main_path,
+                ..Mark::default()
+            });
+        })
+        .unwrap();
+    });
+    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 2));
+    let (main, wt) = cx.workspace(|w, _| {
+        let main = w
+            .repos()
+            .iter()
+            .find(|r| r.worktree_of.is_none())
+            .unwrap()
+            .path
+            .clone();
+        let wt = w
+            .repos()
+            .iter()
+            .find(|r| r.worktree_of.is_some())
+            .unwrap()
+            .path
+            .clone();
+        (main, wt)
+    });
+    assert!(cx.update(|_, cx| {
+        detached_app::actions::all(cx)
+            .into_iter()
+            .any(|(a, on)| a.id == "settings.project" && on)
+    }));
+
+    cx.workspace(|w, cx| w.set_current(Some(wt.clone()), cx));
+    open_tab(cx, "tab.repos");
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "settings.project"));
+    wait_until(cx, |cx| {
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · api"))
+            && cx
+                .find("project.overview.path")
+                .is_some_and(|e| e.label() == Some(main.as_str()))
+    });
+    assert!(cx.find("project.changed.overview").is_some());
+
+    cx.press("escape");
+    wait_until(cx, |cx| cx.find("settings").is_none());
+    cx.update(|_, cx| settings::open_project(cx, wt));
+    wait_until(cx, |cx| {
+        cx.find("project.overview.path")
+            .is_some_and(|e| e.label() == Some(main.as_str()))
+    });
+    assert!(cx.find("project.changed.overview").is_some());
 }

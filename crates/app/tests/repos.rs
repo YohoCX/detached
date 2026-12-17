@@ -1724,9 +1724,10 @@ fn an_applied_git_path_shows_its_env_and_settings_load_what_they_can_with_it_bro
     wait_until(cx, |cx| field(cx) == Some(git.clone()));
     cx.click("settings.nav.accounts");
     assert_eq!(labels(cx, "accounts.row"), ["Mine"]);
-    cx.click("settings.nav.repository");
+    cx.click("settings.nav.workspace");
     assert_eq!(label(cx, ("settings.excluded", 0usize)), lib);
-    assert!(said(cx).unwrap().error, "the repo's accounts need git");
+    cx.click(("settings.nav.project", 0usize));
+    wait_until(cx, |cx| said(cx).is_some_and(|s| s.error));
 }
 
 #[gpui_kit::test]
@@ -1775,7 +1776,7 @@ fn a_repo_removed_from_the_list_is_restored_from_settings(cx: &mut TestAppContex
     click_in(cx, &id, "remove");
     wait_until(cx, |cx| !paths(cx).contains(&api));
     cx.press("secondary-,");
-    cx.click("settings.nav.repository");
+    cx.click("settings.nav.workspace");
     wait_until(cx, |cx| label(cx, ("settings.excluded", 0usize)) == api);
     let restore = ElementId::from(("settings.excluded", 0usize));
     click_in(cx, &restore, "restore");

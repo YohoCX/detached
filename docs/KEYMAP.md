@@ -157,6 +157,7 @@ scrolling or a focus change dismisses the labels.
 | `jira.board.left` / `jira.board.right` | Previous / next column on Jira board | Left / Right | 0.9.4 | Jira |
 | `jira.board.open` | Open selected Jira card detail pane | Enter | 0.9.4 | Jira |
 | `jira.board.moveLeft` / `jira.board.moveRight` | Move selected Jira card left / right one column | Shift+Left / Shift+Right | 0.9.4 | Jira |
+| `settings.project` | Project Settings… | — | 0.9.4 | Settings |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F

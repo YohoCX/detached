@@ -223,7 +223,7 @@ fn the_provider_switches_update_the_chat_picker_in_the_open_settings_dialog(
     assert!(cx.find("agents.antigravity.adapter").is_none());
     cx.click("agents.claude.enabled");
     wait_for(cx, "agents.claude.login-status", "Off");
-    wait_for(cx, "agents.claude.cli", "Not checked while off.");
+    assert!(cx.find("agents.claude.cli").is_none());
     cx.click("settings.nav.chat");
     assert!(cx.find("chat.defaults.codex.model").is_some());
     assert!(cx.find("chat.defaults.antigravity.model").is_some());
@@ -263,7 +263,8 @@ fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
     wait_for(app, "agents.claude.found", binary.to_str().unwrap());
 
     app.click("agents.claude.enabled");
-    wait_for(app, "agents.claude.cli", "Not checked while off.");
+    wait_for(app, "agents.claude.login-status", "Off");
+    assert!(app.find("agents.claude.cli").is_none());
     assert!(!host.read(|cx| {
         kernel::core(cx)
             .get_settings()

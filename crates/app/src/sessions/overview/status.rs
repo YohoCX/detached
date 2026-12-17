@@ -6,7 +6,7 @@ use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, div,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::repo::Repo;
 use kernel::session::plan_loop::{StepState, StepView};
@@ -15,8 +15,18 @@ use kernel::workspace::Workspace;
 use super::{activity::MonitoredRepo, checkouts::branch_label, screens};
 use crate::{forge, util};
 use ui::key_hints::HintClick;
+use ui::menu::ContextMenu;
 use ui::theme::{control, mono, room as room_size};
 use ui::{self, Icon, Signal, radius, space, text, theme};
+
+struct RepoWarning {
+    ix: usize,
+    label: String,
+    signal: Signal,
+    tip_lines: Vec<String>,
+    project_repo: String,
+    member: Option<String>,
+}
 
 pub(super) fn compact_block(
     repos: &[RepoInfo],
@@ -35,7 +45,8 @@ pub(super) fn compact_block(
 
     let mut branches = Vec::with_capacity(repos.len());
     let mut repo_tips: Vec<(String, Vec<String>)> = Vec::with_capacity(repos.len());
-    let mut warnings: Vec<(usize, String, Signal, Vec<String>)> = Vec::new();
+    let mut warnings: Vec<RepoWarning> = Vec::new();
+    let mut single_repo: Option<(String, Option<String>)> = None;
     let mut any_fail = false;
 
     for (ix, repo) in repos.iter().enumerate() {
@@ -153,18 +164,31 @@ pub(super) fn compact_block(
         }
 
         let header = format!("{} · {branch}", repo.name);
+        let member = set
+            .and_then(|s| s.members.iter().find(|m| m.path == repo.path))
+            .map(|m| m.repo.clone());
+        let project_repo = member.clone().unwrap_or_else(|| {
+            repo.worktree_of
+                .clone()
+                .unwrap_or_else(|| repo.path.clone())
+        });
+        if repos.len() == 1 {
+            single_repo = Some((project_repo.clone(), member.clone()));
+        }
         if !problems.is_empty() {
             any_fail |= severe;
             let signal = if severe { Signal::Fail } else { Signal::Wait };
             let mut tip_lines = Vec::with_capacity(details.len() + 1);
             tip_lines.push(header.clone());
             tip_lines.extend(details.iter().cloned());
-            warnings.push((
+            warnings.push(RepoWarning {
                 ix,
-                format!("{} · {}", repo.name, problems.join(" · ")),
+                label: format!("{} · {}", repo.name, problems.join(" · ")),
                 signal,
                 tip_lines,
-            ));
+                project_repo,
+                member,
+            });
         }
         repo_tips.push((header, details));
     }
@@ -231,6 +255,9 @@ pub(super) fn compact_block(
             .build(w, cx)
         })
         .on_hint_click(|_, w, cx| screens::open_changes(w, cx))
+        .when_some(single_repo, |d, (project_repo, member)| {
+            d.on_context_menu(move |_| repo_context_menu(project_repo.clone(), member.clone()))
+        })
         .child(div().flex_none().child(ui::signal_dot(summary_signal, cx)))
         .child(
             div()
@@ -250,7 +277,15 @@ pub(super) fn compact_block(
         );
 
     let warning_rows =
-        warnings.into_iter().map(|(ix, label, signal, tip_lines)| {
+        warnings.into_iter().map(|warning| {
+            let RepoWarning {
+                ix,
+                label,
+                signal,
+                tip_lines,
+                project_repo,
+                member,
+            } = warning;
             let color = if signal == Signal::Fail {
                 t.fail
             } else {
@@ -269,6 +304,7 @@ pub(super) fn compact_block(
                 .rounded(radius::ITEM)
                 .hover(|s| s.bg(t.hover))
                 .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                .on_context_menu(move |_| repo_context_menu(project_repo.clone(), member.clone()))
                 .tooltip(move |w, cx| {
                     let lines = tip_lines.clone();
                     Tooltip::element(move |_, cx| {
@@ -313,6 +349,20 @@ pub(super) fn compact_block(
             .children(warning_rows)
             .into_any_element(),
     )
+}
+
+fn repo_context_menu(project_repo: String, member: Option<String>) -> ui::Menu {
+    let menu = ui::Menu::default().item("Project settings…", move |_, cx| {
+        crate::settings::open_project(cx, project_repo.clone());
+    });
+    match member {
+        Some(repo) => menu
+            .separator()
+            .item("Remove from session…", move |window, cx| {
+                crate::sessions::provision::remove_member(repo.clone(), window, cx)
+            }),
+        None => menu,
+    }
 }
 
 fn in_progress_label(op: &InProgress) -> &'static str {

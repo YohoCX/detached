@@ -2139,34 +2139,42 @@ fn member_row(
         state if state.is_gone() => Some("Worktree removed"),
         state => Some(state.label()),
     };
+    let project_repo = member.map(|(_, repo)| repo).unwrap_or(path).to_owned();
+    let member_owned = member.map(|(s, r)| (s.to_owned(), r.to_owned()));
     div()
         .id(SharedString::from(format!("sessions.member.{path}")))
-        .when_some(member, |d, (session, repo)| {
-            let (session, repo) = (session.to_owned(), repo.to_owned());
+        .when(member.is_some(), |d| {
             d.tab_index(0)
                 .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-                .on_context_menu(move |_| {
-                    let (session, repo) = (session.clone(), repo.clone());
-                    if state.usable() {
-                        ui::Menu::default().item("Remove from session…", move |window, cx| {
-                            sessions::select(&session, window, cx);
-                            sessions::provision::remove_member(repo.clone(), window, cx);
-                        })
-                    } else {
-                        let archive_id = session.clone();
-                        ui::Menu::default()
-                            .item("Drop from session", move |_, cx| {
-                                sessions::provision::drop_members_now(
-                                    session.clone(),
-                                    vec![repo.clone()],
-                                    cx,
-                                );
-                            })
-                            .item("Archive session", move |_, cx| {
-                                sessions::provision::archive_now(archive_id.clone(), cx);
-                            })
-                    }
-                })
+        })
+        .on_context_menu(move |_| {
+            let open_repo = project_repo.clone();
+            let menu = ui::Menu::default().item("Project settings…", move |_, cx| {
+                crate::settings::open_project(cx, open_repo.clone());
+            });
+            let Some((session, repo)) = member_owned.clone() else {
+                return menu;
+            };
+            if state.usable() {
+                menu.separator()
+                    .item("Remove from session…", move |window, cx| {
+                        sessions::select(&session, window, cx);
+                        sessions::provision::remove_member(repo.clone(), window, cx);
+                    })
+            } else {
+                let archive_id = session.clone();
+                menu.separator()
+                    .item("Drop from session", move |_, cx| {
+                        sessions::provision::drop_members_now(
+                            session.clone(),
+                            vec![repo.clone()],
+                            cx,
+                        );
+                    })
+                    .item("Archive session", move |_, cx| {
+                        sessions::provision::archive_now(archive_id.clone(), cx);
+                    })
+            }
         })
         .test_support()
         .role(Role::ListItem)
