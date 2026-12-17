@@ -319,6 +319,25 @@ pub fn member_paths(core: &AppState) -> Vec<(PathBuf, String, String)> {
     all
 }
 
+pub(crate) fn workspace_folders(core: &AppState, workspace: &str) -> Vec<PathBuf> {
+    if !segment(workspace) {
+        return vec![];
+    }
+    let dir = root(core).join(workspace);
+    let mut folders = vec![dir.clone()];
+    for set in directories(&dir.join("sessions")).unwrap_or_default() {
+        if let Ok(Some(set)) = manifest(&set.join(MANIFEST)) {
+            folders.extend(
+                set.members
+                    .into_iter()
+                    .filter(Member::claims_path)
+                    .map(|m| PathBuf::from(m.path)),
+            );
+        }
+    }
+    folders
+}
+
 fn manifest(path: &Path) -> Result<Option<Workset>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -340,18 +359,7 @@ fn manifest(path: &Path) -> Result<Option<Workset>> {
 }
 
 fn real(path: &Path) -> PathBuf {
-    for parent in path.ancestors() {
-        if let Ok(real) = crate::os::canonical(parent)
-            && let Ok(remainder) = path.strip_prefix(parent)
-        {
-            return if remainder.as_os_str().is_empty() {
-                real
-            } else {
-                real.join(remainder)
-            };
-        }
-    }
-    path.into()
+    crate::os::real(path)
 }
 
 fn present(path: &Path) -> bool {

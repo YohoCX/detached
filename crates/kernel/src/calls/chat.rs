@@ -482,7 +482,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
 
     cx.spawn(async move |cx| {
         let scope_for_job = scope.clone();
-        let (workset, repo, past, prompt) = cx
+        let prepared = cx
             .update(|cx| {
                 crate::blocking::run(cx, move || -> Result<_> {
                     let ws = &scope_for_job.workspace;
@@ -497,7 +497,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                                 None if workset == MAIN => None,
                                 None => Some(scratch(&core, ws, &workset)?),
                             };
-                            Ok((workset, repo, None, prompt))
+                            Ok(Some((workset, repo, None, prompt)))
                         }
                         OpenChat::Resume {
                             workset,
@@ -506,6 +506,10 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                             id,
                         } => {
                             let provider = provider(&p)?;
+                            if !Path::new(&repo).is_dir() {
+                                let _ = detached_core::chat_index::archive(&core, &id, true);
+                                return Ok(None);
+                            }
                             let spec = Spec::new(provider, &repo, Kind::Chat);
                             if !session::listed(&core, &spec)?.iter().any(|p| p.id == id) {
                                 return Err(error("The conversation is no longer available"));
@@ -513,13 +517,19 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                             let workset = sessions::chat_owner(&core, &repo)
                                 .filter(|(workspace, _)| workspace == ws)
                                 .map_or(workset, |(_, id)| id.to_owned());
-                            Ok((workset, Some(repo), Some((provider, id)), None))
+                            Ok(Some((workset, Some(repo), Some((provider, id)), None)))
                         }
                         OpenChat::Mission | OpenChat::Worker { .. } => unreachable!(),
                     }
                 })
             })
             .await?;
+        let Some((workset, repo, past, prompt)) = prepared else {
+            cx.update(session::history_changed);
+            return Err(error(
+                "Folder is gone; open this chat read-only from the Archive.",
+            ));
+        };
         cx.update(|cx| {
             if !chat::can_start(cx) {
                 return Err(error("Enable an agent to open a chat"));

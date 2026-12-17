@@ -59,8 +59,7 @@ impl Place {
     pub(crate) fn past(&self, repo: &str) -> Result<Vec<Past>> {
         match self {
             Place::Here(dir) => {
-                let real = crate::os::canonical(Path::new(repo))
-                    .map_or(repo.into(), |p| p.display().to_string());
+                let real = crate::os::real(Path::new(repo)).display().to_string();
                 Ok(here(dir, repo, &real))
             }
             Place::Wsl(d, env) => {

@@ -139,14 +139,18 @@ pub fn delete_checkouts(core: &AppState, ws: &str, id: &str, cancel: &Cancel) ->
 
 /// Removes the manifest and what sits beside it; `work-history.json` is the workspace's and stays.
 pub fn delete_record(core: &AppState, ws: &str, id: &str) -> Result<()> {
-    let _guard = lock(core)?;
-    let manifest = path(core, ws, id)?;
-    let set = load(&manifest)?;
-    if set.archived.is_none() || set.members.iter().any(|m| holds_claim(core, m)) {
-        return Err(Error::Other("The session still holds a worktree".into()));
+    {
+        let _guard = lock(core)?;
+        let manifest = path(core, ws, id)?;
+        let set = load(&manifest)?;
+        if set.archived.is_none() || set.members.iter().any(|m| holds_claim(core, m)) {
+            return Err(Error::Other("The session still holds a worktree".into()));
+        }
+        if let Some(dir) = manifest.parent() {
+            fs::remove_dir_all(dir)?;
+        }
     }
-    match manifest.parent() {
-        Some(dir) => Ok(fs::remove_dir_all(dir)?),
-        None => Ok(()),
-    }
+    let folders: Vec<_> = chat_root(core, ws, id).into_iter().collect();
+    let _ = crate::chat_index::archive_session(core, ws, id, &folders);
+    Ok(())
 }

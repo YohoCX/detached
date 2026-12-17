@@ -1551,3 +1551,170 @@ fn archiving_a_session_whose_worktree_is_already_gone_releases_the_claim() {
     assert_eq!(archived.members[0].state, MemberState::Removed);
     delete_record(&sb.state, &ws, &set.id).unwrap();
 }
+
+#[test]
+fn closing_session_removing_worktree_and_deleting_workspace_archive_chats() {
+    use crate::chat_index::{self, Home};
+
+    let (sb, ws, repo, path) = setup();
+    let set = adopt(&sb.state, &ws, "Refactor", std::slice::from_ref(&path)).unwrap();
+    let scratch = chat_root(&sb.state, &ws, &set.id).unwrap().join("c1");
+    fs::create_dir_all(&scratch).unwrap();
+    let scratch_str = scratch.display().to_string();
+    let home = |w: &str, s: &str, p: &str| Home {
+        workspace: w.into(),
+        session: s.into(),
+        provider: Some(p.into()),
+        ..Home::default()
+    };
+    for (id, provider, cwd) in [
+        ("ag-wt", "antigravity", path.as_str()),
+        ("cl-wt", "claude", path.as_str()),
+        ("cx-scratch", "codex", scratch_str.as_str()),
+    ] {
+        chat_index::created_in(&sb.state, id, provider, Some(cwd)).unwrap();
+        chat_index::place(&sb.state, id, cwd, home(&ws, &set.id, provider)).unwrap();
+    }
+
+    archive(&sb.state, &ws, &set.id).unwrap();
+    let idx = chat_index::index(&sb.state);
+    assert!(idx["ag-wt"].archived && idx["cl-wt"].archived && idx["cx-scratch"].archived);
+
+    resume(&sb.state, &ws, &set.id, false).unwrap();
+    let idx = chat_index::index(&sb.state);
+    assert!(!idx["ag-wt"].archived && !idx["cl-wt"].archived && !idx["cx-scratch"].archived);
+
+    let cancel = crate::state::Cancel::default();
+    let job = Job {
+        ws: &ws,
+        id: &set.id,
+        repo: &repo.display().to_string(),
+        cancel: &cancel,
+        progress: &|_| {},
+    };
+    remove(&sb.state, job, false, false).unwrap();
+    let idx = chat_index::index(&sb.state);
+    assert!(idx["ag-wt"].archived && idx["cl-wt"].archived);
+    assert!(!idx["cx-scratch"].archived);
+
+    // Standalone managed worktree removal also archives chats inside it.
+    let standalone = crate::api::create_worktree(
+        &sb.state,
+        &repo.display().to_string(),
+        &repo.display().to_string(),
+        &sb.dir.path().display().to_string(),
+        "standalone",
+        0,
+        &|_| {},
+    )
+    .unwrap();
+    chat_index::created_in(&sb.state, "ag-wt2", "antigravity", Some(&standalone)).unwrap();
+    crate::api::remove_worktree(
+        &sb.state,
+        &repo.display().to_string(),
+        &standalone,
+        false,
+        0,
+        &|_| {},
+    )
+    .unwrap();
+    assert!(chat_index::index(&sb.state)["ag-wt2"].archived);
+
+    // Deleting a workspace archives its chats but leaves another workspace's chat on a shared repo.
+    let other_ws = sb.state.save_workspace("Other".into(), None).unwrap();
+    let repo_str = repo.display().to_string();
+    chat_index::created_in(&sb.state, "ws1-main", "antigravity", Some(&repo_str)).unwrap();
+    chat_index::place(
+        &sb.state,
+        "ws1-main",
+        &repo_str,
+        home(&ws, MAIN, "antigravity"),
+    )
+    .unwrap();
+    chat_index::created_in(&sb.state, "ws2-main", "claude", Some(&repo_str)).unwrap();
+    chat_index::place(
+        &sb.state,
+        "ws2-main",
+        &repo_str,
+        home(&other_ws, MAIN, "claude"),
+    )
+    .unwrap();
+    sb.state.remove_workspace(ws).unwrap();
+    let idx = chat_index::index(&sb.state);
+    assert!(idx["cx-scratch"].archived && idx["ws1-main"].archived);
+    assert!(!idx["ws2-main"].archived);
+}
+
+#[test]
+fn released_worktree_path_reused_by_another_session_is_not_archived() {
+    use crate::chat_index::{self, Home};
+
+    let (sb, ws1, repo, path) = setup();
+    let ws2 = sb.state.save_workspace("Other".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(ws2.clone()), repo.display().to_string())
+        .unwrap();
+    let s1 = adopt(&sb.state, &ws1, "Old", std::slice::from_ref(&path)).unwrap();
+    let cancel = crate::state::Cancel::default();
+    let job = Job {
+        ws: &ws1,
+        id: &s1.id,
+        repo: &repo.display().to_string(),
+        cancel: &cancel,
+        progress: &|_| {},
+    };
+    remove(&sb.state, job, false, false).unwrap();
+
+    sb.git(&repo, &["worktree", "add", "-qb", "reused", &path]);
+    let s2 = adopt(&sb.state, &ws2, "New", std::slice::from_ref(&path)).unwrap();
+    chat_index::created_in(&sb.state, "s2-live", "antigravity", Some(&path)).unwrap();
+    chat_index::place(
+        &sb.state,
+        "s2-live",
+        &path,
+        Home {
+            workspace: ws2.clone(),
+            session: s2.id.clone(),
+            provider: Some("antigravity".into()),
+            ..Home::default()
+        },
+    )
+    .unwrap();
+
+    archive(&sb.state, &ws1, &s1.id).unwrap();
+    assert!(!chat_index::index(&sb.state)["s2-live"].archived);
+    assert!(!workspace_folders(&sb.state, &ws1).contains(&PathBuf::from(&path)));
+
+    delete_record(&sb.state, &ws1, &s1.id).unwrap();
+    assert!(!chat_index::index(&sb.state)["s2-live"].archived);
+
+    let ws3 = sb.state.save_workspace("Third".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(ws3.clone()), repo.display().to_string())
+        .unwrap();
+    let job2 = Job {
+        ws: &ws2,
+        id: &s2.id,
+        repo: &repo.display().to_string(),
+        cancel: &cancel,
+        progress: &|_| {},
+    };
+    remove(&sb.state, job2, false, false).unwrap();
+    sb.git(&repo, &["worktree", "add", "-qb", "reused-2", &path]);
+    let s3 = adopt(&sb.state, &ws3, "Newest", std::slice::from_ref(&path)).unwrap();
+    chat_index::created_in(&sb.state, "s3-live", "antigravity", Some(&path)).unwrap();
+    chat_index::place(
+        &sb.state,
+        "s3-live",
+        &path,
+        Home {
+            workspace: ws3.clone(),
+            session: s3.id.clone(),
+            provider: Some("antigravity".into()),
+            ..Home::default()
+        },
+    )
+    .unwrap();
+    sb.state.remove_workspace(ws2).unwrap();
+    assert!(!chat_index::index(&sb.state)["s3-live"].archived);
+}

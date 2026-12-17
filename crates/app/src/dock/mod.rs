@@ -999,6 +999,17 @@ pub(crate) fn close_chat(
     }
 }
 
+pub(crate) fn close_chat_later(workspace: String, session: String, doc: Doc, cx: &mut App) {
+    cx.defer(move |cx| {
+        let id = cx.try_global::<Layouts>().and_then(|l| l.window);
+        if let Some(window) = cx.windows().into_iter().find(|w| Some(w.window_id()) == id) {
+            _ = window.update(cx, |_, window, cx| {
+                close_chat(&workspace, &session, &doc, window, cx);
+            });
+        }
+    });
+}
+
 pub(crate) fn show(doc: Doc, window: &mut Window, cx: &mut App) {
     open_doc(doc, false, window, cx);
 }

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use detached_core::api;
 use detached_core::error::{Error, Result};
@@ -143,20 +143,32 @@ pub(super) fn edit_worktree(
                 WorktreeEdit::Create { branch } => {
                     let created =
                         api::create_worktree(core, &path, &main, &folder, &branch, id, p)?;
-                    Ok(format!("Created {created}"))
+                    Ok((format!("Created {created}"), None))
                 }
                 WorktreeEdit::Remove { path: tree, force } => {
                     api::remove_worktree(core, &path, &tree, force, id, p)?;
-                    Ok(format!("Removed {tree}; its branch stays"))
+                    let root = PathBuf::from(&tree);
+                    let real = detached_core::os::real(&root);
+                    Ok((
+                        format!("Removed {tree}; its branch stays"),
+                        Some((root, real)),
+                    ))
                 }
             },
             cx,
         )
     });
+    let scope = scope.clone();
     cx.spawn(async move |cx| {
         let result = done.await;
-        cx.update(invalidate::rescan);
-        result.map(Reply::WorktreeEdited)
+        cx.update(|cx| {
+            if let Ok((_, Some(root))) = &result {
+                crate::chat::close_under(&scope, vec![root.clone()], cx);
+                crate::session::history_changed(cx);
+            }
+            invalidate::rescan(cx);
+        });
+        result.map(|(msg, _)| Reply::WorktreeEdited(msg))
     })
 }
 

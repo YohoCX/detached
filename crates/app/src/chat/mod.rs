@@ -224,11 +224,32 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     );
     // A chat that ended closes its tab, but in an archived session, whose tabs reopen on Resume.
     cx.observe_global::<Chats>(|cx| {
+        let redirects: Vec<_> = model::locals(cx)
+            .filter(|c| c.read(cx).has_archived_redirect())
+            .cloned()
+            .collect();
+        let mut open_after = Vec::new();
+        for chat in redirects {
+            let redirect = chat.update(cx, |c, _| c.take_archived_redirect());
+            model::close(&chat, cx);
+            if let Some(r) = redirect {
+                open_after.push(r);
+            }
+        }
         dock::unmount_where(
-            |v, cx| view::ended(v, cx).is_some_and(|c| archived(&c, cx)),
+            |v, cx| {
+                view::ended(v, cx).is_some_and(|c| !c.read(cx).was_redirected() && archived(&c, cx))
+            },
             cx,
         );
         dock::close_docs_where(|v, cx| view::ended(v, cx).is_some(), cx);
+        if !open_after.is_empty() {
+            cx.defer(move |cx| {
+                for r in open_after {
+                    open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
+                }
+            });
+        }
     })
     .detach();
     cx.on_system_notification_response(|r, cx| {
@@ -962,6 +983,28 @@ fn can_start(cx: &mut App) -> bool {
     Workspace::get(cx).scope().id().is_local() && model::can_start(cx)
 }
 
+fn open_gone_in_archive(
+    repo: String,
+    provider: &'static Provider,
+    id: String,
+    title: Option<String>,
+    cx: &mut App,
+) {
+    let title = title
+        .or_else(|| model::entry_title(&id, cx).map(String::from))
+        .unwrap_or_else(|| "Earlier chat".into());
+    let doc = Doc::PastChat {
+        repo,
+        provider: provider.id.into(),
+        id,
+        title,
+    };
+    Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+    Activity::global(cx).update(cx, |a, cx| {
+        a.say("Folder is gone; opened read-only from archive.", false, cx)
+    });
+}
+
 /// Shows `p`'s past conversation `id`: in the chat that has it, else in a chat on `cwd` with
 /// nothing in it.
 pub fn resume(cwd: String, p: &'static Provider, id: String, cx: &mut App) {
@@ -977,6 +1020,11 @@ pub fn resume(cwd: String, p: &'static Provider, id: String, cx: &mut App) {
             },
             cx,
         );
+        return;
+    }
+    if !Path::new(&cwd).is_dir() {
+        kernel::session::archive(id.clone(), true, cx).detach();
+        open_gone_in_archive(cwd, p, id, None, cx);
         return;
     }
     if let Some((.., chat)) = open(cx)
@@ -1303,6 +1351,53 @@ impl SessionChat {
 
     pub fn open(&self, cx: &mut App) {
         let Tab { owner, repo, n, .. } = &self.tab;
+        let local = Workspace::get(cx).scope().id().is_local();
+        if local && !Path::new(repo).is_dir() {
+            let close_saved = |cx: &mut App| {
+                if !self.past_only
+                    && self.tab.chat.is_none()
+                    && let Some((ws, session)) = owner
+                {
+                    dock::close_chat_later(
+                        ws.clone(),
+                        session.clone(),
+                        Doc::Chat {
+                            repo: repo.clone(),
+                            n: *n,
+                        },
+                        cx,
+                    );
+                }
+            };
+            if let Some((p, id, title)) = &self.past {
+                close_saved(cx);
+                kernel::session::archive(id.clone(), true, cx).detach();
+                open_gone_in_archive(repo.clone(), p, id.clone(), title.clone(), cx);
+                return;
+            }
+            if let Some(chat) = &self.tab.chat
+                && let Some(id) = chat.read(cx).conversation(cx).map(String::from)
+            {
+                let (p, title) = (
+                    chat.read(cx).provider,
+                    chat.read(cx).topic(cx).map(String::from),
+                );
+                model::close(chat, cx);
+                kernel::session::archive(id.clone(), true, cx).detach();
+                open_gone_in_archive(repo.clone(), p, id, title, cx);
+                return;
+            }
+            if let Some((ws, session)) = owner
+                && let Some(r) = model::archived_at(ws, session, repo, *n, cx)
+            {
+                close_saved(cx);
+                if !r.archived {
+                    kernel::session::archive(r.id.clone(), true, cx).detach();
+                }
+                open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
+                return;
+            }
+        }
         if let Some(chat) = &self.tab.chat {
             return show_chat(chat, cx);
         }
