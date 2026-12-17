@@ -1797,12 +1797,33 @@ impl Page {
         } else {
             "No plugins installed"
         };
+        let is_global = matches!(scope, Scope::Global);
+        let git_btn = section_action(
+            git_id,
+            "From Git…",
+            "Add a plugin from a Git repository",
+            !self.busy,
+            cx,
+            move |p, w, cx| p.open_git(git_scope.clone(), w, cx),
+        );
+        let git_btn = if is_global {
+            div()
+                .relative()
+                .child(git_btn)
+                .child(ui::anchor("plugins.addGit.global"))
+                .into_any_element()
+        } else {
+            git_btn
+        };
         let header = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(space::SM)
             .px(space::XXS)
+            .when(is_global, |d| {
+                d.relative().child(ui::anchor("plugins.section.global"))
+            })
             .child(
                 div()
                     .flex()
@@ -1841,14 +1862,7 @@ impl Page {
                         cx,
                         move |p, w, cx| p.change(Change::Add(add_scope.clone()), w, cx),
                     ))
-                    .child(section_action(
-                        git_id,
-                        "From Git…",
-                        "Add a plugin from a Git repository",
-                        !self.busy,
-                        cx,
-                        move |p, w, cx| p.open_git(git_scope.clone(), w, cx),
-                    ))
+                    .child(git_btn)
                     .children(self.scope.id().is_local().then(|| {
                         let dev_scope = scope.clone();
                         section_action(
@@ -1918,18 +1932,21 @@ fn secret_placeholder(secret: &Secret, saved: bool) -> String {
 impl gpui_kit::Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_controls(window, cx);
-        let browse = button(
-            "plugins.catalog.browse",
-            if self.catalog_open {
-                "Refresh catalog"
-            } else {
-                "Browse catalog"
-            },
-            !self.busy && !self.catalog_loading,
-            cx,
-            |p, _, cx| p.browse_catalog(cx),
-        )
-        .into_any_element();
+        let browse = div()
+            .relative()
+            .child(button(
+                "plugins.catalog.browse",
+                if self.catalog_open {
+                    "Refresh catalog"
+                } else {
+                    "Browse catalog"
+                },
+                !self.busy && !self.catalog_loading,
+                cx,
+                |p, _, cx| p.browse_catalog(cx),
+            ))
+            .child(ui::anchor("plugins.catalog.browse"))
+            .into_any_element();
         let mut page = layout(
             "settings.plugins",
             "Plugins",
