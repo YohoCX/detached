@@ -623,6 +623,25 @@ pub mod popup {
 pub mod search {
     use gpui_kit::{Pixels, px};
 
+    pub const FIND_MAX_HEIGHT: Pixels = px(680.);
+    pub const FIND_HEIGHT_FRAC: f32 = 0.85;
+
+    pub fn palette_query() -> Pixels {
+        super::scale(px(34.))
+    }
+
+    pub fn find_input() -> Pixels {
+        super::scale(px(32.))
+    }
+
+    pub fn find_glob_w() -> Pixels {
+        super::scale(px(280.))
+    }
+
+    pub fn find_scope_max() -> Pixels {
+        super::scale(px(220.))
+    }
+
     pub fn find_count_max() -> Pixels {
         super::scale(px(160.))
     }
