@@ -2219,7 +2219,9 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     wait_until(cx, |cx| cx.find("branches.name").is_some());
     cx.input("gamma");
     cx.press("enter");
-    wait_until(cx, |cx| current_branch(cx).as_deref() == Some("gamma"));
+    wait_until(cx, |cx| {
+        current_branch(cx).as_deref() == Some("gamma") && cx.find("branches.name").is_none()
+    });
 
     cx.press("secondary-b");
     wait_until(cx, |cx| picked(cx).is_some());
