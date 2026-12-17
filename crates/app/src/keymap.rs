@@ -1146,7 +1146,7 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
             keys.extend(KeyBinding::load(&keystroke, run, context.clone(), false, None, cx).ok());
         }
     }
-    let picker_contexts: Vec<_> = ["Palette", "Palette > Input"]
+    let picker_contexts: Vec<_> = ["Palette", "Palette > Input", "Places", "Places > Input"]
         .into_iter()
         .filter_map(|ctx| KeyBindingContextPredicate::parse(ctx).ok().map(Rc::new))
         .collect();

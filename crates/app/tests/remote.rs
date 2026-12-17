@@ -215,7 +215,6 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     });
     client.press("escape");
     client.press("secondary-shift-h");
-    client.press("left");
     client.click(("places.row", 0usize));
     wait_until(&mut client, |cx| {
         cx.find("workspaces")
@@ -597,40 +596,44 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
     // Client stays on Local: both hosts are inactive.
     assert!(client.update(|_, cx| Workspace::get(cx).scope().id().is_local()));
 
-    // Open Places with Mod+O -> ← to Machines -> inspect Solo (inactive, 1 workspace).
+    // Open Places with Mod+O: local and both paired remote hosts + workspaces are visible at open.
     client.press("secondary-o");
     assert!(client.find("places").is_some());
-    client.press("left");
+    assert!(client.find("overlay.back").is_none());
+    assert!(client.find("places.machine.local").is_some());
     assert_eq!(
-        label(&mut client, ("places.row", 1usize)).as_deref(),
+        label(&mut client, "places.machine.host.studio").as_deref(),
         Some("Studio")
     );
     assert_eq!(
-        label(&mut client, ("places.row", 2usize)).as_deref(),
+        label(&mut client, "places.machine.host.solo").as_deref(),
         Some("Solo")
     );
-    client.press("j");
-    client.press("j");
-    client.press("right");
-    assert_eq!(
-        label(&mut client, ("places.row", 0usize)).as_deref(),
-        Some("Default"),
-        "inactive 1-workspace host must still list its workspace"
-    );
-
-    // Go back to Machines, select Studio -> → Workspaces -> j to Second -> → Sessions -> Enter Payments.
-    client.press("left");
-    client.press("k");
-    client.press("right");
     assert_eq!(
         label(&mut client, ("places.row", 0usize)).as_deref(),
         Some("Default")
     );
     assert_eq!(
         label(&mut client, ("places.row", 1usize)).as_deref(),
+        Some("Default")
+    );
+    assert_eq!(
+        label(&mut client, ("places.row", 2usize)).as_deref(),
         Some("Second")
     );
-    client.press("j");
+    assert_eq!(
+        label(&mut client, ("places.row", 3usize)).as_deref(),
+        Some("Third")
+    );
+    assert_eq!(
+        label(&mut client, ("places.row", 4usize)).as_deref(),
+        Some("Default"),
+        "inactive 1-workspace host must list its workspace immediately at open"
+    );
+
+    // Move to Studio's Second -> Right drills into Sessions -> Enter Payments.
+    client.press("down");
+    client.press("down");
     client.press("right");
     wait_until(&mut client, |cx| {
         label(cx, ("places.row", 0usize)).as_deref() == Some("Payments")
@@ -655,13 +658,17 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
 
     // Switching ws2 -> ws1 -> ws2 keeps Hosts' active workspace in sync with ws2.
     client.press("secondary-o");
-    client.press("k");
+    assert_eq!(
+        client.find(("places.row", 2usize)).unwrap().checked(),
+        Some(true)
+    );
+    client.press("up");
     client.press("enter");
     wait_until(&mut client, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().workspace == ws1)
     });
     client.press("secondary-o");
-    client.press("j");
+    client.press("down");
     client.press("enter");
     wait_until(&mut client, |cx| {
         cx.update(|_, cx| {
@@ -684,11 +691,9 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
     };
     let local_chats = client.update(|_, cx| kernel::chat::all(&local_scope, cx).count());
     client.press("secondary-o");
-    client.press("left");
-    client.press("j");
-    client.press("right");
-    // Hosts remembers Second (row 1), so one `j` lands on Third (row 2).
-    client.press("j");
+    client.press("down");
+    client.press("down");
+    client.press("down");
     client.press("right");
     wait_until(&mut client, |cx| {
         label(cx, ("places.row", 0usize)).as_deref() == Some("Main checkouts")
@@ -708,9 +713,7 @@ fn places_keyboard_navigates_local_to_inactive_host_second_workspace_session_and
 }
 
 #[gpui_kit::test]
-fn places_shows_down_host_cached_workspaces_disabled_and_filters_across_levels(
-    cx: &mut TestAppContext,
-) {
+fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut TestAppContext) {
     let mut second_ws = String::new();
     let mut host = cx.new_app();
     let mut home = open_app_with(&mut host, |sb| {
@@ -762,14 +765,15 @@ fn places_shows_down_host_cached_workspaces_disabled_and_filters_across_levels(
         })
     });
 
-    // Cross-level filter finds Studio's Staging workspace directly from Local; clicking Rename targets Studio.
+    // Cross-machine filter finds Studio's Staging workspace directly from Local; "⋯" Rename targets Studio.
     client.press("secondary-o");
-    client.press("/");
     client.input("Staging");
     wait_until(&mut client, |cx| {
-        label(cx, ("places.row", 0usize)).as_deref() == Some("Studio › Staging")
+        cx.find("places.machine.host.studio-down").is_some()
+            && label(cx, ("places.row", 0usize)).as_deref() == Some("Staging")
     });
-    client.click("places.key.r");
+    client.click(("places.more", 0usize));
+    client.update(|w, cx| assert!(ui::menu::pick("Rename…", w, cx)));
     wait_until(&mut client, |cx| cx.find("places.rename.input").is_some());
     assert_eq!(
         client.find("places.rename.input").unwrap().value(),
@@ -777,7 +781,7 @@ fn places_shows_down_host_cached_workspaces_disabled_and_filters_across_levels(
     );
     client.click("places.rename.cancel");
     wait_until(&mut client, |cx| {
-        label(cx, ("places.row", 0usize)).as_deref() == Some("Studio › Staging")
+        label(cx, ("places.row", 0usize)).as_deref() == Some("Staging")
     });
     client.press("enter");
     wait_until(&mut client, |cx| {
@@ -803,36 +807,184 @@ fn places_shows_down_host_cached_workspaces_disabled_and_filters_across_levels(
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Down)
     });
 
-    // Down host shows its cached workspaces disabled and non-enterable.
+    // Offline host shows its last known workspaces dimmed; selecting one connects then switches.
     client.press("secondary-o");
-    client.press("left");
-    client.press("j");
     assert_eq!(
-        label(&mut client, ("places.row", 1usize)).as_deref(),
+        label(&mut client, "places.machine.host.studio-down").as_deref(),
         Some("Studio")
     );
-    client.press("right");
+    assert!(
+        client
+            .find("places.machine.host.studio-down")
+            .and_then(|e| e.description().map(str::to_owned))
+            .is_some_and(|d| d.contains("offline"))
+    );
     assert_eq!(
-        label(&mut client, ("places.row", 0usize)).as_deref(),
+        label(&mut client, ("places.row", 1usize)).as_deref(),
         Some("Default")
     );
     assert_eq!(
-        label(&mut client, ("places.row", 1usize)).as_deref(),
+        label(&mut client, ("places.row", 2usize)).as_deref(),
         Some("Staging")
     );
     assert_eq!(
-        client.find(("places.row", 0usize)).unwrap().disabled(),
-        Some(true)
+        client
+            .find(("places.row", 1usize))
+            .and_then(|e| e.description().map(str::to_owned))
+            .as_deref(),
+        Some("offline")
     );
     assert_eq!(
-        client.find(("places.row", 1usize)).unwrap().disabled(),
-        Some(true)
+        client
+            .find(("places.row", 2usize))
+            .and_then(|e| e.description().map(str::to_owned))
+            .as_deref(),
+        Some("offline")
     );
+    assert_eq!(
+        client.find(("places.row", 2usize)).unwrap().disabled(),
+        None
+    );
+    client.press("down");
+    client.press("down");
     client.press("enter");
+    assert!(client.find("places").is_none());
+    online.set(true);
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| Workspace::get(cx).scope().id().workspace == second_ws)
+    });
+    assert!(
+        label(&mut client, "workspaces")
+            .unwrap_or_default()
+            .contains("Studio / Staging")
+    );
+
+    // If reconnecting an offline workspace fails back to Down, a later recovery does not hijack the window.
+    client.update(|_, cx| remote::switch_to_local(cx));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
+    });
+    online.set(false);
+    served.borrow_mut().clear();
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
+    });
+    client.executor().advance_clock(Duration::from_secs(30));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Down)
+    });
+    client.press("secondary-o");
+    client.press("down");
+    client.press("down");
+    client.press("enter");
+    assert!(client.find("places").is_none());
+    client.executor().advance_clock(Duration::from_secs(30));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            kernel::activity::Activity::global(cx)
+                .read(cx)
+                .message
+                .as_ref()
+                .is_some_and(|m| m.error && m.text.contains("Studio"))
+        })
+    });
+    online.set(true);
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    settle(&client);
     assert!(
         client.update(|_, cx| Workspace::get(cx).scope().id().is_local()),
-        "cached workspaces on a down host must not be enterable"
+        "failed offline switch must not hijack the window when the host later returns"
     );
-    assert!(client.find("places").is_some());
+}
+
+#[gpui_kit::test]
+fn places_filters_by_machine_and_sessions_across_machines_in_compact_popover(
+    cx: &mut TestAppContext,
+) {
+    let mut remote_ws = String::new();
+    let mut remote_sess = String::new();
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        let api = repo(sb, "api");
+        remote_ws = sb.state.get_settings().workspaces[0].id.clone();
+        let tree = sb.path("billing-tree");
+        sb.git(
+            &api,
+            &["worktree", "add", "-b", "billing", tree.to_str().unwrap()],
+        );
+        remote_sess = sessions::adopt(
+            &sb.state,
+            &remote_ws,
+            "Billing",
+            &[tree.display().to_string()],
+        )
+        .unwrap()
+        .id;
+        api::save_workspace(&sb.state, "Prod".into(), None).unwrap();
+    });
+    let ws1 = home.workspace(|w, _| w.local_id().workspace.clone());
+
+    let mut client = open_app_with(cx, |sb| {
+        repo(sb, "office");
+    });
+    let remote = host.read(|server| {
+        client.update(|_, cx| {
+            let r = Remote::loopback("studio".into(), ws1.clone(), server, cx);
+            remote::register_host("Studio".into(), r.clone(), cx);
+            r
+        })
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+
+    // At open: compact popover under the pill shows both local and Studio workspaces immediately.
+    client.press("secondary-o");
+    let pill_b = client.find("workspaces").unwrap().bounds();
+    let pop_b = client.find("places").unwrap().bounds();
+    assert!(pop_b.top() >= pill_b.bottom());
+    assert!(client.find("overlay.back").is_none());
+    assert!(client.find("places.machine.local").is_some());
+    assert!(client.find("places.machine.host.studio").is_some());
+    assert_eq!(
+        label(&mut client, ("places.row", 2usize)).as_deref(),
+        Some("Prod")
+    );
+
+    // Filter by machine name ("Studio") keeps Studio's workspaces and hides Local.
+    client.input("Studio");
+    wait_until(&mut client, |cx| {
+        cx.find("places.machine.local").is_none()
+            && cx.find("places.machine.host.studio").is_some()
+            && label(cx, ("places.row", 0usize)).as_deref() == Some("Default")
+            && label(cx, ("places.row", 1usize)).as_deref() == Some("Prod")
+    });
     client.press("escape");
+
+    // Switch to Studio so its sessions are loaded, then switch back to Local and filter "Billing".
+    client.press("secondary-o");
+    client.click(("places.row", 1usize));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| Workspace::get(cx).scope().id().workspace == remote_ws)
+    });
+    client.update(|_, cx| remote::switch_to_local(cx));
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
+    });
+
+    client.press("secondary-o");
+    client.input("Billing");
+    wait_until(&mut client, |cx| {
+        cx.find("places.group.sessions").is_some()
+            && label(cx, ("places.row", 0usize)).as_deref() == Some("Billing")
+    });
+    client.press("enter");
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            let w = Workspace::get(cx);
+            w.scope().id().workspace == remote_ws && w.session_id() == remote_sess
+        })
+    });
 }

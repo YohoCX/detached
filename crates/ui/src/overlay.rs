@@ -242,6 +242,8 @@ pub struct Layer {
     footer: Option<Body>,
     primary: Option<CloseHandler>,
     fixed: bool,
+    no_header: bool,
+    max_height_frac: Option<f32>,
     on_key: Option<KeyHandler>,
     on_close: Option<CloseHandler>,
     filter: Option<Entity<InputState>>,
@@ -270,6 +272,8 @@ impl Layer {
             footer: None,
             primary: None,
             fixed: false,
+            no_header: false,
+            max_height_frac: None,
             on_key: None,
             on_close: None,
             filter: None,
@@ -332,6 +336,16 @@ impl Layer {
     /// Opts out of default body scrolling for views that manage their own scroll containers.
     pub fn fixed(mut self) -> Self {
         self.fixed = true;
+        self
+    }
+
+    pub fn no_header(mut self) -> Self {
+        self.no_header = true;
+        self
+    }
+
+    pub fn max_height_frac(mut self, frac: f32) -> Self {
+        self.max_height_frac = Some(frac);
         self
     }
 
@@ -560,6 +574,8 @@ impl Render for Overlay {
         });
         let primary = layer.primary.clone();
         let fixed = layer.fixed;
+        let no_header = layer.no_header;
+        let max_height_frac = layer.max_height_frac;
 
         let backdrop = div()
             .id("overlay.backdrop")
@@ -633,7 +649,11 @@ impl Render for Overlay {
                 let y =
                     at.y.min((vp.height - space::PAGE * 6.).max(space::MD))
                         .max(space::MD);
-                let h = (vp.height - y - space::XL).max(space::PAGE * 4.);
+                let avail_h = (vp.height - y - space::XL).max(space::PAGE * 4.);
+                let h = match max_height_frac {
+                    Some(frac) => avail_h.min((vp.height * frac).max(space::PAGE * 4.)),
+                    None => avail_h,
+                };
                 Some((w, x, y, h))
             }
             _ => None,
@@ -689,7 +709,7 @@ impl Render for Overlay {
                     p.w(w).max_h(h)
                 }
             })
-            .when(!is_screen, |p| p.child(header))
+            .when(!is_screen && !no_header, |p| p.child(header))
             .child(if fixed {
                 div()
                     .flex()
@@ -1405,5 +1425,61 @@ mod tests {
             cx.update(|w, cx| host.read(cx).trigger.is_focused(w)),
             "closing via Back returns focus to trigger"
         );
+    }
+
+    #[gpui_kit::test]
+    fn headerless_popover_fits_short_content_and_caps_tall_content_at_fraction(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut cx, _host, overlay) = setup(cx);
+        cx.update(|w, cx| {
+            let short = Layer::new(
+                "pop",
+                "Pop",
+                Kind::popover(point(px(20.), px(40.))),
+                |_, _| div().h(px(80.)).into_any_element(),
+            )
+            .no_header()
+            .max_height_frac(0.7)
+            .fixed();
+            overlay.update(cx, |o, cx| o.open(short, w, cx));
+            w.render_frame(cx);
+            assert!(w.try_find("overlay.close").is_none());
+            let bounds = w.find("overlay.panel").bounds();
+            assert!(
+                bounds.size.height < px(120.),
+                "got {:?}",
+                bounds.size.height
+            );
+        });
+        cx.update(|w, cx| {
+            let vp_h = w.viewport_size().height;
+            let tall = Layer::new(
+                "pop2",
+                "Pop",
+                Kind::popover(point(px(20.), px(40.))),
+                |_, _| {
+                    div()
+                        .id("tall.scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(div().h(px(1200.)))
+                        .into_any_element()
+                },
+            )
+            .no_header()
+            .max_height_frac(0.7)
+            .fixed();
+            overlay.update(cx, |o, cx| o.replace(tall, w, cx));
+            w.render_frame(cx);
+            let bounds = w.find("overlay.panel").bounds();
+            assert!(
+                bounds.size.height > px(120.) && bounds.size.height <= vp_h * 0.7 + px(1.),
+                "got {:?} vs 70% of {:?}",
+                bounds.size.height,
+                vp_h
+            );
+        });
     }
 }

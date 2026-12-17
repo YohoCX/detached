@@ -10,6 +10,8 @@ use detached_core::error::Error;
 use detached_remote::{PathKind, RelayIdentity, SecretKey};
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
+use gpui_kit::base::test_support::texts;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext};
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Reply};
@@ -22,6 +24,22 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 
 fn desc(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.description().map(String::from))
+}
+
+fn assert_tooltip(cx: &mut VisualTestContext, id: impl Into<ElementId>, want: &str) {
+    cx.update(|w, cx| w.hover(id.into(), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            texts(w).iter().any(|t| {
+                t.visible() && t.path().contains(&"tooltip-popup".into()) && t.text().contains(want)
+            }),
+            "missing tooltip containing {want:?}"
+        );
+    });
 }
 
 fn frame(value: &impl serde::Serialize) -> Vec<u8> {
@@ -266,21 +284,21 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     assert_eq!(desc(cx, "workspaces").as_deref(), Some("local"));
     assert!(cx.find("shell.linkBanner").is_none());
 
-    // ⌘⇧H alias still opens Places, and ← goes up to Machines with Connect.
+    // ⌘⇧H alias still opens Places, with Connect a device… visible at open (no Back).
     cx.press("secondary-shift-h");
     assert!(cx.find("places").is_some());
-    cx.press("left");
-    assert!(
-        (0..4usize).any(|i| label(cx, ("places.row", i)).as_deref() == Some("+ Connect a host…"))
-    );
+    assert!(cx.find("overlay.back").is_none());
+    let connect_ix = (0..4usize)
+        .find(|&i| label(cx, ("places.row", i)).as_deref() == Some("Connect a device…"))
+        .expect("Connect a device… row visible at open");
 
     cx.press("escape");
     assert!(cx.find("places").is_none());
 
-    // `c` in Places opens Connect sheet directly.
+    // Clicking "Connect a device…" in Places opens Connect sheet directly.
     cx.click("workspaces");
     assert!(cx.find("places").is_some());
-    cx.press("c");
+    cx.click(("places.row", connect_ix));
     assert!(cx.find("places").is_none());
     assert!(cx.find("remote.connect.sheet").is_some());
     assert!(cx.find("remote.connect.fingerprint").is_some());
@@ -328,13 +346,12 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     );
 
     cx.press("secondary-shift-h");
-    cx.press("left");
     assert_eq!(
-        label(&mut cx, ("places.row", 1usize)).as_deref(),
+        label(&mut cx, "places.machine.host.pending-host").as_deref(),
         Some("Studio · linux")
     );
     assert!(
-        desc(&mut cx, ("places.row", 1usize))
+        desc(&mut cx, "places.machine.host.pending-host")
             .unwrap_or_default()
             .contains("connecting")
     );
@@ -391,13 +408,13 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
         "direct has no banner"
     );
 
-    // Host settings open via `s` on the machine row in Places.
+    // Host settings open via "⋯" menu on the machine header in Places.
     cx.click("workspaces");
-    cx.press("left");
-    cx.press("s");
+    cx.click("places.machine.more.home-host");
+    cx.update(|w, cx| assert!(ui::menu::pick("Manage devices…", w, cx)));
     assert!(
         cx.find("settings").is_some(),
-        "`s` in Places opens Settings"
+        "Manage devices… in Places opens Settings"
     );
     cx.press("escape");
     assert!(cx.find("settings").is_none());
@@ -419,13 +436,18 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     );
     assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("relayed"));
     assert!(cx.find("shell.linkBanner").is_none(), "relay has no banner");
+    assert_tooltip(&mut cx, "workspaces", "Online · via relay 48 ms");
 
     cx.click("workspaces");
-    cx.press("left");
     assert!(
-        desc(&mut cx, ("places.row", 2usize))
+        desc(&mut cx, "places.machine.host.home-host")
             .unwrap_or_default()
             .contains("relay · 48 ms")
+    );
+    assert_tooltip(
+        &mut cx,
+        "places.machine.host.home-host",
+        "Online · via relay 48 ms",
     );
     cx.click(("places.row", 0usize));
     wait_until(&mut cx, |cx| {
@@ -541,6 +563,7 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
         label(&mut cx, "workspaces").as_deref(),
         Some("Home · linux / Default · down")
     );
+    assert_tooltip(&mut cx, "workspaces", "Offline");
     assert!(cx.find("shell.hostDown").is_some());
     assert!(cx.find("shell.linkBanner").is_none());
     assert!(
@@ -654,15 +677,14 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
     assert_eq!(desc(&mut cx, "workspaces").as_deref(), Some("local"));
     assert!(cx.find("shell.hostRevoked").is_none());
 
-    // A revoked host in Places shows revoked and offers Remove.
+    // A revoked host in Places shows revoked at open and offers Remove.
     cx.click("workspaces");
-    cx.press("left");
     assert_eq!(
-        label(&mut cx, ("places.row", 1usize)).as_deref(),
+        label(&mut cx, "places.machine.host.home-auth").as_deref(),
         Some("Home · linux")
     );
     assert_eq!(
-        desc(&mut cx, ("places.row", 1usize)).as_deref(),
+        desc(&mut cx, "places.machine.host.home-auth").as_deref(),
         Some("revoked")
     );
     cx.click(("places.row", 1usize));
@@ -672,7 +694,7 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
         cx.find(("places.row", 1usize))
             .and_then(|e| e.label().map(str::to_owned))
             .as_deref()
-            == Some("+ Connect a host…")
+            == Some("Connect a device…")
     });
     cx.press("escape");
 }

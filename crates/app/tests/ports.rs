@@ -179,16 +179,16 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
                 .as_deref()
                 .is_some_and(|l| l.contains(&proc_port_text))
     });
-    // Close Processes & Files, then open Ports from Places (`p` on Home machine).
+    // Close Processes & Files, then open Ports from Places ("⋯" menu on Home machine).
     client.press("escape");
     client.update(|w, cx| actions::dispatch(w, cx, "workspace.switch"));
-    wait_until(&mut client, |cx| cx.find("places").is_some());
-    client.press("left");
+    let host_header = format!("places.machine.host.{host_id}");
+    let host_more = format!("places.machine.more.{host_id}");
     wait_until(&mut client, |cx| {
-        (0..4usize).any(|i| label(cx, ("places.row", i)).as_deref() == Some("Home"))
+        cx.find("places").is_some() && label(cx, host_header.clone()).as_deref() == Some("Home")
     });
-    // Home is the active machine so it is already selected when stepping back to Machines.
-    client.press("p");
+    client.click(host_more);
+    client.update(|w, cx| assert!(ui::menu::pick("Ports", w, cx)));
     wait_until(&mut client, |cx| cx.find("ports").is_some());
 
     let port_label = format!(":{web_port}");
@@ -242,17 +242,13 @@ fn ports_screen_forwards_bytes_shows_pill_and_survives_workspace_switch(cx: &mut
     assert_eq!(echo_round_trip(custom_local, "edited port"), "edited port");
     client.press("escape");
 
-    // Places machine row shows the host's forward count.
+    // Places machine header shows the host's forward count at open.
     client.update(|w, cx| actions::dispatch(w, cx, "workspace.switch"));
-    wait_until(&mut client, |cx| cx.find("places").is_some());
-    client.press("left");
     wait_until(&mut client, |cx| {
-        (0..4usize).any(|i| {
-            label(cx, ("places.row", i)).as_deref() == Some("Home")
-                && desc(cx, ("places.row", i))
-                    .as_deref()
-                    .is_some_and(|d| d.contains("⇄1"))
-        })
+        cx.find("places").is_some()
+            && desc(cx, host_header.clone())
+                .as_deref()
+                .is_some_and(|d| d.contains("⇄1"))
     });
     client.press("escape");
 

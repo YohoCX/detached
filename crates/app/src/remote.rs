@@ -881,11 +881,13 @@ pub(crate) fn host_name<'a>(host: &'a str, cx: &'a App) -> &'a str {
 }
 
 pub fn switch_to_host(remote: Entity<Remote>, cx: &mut App) {
+    crate::repos::cancel_selection(cx);
     let scope = remote.read(cx).scope().clone();
     Workspace::global(cx).update(cx, |w, cx| w.open_scope(scope, cx));
 }
 
 pub fn switch_to_local(cx: &mut App) {
+    crate::repos::cancel_selection(cx);
     let local = Workspace::get(cx).local_id().clone();
     if !local.workspace.is_empty() {
         Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&local, cx));

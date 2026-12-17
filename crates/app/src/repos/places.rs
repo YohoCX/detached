@@ -1,37 +1,45 @@
-//! Places picker (Mod+O): machine → workspaces → sessions, plus the title-bar `machine / workspace` pill.
+//! Places switcher (Mod+O): compact popover of machines, workspaces and sessions under the pill.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use detached_core::sessions::MAIN;
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::component::input::{
+    Enter as InputEnter, InputEvent, InputState, MoveDown as InputMoveDown,
+    MoveRight as InputMoveRight, MoveUp as InputMoveUp,
+};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
+    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Machine, Scope, ScopeId, WorkspaceEdit};
 use kernel::places::{self as kplaces, SessionPlace};
-use kernel::remote::devices::Access;
+use kernel::remote::devices::{self, Access, Knock};
 use kernel::remote::{LinkState, Remote};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
 use ui::key_hints::HintClick;
+use ui::menu;
 use ui::overlay::{self, Kind as LayerKind, Layer};
 use ui::screen::{self, Row, Screen};
-use ui::theme::{control, mono, segment};
-use ui::{self, Menu, Signal, radius, space, text, theme};
+use ui::theme::{control, mono, rail, segment};
+use ui::{self, Icon, Menu, Signal, fuzzy, highlighted, radius, space, text, theme};
 
 use super::{State, caret, say, workspace_then};
+use crate::remote::pair::InviteTarget;
 use crate::remote::{self, HostView, Hosts};
 use crate::util::{count_label, in_folder, repo_counts, shorten_home};
 use crate::{actions, dock, keymap, settings, shell, terminal};
 
 const SCREEN_ID: &str = "places";
 const LATENCY_WARN_MS: u32 = 250;
+const POPOVER_MAX_HEIGHT_FRAC: f32 = 0.7;
 
 pub(crate) const LOCAL_NAME: &str = if cfg!(target_os = "macos") {
     "This Mac"
@@ -56,7 +64,7 @@ struct PlacePill {
     _subs: [Subscription; 4],
 }
 
-fn pill_signal(host: &HostView) -> Signal {
+fn host_signal(host: &HostView) -> Signal {
     if host.state == LinkState::Online
         && host
             .path
@@ -69,6 +77,31 @@ fn pill_signal(host: &HostView) -> Signal {
     host.signal()
 }
 
+fn host_link_state(host: &HostView, now: i64) -> String {
+    match &host.state {
+        LinkState::Online => match host.path_label() {
+            Some(path) => format!("Online · {path}"),
+            None => "Online".into(),
+        },
+        LinkState::Connecting => "Connecting…".into(),
+        LinkState::Reconnecting => {
+            if host.attempt > 0 {
+                format!("Reconnecting… ({})", host.attempt)
+            } else {
+                "Reconnecting…".into()
+            }
+        }
+        LinkState::Down => match host.last_seen_at {
+            Some(ts) => format!("Offline · seen {}", crate::util::ago_text(ts, now)),
+            None => "Offline".into(),
+        },
+        LinkState::Refused(Access::Revoked) => "Revoked".into(),
+        LinkState::Refused(Access::Off) => "Remote off".into(),
+        LinkState::Refused(Access::Unknown) => "Not paired".into(),
+        LinkState::Incompatible { .. } => "Version mismatch".into(),
+    }
+}
+
 impl Render for PlacePill {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
@@ -77,28 +110,30 @@ impl Render for PlacePill {
         let ws_name = w.name(cx).map(str::to_owned);
         let active_host = remote::active_host(cx);
         let chord = keymap::chord_for_in("workspace.switch", window, cx);
+        let now = crate::util::now();
 
-        let (aria, desc, tip_text, max_w, signal, machine_label, ws_label, meta) =
+        let (aria, desc, tip_text, max_w, signal, machine_label, ws_label) =
             if let Some(host) = active_host {
                 let meta = host.chip_meta();
-                let aria = match &ws_name {
-                    Some(ws) => format!("{} / {ws} · {meta}", host.name),
-                    None => format!("{} · {meta}", host.name),
+                let link = host_link_state(&host, now);
+                let base = match &ws_name {
+                    Some(ws) => format!("{} / {ws}", host.name),
+                    None => host.name.clone(),
                 };
+                let aria = format!("{base} · {meta}");
                 let tip = if chord.is_empty() {
-                    format!("{aria} — Places")
+                    format!("{base} · {link} — Places")
                 } else {
-                    format!("{aria} — Places ({chord})")
+                    format!("{base} · {link} — Places ({chord})")
                 };
                 (
                     aria,
                     host.state_tag(),
                     tip,
                     control::host_max(),
-                    Some(pill_signal(&host)),
+                    Some(host_signal(&host)),
                     host.name,
                     ws_name,
-                    Some(meta),
                 )
             } else {
                 let ws = ws_name.unwrap_or_else(|| "Workspaces".into());
@@ -116,7 +151,6 @@ impl Render for PlacePill {
                     None,
                     LOCAL_NAME.into(),
                     Some(ws),
-                    None,
                 )
             };
 
@@ -139,7 +173,11 @@ impl Render for PlacePill {
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.fg)
             .when(!open, |b| {
-                b.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                b.tooltip(move |window, cx| {
+                    let tip = tip.clone();
+                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                        .build(window, cx)
+                })
             })
             .on_hint_click(|_, window, cx| toggle(window, cx))
             .children(signal.map(|s| ui::signal_dot(s, cx)))
@@ -147,17 +185,6 @@ impl Render for PlacePill {
             .when_some(ws_label, |d, ws| {
                 d.child(div().flex_none().text_color(t.muted).child("/"))
                     .child(div().min_w_0().truncate().child(ws))
-            })
-            .when_some(meta, |d, meta| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .font_family(mono(cx))
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(format!("· {meta}")),
-                )
             })
             .child(caret(cx))
             .child(ui::anchor("workspaces"))
@@ -172,30 +199,59 @@ fn is_open(window: &Window, cx: &App) -> bool {
     })
 }
 
-/// Toggles Places on the window overlay; opens on the current workspace with Machines in Back.
+fn popover_anchor(window: &Window, cx: &App) -> Point<Pixels> {
+    if let Some(b) = ui::anchors::bounds("workspaces", window, cx) {
+        Point {
+            x: b.left(),
+            y: b.bottom() + space::XS,
+        }
+    } else {
+        Point {
+            x: space::XL,
+            y: rail::titlebar() + space::XS,
+        }
+    }
+}
+
+fn open_popover(initial_query: String, window: &mut Window, cx: &mut App) {
+    let Some(overlay) = overlay::of(window, cx) else {
+        return;
+    };
+    let at = popover_anchor(window, cx);
+    let view = cx.new(|cx| PlacesPopover::new(initial_query, window, cx));
+    let focus_view = view.clone();
+    let mut layer = Layer::new(SCREEN_ID, "Places", LayerKind::popover(at), move |_, _| {
+        view.clone().into_any_element()
+    })
+    .no_header()
+    .max_height_frac(POPOVER_MAX_HEIGHT_FRAC)
+    .fixed()
+    .focus_with(move |cx| focus_view.read(cx).focus_handle(cx));
+    if let Some(trigger) = ui::keystroke_for("workspace.switch", cx) {
+        layer = layer.trigger_key(trigger);
+    }
+    overlay.update(cx, |o, cx| o.open(layer, window, cx));
+}
+
+/// Toggles the Places popover anchored under the title-bar pill.
 pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
     if is_open(window, cx) {
         overlay::close(window, cx);
         return;
     }
-    let active = Workspace::get(cx).scope().id().clone();
-    screen::open_stack(
-        vec![machines_screen(cx), workspaces_screen(active.machine, cx)],
-        window,
-        cx,
-    );
+    open_popover(String::new(), window, cx);
 }
 
-/// Opens Places at the session level with `query` pre-filled (Tab hand-over from session switcher).
+/// Opens Places from Mod+K Tab handover: with a query filters all places, otherwise opens sessions.
 pub(crate) fn open_sessions(query: String, window: &mut Window, cx: &mut App) {
+    if !query.is_empty() {
+        open_popover(query, window, cx);
+        return;
+    }
     let active = Workspace::get(cx).scope().id().clone();
-    screen::open_stack(
-        vec![
-            machines_screen(cx),
-            workspaces_screen(active.machine.clone(), cx),
-            sessions_screen(active.machine, active.workspace, query, cx)
-                .search_rows(all_places_rows),
-        ],
+    open_popover(String::new(), window, cx);
+    screen::open(
+        sessions_screen(active.machine, active.workspace, String::new(), cx),
         window,
         cx,
     );
@@ -228,7 +284,7 @@ pub(crate) fn switch_only(target: ScopeId, cx: &mut App) {
 }
 
 fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, cx: &mut App) {
-    State::global(cx).update(cx, |s, _| s.selection = None);
+    State::global(cx).update(cx, |s, _| s.selection.clear());
     if target.is_local() {
         Workspace::global(cx).update(cx, |w, cx| {
             w.switch_scope(&target, cx);
@@ -253,21 +309,23 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
                 let ws = Workspace::global(cx);
                 let target_obs = target;
                 let selection = cx.observe(&ws, move |w, cx| {
-                    let ready = {
+                    let (switching, matched) = {
                         let w = w.read(cx);
-                        !w.switching() && w.scope().id() == &target_obs
+                        (w.switching(), w.scope().id() == &target_obs)
                     };
-                    if ready {
-                        State::global(cx).update(cx, |s, _| s.selection = None);
+                    if !switching && matched {
+                        State::global(cx).update(cx, |s, _| s.selection.clear());
                         if let Landing::Repo(repo) = &landing {
                             w.update(cx, |w, cx| w.set_current(Some(repo.clone()), cx));
                         }
                         let _ = handle.update(cx, |_, window, cx| {
                             apply_landing(&landing, window, cx);
                         });
+                    } else if !switching {
+                        State::global(cx).update(cx, |s, _| s.selection.clear());
                     }
                 });
-                State::global(cx).update(cx, |s, _| s.selection = Some(selection));
+                State::global(cx).update(cx, |s, _| s.selection = vec![selection]);
             } else {
                 apply_landing(&landing, window, cx);
             }
@@ -294,20 +352,56 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         }
         return;
     }
+    if matches!(
+        next.read(cx).state(),
+        LinkState::Refused(_) | LinkState::Incompatible { .. }
+    ) {
+        say(format!("Couldn't connect to {}.", host.name), true, cx);
+        return;
+    }
+    let mut attempted = next.read(cx).state() != &LinkState::Down;
+    if matches!(
+        next.read(cx).state(),
+        LinkState::Down | LinkState::Reconnecting
+    ) {
+        next.read(cx).retry();
+    }
+    say(format!("Connecting to {}…", host.name), false, cx);
     let handle = window.map(|w| w.window_handle());
+    let host_name = host.name;
+    let start_scope = Workspace::get(cx).scope().id().clone();
     let target_obs = target.clone();
-    let selection = cx.observe(&next, move |remote, cx| {
-        if remote.read(cx).state() == &LinkState::Online {
-            State::global(cx).update(cx, |s, _| s.selection = None);
+    let target_ws = target.clone();
+    let selection = cx.observe(&next, move |remote, cx| match remote.read(cx).state() {
+        LinkState::Online => {
+            State::global(cx).update(cx, |s, _| s.selection.clear());
             finish_remote(remote, &target_obs, &landing, cx);
             if let Some(win) = handle {
                 let _ = win.update(cx, |_, window, cx| apply_landing(&landing, window, cx));
             }
         }
+        LinkState::Connecting | LinkState::Reconnecting => {
+            attempted = true;
+        }
+        LinkState::Down if attempted => {
+            State::global(cx).update(cx, |s, _| s.selection.clear());
+            say(format!("Couldn't connect to {host_name}."), true, cx);
+        }
+        LinkState::Refused(_) | LinkState::Incompatible { .. } => {
+            State::global(cx).update(cx, |s, _| s.selection.clear());
+            say(format!("Couldn't connect to {host_name}."), true, cx);
+        }
+        LinkState::Down => {}
+    });
+    let ws_sub = cx.observe(&Workspace::global(cx), move |w, cx| {
+        let cur = w.read(cx).scope().id();
+        if cur != &start_scope && cur != &target_ws {
+            State::global(cx).update(cx, |s, _| s.selection.clear());
+        }
     });
     State::global(cx).update(cx, |s, _| {
         s.hosts.insert(target, next);
-        s.selection = Some(selection);
+        s.selection = vec![selection, ws_sub];
     });
 }
 
@@ -398,18 +492,6 @@ fn display_path(path: &str, local: bool) -> String {
     }
 }
 
-fn folder_summary(folders: &[String], local: bool) -> Option<String> {
-    let [first, rest @ ..] = folders else {
-        return None;
-    };
-    let shown = display_path(first, local);
-    Some(if rest.is_empty() {
-        shown
-    } else {
-        format!("{shown} +{} more", rest.len())
-    })
-}
-
 fn workspace_name(machine: &Machine, ws_id: &str, cx: &App) -> String {
     match machine {
         Machine::Local => Settings::get(cx)
@@ -454,6 +536,1368 @@ fn asks_for_scope(scope: &ScopeId, cx: &App) -> usize {
         .count()
 }
 
+fn workspace_row_detail(
+    folders: Option<&[String]>,
+    target: &ScopeId,
+    asks: usize,
+    cx: &App,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let ws = Workspace::get(cx);
+    if ws.loaded_in(target) {
+        let (repos, _) = repo_counts(ws.repos_in(target));
+        parts.push(count_label(repos, "repo", "repos"));
+    } else if let Some(folders) = folders {
+        if folders.is_empty() {
+            parts.push("Empty".into());
+        } else {
+            parts.push(count_label(folders.len(), "folder", "folders"));
+        }
+    }
+    if asks > 0 {
+        parts.push(format!("{asks}!"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn fuzzy_indices(text: &str, query: &str) -> Option<Vec<usize>> {
+    let slice = [text];
+    fuzzy::filter(&slice, query, |s| s)
+        .into_iter()
+        .next()
+        .map(|h| h.indices)
+}
+
+type ActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
+type MenuFn = Rc<dyn Fn(&mut App) -> Menu>;
+
+struct PlacesRow {
+    row_ix: usize,
+    label: SharedString,
+    indices: Vec<usize>,
+    detail: Option<SharedString>,
+    aria_desc: Option<SharedString>,
+    current: bool,
+    dimmed: bool,
+    signal: Option<Signal>,
+    icon: Option<Icon>,
+    open: ActionFn,
+    drill: Option<ActionFn>,
+    rename: Option<ActionFn>,
+    menu: Option<MenuFn>,
+}
+
+enum Entry {
+    MachineHeader {
+        id: SharedString,
+        more_id: SharedString,
+        name: SharedString,
+        signal: Option<Signal>,
+        status: Option<SharedString>,
+        tooltip: Option<SharedString>,
+        aria_desc: Option<SharedString>,
+        menu: MenuFn,
+    },
+    GroupHeader {
+        id: SharedString,
+        title: SharedString,
+    },
+    Divider,
+    Item(PlacesRow),
+}
+
+struct PlacesPopover {
+    filter: Entity<InputState>,
+    selected: usize,
+    scroll: ScrollHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl PlacesPopover {
+    fn new(initial_query: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| {
+            let input = InputState::new(window, cx).placeholder("Filter machines, workspaces…");
+            if initial_query.is_empty() {
+                input
+            } else {
+                input.default_value(initial_query.clone())
+            }
+        });
+        if !initial_query.is_empty() {
+            let end = initial_query.len();
+            filter.update(cx, |f, cx| f.set_selected_range(end..end, cx));
+        }
+        let sub = cx.subscribe_in(&filter, window, |this, _, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::Change) {
+                this.selected = 0;
+                this.scroll.scroll_to_item(0);
+                cx.notify();
+            }
+        });
+        let hosts = Hosts::global(cx);
+        let forwards = remote::ports::Forwards::global(cx);
+        let settings = Settings::global(cx);
+        let workspace = Workspace::global(cx);
+        let waiting = Waiting::global(cx);
+        let me = cx.weak_entity();
+        let dev_sub = devices::observe(cx, move |cx| {
+            let _ = me.update(cx, |_, cx| cx.notify());
+        });
+        let subs = vec![
+            sub,
+            cx.observe(&hosts, |_, _, cx| cx.notify()),
+            cx.observe(&forwards, |_, _, cx| cx.notify()),
+            cx.observe(&settings, |_, _, cx| cx.notify()),
+            cx.observe(&workspace, |_, _, cx| cx.notify()),
+            cx.observe(&waiting, |_, _, cx| cx.notify()),
+            dev_sub,
+        ];
+        let mut this = Self {
+            filter,
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            _subs: subs,
+        };
+        if initial_query.is_empty() {
+            let (entries, _) = build_entries("", cx);
+            if let Some((entry_ix, row_ix)) = entries.iter().enumerate().find_map(|(ei, e)| match e
+            {
+                Entry::Item(r) if r.current => Some((ei, r.row_ix)),
+                _ => None,
+            }) {
+                this.selected = row_ix;
+                this.scroll.scroll_to_item(entry_ix);
+            }
+        }
+        this
+    }
+
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.filter.read(cx).focus_handle(cx)
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.filter.read(cx).value().to_string()
+    }
+
+    fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let query = self.query(cx);
+        let (entries, count) = build_entries(&query, cx);
+        if count == 0 {
+            return;
+        }
+        let cur = self.selected.min(count - 1);
+        let next = if delta < 0 {
+            cur.saturating_sub(delta.unsigned_abs())
+        } else {
+            (cur + delta as usize).min(count - 1)
+        };
+        self.selected = next;
+        if let Some(entry_ix) = entries
+            .iter()
+            .position(|e| matches!(e, Entry::Item(r) if r.row_ix == next))
+        {
+            self.scroll.scroll_to_item(entry_ix);
+        }
+        cx.notify();
+    }
+
+    fn row_at(&self, index: usize, cx: &App) -> Option<(usize, PlacesRow)> {
+        let query = self.query(cx);
+        let (entries, _) = build_entries(&query, cx);
+        entries.into_iter().enumerate().find_map(|(ei, e)| match e {
+            Entry::Item(r) if r.row_ix == index => Some((ei, r)),
+            _ => None,
+        })
+    }
+
+    fn selected_row(&self, cx: &App) -> Option<(usize, PlacesRow)> {
+        let query = self.query(cx);
+        let (entries, count) = build_entries(&query, cx);
+        if count == 0 {
+            return None;
+        }
+        let want = self.selected.min(count - 1);
+        entries.into_iter().enumerate().find_map(|(ei, e)| match e {
+            Entry::Item(r) if r.row_ix == want => Some((ei, r)),
+            _ => None,
+        })
+    }
+
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, row)) = self.selected_row(cx) {
+            (row.open)(window, cx);
+        }
+    }
+
+    fn activate_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, row)) = self.row_at(index, cx) {
+            self.selected = index;
+            (row.open)(window, cx);
+        }
+    }
+
+    fn drill(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((_, row)) = self.selected_row(cx)
+            && let Some(drill) = row.drill
+        {
+            drill(window, cx);
+            return true;
+        }
+        false
+    }
+
+    fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((_, row)) = self.selected_row(cx)
+            && let Some(rename) = row.rename
+        {
+            rename(window, cx);
+            return true;
+        }
+        false
+    }
+
+    fn open_row_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((entry_ix, row)) = self.selected_row(cx)
+            && let Some(build) = row.menu
+        {
+            let at = menu::scroll_anchor(&self.scroll, entry_ix);
+            build(cx).show(at, window, cx);
+        }
+    }
+}
+
+fn with_device_actions(m: Menu) -> Menu {
+    m.item("Connect a device…", |w, cx| {
+        overlay::close(w, cx);
+        actions::dispatch(w, cx, "remote.connect");
+    })
+    .item("Manage devices…", |w, cx| {
+        overlay::close(w, cx);
+        settings::open(cx, "remote");
+    })
+}
+
+fn local_machine_menu(_cx: &mut App) -> Menu {
+    with_device_actions(
+        Menu::default()
+            .item("New workspace…", |w, cx| {
+                open_new_workspace(Machine::Local, w, cx);
+            })
+            .item("Ports", |w, cx| {
+                remote::ports::open_for(Machine::Local, w, cx);
+            })
+            .item("Open terminal", |w, cx| {
+                open_machine_terminal(&Machine::Local, w, cx);
+            })
+            .separator(),
+    )
+}
+
+fn remote_machine_menu(host: &HostView) -> MenuFn {
+    let id = host.id.clone();
+    let name = host.name.clone();
+    let state = host.state.clone();
+    let remote = host.remote.clone();
+    Rc::new(move |_| {
+        let mut m = Menu::default();
+        if state == LinkState::Online {
+            let machine = Machine::Host(id.clone());
+            m = m.item("New workspace…", move |w, cx| {
+                open_new_workspace(machine.clone(), w, cx);
+            });
+        }
+        if state == LinkState::Down {
+            let retry_remote = remote.clone();
+            let cached_id = id.clone();
+            let cached_remote = remote.clone();
+            m = m
+                .item("Retry now", move |w, cx| {
+                    retry_remote.read(cx).retry();
+                    overlay::close(w, cx);
+                    remote::switch_to_host(retry_remote.clone(), cx);
+                })
+                .item("Read cached chats", move |w, cx| {
+                    remote::set_browse_cached(&cached_id, true, cx);
+                    overlay::close(w, cx);
+                    remote::switch_to_host(cached_remote.clone(), cx);
+                });
+        }
+        let pm = Machine::Host(id.clone());
+        m = m.item("Ports", move |w, cx| {
+            remote::ports::open_for(pm.clone(), w, cx);
+        });
+        if state == LinkState::Online {
+            let tm = Machine::Host(id.clone());
+            m = m.item("Host terminal", move |w, cx| {
+                open_machine_terminal(&tm, w, cx);
+            });
+        }
+        let rid = id.clone();
+        let rname = name.clone();
+        with_device_actions(m.separator())
+            .separator()
+            .item("Remove host…", move |w, cx| {
+                open_remove_host(rid.clone(), rname.clone(), w, cx);
+            })
+    })
+}
+
+fn workspace_menu(machine: Machine, ws_id: String) -> MenuFn {
+    Rc::new(move |_| {
+        let sm = machine.clone();
+        let sw = ws_id.clone();
+        let nm = machine.clone();
+        let rm = machine.clone();
+        let rw = ws_id.clone();
+        let dm = machine.clone();
+        let dw = ws_id.clone();
+        with_device_actions(
+            Menu::default()
+                .item("Sessions…", move |w, cx| {
+                    screen::open(
+                        sessions_screen(sm.clone(), sw.clone(), String::new(), cx),
+                        w,
+                        cx,
+                    );
+                })
+                .item("New workspace…", move |w, cx| {
+                    open_new_workspace(nm.clone(), w, cx);
+                })
+                .item("Rename…", move |w, cx| {
+                    open_rename_workspace(rm.clone(), rw.clone(), w, cx);
+                })
+                .item("Delete…", move |w, cx| {
+                    open_delete_workspace(dm.clone(), dw.clone(), w, cx);
+                })
+                .separator(),
+        )
+    })
+}
+
+fn offline_workspace_menu(host: &HostView, target: ScopeId) -> MenuFn {
+    let id = host.id.clone();
+    let name = host.name.clone();
+    let is_down = host.state == LinkState::Down;
+    let remote = host.remote.clone();
+    Rc::new(move |_| {
+        let open_target = target.clone();
+        let rid = id.clone();
+        let rname = name.clone();
+        let mut m = Menu::default().item("Connect & switch", move |w, cx| {
+            open(open_target.clone(), None, w, cx);
+        });
+        if is_down {
+            let cached_id = id.clone();
+            let cached_remote = remote.clone();
+            m = m.item("Read cached chats", move |w, cx| {
+                remote::set_browse_cached(&cached_id, true, cx);
+                overlay::close(w, cx);
+                remote::switch_to_host(cached_remote.clone(), cx);
+            });
+        }
+        with_device_actions(m.separator())
+            .separator()
+            .item("Remove host…", move |w, cx| {
+                open_remove_host(rid.clone(), rname.clone(), w, cx);
+            })
+    })
+}
+
+fn connect_row_menu(_cx: &mut App) -> Menu {
+    with_device_actions(Menu::default())
+}
+
+fn host_header_status(host: &HostView, asks: usize, forwards: usize) -> Option<SharedString> {
+    let mut parts = Vec::new();
+    match &host.state {
+        LinkState::Online => {}
+        LinkState::Connecting => parts.push("connecting…".into()),
+        LinkState::Reconnecting => parts.push("reconnecting…".into()),
+        LinkState::Down => parts.push("offline".into()),
+        LinkState::Refused(Access::Revoked) => parts.push("revoked".into()),
+        LinkState::Refused(Access::Off) => parts.push("remote off".into()),
+        LinkState::Refused(Access::Unknown) => parts.push("not paired".into()),
+        LinkState::Incompatible { .. } => parts.push("version mismatch".into()),
+    }
+    if asks > 0 {
+        parts.push(format!("{asks}!"));
+    }
+    if forwards > 0 {
+        parts.push(format!("⇄{forwards}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · ").into())
+}
+
+fn host_header_aria_desc(host: &HostView, forwards: usize) -> SharedString {
+    let mut parts = vec![host.chip_meta()];
+    if host.state == LinkState::Down {
+        parts.push("offline".into());
+    }
+    if forwards > 0 {
+        parts.push(format!("⇄{forwards}"));
+    }
+    parts.join(" · ").into()
+}
+
+fn build_entries(raw_query: &str, cx: &App) -> (Vec<Entry>, usize) {
+    let q = raw_query.trim();
+    let filtering = !q.is_empty();
+    let now = crate::util::now();
+    let active = Workspace::get(cx).scope().id().clone();
+    let active_session = Workspace::get(cx).session_id().to_owned();
+    let mut entries = Vec::new();
+    let mut next_ix = 0usize;
+
+    // 1. This machine + its workspaces.
+    let local_asks = asks_for_machine(&Machine::Local, cx);
+    let local_machine_hit =
+        !filtering || fuzzy_indices(LOCAL_NAME, q).is_some() || fuzzy_indices("local", q).is_some();
+    let mut local_rows = Vec::new();
+    for w in &Settings::get(cx).workspaces {
+        let hay = format!("{LOCAL_NAME} {}", w.name);
+        if filtering && !local_machine_hit && fuzzy_indices(&hay, q).is_none() {
+            continue;
+        }
+        let indices = if filtering {
+            fuzzy_indices(&w.name, q).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let target = ScopeId::local(w.id.clone());
+        let current = active == target;
+        let asks = asks_for_scope(&target, cx);
+        let detail = workspace_row_detail(Some(&w.folders), &target, asks, cx);
+        let ws_id = w.id.clone();
+        let open_t = target.clone();
+        let drill_id = ws_id.clone();
+        let rename_id = ws_id.clone();
+        local_rows.push(PlacesRow {
+            row_ix: 0,
+            label: w.name.clone().into(),
+            indices,
+            aria_desc: detail.clone().map(Into::into),
+            detail: detail.map(Into::into),
+            current,
+            dimmed: false,
+            signal: (asks > 0).then_some(Signal::Wait),
+            icon: None,
+            open: Rc::new(move |win, cx| open(open_t.clone(), None, win, cx)),
+            drill: Some(Rc::new(move |win, cx| {
+                screen::open(
+                    sessions_screen(Machine::Local, drill_id.clone(), String::new(), cx),
+                    win,
+                    cx,
+                );
+            })),
+            rename: Some(Rc::new(move |win, cx| {
+                open_rename_workspace(Machine::Local, rename_id.clone(), win, cx);
+            })),
+            menu: Some(workspace_menu(Machine::Local, ws_id)),
+        });
+    }
+    if !local_rows.is_empty() || !filtering {
+        entries.push(Entry::MachineHeader {
+            id: "places.machine.local".into(),
+            more_id: "places.machine.more.local".into(),
+            name: LOCAL_NAME.into(),
+            signal: (local_asks > 0).then_some(Signal::Wait),
+            status: (local_asks > 0).then(|| format!("{local_asks}!").into()),
+            tooltip: None,
+            aria_desc: Some("local".into()),
+            menu: Rc::new(local_machine_menu),
+        });
+        for mut row in local_rows {
+            row.row_ix = next_ix;
+            next_ix += 1;
+            entries.push(Entry::Item(row));
+        }
+    }
+
+    // 2. Paired remote hosts + their workspaces.
+    let all_hosts = remote::hosts(cx);
+    let mut unpaired_hosts = Vec::new();
+    for host in &all_hosts {
+        if matches!(host.state, LinkState::Refused(Access::Unknown)) {
+            unpaired_hosts.push(host.clone());
+            continue;
+        }
+        let host_hit = !filtering || fuzzy_indices(&host.name, q).is_some();
+        let asks = asks_for_machine(&host.scope.machine, cx);
+        let forwards = remote::ports::host_count(&host.id, cx);
+        let mut host_rows = Vec::new();
+
+        match &host.state {
+            LinkState::Online => {
+                for (ws_id, ws_name, folders) in host_workspaces(host, cx) {
+                    let hay = format!("{} {ws_name}", host.name);
+                    if filtering && !host_hit && fuzzy_indices(&hay, q).is_none() {
+                        continue;
+                    }
+                    let indices = if filtering {
+                        fuzzy_indices(&ws_name, q).unwrap_or_default()
+                    } else {
+                        vec![]
+                    };
+                    let target = ScopeId {
+                        machine: Machine::Host(host.id.clone()),
+                        workspace: ws_id.clone(),
+                    };
+                    let current = active == target;
+                    let ws_asks = asks_for_scope(&target, cx);
+                    let detail = workspace_row_detail(folders.as_deref(), &target, ws_asks, cx);
+                    let open_t = target.clone();
+                    let dm = Machine::Host(host.id.clone());
+                    let dw = ws_id.clone();
+                    let rm = Machine::Host(host.id.clone());
+                    let rw = ws_id.clone();
+                    host_rows.push(PlacesRow {
+                        row_ix: 0,
+                        label: ws_name.into(),
+                        indices,
+                        aria_desc: detail.clone().map(Into::into),
+                        detail: detail.map(Into::into),
+                        current,
+                        dimmed: false,
+                        signal: (ws_asks > 0).then_some(Signal::Wait),
+                        icon: None,
+                        open: Rc::new(move |win, cx| open(open_t.clone(), None, win, cx)),
+                        drill: Some(Rc::new(move |win, cx| {
+                            screen::open(
+                                sessions_screen(dm.clone(), dw.clone(), String::new(), cx),
+                                win,
+                                cx,
+                            );
+                        })),
+                        rename: Some(Rc::new(move |win, cx| {
+                            open_rename_workspace(rm.clone(), rw.clone(), win, cx);
+                        })),
+                        menu: Some(workspace_menu(Machine::Host(host.id.clone()), ws_id)),
+                    });
+                }
+            }
+            LinkState::Down | LinkState::Connecting | LinkState::Reconnecting => {
+                let is_down = host.state == LinkState::Down;
+                let state_word = if is_down {
+                    "offline"
+                } else if host.state == LinkState::Reconnecting {
+                    "reconnecting…"
+                } else {
+                    "connecting…"
+                };
+                if !host.workspaces.is_empty() {
+                    for (ws_id, ws_name) in &host.workspaces {
+                        let hay = format!("{} {ws_name}", host.name);
+                        if filtering && !host_hit && fuzzy_indices(&hay, q).is_none() {
+                            continue;
+                        }
+                        let indices = if filtering {
+                            fuzzy_indices(ws_name, q).unwrap_or_default()
+                        } else {
+                            vec![]
+                        };
+                        let target = ScopeId {
+                            machine: Machine::Host(host.id.clone()),
+                            workspace: ws_id.clone(),
+                        };
+                        let current = active == target;
+                        let open_t = target.clone();
+                        host_rows.push(PlacesRow {
+                            row_ix: 0,
+                            label: ws_name.clone().into(),
+                            indices,
+                            detail: Some(state_word.into()),
+                            aria_desc: Some(state_word.into()),
+                            current,
+                            dimmed: true,
+                            signal: None,
+                            icon: None,
+                            open: Rc::new(move |win, cx| open(open_t.clone(), None, win, cx)),
+                            drill: None,
+                            rename: None,
+                            menu: Some(offline_workspace_menu(host, target)),
+                        });
+                    }
+                } else if host_hit {
+                    let remote = host.remote.clone();
+                    let retry = is_down;
+                    let label = if is_down {
+                        "Offline — Retry".into()
+                    } else {
+                        host.chip_meta().into()
+                    };
+                    host_rows.push(PlacesRow {
+                        row_ix: 0,
+                        label,
+                        indices: vec![],
+                        detail: None,
+                        aria_desc: Some(host.chip_meta().into()),
+                        current: false,
+                        dimmed: true,
+                        signal: None,
+                        icon: None,
+                        open: Rc::new(move |win, cx| {
+                            if retry {
+                                remote.read(cx).retry();
+                            }
+                            overlay::close(win, cx);
+                            remote::switch_to_host(remote.clone(), cx);
+                        }),
+                        drill: None,
+                        rename: None,
+                        menu: Some(remote_machine_menu(host)),
+                    });
+                }
+            }
+            LinkState::Refused(Access::Revoked) => {
+                if host_hit {
+                    let rid = host.id.clone();
+                    let rname = host.name.clone();
+                    host_rows.push(PlacesRow {
+                        row_ix: 0,
+                        label: "Revoked — Remove host…".into(),
+                        indices: vec![],
+                        detail: None,
+                        aria_desc: Some("revoked".into()),
+                        current: false,
+                        dimmed: true,
+                        signal: None,
+                        icon: None,
+                        open: Rc::new(move |win, cx| {
+                            open_remove_host(rid.clone(), rname.clone(), win, cx);
+                        }),
+                        drill: None,
+                        rename: None,
+                        menu: Some(remote_machine_menu(host)),
+                    });
+                }
+            }
+            LinkState::Refused(Access::Off) | LinkState::Incompatible { .. } => {
+                if host_hit {
+                    let remote = host.remote.clone();
+                    let meta: SharedString = host.chip_meta().into();
+                    host_rows.push(PlacesRow {
+                        row_ix: 0,
+                        label: meta.clone(),
+                        indices: vec![],
+                        detail: None,
+                        aria_desc: Some(meta),
+                        current: false,
+                        dimmed: true,
+                        signal: None,
+                        icon: None,
+                        open: Rc::new(move |win, cx| {
+                            overlay::close(win, cx);
+                            remote::switch_to_host(remote.clone(), cx);
+                        }),
+                        drill: None,
+                        rename: None,
+                        menu: Some(remote_machine_menu(host)),
+                    });
+                }
+            }
+            LinkState::Refused(Access::Unknown) => {}
+        }
+
+        if !host_rows.is_empty() || !filtering {
+            entries.push(Entry::MachineHeader {
+                id: format!("places.machine.host.{}", host.id).into(),
+                more_id: format!("places.machine.more.{}", host.id).into(),
+                name: host.name.clone().into(),
+                signal: Some(host_signal(host)),
+                status: host_header_status(host, asks, forwards),
+                tooltip: Some(host_link_state(host, now).into()),
+                aria_desc: Some(host_header_aria_desc(host, forwards)),
+                menu: remote_machine_menu(host),
+            });
+            for mut row in host_rows {
+                row.row_ix = next_ix;
+                next_ix += 1;
+                entries.push(Entry::Item(row));
+            }
+        }
+    }
+
+    // 3. Matching sessions as a separate group when the filter has text.
+    if filtering {
+        let mut session_rows = Vec::new();
+        for ws in &Settings::get(cx).workspaces {
+            let target = ScopeId::local(ws.id.clone());
+            collect_matching_sessions(
+                &target,
+                LOCAL_NAME,
+                &ws.name,
+                q,
+                &active,
+                &active_session,
+                cx,
+                &mut session_rows,
+            );
+        }
+        for host in &all_hosts {
+            if matches!(host.state, LinkState::Refused(_)) || host.state == LinkState::Down {
+                continue;
+            }
+            for (ws_id, ws_name, _) in host_workspaces(host, cx) {
+                let target = ScopeId {
+                    machine: Machine::Host(host.id.clone()),
+                    workspace: ws_id,
+                };
+                collect_matching_sessions(
+                    &target,
+                    &host.name,
+                    &ws_name,
+                    q,
+                    &active,
+                    &active_session,
+                    cx,
+                    &mut session_rows,
+                );
+            }
+        }
+        if !session_rows.is_empty() {
+            entries.push(Entry::GroupHeader {
+                id: "places.group.sessions".into(),
+                title: "Sessions".into(),
+            });
+            for mut row in session_rows {
+                row.row_ix = next_ix;
+                next_ix += 1;
+                entries.push(Entry::Item(row));
+            }
+        }
+    }
+
+    // 4. Unpaired/available devices and "Connect a device…".
+    let pending_knocks: Vec<Knock> = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
+    let connect_hit = !filtering
+        || fuzzy_indices("Connect a device", q).is_some()
+        || fuzzy_indices("pair remote", q).is_some();
+    let mut connect_rows = Vec::new();
+    for knock in pending_knocks {
+        if filtering && fuzzy_indices(&knock.name, q).is_none() && !connect_hit {
+            continue;
+        }
+        let indices = if filtering {
+            fuzzy_indices(&knock.name, q).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let knock_open = knock.clone();
+        connect_rows.push(PlacesRow {
+            row_ix: 0,
+            label: knock.name.into(),
+            indices,
+            detail: Some("waiting to pair".into()),
+            aria_desc: Some("waiting to pair".into()),
+            current: false,
+            dimmed: false,
+            signal: Some(Signal::Wait),
+            icon: None,
+            open: Rc::new(move |win, cx| {
+                let target = InviteTarget::Local {
+                    name: LOCAL_NAME.into(),
+                    host_id: remote::client_id(cx),
+                    workspace: Workspace::get(cx).local_id().workspace.clone(),
+                };
+                remote::pair::open_confirm(target, knock_open.clone(), win, cx);
+            }),
+            drill: None,
+            rename: None,
+            menu: Some(Rc::new(connect_row_menu)),
+        });
+    }
+    for host in unpaired_hosts {
+        if filtering && fuzzy_indices(&host.name, q).is_none() && !connect_hit {
+            continue;
+        }
+        let indices = if filtering {
+            fuzzy_indices(&host.name, q).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let remote = host.remote.clone();
+        connect_rows.push(PlacesRow {
+            row_ix: 0,
+            label: host.name.clone().into(),
+            indices,
+            detail: Some("not paired".into()),
+            aria_desc: Some("not paired".into()),
+            current: false,
+            dimmed: true,
+            signal: Some(Signal::Fail),
+            icon: None,
+            open: Rc::new(move |win, cx| {
+                overlay::close(win, cx);
+                remote::switch_to_host(remote.clone(), cx);
+            }),
+            drill: None,
+            rename: None,
+            menu: Some(remote_machine_menu(&host)),
+        });
+    }
+    if connect_hit || !connect_rows.is_empty() {
+        if !entries.is_empty() {
+            entries.push(Entry::Divider);
+        }
+        if !connect_rows.is_empty() {
+            entries.push(Entry::GroupHeader {
+                id: "places.group.connect".into(),
+                title: "Connect a device…".into(),
+            });
+            for mut row in connect_rows {
+                row.row_ix = next_ix;
+                next_ix += 1;
+                entries.push(Entry::Item(row));
+            }
+        }
+        if connect_hit {
+            entries.push(Entry::Item(PlacesRow {
+                row_ix: next_ix,
+                label: "Connect a device…".into(),
+                indices: if filtering {
+                    fuzzy_indices("Connect a device…", q).unwrap_or_default()
+                } else {
+                    vec![]
+                },
+                detail: None,
+                aria_desc: None,
+                current: false,
+                dimmed: false,
+                signal: None,
+                icon: Some(Icon::Plus),
+                open: Rc::new(|win, cx| {
+                    overlay::close(win, cx);
+                    actions::dispatch(win, cx, "remote.connect");
+                }),
+                drill: None,
+                rename: None,
+                menu: Some(Rc::new(connect_row_menu)),
+            }));
+            next_ix += 1;
+        }
+    }
+
+    (entries, next_ix)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_matching_sessions(
+    target: &ScopeId,
+    machine_label: &str,
+    ws_name: &str,
+    query: &str,
+    active: &ScopeId,
+    active_session: &str,
+    cx: &App,
+    out: &mut Vec<PlacesRow>,
+) {
+    let Some(sessions) = kplaces::loaded_sessions(cx, target) else {
+        return;
+    };
+    for s in sessions {
+        let hay = format!("{machine_label} {ws_name} {}", s.name);
+        if fuzzy_indices(&hay, query).is_none() {
+            continue;
+        }
+        let indices = fuzzy_indices(&s.name, query).unwrap_or_default();
+        let ctx = format!("{machine_label} › {ws_name}");
+        let status = session_detail(&s);
+        let detail = if status.is_empty() {
+            ctx
+        } else {
+            format!("{ctx} · {status}")
+        };
+        let signal = if s.asks > 0 {
+            Some(Signal::Wait)
+        } else if s.working > 0 {
+            Some(Signal::Pulse)
+        } else {
+            None
+        };
+        let current = active == target && active_session == s.id;
+        let open_t = target.clone();
+        let sid = s.id.clone();
+        out.push(PlacesRow {
+            row_ix: 0,
+            label: s.name.into(),
+            indices,
+            aria_desc: Some(detail.clone().into()),
+            detail: Some(detail.into()),
+            current,
+            dimmed: false,
+            signal,
+            icon: None,
+            open: Rc::new(move |win, cx| open(open_t.clone(), Some(sid.clone()), win, cx)),
+            drill: None,
+            rename: None,
+            menu: None,
+        });
+    }
+}
+
+fn hint_chip(
+    id: &'static str,
+    key_label: &'static str,
+    label: &'static str,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
+    ui::quiet_button(id, "", cx)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .h(segment::height())
+        .px(space::XS)
+        .gap(space::XS)
+        .on_hint_click(move |_, window, cx| on_click(window, cx))
+        .child(ui::kbd(key_label, cx))
+        .child(
+            div()
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(label),
+        )
+        .into_any_element()
+}
+
+fn more_button(
+    id: impl Into<gpui_kit::ElementId>,
+    label: String,
+    menu_fn: MenuFn,
+    fallback_scroll: ScrollHandle,
+    fallback_index: usize,
+    cx: &App,
+) -> AnyElement {
+    ui::titled(
+        ui::icon_button(id, Icon::More.size(control::SMALL_ICON), cx)
+            .h(segment::height())
+            .min_w(segment::height())
+            .px(space::XS),
+        label,
+    )
+    .test_support()
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .on_hint_click(move |e: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+        let at = if e.is_keyboard() {
+            menu::scroll_anchor(&fallback_scroll, fallback_index)
+        } else {
+            e.position()
+        };
+        menu_fn(cx).show(at, window, cx);
+    })
+    .into_any_element()
+}
+
+impl Render for PlacesPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let query = self.query(cx);
+        let (entries, count) = build_entries(&query, cx);
+        if count == 0 {
+            self.selected = 0;
+        } else if self.selected >= count {
+            self.selected = count - 1;
+        }
+        let selected_ix = self.selected;
+        let selected_can_drill = entries
+            .iter()
+            .any(|e| matches!(e, Entry::Item(r) if r.row_ix == selected_ix && r.drill.is_some()));
+        let filter_focused = self.filter.read(cx).focus_handle(cx).is_focused(window);
+
+        let filter_bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::SM)
+            .px(space::MD)
+            .py(space::SM)
+            .border_b_1()
+            .border_color(t.line)
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.muted)
+                    .child(Icon::Search.size(control::ICON)),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    ui::input(&self.filter, cx)
+                        .id("places.filter")
+                        .aria_label("Filter places"),
+                ),
+            );
+
+        let list_body: AnyElement = if count == 0 {
+            div()
+                .px(space::LG)
+                .py(space::XL)
+                .child(ui::placeholder(format!("No matches for \"{query}\"."), cx))
+                .into_any_element()
+        } else {
+            let scroll = self.scroll.clone();
+            let children: Vec<AnyElement> = entries
+                .into_iter()
+                .enumerate()
+                .map(|(entry_ix, entry)| match entry {
+                    Entry::Divider => div()
+                        .flex_none()
+                        .h(space::XXS)
+                        .my(space::XS)
+                        .mx(space::MD)
+                        .border_t_1()
+                        .border_color(t.line)
+                        .into_any_element(),
+                    Entry::GroupHeader { id, title } => div()
+                        .id(id)
+                        .test_support()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .px(space::MD)
+                        .pt(space::SM)
+                        .pb(space::XXS)
+                        .text_size(text::label())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child(title)
+                        .into_any_element(),
+                    Entry::MachineHeader {
+                        id,
+                        more_id,
+                        name,
+                        signal,
+                        status,
+                        tooltip,
+                        aria_desc,
+                        menu: menu_fn,
+                    } => {
+                        let more_label = format!("Actions for {name}");
+                        let mut header = div()
+                            .id(id)
+                            .test_support()
+                            .aria_label(name.clone())
+                            .when_some(aria_desc, |d, desc| d.aria_description(desc))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .gap(space::SM)
+                            .px(space::MD)
+                            .pt(space::SM)
+                            .pb(space::XXS)
+                            .when_some(tooltip, |d, tip| {
+                                d.tooltip(move |w, cx| {
+                                    let tip = tip.clone();
+                                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                        .build(w, cx)
+                                })
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .children(signal.map(|s| ui::signal_dot(s, cx)))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(text::label())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.muted)
+                                            .child(name),
+                                    )
+                                    .when_some(status, |d, s| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .font_family(mono(cx))
+                                                .text_size(text::label())
+                                                .text_color(t.muted)
+                                                .child(s),
+                                        )
+                                    }),
+                            )
+                            .child(more_button(
+                                more_id,
+                                more_label,
+                                menu_fn.clone(),
+                                scroll.clone(),
+                                entry_ix,
+                                cx,
+                            ));
+                        header = header.on_aux_click(move |e, w, cx| {
+                            if e.is_secondary() {
+                                menu_fn(cx).show(e.position(), w, cx);
+                            }
+                        });
+                        header.into_any_element()
+                    }
+                    Entry::Item(row) => {
+                        let ix = row.row_ix;
+                        let sel = ix == selected_ix;
+                        let dimmed = row.dimmed;
+                        let fg = if dimmed { t.muted } else { t.fg };
+                        let label_el = div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::body())
+                            .font_weight(if row.current {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(fg)
+                            .child(if row.indices.is_empty() {
+                                row.label.clone().into_any_element()
+                            } else {
+                                highlighted(row.label.clone(), &row.indices, cx).into_any_element()
+                            });
+                        let leading = div()
+                            .flex()
+                            .flex_none()
+                            .w(control::ICON)
+                            .items_center()
+                            .justify_center()
+                            .children(if let Some(sig) = row.signal {
+                                Some(ui::signal_dot(sig, cx).into_any_element())
+                            } else if row.current {
+                                Some(
+                                    div()
+                                        .text_color(t.fg)
+                                        .child(Icon::Check.size(control::SMALL_ICON))
+                                        .into_any_element(),
+                                )
+                            } else {
+                                row.icon.map(|ic| {
+                                    div()
+                                        .text_color(t.muted)
+                                        .child(ic.size(control::SMALL_ICON))
+                                        .into_any_element()
+                                })
+                            });
+
+                        let open_fn = row.open;
+                        let drill_fn = row.drill;
+                        let menu_fn = row.menu;
+                        let more_el = menu_fn.as_ref().map(|mf| {
+                            more_button(
+                                ("places.more", ix),
+                                format!("Actions for {}", row.label),
+                                mf.clone(),
+                                scroll.clone(),
+                                entry_ix,
+                                cx,
+                            )
+                        });
+                        let chevron_el = drill_fn.map(|df| {
+                            ui::titled(
+                                ui::icon_button(
+                                    ("places.drill", ix),
+                                    Icon::Chevron.size(control::CHEVRON),
+                                    cx,
+                                )
+                                .h(segment::height())
+                                .min_w(segment::height())
+                                .px(space::XXS),
+                                format!("Sessions in {}", row.label),
+                            )
+                            .test_support()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_hint_click(move |_, w, cx| {
+                                cx.stop_propagation();
+                                df(w, cx);
+                            })
+                        });
+
+                        ui::list_row(("places.row", ix), sel, filter_focused, cx)
+                            .role(Role::ListItem)
+                            .aria_label(row.label)
+                            .when_some(row.aria_desc, |el, d| el.aria_description(d))
+                            .aria_selected(sel)
+                            .when(row.current, |el| el.aria_toggled(true.into()))
+                            .test_support()
+                            .h(rail::row())
+                            .mx(space::XS)
+                            .px(space::SM)
+                            .when(dimmed, |el| el.opacity(0.55))
+                            .on_hint_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.selected = ix;
+                                open_fn(window, cx);
+                            }))
+                            .when_some(menu_fn, |el, mf| {
+                                el.on_aux_click(move |e, w, cx| {
+                                    if e.is_secondary() {
+                                        mf(cx).show(e.position(), w, cx);
+                                    }
+                                })
+                            })
+                            .child(leading)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .overflow_hidden()
+                                    .child(label_el)
+                                    .when_some(row.detail, |d, detail| {
+                                        d.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(text::label())
+                                                .text_color(t.muted)
+                                                .child(detail),
+                                        )
+                                    }),
+                            )
+                            .children(more_el)
+                            .children(chevron_el)
+                            .into_any_element()
+                    }
+                })
+                .collect();
+
+            div()
+                .id("places.list")
+                .test_support()
+                .flex()
+                .flex_1()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .py(space::XS)
+                .children(children)
+                .into_any_element()
+        };
+
+        let me_enter = cx.weak_entity();
+        let me_drill = cx.weak_entity();
+        let mut hints = Vec::with_capacity(3);
+        if count > 0 {
+            hints.push(hint_chip(
+                "places.key.enter",
+                "↵",
+                "Switch",
+                move |window, cx| {
+                    let _ = me_enter.update(cx, |v, cx| v.activate(window, cx));
+                },
+                cx,
+            ));
+        }
+        if selected_can_drill {
+            hints.push(hint_chip(
+                "places.key.drill",
+                "→",
+                "Sessions",
+                move |window, cx| {
+                    let _ = me_drill.update(cx, |v, cx| {
+                        v.drill(window, cx);
+                    });
+                },
+                cx,
+            ));
+        }
+        hints.push(hint_chip(
+            "places.key.esc",
+            "Esc",
+            "Close",
+            overlay::close,
+            cx,
+        ));
+
+        let footer = div()
+            .id("places.footer")
+            .test_support()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::MD)
+            .px(space::MD)
+            .py(space::XS)
+            .border_t_1()
+            .border_color(t.line)
+            .children(hints);
+
+        div()
+            .id(SCREEN_ID)
+            .key_context("Places")
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label("Places")
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .capture_action(cx.listener(|this, jump: &actions::JumpRecent, window, cx| {
+                this.activate_at(jump.0, window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &InputMoveDown, _, cx| {
+                this.move_by(1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &InputMoveUp, _, cx| {
+                this.move_by(-1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &InputEnter, window, cx| {
+                this.activate(window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &InputMoveRight, window, cx| {
+                let f = this.filter.read(cx);
+                if f.cursor() >= f.value().len() && this.drill(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let m = &e.keystroke.modifiers;
+                if m.control && !m.platform && !m.alt && !m.shift {
+                    match e.keystroke.key.as_str() {
+                        "n" => {
+                            this.move_by(1, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "p" => {
+                            this.move_by(-1, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if !m.modified() && e.keystroke.key == "f2" && this.rename_selected(window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if menu::is_trigger(e) {
+                    this.open_row_menu(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(filter_bar)
+            .child(list_body)
+            .child(footer)
+    }
+}
+
 fn base_screen(title: impl Into<SharedString>, cx: &mut App) -> Screen {
     Screen::new(SCREEN_ID, title)
         .picker()
@@ -464,455 +1908,6 @@ fn base_screen(title: impl Into<SharedString>, cx: &mut App) -> Screen {
         .watch(&Settings::global(cx))
         .watch(&Workspace::global(cx))
         .watch(&Waiting::global(cx))
-}
-
-fn machines_screen(cx: &mut App) -> Screen {
-    let active = Workspace::get(cx).scope().id().machine.clone();
-    let hosts = remote::hosts(cx);
-    let selected = match &active {
-        Machine::Local => 0,
-        Machine::Host(id) => hosts.iter().position(|h| &h.id == id).map_or(0, |i| i + 1),
-    };
-    base_screen("Places", cx)
-        .search_rows(all_places_rows)
-        .selected(selected)
-        .open_label("Open")
-        .section("Machines", machine_rows)
-        .key("p", "Ports", |row, w, cx| {
-            open_machine_ports(&row.id, w, cx);
-        })
-        .screen_key("c", "Connect", |w, cx| {
-            overlay::close(w, cx);
-            actions::dispatch(w, cx, "remote.connect");
-        })
-        .screen_key("s", "Remote settings", |w, cx| {
-            overlay::close(w, cx);
-            settings::open(cx, "remote");
-        })
-        .key("t", "Terminal", |row, w, cx| {
-            open_machine_terminal(&row.id, w, cx);
-        })
-        .key("d", "Remove", |row, w, cx| {
-            prompt_remove_host_row(&row.id, w, cx);
-        })
-}
-
-fn machine_rows(cx: &App) -> Vec<Row> {
-    let now = crate::util::now();
-    let local_ws = Settings::get(cx).workspaces.clone();
-    let local_asks = asks_for_machine(&Machine::Local, cx);
-    let mut local_detail = format!("{} ws", local_ws.len());
-    if local_asks > 0 {
-        local_detail.push_str(&format!(" · {local_asks}!"));
-    }
-    let local_single = (local_ws.len() == 1).then(|| local_ws[0].id.clone());
-    let mut rows = vec![
-        Row::new(LOCAL_NAME)
-            .id("machine:local")
-            .signal(if local_asks > 0 {
-                Signal::Wait
-            } else {
-                Signal::Ready
-            })
-            .detail(local_detail)
-            .search(format!("local {LOCAL_NAME}"))
-            .drill(|_, cx| workspaces_screen(Machine::Local, cx))
-            .open(move |w, cx| {
-                if let Some(id) = &local_single {
-                    open(ScopeId::local(id.clone()), None, w, cx);
-                } else {
-                    screen::open(workspaces_screen(Machine::Local, cx), w, cx);
-                }
-            })
-            .menu(|_| {
-                Menu::default()
-                    .item("Ports", |w, cx| {
-                        open_machine_ports("machine:local", w, cx);
-                    })
-                    .item("Open terminal", |w, cx| {
-                        open_machine_terminal("machine:local", w, cx);
-                    })
-            }),
-    ];
-
-    for host in remote::hosts(cx) {
-        let host_id = host.id.clone();
-        let host_name = host.name.clone();
-        let ws = host_workspaces(&host, cx);
-        let asks = asks_for_machine(&host.scope.machine, cx);
-        let forwards = remote::ports::host_count(&host_id, cx);
-        let detail = host_machine_detail(&host, ws.len(), asks, forwards, now);
-        let remote = host.remote.clone();
-        let state = host.state.clone();
-        let single_ws = (state == LinkState::Online && ws.len() == 1).then(|| ws[0].0.clone());
-
-        let mut row = Row::new(host.name.clone())
-            .id(format!("machine:host:{host_id}"))
-            .signal(pill_signal(&host))
-            .detail(detail);
-
-        if !matches!(state, LinkState::Refused(Access::Revoked)) {
-            let drill_id = host_id.clone();
-            row = row.drill(move |_, cx| workspaces_screen(Machine::Host(drill_id.clone()), cx));
-        }
-
-        let open_id = host_id.clone();
-        let open_name = host_name.clone();
-        let open_state = state.clone();
-        let open_remote = remote.clone();
-        row = row.open(move |w, cx| match &open_state {
-            LinkState::Online => {
-                if let Some(ws_id) = &single_ws {
-                    open(
-                        ScopeId {
-                            machine: Machine::Host(open_id.clone()),
-                            workspace: ws_id.clone(),
-                        },
-                        None,
-                        w,
-                        cx,
-                    );
-                } else {
-                    screen::open(workspaces_screen(Machine::Host(open_id.clone()), cx), w, cx);
-                }
-            }
-            LinkState::Down => {
-                screen::open(workspaces_screen(Machine::Host(open_id.clone()), cx), w, cx);
-            }
-            LinkState::Refused(Access::Revoked) => {
-                open_remove_host(open_id.clone(), open_name.clone(), w, cx);
-            }
-            _ => {
-                overlay::close(w, cx);
-                remote::switch_to_host(open_remote.clone(), cx);
-            }
-        });
-
-        let menu_id = host_id.clone();
-        let menu_name = host_name.clone();
-        let menu_online = state == LinkState::Online;
-        row = row.menu(move |_| {
-            let pid = format!("machine:host:{menu_id}");
-            let mut m = Menu::default()
-                .item("Ports", move |w, cx| {
-                    open_machine_ports(&pid, w, cx);
-                })
-                .item("Remote settings", |w, cx| {
-                    overlay::close(w, cx);
-                    settings::open(cx, "remote");
-                });
-            if menu_online {
-                let tid = format!("machine:host:{menu_id}");
-                m = m.item("Host terminal", move |w, cx| {
-                    open_machine_terminal(&tid, w, cx);
-                });
-            }
-            let rid = menu_id.clone();
-            let rname = menu_name.clone();
-            m.separator().item("Remove host…", move |w, cx| {
-                open_remove_host(rid.clone(), rname.clone(), w, cx);
-            })
-        });
-        rows.push(row);
-    }
-
-    rows.push(
-        Row::new("+ Connect a host…")
-            .id("places.connect")
-            .chord("c")
-            .open(|w, cx| {
-                overlay::close(w, cx);
-                actions::dispatch(w, cx, "remote.connect");
-            }),
-    );
-    rows
-}
-
-fn host_machine_detail(
-    host: &HostView,
-    ws_count: usize,
-    asks: usize,
-    forwards: usize,
-    now: i64,
-) -> String {
-    let mut parts = Vec::new();
-    match &host.state {
-        LinkState::Online => {
-            parts.push(host.chip_meta());
-            if ws_count > 0 {
-                parts.push(format!("{ws_count} ws"));
-            }
-            if asks > 0 {
-                parts.push(format!("{asks}!"));
-            }
-        }
-        LinkState::Connecting => parts.push("connecting…".into()),
-        LinkState::Reconnecting => {
-            if host.attempt > 0 {
-                parts.push(format!("reconnecting… ({})", host.attempt));
-            } else {
-                parts.push("reconnecting…".into());
-            }
-        }
-        LinkState::Down => {
-            match host.last_seen_at {
-                Some(ts) => parts.push(format!("seen {}", crate::util::ago_text(ts, now))),
-                None => parts.push("down".into()),
-            }
-            if !host.workspaces.is_empty() {
-                parts.push("cached".into());
-            }
-        }
-        LinkState::Refused(Access::Revoked) => parts.push("revoked".into()),
-        LinkState::Refused(Access::Off) => parts.push("remote off".into()),
-        LinkState::Refused(Access::Unknown) => parts.push("not paired".into()),
-        LinkState::Incompatible { .. } => parts.push("version mismatch".into()),
-    }
-    if forwards > 0 {
-        parts.push(format!("⇄{forwards}"));
-    }
-    parts.join(" · ")
-}
-
-fn workspaces_screen(machine: Machine, cx: &mut App) -> Screen {
-    let title = format!("{} ▸ Workspaces", machine_name(&machine, cx));
-    let active = Workspace::get(cx).scope().id().clone();
-    let selected = match &machine {
-        Machine::Local => {
-            let cur = Workspace::get(cx).local_id().workspace.as_str();
-            Settings::get(cx)
-                .workspaces
-                .iter()
-                .position(|w| w.id == cur)
-                .unwrap_or(0)
-        }
-        Machine::Host(id) => host_by_id(id, cx)
-            .and_then(|host| {
-                let want = if active.machine == machine {
-                    active.workspace.as_str()
-                } else {
-                    host.scope.workspace.as_str()
-                };
-                host_workspaces(&host, cx)
-                    .iter()
-                    .position(|(ws_id, _, _)| ws_id == want)
-            })
-            .unwrap_or(0),
-    };
-    let editable = match &machine {
-        Machine::Local => true,
-        Machine::Host(id) => host_by_id(id, cx).is_some_and(|h| h.state == LinkState::Online),
-    };
-    let rows_machine = machine.clone();
-    let mut screen = base_screen(title, cx)
-        .search_rows(all_places_rows)
-        .selected(selected)
-        .empty("No workspaces.")
-        .open_label("Switch")
-        .section("Workspaces", move |cx| workspace_rows(&rows_machine, cx))
-        .screen_key("c", "Connect", |w, cx| {
-            overlay::close(w, cx);
-            actions::dispatch(w, cx, "remote.connect");
-        });
-    if editable {
-        let m_new = machine;
-        screen = screen
-            .screen_key("n", "New workspace", move |w, cx| {
-                open_new_workspace(m_new.clone(), w, cx);
-            })
-            .key("r", "Rename", |row, w, cx| {
-                if let Some((machine, ws_id)) = parse_ws_row(&row.id) {
-                    open_rename_workspace(machine, ws_id, w, cx);
-                }
-            })
-            .key_hidden("f2", |row, w, cx| {
-                if let Some((machine, ws_id)) = parse_ws_row(&row.id) {
-                    open_rename_workspace(machine, ws_id, w, cx);
-                }
-            })
-            .key("d", "Delete", |row, w, cx| {
-                if let Some((machine, ws_id)) = parse_ws_row(&row.id) {
-                    open_delete_workspace(machine, ws_id, w, cx);
-                }
-            })
-            .key_hidden("delete", |row, w, cx| {
-                if let Some((machine, ws_id)) = parse_ws_row(&row.id) {
-                    open_delete_workspace(machine, ws_id, w, cx);
-                }
-            });
-    }
-    screen
-}
-
-fn parse_ws_row(id: &str) -> Option<(Machine, String)> {
-    if let Some(ws) = id.strip_prefix("ws:local:") {
-        return Some((Machine::Local, ws.to_owned()));
-    }
-    let (host, ws) = id.strip_prefix("ws:host:")?.split_once(':')?;
-    Some((Machine::Host(host.to_owned()), ws.to_owned()))
-}
-
-fn workspace_rows(machine: &Machine, cx: &App) -> Vec<Row> {
-    let active = Workspace::get(cx).scope().id().clone();
-    let mut rows = Vec::new();
-    match machine {
-        Machine::Local => {
-            for w in &Settings::get(cx).workspaces {
-                let target = ScopeId::local(w.id.clone());
-                let current = active == target;
-                let asks = asks_for_scope(&target, cx);
-                let detail = workspace_detail(Some(&w.folders), &target, asks, cx);
-                let ws_id = w.id.clone();
-                let open_target = target.clone();
-                let drill_id = ws_id.clone();
-                let rename_id = ws_id.clone();
-                let del_id = ws_id.clone();
-                let mut row = Row::new(w.name.clone())
-                    .id(format!("ws:local:{ws_id}"))
-                    .detail(detail)
-                    .open(move |win, cx| open(open_target.clone(), None, win, cx))
-                    .drill(move |_, cx| {
-                        sessions_screen(Machine::Local, drill_id.clone(), String::new(), cx)
-                    })
-                    .menu(move |_| {
-                        let r = rename_id.clone();
-                        let d = del_id.clone();
-                        Menu::default()
-                            .item("Rename…", move |w, cx| {
-                                open_rename_workspace(Machine::Local, r.clone(), w, cx);
-                            })
-                            .item("Delete…", move |w, cx| {
-                                open_delete_workspace(Machine::Local, d.clone(), w, cx);
-                            })
-                    });
-                if asks > 0 {
-                    row = row.signal(Signal::Wait);
-                } else if current {
-                    row = row.signal(Signal::Ready);
-                }
-                rows.push(row);
-            }
-            rows.push(
-                Row::new("+ New workspace…")
-                    .id("places.newWorkspace")
-                    .chord("n")
-                    .open(|w, cx| open_new_workspace(Machine::Local, w, cx)),
-            );
-        }
-        Machine::Host(host_id) => {
-            let Some(host) = host_by_id(host_id, cx) else {
-                return rows;
-            };
-            if host.state == LinkState::Down {
-                for (ws_id, ws_name) in &host.workspaces {
-                    rows.push(
-                        Row::new(ws_name.clone())
-                            .id(format!("ws:cached:{host_id}:{ws_id}"))
-                            .detail("cached · offline")
-                            .disabled(true),
-                    );
-                }
-                let retry_remote = host.remote.clone();
-                rows.push(Row::new("Retry now").id("places.retry").open(move |w, cx| {
-                    retry_remote.read(cx).retry();
-                    overlay::close(w, cx);
-                    remote::switch_to_host(retry_remote.clone(), cx);
-                }));
-                let cached_id = host.id.clone();
-                let cached_remote = host.remote.clone();
-                rows.push(
-                    Row::new("Read cached chats")
-                        .id("places.cached")
-                        .open(move |w, cx| {
-                            remote::set_browse_cached(&cached_id, true, cx);
-                            overlay::close(w, cx);
-                            remote::switch_to_host(cached_remote.clone(), cx);
-                        }),
-                );
-                return rows;
-            }
-            let online = host.state == LinkState::Online;
-            for (ws_id, ws_name, folders) in host_workspaces(&host, cx) {
-                let target = ScopeId {
-                    machine: Machine::Host(host_id.clone()),
-                    workspace: ws_id.clone(),
-                };
-                let current = active == target;
-                let asks = asks_for_scope(&target, cx);
-                let detail = workspace_detail(folders.as_deref(), &target, asks, cx);
-                let open_target = target.clone();
-                let mut row = Row::new(ws_name)
-                    .id(format!("ws:host:{host_id}:{ws_id}"))
-                    .detail(detail)
-                    .open(move |win, cx| open(open_target.clone(), None, win, cx));
-                if online {
-                    let dm = Machine::Host(host_id.clone());
-                    let dw = ws_id.clone();
-                    row = row.drill(move |_, cx| {
-                        sessions_screen(dm.clone(), dw.clone(), String::new(), cx)
-                    });
-                    let rm = Machine::Host(host_id.clone());
-                    let dm2 = Machine::Host(host_id.clone());
-                    let r_id = ws_id.clone();
-                    let d_id = ws_id.clone();
-                    row = row.menu(move |_| {
-                        let rm = rm.clone();
-                        let dm2 = dm2.clone();
-                        let r = r_id.clone();
-                        let d = d_id.clone();
-                        Menu::default()
-                            .item("Rename…", move |w, cx| {
-                                open_rename_workspace(rm.clone(), r.clone(), w, cx);
-                            })
-                            .item("Delete…", move |w, cx| {
-                                open_delete_workspace(dm2.clone(), d.clone(), w, cx);
-                            })
-                    });
-                }
-                if asks > 0 {
-                    row = row.signal(Signal::Wait);
-                } else if current {
-                    row = row.signal(Signal::Ready);
-                }
-                rows.push(row);
-            }
-            if online {
-                let m = Machine::Host(host_id.clone());
-                rows.push(
-                    Row::new("+ New workspace…")
-                        .id("places.newWorkspace")
-                        .chord("n")
-                        .open(move |w, cx| open_new_workspace(m.clone(), w, cx)),
-                );
-            }
-        }
-    }
-    rows
-}
-
-fn workspace_detail(folders: Option<&[String]>, target: &ScopeId, asks: usize, cx: &App) -> String {
-    let mut parts = Vec::new();
-    let ws = Workspace::get(cx);
-    if ws.loaded_in(target) {
-        let (repos, _) = repo_counts(ws.repos_in(target));
-        parts.push(count_label(repos, "repo", "repos"));
-    }
-    if let Some(summary) = folders.and_then(|f| folder_summary(f, target.is_local())) {
-        parts.push(summary);
-    }
-    if let Some(sessions) = kplaces::loaded_sessions(cx, target) {
-        let missions = sessions.iter().filter(|s| s.mission).count();
-        if missions > 0 {
-            parts.push(count_label(missions, "session", "sessions"));
-        }
-    }
-    if asks > 0 {
-        parts.push(format!("{asks}!"));
-    }
-    if parts.is_empty() && folders.is_some() {
-        parts.push("Empty".into());
-    }
-    parts.join(" · ")
 }
 
 fn sessions_screen(
@@ -1085,196 +2080,27 @@ fn session_detail(s: &SessionPlace) -> String {
     parts.join(" · ")
 }
 
-/// Cross-level search rows across all machines, workspaces and already-loaded sessions.
-fn all_places_rows(cx: &App) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let active = Workspace::get(cx).scope().id().clone();
-    let active_session = Workspace::get(cx).session_id().to_owned();
-
-    // Local machine, workspaces, and loaded sessions.
-    rows.push(
-        Row::new(LOCAL_NAME)
-            .id("machine:local")
-            .signal(Signal::Ready)
-            .search(format!("local {LOCAL_NAME}"))
-            .drill(|_, cx| workspaces_screen(Machine::Local, cx))
-            .open(|w, cx| screen::open(workspaces_screen(Machine::Local, cx), w, cx)),
-    );
-    for ws in &Settings::get(cx).workspaces {
-        let target = ScopeId::local(ws.id.clone());
-        let label = format!("{LOCAL_NAME} › {}", ws.name);
-        let detail = workspace_detail(Some(&ws.folders), &target, asks_for_scope(&target, cx), cx);
-        let open_t = target.clone();
-        let drill_id = ws.id.clone();
-        let mut row = Row::new(label)
-            .id(format!("ws:local:{}", ws.id))
-            .search(format!("local {LOCAL_NAME} {}", ws.name))
-            .open(move |w, cx| open(open_t.clone(), None, w, cx))
-            .drill(move |_, cx| {
-                sessions_screen(Machine::Local, drill_id.clone(), String::new(), cx)
-            });
-        if !detail.is_empty() {
-            row = row.detail(detail);
-        }
-        rows.push(row);
-        if let Some(sessions) = kplaces::loaded_sessions(cx, &target) {
-            for s in sessions {
-                let slabel = format!("{LOCAL_NAME} › {} › {}", ws.name, s.name);
-                let sid = s.id.clone();
-                let open_s = target.clone();
-                let mut row = Row::new(slabel)
-                    .id(format!("session:local:{}:{}", ws.id, s.id))
-                    .search(format!("local {LOCAL_NAME} {} {}", ws.name, s.name))
-                    .open(move |w, cx| open(open_s.clone(), Some(sid.clone()), w, cx));
-                let detail = session_detail(&s);
-                if !detail.is_empty() {
-                    row = row.detail(detail);
-                }
-                if s.asks > 0 {
-                    row = row.signal(Signal::Wait);
-                } else if s.working > 0 {
-                    row = row.signal(Signal::Pulse);
-                } else if active == target && active_session == s.id {
-                    row = row.signal(Signal::Ready);
-                }
-                rows.push(row);
+fn open_machine_terminal(machine: &Machine, window: &mut Window, cx: &mut App) {
+    match machine {
+        Machine::Local => {
+            overlay::close(window, cx);
+            if !Workspace::get(cx).scope().id().is_local() {
+                remote::switch_to_local(cx);
             }
+            shell::enter_session(window, cx);
+            terminal::open_local(window, cx);
         }
-    }
-
-    // Remote hosts, their workspaces (live or cached), and already-loaded sessions.
-    for host in remote::hosts(cx) {
-        let host_id = host.id.clone();
-        let host_name = host.name.clone();
-        let down = host.state == LinkState::Down;
-        let revoked = matches!(host.state, LinkState::Refused(Access::Revoked));
-        let remote = host.remote.clone();
-        let open_id = host_id.clone();
-        let open_name = host_name.clone();
-        let open_state = host.state.clone();
-        let mut mrow = Row::new(host_name.clone())
-            .id(format!("machine:host:{host_id}"))
-            .signal(pill_signal(&host))
-            .detail(host.chip_meta())
-            .open(move |w, cx| match &open_state {
-                LinkState::Online | LinkState::Down => {
-                    screen::open(workspaces_screen(Machine::Host(open_id.clone()), cx), w, cx);
-                }
-                LinkState::Refused(Access::Revoked) => {
-                    open_remove_host(open_id.clone(), open_name.clone(), w, cx);
-                }
-                _ => {
-                    overlay::close(w, cx);
-                    remote::switch_to_host(remote.clone(), cx);
-                }
-            });
-        if !revoked {
-            let did = host_id.clone();
-            mrow = mrow.drill(move |_, cx| workspaces_screen(Machine::Host(did.clone()), cx));
-        }
-        rows.push(mrow);
-        if revoked {
-            continue;
-        }
-        for (ws_id, ws_name, folders) in host_workspaces(&host, cx) {
-            let target = ScopeId {
-                machine: Machine::Host(host_id.clone()),
-                workspace: ws_id.clone(),
+        Machine::Host(host_id) => {
+            let Some(host) = host_by_id(host_id, cx).filter(|h| h.state == LinkState::Online)
+            else {
+                return;
             };
-            let label = format!("{host_name} › {ws_name}");
-            if down {
-                rows.push(
-                    Row::new(label)
-                        .id(format!("ws:cached:{host_id}:{ws_id}"))
-                        .detail("cached · offline")
-                        .disabled(true),
-                );
-                continue;
-            }
-            let detail =
-                workspace_detail(folders.as_deref(), &target, asks_for_scope(&target, cx), cx);
-            let open_t = target.clone();
-            let dm = Machine::Host(host_id.clone());
-            let dw = ws_id.clone();
-            let mut wrow = Row::new(label)
-                .id(format!("ws:host:{host_id}:{ws_id}"))
-                .open(move |w, cx| open(open_t.clone(), None, w, cx));
-            if !detail.is_empty() {
-                wrow = wrow.detail(detail);
-            }
-            if host.state == LinkState::Online {
-                wrow = wrow
-                    .drill(move |_, cx| sessions_screen(dm.clone(), dw.clone(), String::new(), cx));
-            }
-            rows.push(wrow);
-            if let Some(sessions) = kplaces::loaded_sessions(cx, &target) {
-                for s in sessions {
-                    let slabel = format!("{host_name} › {ws_name} › {}", s.name);
-                    let sid = s.id.clone();
-                    let open_s = target.clone();
-                    let mut row = Row::new(slabel)
-                        .id(format!("session:{host_id}:{ws_id}:{}", s.id))
-                        .open(move |w, cx| open(open_s.clone(), Some(sid.clone()), w, cx));
-                    let detail = session_detail(&s);
-                    if !detail.is_empty() {
-                        row = row.detail(detail);
-                    }
-                    if s.asks > 0 {
-                        row = row.signal(Signal::Wait);
-                    } else if s.working > 0 {
-                        row = row.signal(Signal::Pulse);
-                    } else if active == target && active_session == s.id {
-                        row = row.signal(Signal::Ready);
-                    }
-                    rows.push(row);
-                }
-            }
+            overlay::close(window, cx);
+            remote::switch_to_host(host.remote, cx);
+            shell::enter_session(window, cx);
+            terminal::open_current(None, window, cx);
         }
     }
-    rows
-}
-
-fn open_machine_ports(row_id: &str, window: &mut Window, cx: &mut App) {
-    let machine = if row_id == "machine:local" {
-        Machine::Local
-    } else if let Some(host_id) = row_id.strip_prefix("machine:host:") {
-        Machine::Host(host_id.to_owned())
-    } else {
-        return;
-    };
-    remote::ports::open_for(machine, window, cx);
-}
-
-fn open_machine_terminal(row_id: &str, window: &mut Window, cx: &mut App) {
-    if row_id == "machine:local" {
-        overlay::close(window, cx);
-        if !Workspace::get(cx).scope().id().is_local() {
-            remote::switch_to_local(cx);
-        }
-        shell::enter_session(window, cx);
-        terminal::open_local(window, cx);
-        return;
-    }
-    let Some(host_id) = row_id.strip_prefix("machine:host:") else {
-        return;
-    };
-    let Some(host) = host_by_id(host_id, cx).filter(|h| h.state == LinkState::Online) else {
-        return;
-    };
-    overlay::close(window, cx);
-    remote::switch_to_host(host.remote, cx);
-    shell::enter_session(window, cx);
-    terminal::open_current(None, window, cx);
-}
-
-fn prompt_remove_host_row(row_id: &str, window: &mut Window, cx: &mut App) {
-    let Some(host_id) = row_id.strip_prefix("machine:host:") else {
-        return;
-    };
-    let Some(host) = host_by_id(host_id, cx) else {
-        return;
-    };
-    open_remove_host(host.id, host.name, window, cx);
 }
 
 fn edit_scope(machine: &Machine, cx: &App) -> Option<Scope> {
