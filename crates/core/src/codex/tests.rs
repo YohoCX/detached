@@ -379,7 +379,7 @@ fn codex_error_info_decides_which_failures_pass() {
     let cause = |info: Value, message: &str| {
         let turn =
             json!({"status": "failed", "error": {"message": message, "codexErrorInfo": info}});
-        super::wire::turn(&turn, None).unwrap_err().cause
+        super::wire::turn(&turn, None, None).unwrap_err().cause
     };
     let transient = Some(seam::Cause::Transient);
     assert_eq!(cause(json!("internalServerError"), "x"), transient);
@@ -1084,4 +1084,58 @@ fn ask_mode_with_knowledge_roots_keeps_full_read_only_sandbox_access() {
     let turn = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
     assert_eq!(turn["params"]["sandboxPolicy"]["type"], "readOnly");
     assert!(turn["params"]["sandboxPolicy"].get("access").is_none());
+}
+
+#[test]
+fn usage_splits_cached_input_tokens_without_double_counting() {
+    for key in ["cachedInputTokens", "cached_input_tokens"] {
+        let mut prev = None;
+        // Turn 1: initial update falls back to `last`, subtracting cached input from inputTokens.
+        let (mut tokens, mut cache_read) = (None, None);
+        super::session::apply_usage(
+            &mut prev,
+            &mut tokens,
+            &mut cache_read,
+            &json!({
+                "last": {"inputTokens": 12, "outputTokens": 4, key: 5},
+                "total": {"inputTokens": 12, "outputTokens": 4, key: 5},
+            }),
+        );
+        assert_eq!((tokens, cache_read), (Some((7, 4)), Some(5)), "key={key}");
+
+        // Turn 2: two updates within one turn accumulate deltas from `total`.
+        let (mut tokens, mut cache_read) = (None, None);
+        super::session::apply_usage(
+            &mut prev,
+            &mut tokens,
+            &mut cache_read,
+            &json!({
+                "last": {"inputTokens": 20, "outputTokens": 6, key: 15},
+                "total": {"inputTokens": 32, "outputTokens": 10, key: 20},
+            }),
+        );
+        super::session::apply_usage(
+            &mut prev,
+            &mut tokens,
+            &mut cache_read,
+            &json!({
+                "last": {"inputTokens": 10, "outputTokens": 2, key: 3},
+                "total": {"inputTokens": 42, "outputTokens": 12, key: 23},
+            }),
+        );
+        assert_eq!((tokens, cache_read), (Some((12, 8)), Some(18)), "key={key}");
+    }
+
+    // Without cached fields, inputTokens stays intact and cache_read remains None.
+    let (mut prev, mut tokens, mut cache_read) = (None, None, None);
+    super::session::apply_usage(
+        &mut prev,
+        &mut tokens,
+        &mut cache_read,
+        &json!({
+            "last": {"inputTokens": 12, "outputTokens": 4},
+            "total": {"inputTokens": 12, "outputTokens": 4},
+        }),
+    );
+    assert_eq!((tokens, cache_read), (Some((12, 4)), None));
 }

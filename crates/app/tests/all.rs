@@ -44,4 +44,5 @@ mod terminal_broker;
 mod theme;
 mod tour;
 mod update;
+mod usage;
 mod worktrees;

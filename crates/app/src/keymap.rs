@@ -160,6 +160,7 @@ const LEADER_DEFAULTS: &[(&str, &str)] = &[
     ("keymap.sheet", "?"),
     ("room.council", "K"),
     ("panel.jira", "L"),
+    ("panel.usage", "Q"),
 ];
 
 /// Hidden aliases kept for one release; not shown in the palette, tooltips or KEYMAP rows.

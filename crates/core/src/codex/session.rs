@@ -144,6 +144,7 @@ struct Run {
     steers: VecDeque<(Value, SteerReply)>,
     config: TurnConfig,
     tokens: Option<(u64, u64)>,
+    cache_read: Option<u64>,
 }
 
 pub(super) struct Live {
@@ -160,7 +161,7 @@ pub(super) struct Live {
     asks: HashMap<String, (Value, String, Value)>,
     tools: HashMap<String, Tool>,
     streamed: HashSet<String>,
-    usage: Option<(u64, u64)>,
+    usage: Option<(u64, u64, u64)>,
     tasks_at: Option<Instant>,
     tasks_dirty: bool,
     can_list_tasks: bool,
@@ -390,6 +391,7 @@ impl Live {
             steers: VecDeque::new(),
             config,
             tokens: None,
+            cache_read: None,
         });
         Ok(())
     }
@@ -432,6 +434,8 @@ impl Live {
                 Ok(Turn {
                     stop: StopReason::Cancelled,
                     tokens: None,
+                    cache_read: None,
+                    cache_write: None,
                 }),
                 self.settings.turn_config(),
             ));
@@ -673,13 +677,15 @@ impl Live {
                 }
                 self.pending
                     .retain(|_, (_, r)| !matches!(r, Request::Start | Request::Interrupt));
-                let outcome = wire::turn(&p["turn"], turn.tokens);
+                let outcome = wire::turn(&p["turn"], turn.tokens, turn.cache_read);
                 if turn.cancel_by.is_some() {
-                    let tokens = turn.tokens;
+                    let (tokens, cache_read) = (turn.tokens, turn.cache_read);
                     self.turn.as_mut().expect("a running turn").cancel_by = None;
                     self.clean(Some(Ok(Turn {
                         stop: StopReason::Cancelled,
                         tokens,
+                        cache_read,
+                        cache_write: None,
                     })))?;
                 } else {
                     self.finish(outcome);
@@ -757,21 +763,14 @@ impl Live {
     }
 
     fn usage(&mut self, v: &Value) {
-        let tokens = |v: &Value| v["inputTokens"].as_u64().zip(v["outputTokens"].as_u64());
-        let last = &v["last"];
-        if let Some(total) = tokens(&v["total"]) {
-            let delta = self
-                .usage
-                .replace(total)
-                .and_then(|(input, output)| {
-                    Some((total.0.checked_sub(input)?, total.1.checked_sub(output)?))
-                })
-                .or_else(|| tokens(last));
-            if let Some(((input, output), turn)) = delta.zip(self.turn.as_mut()) {
-                let (i, o) = turn.tokens.unwrap_or_default();
-                turn.tokens = Some((i + input, o + output));
-            }
+        if let Some(turn) = self.turn.as_mut() {
+            apply_usage(&mut self.usage, &mut turn.tokens, &mut turn.cache_read, v);
+        } else {
+            let mut unused = None;
+            let mut unused_cache = None;
+            apply_usage(&mut self.usage, &mut unused, &mut unused_cache, v);
         }
+        let last = &v["last"];
         if let Some((used, size)) = last["totalTokens"]
             .as_u64()
             .zip(v["modelContextWindow"].as_u64())
@@ -824,6 +823,8 @@ impl Live {
             self.streamed.clear();
             self.update(Update::TurnUsage {
                 tokens: turn.tokens,
+                cache_read: turn.cache_read,
+                cache_write: None,
                 cost: None,
             });
             if self.can_read_limits
@@ -839,5 +840,43 @@ impl Live {
 
     fn update(&mut self, update: Update) {
         (self.events)(Event::Update(update));
+    }
+}
+
+pub(super) fn apply_usage(
+    prev: &mut Option<(u64, u64, u64)>,
+    turn_tokens: &mut Option<(u64, u64)>,
+    turn_cache_read: &mut Option<u64>,
+    v: &Value,
+) {
+    let cached = |v: &Value| {
+        v["cachedInputTokens"]
+            .as_u64()
+            .or_else(|| v["cached_input_tokens"].as_u64())
+    };
+    let tokens = |v: &Value| v["inputTokens"].as_u64().zip(v["outputTokens"].as_u64());
+    let Some((ti, to)) = tokens(&v["total"]) else {
+        return;
+    };
+    let total_cached = cached(&v["total"]);
+    let tc = total_cached.unwrap_or(0);
+    let delta = prev
+        .replace((ti, to, tc))
+        .and_then(|(pi, po, pc)| {
+            Some((
+                ti.checked_sub(pi)?,
+                to.checked_sub(po)?,
+                total_cached.and_then(|c| c.checked_sub(pc)),
+            ))
+        })
+        .or_else(|| tokens(&v["last"]).map(|(i, o)| (i, o, cached(&v["last"]))));
+    if let Some((input, output, cache_delta)) = delta {
+        // Codex's inputTokens includes cachedInputTokens; split so they do not double-count.
+        let uncached = input.saturating_sub(cache_delta.unwrap_or(0));
+        let (i, o) = turn_tokens.unwrap_or_default();
+        *turn_tokens = Some((i + uncached, o + output));
+        if let Some(c) = cache_delta {
+            *turn_cache_read = Some(turn_cache_read.unwrap_or(0) + c);
+        }
     }
 }

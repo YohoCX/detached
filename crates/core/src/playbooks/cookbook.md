@@ -66,6 +66,12 @@ covered files newer than the doc: check the code before trusting it.
 ```
 `state` is IDLE, RUNNING, WAITING (asks the owner) or ENDED.
 
+### Check token usage and spend
+```graphql
+{ usage(period: DAYS_7, groupBy: PROVIDER) { totals { turns inputTokens outputTokens cacheReadTokens cacheWriteTokens totalTokens durationMs reportedCostUsd estimatedCostUsd limitShare { window percent } } rows { key label totals { turns totalTokens reportedCostUsd estimatedCostUsd } } } }
+```
+`period` is `TODAY`, `DAYS_7`, `DAYS_30` or `ALL`; `groupBy` is `PROVIDER`, `MODEL`, `REPO`, `KIND`, `SESSION` or `DAY`.
+
 ### Get the schema or a playbook
 ```graphql
 { schema }

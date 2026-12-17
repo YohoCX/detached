@@ -36,7 +36,7 @@ Press Cmd+Shift+Space (Ctrl+Shift+Space on Linux) to see the which-key hint. Fol
 Overview, R for Review, S for Switch Session or Tab, T for Terminal, F for navigation labels, H for
 Places, J for Needs you, N for New chat, C for Changes, V for Preview, K for Council Findings, I for CI, X for
 Processes & Files, W for Workers, E for Events, B for Branches, M for Merge Requests, G for Pipelines, U for
-Council, D for Docs, A for Session Archive, P for Ports, K for Jira, Space (or the leader again) for Find Action, Z to
+Council, D for Docs, A for Session Archive, P for Ports, L for Jira, Q for Usage, Space (or the leader again) for Find Action, Z to
 maximize the pane, ? for Keyboard Shortcuts, or Right / Down to split. Esc dismisses the hint.
 An override can be a sequence of chords separated by spaces, such as `"panel.review": "Ctrl+G R"`.
 Each override replaces all default chords for its action. The leader works everywhere, terminals and
@@ -153,6 +153,7 @@ scrolling or a focus change dismisses the labels.
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
 | `tour.whatsNew` | What's new | — | 0.9.3 | tour |
 | `panel.jira` | Jira issues | Cmd+Shift+Space L | 0.9.3 | Jira |
+| `panel.usage` | Usage report | Cmd+Shift+Space Q | 0.9.4 | Usage |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F

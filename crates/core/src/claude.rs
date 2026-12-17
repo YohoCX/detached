@@ -1416,12 +1416,13 @@ impl Client {
         if let Some(id) = before_limits {
             self.pending.lock().unwrap().remove(&id);
         }
-        let usage = &v["usage"];
-        let tokens = (usage["input_tokens"].as_u64()).zip(usage["output_tokens"].as_u64());
+        let (tokens, cache_read, cache_write) = result_usage(&v["usage"]);
         let turn = if cancelled {
             Ok(Turn {
                 stop: StopReason::Cancelled,
                 tokens,
+                cache_read,
+                cache_write,
             })
         } else if v["is_error"] == true && v["subtype"] != "error_max_turns" {
             let errors = v["errors"].as_array().into_iter().flatten();
@@ -1447,10 +1448,20 @@ impl Client {
                 (_, Some("refusal")) => StopReason::Refusal,
                 _ => StopReason::EndTurn,
             };
-            Ok(Turn { stop, tokens })
+            Ok(Turn {
+                stop,
+                tokens,
+                cache_read,
+                cache_write,
+            })
         };
         let cost = v["total_cost_usd"].as_f64();
-        self.update(Update::TurnUsage { tokens, cost });
+        self.update(Update::TurnUsage {
+            tokens,
+            cache_read,
+            cache_write,
+            cost,
+        });
         let done = Arc::new(Mutex::new(Some((turn, config))));
         let ended = Arc::new(move |c: &Arc<Client>, limits: bool| {
             let Some((turn, config)) = done.lock().unwrap().take() else {
@@ -1708,6 +1719,15 @@ fn rejected_reset(info: &Value) -> Option<u64> {
         .filter(|&at| at != 0)
         .min()?
         .checked_mul(1000)
+}
+
+fn result_usage(usage: &Value) -> (Option<(u64, u64)>, Option<u64>, Option<u64>) {
+    let tokens = usage["input_tokens"]
+        .as_u64()
+        .zip(usage["output_tokens"].as_u64());
+    let cache_read = usage["cache_read_input_tokens"].as_u64();
+    let cache_write = usage["cache_creation_input_tokens"].as_u64();
+    (tokens, cache_read, cache_write)
 }
 
 /// The plan's windows, as `/usage` shows them; one without a figure is left out.

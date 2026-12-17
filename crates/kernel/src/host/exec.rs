@@ -375,6 +375,102 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("JiraComment", "created", |_, n, _| {
         Ok(Out::Value(n.row()["created"].clone()))
     }),
+    ("Query", "usage", |c, _, a| {
+        let core = c.snap.core.as_deref().ok_or("Usage is unavailable")?;
+        let period_word = word(a, "period").unwrap_or("ALL");
+        let group_word = word(a, "groupBy").unwrap_or("PROVIDER");
+        let period = match period_word {
+            "TODAY" => detached_core::usage::Period::Today,
+            "DAYS_7" => detached_core::usage::Period::Days7,
+            "DAYS_30" => detached_core::usage::Period::Days30,
+            _ => detached_core::usage::Period::All,
+        };
+        let group = match group_word {
+            "MODEL" => detached_core::usage::GroupBy::Model,
+            "REPO" => detached_core::usage::GroupBy::Repo,
+            "KIND" => detached_core::usage::GroupBy::Kind,
+            "SESSION" => detached_core::usage::GroupBy::Session,
+            "DAY" => detached_core::usage::GroupBy::Day,
+            _ => detached_core::usage::GroupBy::Provider,
+        };
+        let report = detached_core::usage::report(core, period).map_err(|e| e.to_string())?;
+        Ok(Out::Row(usage_report_row(
+            period_word,
+            group_word,
+            group,
+            &report,
+        )))
+    }),
+    ("UsageReport", "period", |_, n, _| {
+        Ok(Out::Value(n.row()["period"].clone()))
+    }),
+    ("UsageReport", "groupBy", |_, n, _| {
+        Ok(Out::Value(n.row()["groupBy"].clone()))
+    }),
+    ("UsageReport", "totals", |_, n, _| {
+        Ok(Out::Row(n.row()["totals"].clone()))
+    }),
+    ("UsageReport", "rows", |_, n, _| {
+        Ok(Out::Rows(
+            n.row()["rows"].as_array().cloned().unwrap_or_default(),
+        ))
+    }),
+    ("UsageTotals", "turns", |_, n, _| {
+        Ok(Out::Value(n.row()["turns"].clone()))
+    }),
+    ("UsageTotals", "inputTokens", |_, n, _| {
+        Ok(Out::Value(n.row()["inputTokens"].clone()))
+    }),
+    ("UsageTotals", "outputTokens", |_, n, _| {
+        Ok(Out::Value(n.row()["outputTokens"].clone()))
+    }),
+    ("UsageTotals", "cacheReadTokens", |_, n, _| {
+        Ok(Out::Value(n.row()["cacheReadTokens"].clone()))
+    }),
+    ("UsageTotals", "cacheWriteTokens", |_, n, _| {
+        Ok(Out::Value(n.row()["cacheWriteTokens"].clone()))
+    }),
+    ("UsageTotals", "totalTokens", |_, n, _| {
+        Ok(Out::Value(n.row()["totalTokens"].clone()))
+    }),
+    ("UsageTotals", "durationMs", |_, n, _| {
+        Ok(Out::Value(n.row()["durationMs"].clone()))
+    }),
+    ("UsageTotals", "reportedCostUsd", |_, n, _| {
+        Ok(Out::Value(n.row()["reportedCostUsd"].clone()))
+    }),
+    ("UsageTotals", "estimatedCostUsd", |_, n, _| {
+        Ok(Out::Value(n.row()["estimatedCostUsd"].clone()))
+    }),
+    ("UsageTotals", "limitShare", |_, n, _| {
+        Ok(Out::Rows(
+            n.row()["limitShare"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        ))
+    }),
+    ("UsageRow", "key", |_, n, _| {
+        Ok(Out::Value(n.row()["key"].clone()))
+    }),
+    ("UsageRow", "label", |_, n, _| {
+        Ok(Out::Value(n.row()["label"].clone()))
+    }),
+    ("UsageRow", "provider", |_, n, _| {
+        Ok(Out::Value(n.row()["provider"].clone()))
+    }),
+    ("UsageRow", "repo", |_, n, _| {
+        Ok(Out::Value(n.row()["repo"].clone()))
+    }),
+    ("UsageRow", "totals", |_, n, _| {
+        Ok(Out::Row(n.row()["totals"].clone()))
+    }),
+    ("UsageLimitShare", "window", |_, n, _| {
+        Ok(Out::Value(n.row()["window"].clone()))
+    }),
+    ("UsageLimitShare", "percent", |_, n, _| {
+        Ok(Out::Value(n.row()["percent"].clone()))
+    }),
     ("Message", "id", |_, n, _| val(&n.message().id)),
     ("Message", "from", |_, n, _| val(&n.message().from)),
     ("Message", "replyTo", |_, n, _| val(&n.message().reply_to)),
@@ -1141,6 +1237,86 @@ fn kind(f: &FileChange) -> &'static str {
     }
 }
 
+fn usage_totals_row(t: &detached_core::usage::Totals) -> Value {
+    let shares: Vec<Value> = t
+        .limit_share
+        .iter()
+        .map(|(window, percent)| json!({"window": window, "percent": percent}))
+        .collect();
+    json!({
+        "turns": t.turns,
+        "inputTokens": t.input_tokens,
+        "outputTokens": t.output_tokens,
+        "cacheReadTokens": t.cache_read_tokens,
+        "cacheWriteTokens": t.cache_write_tokens,
+        "totalTokens": t.total_tokens(),
+        "durationMs": t.duration_ms,
+        "reportedCostUsd": t.reported_cost,
+        "estimatedCostUsd": t.estimated_cost,
+        "limitShare": shares,
+    })
+}
+
+fn usage_report_row(
+    period: &str,
+    group_by: &str,
+    group: detached_core::usage::GroupBy,
+    report: &detached_core::usage::Report,
+) -> Value {
+    use detached_core::usage::GroupBy;
+    let map_rows = |rows: &[detached_core::usage::Row]| -> Vec<Value> {
+        rows.iter()
+            .map(|r| {
+                json!({
+                    "key": r.key,
+                    "label": r.label,
+                    "provider": Value::Null,
+                    "repo": Value::Null,
+                    "totals": usage_totals_row(&r.totals),
+                })
+            })
+            .collect()
+    };
+    let rows: Vec<Value> = match group {
+        GroupBy::Provider => map_rows(&report.by_provider),
+        GroupBy::Model => map_rows(&report.by_model),
+        GroupBy::Repo => map_rows(&report.by_repo),
+        GroupBy::Kind => map_rows(&report.by_kind),
+        GroupBy::Session => report
+            .by_session
+            .iter()
+            .map(|s| {
+                json!({
+                    "key": s.id,
+                    "label": s.title,
+                    "provider": s.provider,
+                    "repo": s.repo,
+                    "totals": usage_totals_row(&s.totals),
+                })
+            })
+            .collect(),
+        GroupBy::Day => report
+            .by_day
+            .iter()
+            .map(|d| {
+                json!({
+                    "key": d.day,
+                    "label": d.day,
+                    "provider": Value::Null,
+                    "repo": Value::Null,
+                    "totals": usage_totals_row(&d.totals),
+                })
+            })
+            .collect(),
+    };
+    json!({
+        "period": period,
+        "groupBy": group_by,
+        "totals": usage_totals_row(&report.totals),
+        "rows": rows,
+    })
+}
+
 fn mr_state(s: &MrState) -> &'static str {
     match s {
         MrState::Open => "OPENED",
@@ -1624,5 +1800,91 @@ mod tests {
         };
         object(&c, "Query", Node::Query, set, &mut vec![]);
         assert!(c.needs.borrow().len() < 5000);
+    }
+
+    #[test]
+    fn usage_query_returns_period_totals_and_grouped_rows() {
+        let sb = detached_core::git::testutil::Sandbox::new();
+        let now = detached_core::os::now_ms() as i64;
+        let store = detached_core::run_record::Store::open_global(&sb.state).unwrap();
+        store
+            .save_turn(&detached_core::run_record::TurnRecord {
+                id: "u1".into(),
+                session: "s1".into(),
+                provider: "claude".into(),
+                kind: detached_core::run_record::TurnKind::Mission,
+                finished_at_ms: now,
+                metrics: detached_core::run_record::Metrics {
+                    model: Some("claude-sonnet-4".into()),
+                    tokens: Some((400, 100)),
+                    cache_read: Some(50),
+                    cache_write: Some(25),
+                    duration_ms: 1200,
+                    limit_share: vec![detached_core::run_record::LimitShare {
+                        window: "5h".into(),
+                        percent: 1.5,
+                        resets_at_ms: 10,
+                    }],
+                },
+                outcome: detached_core::run_record::TurnOutcome::Stopped(
+                    detached_core::backend::StopReason::EndTurn,
+                ),
+                cost: Some(0.03),
+                scope: None,
+                effort: None,
+            })
+            .unwrap();
+        store
+            .save_turn(&detached_core::run_record::TurnRecord {
+                id: "u2".into(),
+                session: "s2".into(),
+                provider: "codex".into(),
+                kind: detached_core::run_record::TurnKind::Worker,
+                finished_at_ms: now - 40 * 86_400_000,
+                metrics: detached_core::run_record::Metrics {
+                    model: Some("gpt-5".into()),
+                    tokens: Some((900, 100)),
+                    ..Default::default()
+                },
+                outcome: detached_core::run_record::TurnOutcome::Stopped(
+                    detached_core::backend::StopReason::EndTurn,
+                ),
+                cost: None,
+                scope: None,
+                effort: None,
+            })
+            .unwrap();
+        let _dir = sb.dir;
+        let snap = Snap {
+            core: Some(Arc::new(sb.state)),
+            ..Snap::default()
+        };
+        let (out, needs, _) = run(
+            &snap,
+            "{ usage(period: DAYS_7, groupBy: PROVIDER) { period groupBy totals { turns inputTokens outputTokens cacheReadTokens cacheWriteTokens totalTokens durationMs reportedCostUsd estimatedCostUsd limitShare { window percent } } rows { key label totals { turns totalTokens } } } }",
+        )
+        .unwrap();
+        assert!(needs.is_empty());
+        let usage = &out["data"]["usage"];
+        assert_eq!(usage["period"], "DAYS_7");
+        assert_eq!(usage["groupBy"], "PROVIDER");
+        assert_eq!(usage["totals"]["turns"], 1);
+        assert_eq!(usage["totals"]["totalTokens"], 575);
+        assert_eq!(usage["totals"]["reportedCostUsd"], 0.03);
+        assert_eq!(usage["totals"]["estimatedCostUsd"], Value::Null);
+        assert_eq!(
+            usage["totals"]["limitShare"],
+            json!([{"window": "5h", "percent": 1.5}])
+        );
+        assert_eq!(usage["rows"][0]["key"], "claude");
+        assert_eq!(usage["rows"][0]["label"], "Claude Agent");
+
+        let (all, _, _) = run(
+            &snap,
+            "{ usage(period: ALL, groupBy: KIND) { totals { turns } rows { key label } } }",
+        )
+        .unwrap();
+        assert_eq!(all["data"]["usage"]["totals"]["turns"], 2);
+        assert_eq!(all["data"]["usage"]["rows"].as_array().unwrap().len(), 2);
     }
 }

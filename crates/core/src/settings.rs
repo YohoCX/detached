@@ -217,6 +217,7 @@ impl Settings {
         check!(crate::plugins::BLOCK, crate::plugins::Block);
         check!(crate::knowledge::BLOCK, crate::knowledge::Map);
         check!(crate::jira::BLOCK, crate::jira::Config);
+        check!(crate::usage::BLOCK, crate::usage::Pricing);
         names
     }
 

@@ -434,6 +434,22 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .map(|line| div().w_full().min_w_0().truncate().child(line)),
             )
     });
+    let has_quota = !quota.is_empty();
+    let quota_strip = has_quota.then(|| {
+        div()
+            .id("rail.quota.open")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Usage report")
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .rounded(radius::ITEM)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover))
+            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
+            .children(quota)
+    });
     let footer = div()
         .flex()
         .flex_none()
@@ -443,7 +459,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .justify_between()
         .gap(space::XS)
         .pt(space::SM)
-        .when(!quota.is_empty() || keyboard_summary.is_some(), |f| {
+        .when(has_quota || keyboard_summary.is_some(), |f| {
             f.border_t_1().border_color(t.line)
         })
         .child(archive_btn)
@@ -461,7 +477,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .border_t_1()
         .border_color(t.line)
         .children(keyboard_summary)
-        .children(quota)
+        .children(quota_strip)
         .child(footer)
         .child(ui::anchor("rail.quota"));
 

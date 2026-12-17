@@ -14,6 +14,7 @@ type Query {
   group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group
   jiraIssue(key: String!): JiraIssue
   jiraSearch(jql: String, limit: Int): [JiraIssue!]
+  usage(period: UsagePeriod, groupBy: UsageGroup): UsageReport
 }
 type Mission {
   revision: Int!  stage: MissionStage!  goal: String!  limits: String!  acceptance: String!
@@ -82,3 +83,17 @@ type JiraIssue {
   project: String!  description: String!  url: String!  comments: [JiraComment!]!
 }
 type JiraComment { id: ID!  author: String!  body: String!  created: String! }
+enum UsagePeriod { TODAY DAYS_7 DAYS_30 ALL }
+enum UsageGroup { PROVIDER MODEL REPO KIND SESSION DAY }
+type UsageReport {
+  period: UsagePeriod!  groupBy: UsageGroup!  totals: UsageTotals!  rows: [UsageRow!]!
+}
+type UsageTotals {
+  turns: Int!  inputTokens: Int!  outputTokens: Int!  cacheReadTokens: Int!  cacheWriteTokens: Int!
+  totalTokens: Int!  durationMs: Int!  reportedCostUsd: Float  estimatedCostUsd: Float
+  limitShare: [UsageLimitShare!]!
+}
+type UsageRow {
+  key: String!  label: String!  provider: String  repo: String  totals: UsageTotals!
+}
+type UsageLimitShare { window: String!  percent: Float! }

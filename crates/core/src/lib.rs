@@ -43,4 +43,5 @@ pub mod testutil;
 pub mod trust;
 pub mod types;
 pub mod update;
+pub mod usage;
 pub mod watch;
