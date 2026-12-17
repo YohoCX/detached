@@ -547,3 +547,256 @@ tui = ["definitely-missing-tui-bin"]
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn a_table_tab_renders_markdown_detail_opens_url_and_polls_while_visible(cx: &mut TestAppContext) {
+    use detached_core::plugins::{self, Scope};
+    use std::time::Duration;
+
+    let app = &mut open_app_with(cx, |sb| {
+        fixture(sb);
+        let dbs = sb.path("bin/dbs.json");
+        fs::write(
+            &dbs,
+            json!([
+                {
+                    "name": "alpha",
+                    "owner": "alice",
+                    "notes": "# Alpha Heading\n\nDetailed **alpha** note.",
+                    "link": "https://example.com/alpha"
+                },
+                {
+                    "name": "beta",
+                    "owner": "bob",
+                    "notes": "Beta **markdown** body.",
+                    "link": "https://example.com/beta"
+                }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let plugin = sb.path("ops-plugin");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(
+            plugin.join("plugin.toml"),
+            r#"detached = 2
+id = "ops"
+name = "Ops"
+
+[[tabs]]
+id = "alerts"
+title = "Alerts"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Alert"], ["owner", "Owner"]]
+detail = "notes"
+url = "link"
+poll_secs = 10
+"#,
+        )
+        .unwrap();
+        let p = plugins::install(&sb.state, &plugin, &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+
+    wait_until(app, |cx| cx.find("rail.plugin.ops.alerts").is_some());
+    app.click("rail.plugin.ops.alerts");
+    wait_until(app, |cx| {
+        cx.find("plugin.row.1").is_some() && cx.find("plugin.detail").is_some()
+    });
+
+    // Detail pane sits to the right of the table; Open in browser is disabled until a row is chosen.
+    let rows_bounds = app.find("plugin.rows").unwrap().bounds();
+    let detail_bounds = app.find("plugin.detail").unwrap().bounds();
+    assert!(
+        detail_bounds.origin.x > rows_bounds.origin.x,
+        "detail pane should be docked right of table: {rows_bounds:?} vs {detail_bounds:?}"
+    );
+    assert_eq!(app.find("plugin.row.open").unwrap().disabled(), Some(true));
+
+    // Selecting row 0 renders its markdown detail and enables Open in browser.
+    app.click("plugin.row.0");
+    wait_until(app, |cx| {
+        detail_has(cx, "Alpha Heading")
+            && cx
+                .find("plugin.row.open")
+                .is_some_and(|b| b.disabled().is_none())
+    });
+    app.click("plugin.row.open");
+    assert_eq!(
+        app.opened_url().as_deref(),
+        Some("https://example.com/alpha")
+    );
+
+    // Selecting row 1 updates the markdown detail, and pressing Enter opens its URL.
+    app.click("plugin.row.1");
+    wait_until(app, |cx| detail_has(cx, "Beta markdown body."));
+    app.press("enter");
+    assert_eq!(
+        app.opened_url().as_deref(),
+        Some("https://example.com/beta")
+    );
+
+    // Polling refreshes the table while visible when the test clock advances by poll_secs.
+    let dbs = app.sb.path("bin/dbs.json");
+    fs::write(
+        &dbs,
+        json!([
+            {
+                "name": "gamma",
+                "owner": "carol",
+                "notes": "Gamma details.",
+                "link": "https://example.com/gamma"
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    wait_until(app, |cx| {
+        cx.find("plugin.row.0")
+            .is_some_and(|r| r.label() == Some("Alert gamma · Owner carol"))
+    });
+
+    let cwd = app.sb.path("repos/api").display().to_string();
+    let res = app.update(|_, cx| {
+        let scope = kernel::workspace::Workspace::get(cx).scope().clone();
+        let plugin = kernel::plugins::loaded(cx, scope.id())
+            .unwrap()
+            .iter()
+            .find(|p| p.manifest.id == "ops")
+            .unwrap()
+            .clone();
+        kernel::plugins::rows(
+            cx,
+            scope,
+            kernel::plugins::TabRef {
+                install: (&plugin).into(),
+                tab: "alerts".into(),
+                cwd: cwd.clone(),
+            },
+            Some(Duration::from_secs(10)),
+        )
+    });
+    let at_gamma = app.read(|cx| {
+        let r = res.read(cx);
+        assert!(!r.loading());
+        assert_eq!(r.value.as_ref().unwrap()[0]["name"], "gamma");
+        r.at
+    });
+
+    // While hidden on Overview, polling pauses and tab actions do not treat the tab as shown.
+    app.click("rail.overview");
+    wait_until(app, |cx| cx.find("plugin.rows").is_none());
+    fs::write(
+        &dbs,
+        json!([{"name": "hidden-overview", "owner": "bug", "notes": "", "link": ""}]).to_string(),
+    )
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    app.read(|cx| {
+        let r = res.read(cx);
+        assert!(!r.loading(), "poll must not start while on Overview");
+        assert_eq!(
+            r.at, at_gamma,
+            "cached rows must not reload while on Overview"
+        );
+        assert_eq!(r.value.as_ref().unwrap()[0]["name"], "gamma");
+    });
+
+    // Returning from Overview reloads the latest rows and resumes periodic polling.
+    fs::write(
+        &dbs,
+        json!([{
+            "name": "delta",
+            "owner": "dave",
+            "notes": "Delta details.",
+            "link": "https://example.com/delta"
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    app.click("rail.plugin.ops.alerts");
+    wait_until(app, |cx| {
+        cx.find("plugin.row.0")
+            .is_some_and(|r| r.label() == Some("Alert delta · Owner dave"))
+    });
+    fs::write(
+        &dbs,
+        json!([{
+            "name": "epsilon",
+            "owner": "eve",
+            "notes": "Epsilon details.",
+            "link": "https://example.com/epsilon"
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    wait_until(app, |cx| {
+        cx.find("plugin.row.0")
+            .is_some_and(|r| r.label() == Some("Alert epsilon · Owner eve"))
+    });
+
+    // Switching to another dock tab in the same pane also pauses polling.
+    let at_epsilon = app.read(|cx| {
+        let r = res.read(cx);
+        assert!(!r.loading());
+        r.at
+    });
+    app.click("doc.session-overview");
+    wait_until(app, |cx| cx.find("plugin.rows").is_none());
+    fs::write(
+        &dbs,
+        json!([{"name": "hidden-tab", "owner": "bug", "notes": "", "link": ""}]).to_string(),
+    )
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    app.read(|cx| {
+        let r = res.read(cx);
+        assert!(
+            !r.loading(),
+            "poll must not start while another dock tab is active"
+        );
+        assert_eq!(
+            r.at, at_epsilon,
+            "cached rows must not reload while another dock tab is active"
+        );
+        assert_eq!(r.value.as_ref().unwrap()[0]["name"], "epsilon");
+    });
+
+    // Switching back to the plugin tab reloads and resumes polling.
+    let plugin_tab = gpui_kit::SharedString::from(format!("doc.plugin.ops.alerts.{cwd}"));
+    app.click(plugin_tab);
+    wait_until(app, |cx| {
+        cx.find("plugin.row.0")
+            .is_some_and(|r| r.label() == Some("Alert hidden-tab · Owner bug"))
+    });
+    fs::write(
+        &dbs,
+        json!([{
+            "name": "zeta",
+            "owner": "zoe",
+            "notes": "Zeta details.",
+            "link": "https://example.com/zeta"
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    wait_until(app, |cx| {
+        cx.find("plugin.row.0")
+            .is_some_and(|r| r.label() == Some("Alert zeta · Owner zoe"))
+    });
+}
+
+fn detail_has(cx: &mut gpui_kit::VisualTestContext, text: &str) -> bool {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::texts(w)
+            .into_iter()
+            .any(|t| t.text() == text && t.visible())
+    })
+}

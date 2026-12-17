@@ -92,6 +92,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     invalidate::init(cx);
     workspace::init(cx);
     autofetch::init(cx);
+    plugins::init(cx);
     session::plan_loop::recover(cx);
 }
 

@@ -1,25 +1,27 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use detached_core::error::Error;
 use detached_core::plugins::{Plugin, Row, State, Tab};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, PromptLevel, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    KeyDownEvent, ParentElement, PromptLevel, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
 use kernel::plugins::TabRef;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Resource};
 use kernel::workspace::Workspace;
+use render::{Markdown, MarkdownOptions};
 
 use crate::actions::{self, Registration};
 use crate::dock::DocKind;
 use crate::terminal;
 use ui::key_hints::HintClick;
-use ui::{self, page, space, theme};
+use ui::{self, page, space, text, theme};
 
 pub(super) struct Docs;
 
@@ -63,10 +65,14 @@ impl DocKind for Docs {
                 cwd,
                 repo_scope,
                 readonly,
+                visible: false,
                 list,
                 current: None,
+                rows_res: None,
                 rows: None,
                 selected: None,
+                detail_md: None,
+                focus: cx.focus_handle().tab_stop(true),
                 terminal: None,
                 hosted: None,
                 launch: 0,
@@ -134,9 +140,20 @@ impl DocKind for Docs {
         }
     }
 
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        if let Ok(v) = view.clone().downcast::<View>() {
+            v.update(cx, |v, cx| v.set_visible(visible, cx));
+        }
+    }
+
     fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {
         let v = view.clone().downcast::<View>().ok()?;
-        Some(v.read(cx).terminal.as_ref()?.read(cx).focus.clone())
+        let v = v.read(cx);
+        Some(
+            v.terminal
+                .as_ref()
+                .map_or_else(|| v.focus.clone(), |t| t.read(cx).focus.clone()),
+        )
     }
 
     fn removed(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
@@ -147,6 +164,8 @@ impl DocKind for Docs {
                     v.stop_tui(cx);
                     v.actions.clear();
                     v.rows = None;
+                    v.rows_res = None;
+                    v.detail_md = None;
                 });
             });
         }
@@ -161,10 +180,14 @@ struct View {
     cwd: String,
     repo_scope: ui::RepoScope,
     readonly: bool,
+    visible: bool,
     list: Interest<Vec<Plugin>>,
     current: Option<(Plugin, Tab)>,
+    rows_res: Option<Entity<Resource<Vec<Row>>>>,
     rows: Option<Interest<Vec<Row>>>,
     selected: Option<Row>,
+    detail_md: Option<(String, Entity<Markdown>)>,
+    focus: FocusHandle,
     terminal: Option<Entity<terminal::Session>>,
     hosted: Option<HostedPty>,
     launch: u64,
@@ -237,20 +260,21 @@ impl View {
             return;
         }
         self.rows = None;
+        self.rows_res = None;
         self.stop_tui(cx);
         self.selected = None;
+        self.detail_md = None;
         self.actions.clear();
         self.current = active;
         self.error = None;
-        let Some((p, tab)) = &self.current else {
+        let Some((p, tab)) = self.current.clone() else {
             cx.notify();
             return;
         };
         if tab.tui.is_some() {
             self.start_tui(window, cx);
         } else {
-            let rows = kernel::plugins::rows(cx, self.scope.clone(), self.target(p));
-            self.rows = Some(Interest::view(rows, cx));
+            self.load_rows(&p, &tab, cx);
             self.actions = tab
                 .actions
                 .iter()
@@ -273,8 +297,64 @@ impl View {
                     )
                 })
                 .collect();
+            if tab.url.is_some() && !tab.actions.iter().any(|a| a.id == "open-in-browser") {
+                let this = cx.weak_entity();
+                self.actions.push(actions::register_plugin(
+                    cx,
+                    &format!("plugin.{}.{}.open-in-browser", p.manifest.id, tab.id),
+                    "Open in browser",
+                    move |_, cx| {
+                        let _ = this.update(cx, |v, cx| {
+                            if v.shown(cx) {
+                                v.open_selected_url(true, cx);
+                            } else {
+                                super::say("Open the plugin tab first".into(), false, cx);
+                            }
+                        });
+                    },
+                ));
+            }
         }
         cx.notify();
+    }
+
+    fn load_rows(&mut self, plugin: &Plugin, tab: &Tab, cx: &mut Context<Self>) {
+        let poll = tab.poll_secs.map(Duration::from_secs);
+        let res = kernel::plugins::rows(cx, self.scope.clone(), self.target(plugin), poll);
+        self.rows_res = Some(res.clone());
+        self.rows = (poll.is_none() || self.visible).then(|| Interest::view(res, cx));
+    }
+
+    fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        self.sync_visibility(cx);
+    }
+
+    fn sync_visibility(&mut self, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        let Some(res) = &self.rows_res else {
+            return;
+        };
+        if !self
+            .current
+            .as_ref()
+            .is_some_and(|(_, t)| t.poll_secs.is_some())
+        {
+            return;
+        }
+        if self.visible {
+            if self.rows.is_none() {
+                self.rows = Some(Interest::shared_view(res.clone(), cx));
+                cx.notify();
+            }
+        } else if self.rows.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn switch_cwd(&mut self, cwd: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -284,14 +364,14 @@ impl View {
         self.cwd = cwd.clone();
         self.repo_scope = ui::RepoScope::Pinned(cwd);
         self.selected = None;
+        self.detail_md = None;
         self.error = None;
         if let Some((p, tab)) = self.current.clone() {
             if tab.tui.is_some() {
                 self.stop_tui(cx);
                 self.start_tui(window, cx);
             } else {
-                let rows = kernel::plugins::rows(cx, self.scope.clone(), self.target(&p));
-                self.rows = Some(Interest::view(rows, cx));
+                self.load_rows(&p, &tab, cx);
             }
         }
         cx.notify();
@@ -307,7 +387,9 @@ impl View {
 
     fn shown(&self, cx: &App) -> bool {
         let workspace = Workspace::get(cx);
-        workspace.scope().id() == self.scope.id() && workspace.shown() == Some(&self.doc)
+        crate::shell::active_view(cx) == Some(crate::shell::ShellView::Session)
+            && workspace.scope().id() == self.scope.id()
+            && workspace.shown() == Some(&self.doc)
     }
 
     fn stop_tui(&mut self, cx: &App) {
@@ -420,9 +502,64 @@ impl View {
 
     fn selected(&self, cx: &App) -> Option<&Row> {
         let row = self.selected.as_ref()?;
-        let rows = self.rows.as_ref()?.read(cx);
+        let rows = self.rows_res.as_ref()?.read(cx);
         (rows.error.is_none() && !rows.loading() && rows.value.as_ref()?.contains(row))
             .then_some(row)
+    }
+
+    fn selected_for_display(&self, cx: &App) -> Option<&Row> {
+        let row = self.selected.as_ref()?;
+        let rows = self.rows_res.as_ref()?.read(cx);
+        (rows.error.is_none() && rows.value.as_ref()?.contains(row)).then_some(row)
+    }
+
+    fn sync_detail(&mut self, body: &str, cx: &mut Context<Self>) {
+        if self.detail_md.as_ref().is_none_or(|(k, _)| k != body) {
+            let opts = MarkdownOptions {
+                breaks: true,
+                escape_html: true,
+                ..MarkdownOptions::default()
+            };
+            let md = cx.new(|cx| Markdown::new(body.to_owned(), opts, cx));
+            self.detail_md = Some((body.to_owned(), md));
+        }
+    }
+
+    fn open_row_url(&self, row: &Row, notify_missing: bool, cx: &mut App) -> bool {
+        let Some(field) = self
+            .current
+            .as_ref()
+            .and_then(|(_, tab)| tab.url.as_deref())
+        else {
+            return false;
+        };
+        if let Some(url) = row_url(row, field) {
+            cx.open_url(&url);
+            return true;
+        }
+        if notify_missing {
+            super::say("Selected row has no http(s) URL".into(), false, cx);
+        }
+        false
+    }
+
+    fn open_selected_url(&self, notify_missing: bool, cx: &mut App) -> bool {
+        let Some(row) = self.selected(cx) else {
+            if notify_missing {
+                super::say("Select a row first".into(), false, cx);
+            }
+            return false;
+        };
+        self.open_row_url(row, notify_missing, cx)
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        if e.keystroke.key == "enter" && self.open_selected_url(false, cx) {
+            cx.stop_propagation();
+        }
     }
 
     fn act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -490,8 +627,8 @@ impl View {
             .await;
             let _ = view.update(cx, |v, cx| {
                 v.busy = false;
-                if let Some(rows) = &v.rows {
-                    rows.refresh(cx);
+                if let Some(res) = &v.rows_res {
+                    res.update(cx, |r, cx| r.refresh(cx));
                 }
                 v.list.refresh(cx);
                 if let Err(e) = result {
@@ -552,6 +689,23 @@ impl gpui_kit::Render for View {
         if self.readonly {
             return content.child("Plugin commands are unavailable in archived tabs.");
         }
+        let detail_text = self
+            .current
+            .as_ref()
+            .and_then(|(_, tab)| tab.detail.as_deref())
+            .map(|field| {
+                self.selected_for_display(cx).map(|row| {
+                    row.get(field)
+                        .and_then(|v| (!v.is_null()).then(|| cell_text(v)))
+                        .unwrap_or_default()
+                })
+            });
+        if let Some(Some(body)) = &detail_text
+            && !body.trim().is_empty()
+        {
+            self.sync_detail(body, cx);
+        }
+
         let list = self.list.read(cx);
         let Some((_, tab)) = &self.current else {
             let message = list
@@ -580,12 +734,12 @@ impl gpui_kit::Render for View {
                 |_, _, cx| crate::settings::open(cx, "plugins"),
             ));
         };
-        let Some(rows) = &self.rows else {
+        let Some(rows_res) = &self.rows_res else {
             return content
                 .children(picker.map(|p| div().flex().items_center().child(p)))
                 .child(self.error.clone().unwrap_or_else(|| "Starting…".into()));
         };
-        let rows = rows.read(cx);
+        let rows = rows_res.read(cx);
         let mut toolbar = div()
             .flex()
             .flex_wrap()
@@ -598,8 +752,8 @@ impl gpui_kit::Render for View {
                 !self.busy,
                 cx,
                 |v, _, cx| {
-                    if let Some(rows) = &v.rows {
-                        rows.refresh(cx);
+                    if let Some(res) = &v.rows_res {
+                        res.update(cx, |r, cx| r.refresh(cx));
                     }
                     v.list.refresh(cx);
                 },
@@ -620,6 +774,24 @@ impl gpui_kit::Render for View {
                     .on_hint_click(cx.listener(move |v, _, w, cx| v.act(&id, w, cx)))
             });
             toolbar = toolbar.child(ui::disabled(button, !enabled).test_support());
+        }
+        if let Some(url_field) = tab.url.as_deref() {
+            let selected_url = self.selected(cx).and_then(|row| row_url(row, url_field));
+            let open_enabled = selected_url.is_some();
+            let open_tip = selected_url.as_ref().map_or_else(
+                || "Select a row with an http(s) URL to open".into(),
+                |url| format!("Open in browser: {url}"),
+            );
+            let open_button = ui::titled(
+                ui::quiet_button("plugin.row.open", "Open in browser", cx),
+                open_tip,
+            )
+            .when(!open_enabled, |b| b.opacity(0.5))
+            .when_some(selected_url, |b, url| {
+                b.tab_index(0)
+                    .on_hint_click(move |_, _, cx| cx.open_url(&url))
+            });
+            toolbar = toolbar.child(ui::disabled(open_button, !open_enabled).test_support());
         }
         let selected_label = self.selected(cx).map(|row| row_label(row, &tab.columns));
         let copy_enabled = selected_label.is_some();
@@ -658,51 +830,121 @@ impl gpui_kit::Render for View {
             .gap(space::MD)
             .px(space::SM)
             .children(columns.iter().map(|(_, title)| cell(title.clone())));
-        let color = theme(cx).selected;
-        let hover = theme(cx).hover;
-        content.child(heading).child(
+        let t = theme(cx);
+        let color = t.selected;
+        let hover = t.hover;
+        let rows_list = div()
+            .id("plugin.rows")
+            .test_support()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .role(Role::List)
+            .aria_label("Plugin rows")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .children(rows.iter().enumerate().map(|(i, row)| {
+                let click_value = row.clone();
+                let enter_value = row.clone();
+                let label = row_label(row, columns);
+                let selected = self.selected.as_ref() == Some(row);
+                let tip = label.clone();
+                ui::pressable(SharedString::from(format!("plugin.row.{i}")))
+                    .test_support()
+                    .role(Role::ListItem)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .tab_index(0)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .w_full()
+                    .gap(space::MD)
+                    .p(space::SM)
+                    .when(selected, |d| d.bg(color))
+                    .focus_visible(|d| d.bg(hover))
+                    .hover(|d| d.bg(hover))
+                    .on_hint_click(cx.listener(move |v, _, window, cx| {
+                        v.selected = Some(click_value.clone());
+                        window.focus(&v.focus, cx);
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                        if !e.keystroke.modifiers.modified() && e.keystroke.key == "enter" {
+                            v.selected = Some(enter_value.clone());
+                            if v.open_row_url(&enter_value, false, cx) {
+                                cx.stop_propagation();
+                            }
+                            cx.notify();
+                        }
+                    }))
+                    .children(
+                        columns
+                            .iter()
+                            .map(|(key, _)| cell(row.get(key).map(cell_text).unwrap_or_default())),
+                    )
+            }))
+            .when(rows.is_empty(), |d| d.child("No rows"));
+        let Some(selected_detail) = detail_text else {
+            return content.child(heading).child(rows_list);
+        };
+        let detail_body = match selected_detail {
+            Some(body) if !body.trim().is_empty() => self
+                .detail_md
+                .as_ref()
+                .map(|(_, md)| md.clone().into_any_element())
+                .unwrap_or_else(|| div().into_any_element()),
+            Some(_) => div()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child("No details.")
+                .into_any_element(),
+            None => div()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child("Select a row to view details.")
+                .into_any_element(),
+        };
+        content.child(
             div()
-                .id("plugin.rows")
-                .test_support()
-                .role(Role::List)
-                .aria_label("Plugin rows")
+                .flex()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .children(rows.iter().enumerate().map(|(i, row)| {
-                    let value = row.clone();
-                    let label = row_label(row, columns);
-                    let selected = self.selected.as_ref() == Some(row);
-                    let tip = label.clone();
-                    ui::pressable(SharedString::from(format!("plugin.row.{i}")))
+                .min_w_0()
+                .gap(space::MD)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .gap(space::SM)
+                        .child(heading)
+                        .child(rows_list),
+                )
+                .child(
+                    div()
+                        .id("plugin.detail")
                         .test_support()
-                        .role(Role::ListItem)
-                        .aria_label(label)
-                        .aria_selected(selected)
-                        .tab_index(0)
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                .build(window, cx)
-                        })
-                        .w_full()
-                        .gap(space::MD)
-                        .p(space::SM)
-                        .when(selected, |d| d.bg(color))
-                        .focus_visible(|d| d.bg(hover))
-                        .hover(|d| d.bg(hover))
-                        .on_hint_click(cx.listener(move |v, _, _, cx| {
-                            v.selected = Some(value.clone());
-                            cx.notify();
-                        }))
-                        .children(
-                            columns.iter().map(|(key, _)| {
-                                cell(row.get(key).map(cell_text).unwrap_or_default())
-                            }),
-                        )
-                }))
-                .when(rows.is_empty(), |d| d.child("No rows")),
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .border_l_1()
+                        .border_color(t.line)
+                        .pl(space::MD)
+                        .child(detail_body),
+                ),
         )
     }
+}
+
+fn row_url(row: &Row, field: &str) -> Option<String> {
+    let url = row.get(field)?.as_str()?.trim();
+    (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_owned())
 }
 
 fn row_label(row: &Row, columns: &[(String, String)]) -> String {
