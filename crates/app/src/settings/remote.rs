@@ -72,6 +72,7 @@ struct RemotePage {
     update_status: Option<(HostUpdateTarget, HostStatus)>,
     update_busy: bool,
     why_open: bool,
+    tty_open: bool,
     key_copied: bool,
     busy: bool,
     restarting: RestartPhase,
@@ -115,6 +116,7 @@ impl RemotePage {
             update_status: None,
             update_busy: false,
             why_open: false,
+            tty_open: false,
             key_copied: false,
             busy: false,
             restarting: RestartPhase::Idle,
@@ -722,20 +724,15 @@ impl Render for RemotePage {
                             .child(format!("Remote access on {}", self.host_name)),
                     )
                     .child(
-                        ui::signal_pill(
-                            "settings.remote.status",
-                            access_signal,
-                            access_label,
-                            cx,
-                        )
-                        .test_support()
-                        .aria_label(access_label),
+                        ui::signal_pill("settings.remote.status", access_signal, access_label, cx)
+                            .test_support()
+                            .aria_label(access_label),
                     ),
                 Some(
                     if cfg!(target_os = "linux") {
-                        "Windowless host process under `systemd --user`. Every paired client has full equal access."
+                        "Windowless host process under `systemd --user`."
                     } else {
-                        "Paired devices connect while Detached runs here. Every paired client has full equal access."
+                        "Paired devices connect while Detached runs here."
                     }
                     .into(),
                 ),
@@ -789,31 +786,23 @@ impl Render for RemotePage {
         };
         let copy_key_id = host_id.clone();
         let fp_tip = fp_text.clone();
-        let identity_box = ui::card(div(), cx)
-            .id("settings.remote.identity")
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .child(section_label("Host identity", cx))
-            .child(
+        let local_net = client_network(cx);
+        let host_net = self.info.as_ref().map(|i| &i.network);
+        let (path_signal, path_text, why_text) =
+            describe_path(active.as_ref(), &local_net, host_net, cx);
+        let why_label = if self.why_open { "Hide" } else { "Why?" };
+        let host_grid = if !enabled && !is_remote {
+            let id_row = item(
                 div()
                     .flex()
                     .min_w_0()
                     .items_center()
-                    .justify_between()
                     .gap(space::SM)
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(text::body())
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
                             .child(self.host_name.clone()),
                     )
                     .child(
@@ -823,17 +812,7 @@ impl Render for RemotePage {
                             .text_size(text::label())
                             .text_color(t.muted)
                             .child(format!("v{host_version}")),
-                    ),
-            )
-            .child(
-                ui::card_inset(div(), cx)
-                    .px(space::MD)
-                    .py(space::XS)
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
+                    )
                     .child(
                         div()
                             .id("settings.remote.hostFingerprint")
@@ -842,94 +821,53 @@ impl Render for RemotePage {
                             .tooltip(move |window, cx| {
                                 Tooltip::new(fp_tip.clone()).build(window, cx)
                             })
-                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_family(mono(cx))
                             .text_size(text::label())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
+                            .text_color(t.muted)
                             .child(fp_text),
-                    )
-                    .child(
-                        ui::quiet_button("settings.remote.copyKey", copy_label, cx)
-                            .justify_center()
-                            .min_w(ui::theme::remote::copy_key_min())
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label(copy_label)
-                            .when(copy_key_id.is_none(), |b| b.opacity(0.5))
-                            .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(key) = &copy_key_id {
-                                    this.copy_host_key(key.clone(), cx);
-                                }
-                            })),
                     ),
+                None,
+                cx,
             )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(mono(cx))
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(format!("iroh endpoint ed25519 · {short_key}")),
-            );
-
-        let local_net = client_network(cx);
-        let host_net = self.info.as_ref().map(|i| &i.network);
-        let (path_signal, path_text, why_text) =
-            describe_path(active.as_ref(), &local_net, host_net, cx);
-        let why_label = if self.why_open { "Hide" } else { "Why?" };
-        let connection_box = ui::card(div(), cx)
-            .id("settings.remote.connection")
+            .id("settings.remote.identity")
             .test_support()
-            .flex_1()
-            .min_w_0()
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .gap(space::SM)
             .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .child(section_label("Connection now", cx))
-                    .child(
-                        button(
-                            "settings.remote.testNetwork",
-                            "Test network…",
-                            true,
-                            cx,
-                            |this, w, cx| this.open_net_check(w, cx),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .child(
+                ui::quiet_button("settings.remote.copyKey", copy_label, cx)
+                    .justify_center()
+                    .min_w(ui::theme::remote::copy_key_min())
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(copy_label)
+                    .when(copy_key_id.is_none(), |b| b.opacity(0.5))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(key) = &copy_key_id {
+                            this.copy_host_key(key.clone(), cx);
+                        }
+                    })),
+            );
+            let conn_row = div()
+                .id("settings.remote.connection")
+                .test_support()
+                .flex()
+                .flex_col()
+                .child(
+                    item(
                         div()
                             .id("settings.remote.path")
                             .test_support()
                             .aria_label(path_text.clone())
                             .flex()
-                            .flex_1()
                             .min_w_0()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::body())
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(text::small())
                             .text_color(t.fg)
                             .child(ui::signal_dot(path_signal, cx))
-                            .child(div().flex_1().min_w_0().truncate().child(path_text)),
+                            .child(div().min_w_0().truncate().child(path_text)),
+                        None,
+                        cx,
                     )
                     .child(
                         ui::quiet_button("settings.remote.whyToggle", why_label, cx)
@@ -942,37 +880,208 @@ impl Render for RemotePage {
                                 this.why_open = !this.why_open;
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .child(button(
+                        "settings.remote.testNetwork",
+                        "Test network…",
+                        true,
+                        cx,
+                        |this, w, cx| this.open_net_check(w, cx),
+                    )),
+                )
+                .when(self.why_open, |d| {
+                    d.child(
+                        div().px(space::LG).pb(space::SM).child(
+                            ui::card_inset(div(), cx)
+                                .id("settings.remote.whyBox")
+                                .test_support()
+                                .aria_label(why_text.clone())
+                                .p(space::MD)
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .child(why_text),
+                        ),
+                    )
+                });
+            card(
+                None,
+                None,
+                [id_row.into_any_element(), conn_row.into_any_element()],
+                cx,
             )
-            .when(self.why_open, |d| {
-                d.child(
-                    ui::card_inset(div(), cx)
-                        .id("settings.remote.whyBox")
-                        .test_support()
-                        .aria_label(why_text.clone())
-                        .p(space::MD)
+        } else {
+            let identity_box = ui::card(div(), cx)
+                .id("settings.remote.identity")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .p(space::MD)
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .child(section_label("Host identity", cx))
+                .child(
+                    div()
                         .flex()
-                        .flex_col()
-                        .gap(space::XS)
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::body())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .child(self.host_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(mono(cx))
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .child(format!("v{host_version}")),
+                        ),
+                )
+                .child(
+                    ui::card_inset(div(), cx)
+                        .px(space::MD)
+                        .py(space::XS)
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .child(
+                            div()
+                                .id("settings.remote.hostFingerprint")
+                                .test_support()
+                                .aria_label(fp_text.clone())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(fp_tip.clone()).build(window, cx)
+                                })
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono(cx))
+                                .text_size(text::label())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .child(fp_text),
+                        )
+                        .child(
+                            ui::quiet_button("settings.remote.copyKey", copy_label, cx)
+                                .justify_center()
+                                .min_w(ui::theme::remote::copy_key_min())
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(copy_label)
+                                .when(copy_key_id.is_none(), |b| b.opacity(0.5))
+                                .on_hint_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(key) = &copy_key_id {
+                                        this.copy_host_key(key.clone(), cx);
+                                    }
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono(cx))
                         .text_size(text::label())
                         .text_color(t.muted)
-                        .child(why_text),
-                )
-            })
-            .child(
-                div()
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child("Starts on the fastest relay at once and upgrades to direct in the background; encrypted end to end."),
-            );
+                        .child(format!("iroh endpoint ed25519 · {short_key}")),
+                );
 
-        let host_grid = div()
-            .flex()
-            .min_w_0()
-            .gap(space::MD)
-            .items_stretch()
-            .child(identity_box)
-            .child(connection_box);
+            let connection_box = ui::card(div(), cx)
+                .id("settings.remote.connection")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .p(space::MD)
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .child(section_label("Connection now", cx))
+                        .child(button(
+                            "settings.remote.testNetwork",
+                            "Test network…",
+                            true,
+                            cx,
+                            |this, w, cx| this.open_net_check(w, cx),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .child(
+                            div()
+                                .id("settings.remote.path")
+                                .test_support()
+                                .aria_label(path_text.clone())
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(space::SM)
+                                .text_size(text::body())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .child(ui::signal_dot(path_signal, cx))
+                                .child(div().flex_1().min_w_0().truncate().child(path_text)),
+                        )
+                        .child(
+                            ui::quiet_button("settings.remote.whyToggle", why_label, cx)
+                                .justify_center()
+                                .min_w(ui::theme::remote::why_min())
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(why_label)
+                                .on_hint_click(cx.listener(|this, _, _, cx| {
+                                    this.why_open = !this.why_open;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(self.why_open, |d| {
+                    d.child(
+                        ui::card_inset(div(), cx)
+                            .id("settings.remote.whyBox")
+                            .test_support()
+                            .aria_label(why_text.clone())
+                            .p(space::MD)
+                            .flex()
+                            .flex_col()
+                            .gap(space::XS)
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .child(why_text),
+                    )
+                });
+
+            div()
+                .flex()
+                .min_w_0()
+                .gap(space::MD)
+                .items_stretch()
+                .child(identity_box)
+                .child(connection_box)
+        };
 
         // 3. Relays list card
         let active_relay_count = relays.owned.len() + usize::from(relays.public);
@@ -1123,11 +1232,9 @@ impl Render for RemotePage {
             .into_any_element(),
         );
 
-        let relay_footer = if active_relay_count == 0 {
-            "All relays are off — direct links only (same network or public IP). Turn Public relays on or add a server for anywhere access."
-        } else {
-            "Relay settings and measured availability are shown here. Only a live connection can identify its current route."
-        };
+        let relay_footer = (active_relay_count == 0).then(|| {
+            "All relays are off — direct links only (same network or public IP). Turn Public relays on or add a server for anywhere access.".into()
+        });
         if self.relay_changed {
             relay_rows.push(
                 item(
@@ -1200,7 +1307,7 @@ impl Render for RemotePage {
             .flex()
             .flex_col()
             .child(relay_header)
-            .child(card(None, Some(relay_footer.into()), relay_rows, cx));
+            .child(card(None, relay_footer, relay_rows, cx));
 
         // 4. Paired devices section
         let my_id = client_id(cx);
@@ -1400,47 +1507,66 @@ impl Render for RemotePage {
             .child(devices_header)
             .child(card(None, None, device_rows, cx));
 
-        // 5. Recovery on host TTY
-        let tty_card = ui::card(div(), cx)
-            .id("settings.remote.tty")
+        // 5. Recovery on host TTY (collapsed behind a disclosure row)
+        let tty_head = ui::pressable("settings.remote.tty")
             .test_support()
-            .aria_label("Recovery on host TTY: detached-cli devices, detached-cli pair, detached-cli revoke, detached-cli remote on")
-            .p(space::LG)
+            .role(Role::Button)
+            .aria_expanded(self.tty_open)
+            .aria_label("Recovery on host TTY")
             .flex()
-            .flex_col()
-            .gap(space::SM)
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
+            .min_h(ui::theme::settings::ROW_MIN_H)
+            .px(space::LG)
+            .py(space::SM)
+            .on_hint_click(cx.listener(|this, _, _, cx| {
+                this.tty_open = !this.tty_open;
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(space::MD)
-                    .child(section_label("Recovery on host TTY", cx))
-                    .child(
-                        div()
-                            .text_size(text::label())
-                            .text_color(t.muted)
-                            .child("Works without any paired device"),
-                    ),
+                    .gap(space::SM)
+                    .child(ui::tree::chevron(self.tty_open))
+                    .child(section_label("Recovery on host TTY", cx)),
             )
             .child(
-                ui::card_inset(div(), cx)
-                    .px(space::MD)
-                    .py(space::SM)
-                    .flex()
-                    .flex_wrap()
-                    .gap(space::MD)
-                    .font_family(mono(cx))
+                div()
                     .text_size(text::label())
-                    .text_color(t.fg)
-                    .child("detached-cli devices")
-                    .child(div().text_color(t.muted).child("·"))
-                    .child("detached-cli pair")
-                    .child(div().text_color(t.muted).child("·"))
-                    .child("detached-cli revoke <device>")
-                    .child(div().text_color(t.muted).child("·"))
-                    .child("detached-cli remote on"),
+                    .text_color(t.muted)
+                    .child("Works without any paired device"),
             );
+        let tty_card = ui::card(div(), cx)
+            .flex()
+            .flex_col()
+            .child(tty_head)
+            .when(self.tty_open, |d| {
+                d.child(
+                    div().px(space::LG).pb(space::MD).child(
+                        ui::card_inset(div(), cx)
+                            .id("settings.remote.tty.commands")
+                            .test_support()
+                            .aria_label("detached-cli devices · detached-cli pair · detached-cli revoke <device> · detached-cli remote on")
+                            .px(space::MD)
+                            .py(space::SM)
+                            .flex()
+                            .flex_wrap()
+                            .gap(space::MD)
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.fg)
+                            .child("detached-cli devices")
+                            .child(div().text_color(t.muted).child("·"))
+                            .child("detached-cli pair")
+                            .child(div().text_color(t.muted).child("·"))
+                            .child("detached-cli revoke <device>")
+                            .child(div().text_color(t.muted).child("·"))
+                            .child("detached-cli remote on"),
+                    ),
+                )
+            });
 
         // 6. Host actions (Update, Restart, Turn remote off)
         let host_service = is_remote || update::serving_host(cx);

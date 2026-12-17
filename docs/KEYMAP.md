@@ -153,6 +153,7 @@ scrolling or a focus change dismisses the labels.
 | `tour.welcome` | Show welcome tour | — | 0.9.3 | tour |
 | `tour.whatsNew` | What's new | — | 0.9.3 | tour |
 | `panel.jira` | Jira issues | Cmd+Shift+Space L | 0.9.3 | Jira |
+| `settings.project` | Project Settings… | — | 0.9.4 | Settings |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding of
 a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS Cmd+Shift+F

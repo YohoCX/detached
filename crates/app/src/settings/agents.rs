@@ -5,10 +5,11 @@ use detached_core::adapters::{self, CODEX, Cli, Config, CouncilStart, LoginStatu
 use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::agents::{Agents, Edit, Row, State};
@@ -54,6 +55,7 @@ pub(super) fn provider_page(
             scope,
             target,
             paths,
+            custom_open: [false; PROVIDERS.len()],
             loaded: false,
         }
     })
@@ -65,6 +67,7 @@ struct Page {
     target: Option<&'static str>,
     agents: Entity<Agents>,
     paths: [Entity<InputState>; PROVIDERS.len()],
+    custom_open: [bool; PROVIDERS.len()],
     loaded: bool,
     _agents: Subscription,
     _settings: Option<Subscription>,
@@ -248,13 +251,19 @@ impl Page {
             .filter(|_| on)
             .map(|v| format!("{c} {v}"));
         let header = div()
+            .id(el("header"))
+            .test_support()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(ui::space::MD)
-            .min_h(px(52.))
+            .min_h(theme::settings::ROW_MIN_H)
             .px(ui::space::LG)
-            .py(ui::space::MD)
+            .py(ui::space::SM)
+            .when(!on, |d| {
+                let tip: SharedString = cli.clone().into();
+                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
             .child(
                 labeled(el("name"), p.name)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -279,6 +288,9 @@ impl Page {
             }))
             .child(div().flex_1())
             .child(switch);
+        if !on {
+            return card(None, None, [header], cx);
+        }
         let cli = div()
             .id(el("cli"))
             .test_support()
@@ -289,8 +301,11 @@ impl Page {
                 Some(c) => d.child(path(el("found"), c.path.display().to_string(), cx)),
                 None => d.child(said),
             });
+        let show_path = self.custom_open[i]
+            || config.cli.get(id).is_some_and(|p| !p.trim().is_empty())
+            || !input.read(cx).value().trim().is_empty();
         let mut cli_actions = Vec::new();
-        if let Some(line) = login.filter(|_| on) {
+        if let Some(line) = login {
             cli_actions.push(
                 primary(el("login"), "Log in", true, cx, move |p, w, cx| {
                     p.run(id, false, &line, w, cx)
@@ -298,7 +313,7 @@ impl Page {
                 .into_any_element(),
             );
         }
-        if let Some(line) = adapters::installer(p).filter(|_| on && r.cli.is_none()) {
+        if let Some(line) = adapters::installer(p).filter(|_| r.cli.is_none()) {
             cli_actions.push(
                 primary(
                     el("installer"),
@@ -310,8 +325,23 @@ impl Page {
                 .into_any_element(),
             );
         }
+        if !show_path {
+            cli_actions.push(
+                button(
+                    el("customPath"),
+                    "Custom path…",
+                    true,
+                    cx,
+                    move |p, _, cx| {
+                        p.custom_open[i] = true;
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            );
+        }
         cli_actions.push(
-            button(el("rescan"), "Check again", on, cx, |p, _, cx| {
+            button(el("rescan"), "Check again", true, cx, |p, _, cx| {
                 send(&p.scope, Edit::Scan, cx)
             })
             .into_any_element(),
@@ -321,25 +351,44 @@ impl Page {
             0..=1 => cli_head.children(cli_actions),
             _ => ui::page::item_actions(cli_head, cli_actions),
         };
-        let path_row = item("Custom path", None, cx)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(theme::settings::custom_path_min())
-                    .max_w(theme::settings::custom_path_max())
-                    .child(ui::input(&input, cx).disabled(!on).id(el("path"))),
-            )
-            .child(button(el("save"), "Save", on, cx, move |p, _, cx| {
-                let path = input.read(cx).value().to_string();
-                send(&p.scope, Edit::Cli(id.into(), path), cx);
-            }));
-        let mut rows = vec![];
-        if has_adapter {
-            rows.push(adapter_row);
+        let mut rows = vec![header.into_any_element()];
+        if id == CODEX.id {
+            let scope = self.scope.clone();
+            rows.push(
+                item("Backend", None, cx)
+                    .child(
+                        ui::segmented(
+                            "agents.codex.backend",
+                            &[(false, "Direct"), (true, "codex-acp")],
+                            config.codex_acp,
+                            move |enabled, _, cx| send(&scope, Edit::CodexAdapter(enabled), cx),
+                            cx,
+                        )
+                        .test_support(),
+                    )
+                    .into_any_element(),
+            );
         }
-        rows.extend([cli_row, path_row]);
-        let rows = rows.into_iter().map(|r| r.when(!on, |r| r.opacity(0.45)));
-        card(None, None, std::iter::once(header).chain(rows), cx)
+        if has_adapter {
+            rows.push(adapter_row.into_any_element());
+        }
+        rows.push(cli_row.into_any_element());
+        if show_path {
+            let path_row = item("Custom path", None, cx)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(theme::settings::custom_path_min())
+                        .max_w(theme::settings::custom_path_max())
+                        .child(ui::input(&input, cx).id(el("path"))),
+                )
+                .child(button(el("save"), "Save", true, cx, move |p, _, cx| {
+                    let path = input.read(cx).value().to_string();
+                    send(&p.scope, Edit::Cli(id.into(), path), cx);
+                }));
+            rows.push(path_row.into_any_element());
+        }
+        card(None, None, rows, cx)
     }
 }
 
@@ -407,17 +456,6 @@ impl Render for Page {
         for ((i, r), switch) in a.rows.iter().enumerate().zip(switches) {
             if self.target.is_some_and(|target| r.provider.id != target) {
                 continue;
-            }
-            if r.provider.id == CODEX.id {
-                let scope = self.scope.clone();
-                let fallback = item("Codex backend", None, cx).child(ui::segmented(
-                    "agents.codex.backend",
-                    &[(false, "Direct"), (true, "codex-acp")],
-                    config.codex_acp,
-                    move |enabled, _, cx| send(&scope, Edit::CodexAdapter(enabled), cx),
-                    cx,
-                ));
-                page = page.child(fallback);
             }
             page = page.child(self.provider(i, r, a, &config, switch, cx));
         }

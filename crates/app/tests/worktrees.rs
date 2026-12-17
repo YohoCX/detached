@@ -330,24 +330,27 @@ fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut Te
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
     cx.update(|_, cx| settings::open(cx, "worktrees"));
     wait_until(cx, |cx| {
-        cx.find("settings.repoPicker").is_some() && cx.find("worktrees.branch").is_some()
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · api"))
+            && cx.find("worktrees.branch").is_some()
     });
 
-    cx.click("settings.repoPicker");
     let chosen = (0usize..4)
         .find(|&n| {
-            cx.find(("menu.item", n))
+            cx.find(("settings.nav.project", n))
                 .is_some_and(|e| e.label() == Some("web"))
         })
         .unwrap();
-    cx.click(("menu.item", chosen));
+    cx.click(("settings.nav.project", chosen));
     wait_until(cx, |cx| {
-        cx.find("settings.repoPicker")
-            .is_some_and(|e| e.label() == Some("web"))
+        cx.find("settings.project")
+            .is_some_and(|e| e.label() == Some("Project · web"))
     });
 
+    reveal_setting(cx, "worktrees.branch");
     cx.click("worktrees.branch");
     cx.input("web-wt");
+    reveal_setting(cx, "worktrees.create");
     cx.click("worktrees.create");
     wait_until(cx, |cx| listed_worktree(cx).is_some());
     assert!(

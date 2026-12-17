@@ -149,9 +149,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 crate::tour::Step {
                     target: "settings.knowledge",
                     title: "Agents read, never write",
-                    body: "Agents receive your knowledge base repos as read-only context and never write to them. Manage them or make one writable again here in Settings › Repository.",
+                    body: "Agents receive your knowledge base repos as read-only context and never write to them. Manage them or make one writable again here in Settings › Workspace settings.",
                     chord: None,
-                    prepare: Some(|w, cx| crate::tour::prepare_settings("repository", w, cx)),
+                    prepare: Some(|w, cx| crate::tour::prepare_settings("workspace", w, cx)),
                 },
             ],
         },

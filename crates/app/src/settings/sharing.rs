@@ -589,59 +589,77 @@ impl Page {
 
     fn limits(&self, cx: &Context<Self>) -> impl IntoElement {
         let fields = [
-            ("cap", "Concurrent members"),
-            ("stall", "Idle timeout in seconds"),
-            ("tool", "Tool timeout in seconds"),
+            ("cap", "Concurrent"),
+            ("stall", "Idle (s)"),
+            ("tool", "Tool (s)"),
         ];
-        let rows = self.limits.iter().zip(fields).map(|(input, (id, label))| {
-            item(label, None, cx).child(
-                div().w(px(120.)).child(
-                    ui::input(input, cx)
-                        .font_family(theme::mono(cx))
-                        .text_right()
-                        .id(SharedString::from(format!("sharing.limits.{id}"))),
-                ),
-            )
-        });
-        let save = item("Limits for Council runs", None, cx).child(button(
-            "sharing.limits.save",
-            "Save",
-            !self.busy,
-            cx,
-            |this, _, cx| {
-                let [cap, stall, tool] = this.limits.each_ref().map(|i| i.read(cx).value());
-                match (
-                    cap.trim().parse::<usize>(),
-                    stall.trim().parse::<u64>(),
-                    tool.trim().parse::<u64>(),
-                ) {
-                    (Ok(cap), Ok(stall), Ok(tool)) => {
-                        this.write("limits", cx, SharingEdit::Limits { cap, stall, tool });
-                    }
-                    _ => this.fail(
-                        "limits",
-                        "Enter whole numbers of zero or more for Council limits.",
-                        cx,
+        let inputs = self.limits.iter().zip(fields).map(|(input, (id, label))| {
+            div()
+                .flex()
+                .items_center()
+                .gap(ui::space::SM)
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(theme(cx).muted)
+                        .child(label),
+                )
+                .child(
+                    div().w(theme::settings::limit_input()).child(
+                        ui::input(input, cx)
+                            .font_family(theme::mono(cx))
+                            .text_right()
+                            .id(SharedString::from(format!("sharing.limits.{id}"))),
                     ),
-                }
-            },
-        ));
-        let rows = rows.chain([save]).map(IntoElement::into_any_element);
-        card(
-            Some("Council limits"),
-            None,
-            rows.chain(self.error("limits", cx)),
-            cx,
-        )
+                )
+        });
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(ui::space::MD)
+            .min_h(theme::settings::ROW_MIN_H)
+            .px(ui::space::LG)
+            .py(ui::space::SM)
+            .children(inputs)
+            .child(div().flex_1())
+            .child(button(
+                "sharing.limits.save",
+                "Save",
+                !self.busy,
+                cx,
+                |this, _, cx| {
+                    let [cap, stall, tool] = this.limits.each_ref().map(|i| i.read(cx).value());
+                    match (
+                        cap.trim().parse::<usize>(),
+                        stall.trim().parse::<u64>(),
+                        tool.trim().parse::<u64>(),
+                    ) {
+                        (Ok(cap), Ok(stall), Ok(tool)) => {
+                            this.write("limits", cx, SharingEdit::Limits { cap, stall, tool });
+                        }
+                        _ => this.fail(
+                            "limits",
+                            "Enter whole numbers of zero or more for Council limits.",
+                            cx,
+                        ),
+                    }
+                },
+            ));
+        let rows = [row.into_any_element()]
+            .into_iter()
+            .chain(self.error("limits", cx));
+        card(Some("Council limits"), None, rows, cx)
     }
 
-    fn accepted(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn accepted(&self, cx: &Context<Self>) -> Option<Div> {
         let items = Settings::in_scope(cx, &self.target.0)
             .map(store::accepted_items)
             .unwrap_or_default();
-        let empty = items
-            .is_empty()
-            .then(|| item(muted("No accepted items.", cx), None, cx));
+        let err = self.error("accepted", cx);
+        if items.is_empty() && err.is_none() {
+            return None;
+        }
         let rows = items.into_keys().enumerate().map(|(i, item_path)| {
             item(
                 path(("sharing.accepted.path", i), item_path.clone(), cx),
@@ -657,14 +675,9 @@ impl Page {
                     this.write("accepted", cx, SharingEdit::Revoke(item_path.clone()));
                 },
             ))
+            .into_any_element()
         });
-        let rows = rows.chain(empty).map(IntoElement::into_any_element);
-        card(
-            Some("Accepted items"),
-            None,
-            rows.chain(self.error("accepted", cx)),
-            cx,
-        )
+        Some(card(Some("Accepted items"), None, rows.chain(err), cx))
     }
 }
 
@@ -757,11 +770,13 @@ impl Render for Page {
                     .child(row.child(muted("Skill is no longer listed for this repository.", cx))),
             });
         }
-        let global = [
+        let mut global = vec![
             self.identities(&p, cx).into_any_element(),
             self.limits(cx).into_any_element(),
-            self.accepted(cx).into_any_element(),
         ];
+        if let Some(accepted) = self.accepted(cx) {
+            global.push(accepted.into_any_element());
+        }
         let Some((local, defaults, items)) = value else {
             if resource.is_some_and(|r| r.error.is_some()) {
                 return page

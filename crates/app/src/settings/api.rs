@@ -11,6 +11,7 @@ use super::{Close, GlobalOpener, GlobalPinnedRepo, Open, OpenTarget, Page, Pages
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     App,
+    Workspace,
     Modules,
     Repo,
 }
@@ -19,8 +20,9 @@ impl Group {
     pub(super) fn title(self) -> &'static str {
         match self {
             Group::App => "App",
+            Group::Workspace => "Workspace",
             Group::Modules => "Modules",
-            Group::Repo => "Repository",
+            Group::Repo => "Projects",
         }
     }
 }
@@ -84,6 +86,21 @@ pub fn open_repo(cx: &mut App, id: &'static str, repo: String) {
             cx.emit(Open(id, window, Some(OpenTarget::Repo(repo))));
         });
     }
+}
+
+/// Maps a worktree checkout path to its main repository; passes other paths through.
+pub(super) fn project_of(repo: String, cx: &App) -> String {
+    Workspace::get(cx)
+        .repos()
+        .iter()
+        .find(|r| r.path == repo)
+        .and_then(|r| r.worktree_of.clone())
+        .unwrap_or(repo)
+}
+
+/// Opens Settings on the project page for `repo` without changing `Workspace::current()`.
+pub fn open_project(cx: &mut App, repo: String) {
+    open_repo(cx, super::PROJECT_PAGE, project_of(repo, cx));
 }
 
 /// Switches pages inside an open Settings dialog without changing its pinned repo.

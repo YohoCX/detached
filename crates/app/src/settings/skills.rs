@@ -5,7 +5,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use kernel::calls::{Machine, Scope};
@@ -26,6 +26,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             repo: None,
             data: None,
             busy: false,
+            show_inactive: false,
             error: None,
             _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
         };
@@ -40,6 +41,7 @@ struct Page {
     repo: Option<String>,
     data: Option<Interest<Skills>>,
     busy: bool,
+    show_inactive: bool,
     error: Option<String>,
     _workspace: Subscription,
 }
@@ -170,22 +172,17 @@ impl Render for Page {
                         .child(s.name.clone()),
                 )
                 .child(tag("source", source(s.source), cx));
-            let first = description.lines().next().unwrap_or_default().to_string();
-            let row = item(
-                name,
-                Some(first.into()).filter(|d: &SharedString| !d.is_empty()),
-                cx,
-            )
-            .id(SharedString::from(format!(
-                "skills.{:?}.{}",
-                s.source, s.name
-            )))
-            .test_support()
-            .aria_label(aria)
-            .when(!tip.is_empty(), |r| {
-                r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)));
+            let row = item(name, None, cx)
+                .id(SharedString::from(format!(
+                    "skills.{:?}.{}",
+                    s.source, s.name
+                )))
+                .test_support()
+                .aria_label(aria)
+                .when(!tip.is_empty(), |r| {
+                    r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                })
+                .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)));
             let review = (!s.trusted && s.error.is_none() && s.overridden.is_none())
                 .then(|| {
                     let scope = match s.source {
@@ -226,7 +223,8 @@ impl Render for Page {
                 .chain(none.map(IntoElement::into_any_element)),
             cx,
         ));
-        let mut sources = vec![];
+        let mut active_sources = vec![];
+        let mut inactive_sources = vec![];
         for f in &value.folders {
             let word = match (f.on, f.present) {
                 (false, _) => Some("off"),
@@ -266,18 +264,53 @@ impl Render for Page {
                     t.on_hint_click(cx.listener(move |this, _, _, cx| this.read_agents(!on, cx)))
                 }));
             }
-            sources.push(row);
+            if word.is_none() || f.source == Source::Agents {
+                active_sources.push(row.into_any_element());
+            } else {
+                inactive_sources.push(row.into_any_element());
+            }
+        }
+        if !inactive_sources.is_empty() {
+            let count = inactive_sources.len();
+            let label = format!(
+                "{count} unavailable {}",
+                if count == 1 { "source" } else { "sources" }
+            );
+            active_sources.push(
+                ui::pressable("skills.folders.inactive")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_expanded(self.show_inactive)
+                    .aria_label(label.clone())
+                    .flex()
+                    .items_center()
+                    .gap(ui::space::SM)
+                    .min_h(ui::theme::settings::ROW_MIN_H)
+                    .px(ui::space::LG)
+                    .py(ui::space::SM)
+                    .text_size(ui::text::small())
+                    .text_color(theme(cx).muted)
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
+                        this.show_inactive = !this.show_inactive;
+                        cx.notify();
+                    }))
+                    .child(ui::tree::chevron(self.show_inactive))
+                    .child(label)
+                    .into_any_element(),
+            );
+            if self.show_inactive {
+                active_sources.extend(inactive_sources);
+            }
         }
         let about = "Where skills are read from, the first one winning a name.";
         let failed = self
             .error
             .clone()
             .map(|e| ui::page::error("skills.sources.error", e, cx));
-        let sources = sources.into_iter().map(IntoElement::into_any_element);
         page.child(card(
             Some("Sources"),
             Some(about.into()),
-            sources.chain(failed),
+            active_sources.into_iter().chain(failed),
             cx,
         ))
     }

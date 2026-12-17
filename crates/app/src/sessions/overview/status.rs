@@ -147,17 +147,30 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
             )
         });
+    let project_repo = member.clone().unwrap_or_else(|| {
+        repo.worktree_of
+            .clone()
+            .unwrap_or_else(|| repo.path.clone())
+    });
     ui::card(div(), cx)
         .id(("overview.repo", index))
-        .when_some(member, |d, repo| {
+        .when(member.is_some(), |d| {
             d.tab_index(0)
                 .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
-                .on_context_menu(move |_| {
-                    let repo = repo.clone();
-                    ui::Menu::default().item("Remove from session…", move |window, cx| {
+        })
+        .on_context_menu(move |_| {
+            let open_repo = project_repo.clone();
+            let menu = ui::Menu::default().item("Project settings…", move |_, cx| {
+                crate::settings::open_project(cx, open_repo.clone());
+            });
+            match member.clone() {
+                Some(repo) => menu
+                    .separator()
+                    .item("Remove from session…", move |window, cx| {
                         crate::sessions::provision::remove_member(repo.clone(), window, cx)
-                    })
-                })
+                    }),
+                None => menu,
+            }
         })
         .flex()
         .flex_col()

@@ -211,7 +211,7 @@ pub fn layout(
         .test_support()
         .flex()
         .flex_col()
-        .gap(space::XXL)
+        .gap(space::LG)
         .child(head)
 }
 
@@ -249,6 +249,7 @@ pub fn card<E: IntoElement>(
             .when(i > 0, |d| d.border_t_1().border_color(t.line))
             .child(r)
     });
+    let has_head = title.is_some() || about.is_some();
     div()
         .flex()
         .flex_col()
@@ -268,7 +269,7 @@ pub fn card<E: IntoElement>(
         }))
         .child(
             div()
-                .mt(space::MD)
+                .when(has_head, |d| d.mt(space::SM))
                 .flex()
                 .flex_col()
                 .rounded(radius::FIELD)
@@ -284,9 +285,9 @@ pub fn item(label: impl IntoElement, detail: Option<SharedString>, cx: &App) -> 
         .min_w_0()
         .items_center()
         .gap(space::LG)
-        .min_h(px(44.))
+        .min_h(super::theme::settings::ROW_MIN_H)
         .px(space::LG)
-        .py(space::MD)
+        .py(space::SM)
         .child(
             div()
                 .flex()

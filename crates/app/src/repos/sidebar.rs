@@ -942,6 +942,12 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool, read_only: bool) -> Menu {
             read_only: !read_only,
         },
     );
+    let project_settings = {
+        let r = repo.to_string();
+        move |_: &mut Window, cx: &mut App| {
+            crate::settings::open_project(cx, r.clone());
+        }
+    };
     let chat = repo.to_string();
     if read_only {
         return Menu::default()
@@ -950,6 +956,7 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool, read_only: bool) -> Menu {
             .separator()
             .item("Compare with Base Branch", compare)
             .separator()
+            .item("Project settings…", project_settings)
             .item("Make writable", toggle_ro)
             .separator()
             .item_if(
@@ -984,6 +991,7 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool, read_only: bool) -> Menu {
             }
         })
         .separator()
+        .item("Project settings…", project_settings)
         .item("Use as knowledge base", toggle_ro)
         .separator()
         .item_if(
