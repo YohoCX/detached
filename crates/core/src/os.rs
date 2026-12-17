@@ -123,6 +123,22 @@ pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
     Ok(p)
 }
 
+/// Canonicalizes the deepest existing ancestor of `path` so removed paths still match symlinks.
+pub fn real(path: &Path) -> PathBuf {
+    for parent in path.ancestors() {
+        if let Ok(real) = canonical(parent)
+            && let Ok(remainder) = path.strip_prefix(parent)
+        {
+            return if remainder.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(remainder)
+            };
+        }
+    }
+    path.into()
+}
+
 /// Makes a rename in `dir` durable; Windows opens no folder as a file and needs no such sync.
 pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
     match cfg!(unix) {

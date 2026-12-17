@@ -103,6 +103,10 @@ pub(super) fn edit_workspace(
         _ => scope.workspace.clone(),
     };
     let workspace = (!id.is_empty()).then(|| id.clone());
+    let removed_ws = match &edit {
+        WorkspaceEdit::Remove(id) => Some(id.clone()),
+        _ => None,
+    };
     let done = blocking::run(cx, move || {
         let repos = match edit {
             WorkspaceEdit::AddFolder(path) => {
@@ -136,6 +140,10 @@ pub(super) fn edit_workspace(
     cx.spawn(async move |cx| {
         let (id, list) = done.await?;
         cx.update(|cx| {
+            if let Some(ws) = removed_ws {
+                crate::chat::close_workspace(&ws, cx);
+                crate::session::history_changed(cx);
+            }
             if let Some(list) = list {
                 invalidate::listed(cx, workspace, list);
             } else {

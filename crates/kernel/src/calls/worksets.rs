@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use detached_core::api::{self, SessionBase};
@@ -408,27 +408,47 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
         EditSession::Archive(id) => Some(id.clone()),
         _ => None,
     };
+    let resumed = matches!(&edit, EditSession::Resume(_));
+    let dropped_path = match &edit {
+        EditSession::Drop { id, repo } => Workspace::get(cx)
+            .sessions_in(scope)
+            .iter()
+            .find(|s| s.id == *id)
+            .and_then(|s| {
+                s.members
+                    .iter()
+                    .find(|m| m.repo == *repo && m.claims_path())
+            })
+            .map(|m| PathBuf::from(&m.path)),
+        _ => None,
+    };
     let ws = scope.workspace.clone();
     let core = crate::core(cx).clone();
     let done = crate::blocking::run(cx, move || {
-        match edit {
-            EditSession::Adopt { name, paths } => sessions::adopt(&core, &ws, &name, &paths),
+        let set = match edit {
+            EditSession::Adopt { name, paths } => sessions::adopt(&core, &ws, &name, &paths)?,
             EditSession::Rename { id, name } => {
-                return sessions::rename(&core, &ws, &id, &name).map(|()| None);
+                return sessions::rename(&core, &ws, &id, &name).map(|()| (None, None));
             }
-            EditSession::AddExisting { id, path } => sessions::add_existing(&core, &ws, &id, &path),
-            EditSession::Archive(id) => sessions::archive(&core, &ws, &id),
-            EditSession::Resume(id) => sessions::resume(&core, &ws, &id, false),
-            EditSession::Drop { id, repo } => sessions::drop_member(&core, &ws, &id, &repo),
+            EditSession::AddExisting { id, path } => {
+                sessions::add_existing(&core, &ws, &id, &path)?
+            }
+            EditSession::Archive(id) => sessions::archive(&core, &ws, &id)?,
+            EditSession::Resume(id) => sessions::resume(&core, &ws, &id, false)?,
+            EditSession::Drop { id, repo } => sessions::drop_member(&core, &ws, &id, &repo)?,
             EditSession::Assemble { .. } | EditSession::Tasks { .. } | EditSession::Delete(_) => {
                 unreachable!("dispatched above")
             }
-        }
-        .map(Some)
+        };
+        let dropped = dropped_path.map(|path| {
+            let real = detached_core::os::real(&path);
+            (path, real)
+        });
+        Ok((Some(set), dropped))
     });
     let scope = scope.clone();
     cx.spawn(async move |cx| {
-        let set = done.await?;
+        let (set, dropped) = done.await?;
         cx.update(|cx| {
             workset::publish(&scope, set.as_ref(), cx);
             if let Some(id) = archived {
@@ -440,6 +460,11 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
                 for c in &chats {
                     chat::close(c, cx);
                 }
+                session::history_changed(cx);
+            } else if let Some(root) = dropped {
+                chat::close_under(&scope, vec![root], cx);
+                session::history_changed(cx);
+            } else if resumed {
                 session::history_changed(cx);
             }
         });
@@ -551,6 +576,19 @@ pub(super) fn run(
     let Some(repo) = repo.map(str::to_owned) else {
         return Task::ready(Err(Error::Other("Select at least one repository".into())));
     };
+    let expected_remove: Vec<(String, PathBuf)> = match &run {
+        RunWorkset::Change {
+            repos,
+            action: Change::Remove { expected, .. },
+            ..
+        } => expected
+            .iter()
+            .filter(|m| repos.contains(&m.repo) && m.claims_path())
+            .map(|m| (m.repo.clone(), PathBuf::from(&m.path)))
+            .collect(),
+        _ => vec![],
+    };
+    let is_resume = matches!(&run, RunWorkset::Resume(_));
     let ws = scope.workspace.clone();
     let done = Activity::global(cx).update(cx, |activity, cx| {
         activity.run_tagged(
@@ -558,7 +596,23 @@ pub(super) fn run(
             (&repo, label),
             Some(tag),
             move |core, op, progress| {
-                core.op(op, |cancel| run_job(core, &ws, run, cancel, progress))
+                let outcome = core.op(op, |cancel| run_job(core, &ws, run, cancel, progress))?;
+                let removed: Vec<_> = expected_remove
+                    .into_iter()
+                    .filter(|(repo, _)| {
+                        outcome
+                            .set
+                            .members
+                            .iter()
+                            .find(|m| m.repo == *repo)
+                            .is_none_or(|m| m.stage == sessions::Stage::Removed)
+                    })
+                    .map(|(_, path)| {
+                        let real = detached_core::os::real(&path);
+                        (path, real)
+                    })
+                    .collect();
+                Ok((outcome, removed))
             },
             cx,
         )
@@ -567,10 +621,17 @@ pub(super) fn run(
     cx.spawn(async move |cx| {
         let outcome = done.await;
         cx.update(|cx| {
-            let saved = outcome.as_ref().ok().filter(|r| !r.discarded);
-            workset::publish(&scope, saved.map(|r| &r.set), cx);
+            let saved = outcome.as_ref().ok().filter(|(r, _)| !r.discarded);
+            workset::publish(&scope, saved.map(|(r, _)| &r.set), cx);
+            if let Ok((_, removed)) = &outcome {
+                let refresh_history = !removed.is_empty() || is_resume;
+                chat::close_under(&scope, removed.clone(), cx);
+                if refresh_history {
+                    session::history_changed(cx);
+                }
+            }
         });
-        outcome.map(|outcome| Reply::Workset(WorksetReply::Ran(outcome)))
+        outcome.map(|(outcome, _)| Reply::Workset(WorksetReply::Ran(outcome)))
     })
 }
 
@@ -945,5 +1006,58 @@ mod tests {
                 .contains("a shell is open")
         );
         host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(other.as_str())));
+    }
+
+    #[gpui::test]
+    fn failed_worktree_removal_keeps_its_live_chat_open(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let wt = sb.path("dirty-wt");
+        let wt_str = wt.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "dirty-branch", &wt_str]);
+        sb.state
+            .add_folder(None, repo.display().to_string())
+            .unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let set = sessions::adopt(&sb.state, &ws, "Dirty", std::slice::from_ref(&wt_str)).unwrap();
+        std::fs::write(wt.join("untracked.txt"), "wip").unwrap();
+
+        let state = Arc::new(sb.state);
+        let _dir = sb.dir;
+        cx.update(|cx| crate::init(state.clone(), cx));
+        let scope = Scope::local(ws.clone());
+        crate::wait_until(cx, |cx| {
+            Workspace::get(cx)
+                .sessions_in(scope.id())
+                .iter()
+                .any(|s| s.id == set.id)
+        });
+        let expected = set.members.clone();
+        let live =
+            cx.update(|cx| chat::local(ws.clone(), set.id.clone(), wt_str.clone(), 0, vec![], cx));
+        let run = cx.update(|cx| {
+            scope.run_workset(
+                cx,
+                format!("workset.{}", set.id),
+                RunWorkset::Change {
+                    id: set.id.clone(),
+                    repos: vec![expected[0].repo.clone()],
+                    action: Change::Remove {
+                        force: false,
+                        drop_member: false,
+                        expected,
+                    },
+                },
+            )
+        });
+        let outcome = cx.foreground_executor().block_test(run).unwrap();
+        assert!(outcome.set.members[0].error.is_some());
+        assert_ne!(outcome.set.members[0].stage, sessions::Stage::Removed);
+        cx.read(|cx| {
+            assert!(
+                chat::find(scope.id(), &set.id, &wt_str, 0, cx).is_some_and(|c| c == live),
+                "failed removal must keep live chat open"
+            );
+        });
     }
 }

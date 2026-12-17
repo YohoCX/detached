@@ -772,6 +772,7 @@ pub(crate) fn remove_with_provider(
     if let Err(e) = secrets::clear_worktree(state, &canonical) {
         progress(&format!("Could not clear worktree overrides: {e}"));
     }
+    let _ = crate::chat_index::archive_paths(state, &[path.to_path_buf(), os::real(&canonical)]);
     let above = path.ancestors().skip(1);
     if let Some(root) = above
         .clone()

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -71,12 +71,23 @@ fn read(core: &AppState) -> Result<BTreeMap<String, Entry>> {
 
 pub fn index(core: &AppState) -> BTreeMap<String, Entry> {
     if !core.data_dir.join(HOMED).exists() {
-        _ = edit(core, |_| {});
+        _ = edit(core, |all| {
+            archive_missing(all);
+        });
     }
-    let pending = core.pending_chat_owners.lock().unwrap();
-    let mut all = read(core).unwrap_or_default();
-    for (id, owner) in pending.iter() {
-        set_owner(&mut all, id, owner);
+    let mut all = {
+        let pending = core.pending_chat_owners.lock().unwrap();
+        let mut all = read(core).unwrap_or_default();
+        for (id, owner) in pending.iter() {
+            set_owner(&mut all, id, owner);
+        }
+        all
+    };
+    if has_missing(&all) {
+        if let Ok(saved) = edit_when(core, archive_missing) {
+            return saved;
+        }
+        archive_missing(&mut all);
     }
     all
 }
@@ -91,6 +102,109 @@ pub fn retry_pending(core: &AppState) {
 pub fn archive(core: &AppState, id: &str, archived: bool) -> Result<()> {
     edit(core, |all| {
         all.entry(id.into()).or_default().archived = archived
+    })
+    .map(drop)
+}
+
+pub fn archive_session(
+    core: &AppState,
+    workspace: &str,
+    session: &str,
+    folders: &[PathBuf],
+) -> Result<()> {
+    let roots = roots(folders);
+    archive_where(core, |e| {
+        e.home
+            .as_ref()
+            .is_some_and(|h| h.workspace == workspace && h.session == session)
+            || e.cwd.as_deref().is_some_and(|cwd| matches_any(cwd, &roots))
+    })
+}
+
+pub fn archive_paths(core: &AppState, folders: &[PathBuf]) -> Result<()> {
+    let roots = roots(folders);
+    if roots.is_empty() {
+        return Ok(());
+    }
+    archive_where(core, |e| {
+        e.cwd.as_deref().is_some_and(|cwd| matches_any(cwd, &roots))
+    })
+}
+
+pub fn archive_workspace(core: &AppState, workspace: &str, folders: &[PathBuf]) -> Result<()> {
+    let roots = roots(folders);
+    archive_where(core, |e| {
+        e.home.as_ref().is_some_and(|h| h.workspace == workspace)
+            || e.cwd.as_deref().is_some_and(|cwd| matches_any(cwd, &roots))
+    })
+}
+
+pub fn unarchive_session(core: &AppState, workspace: &str, session: &str) -> Result<()> {
+    edit_when(core, |all| {
+        let mut changed = false;
+        for e in all.values_mut() {
+            if e.archived
+                && e.home
+                    .as_ref()
+                    .is_some_and(|h| h.workspace == workspace && h.session == session)
+                && e.cwd.as_deref().is_none_or(|cwd| !cwd_gone(cwd))
+            {
+                e.archived = false;
+                changed = true;
+            }
+        }
+        changed
+    })
+    .map(drop)
+}
+
+fn cwd_gone(cwd: &str) -> bool {
+    let p = Path::new(cwd);
+    p.is_absolute() && !p.is_dir()
+}
+
+fn has_missing(all: &BTreeMap<String, Entry>) -> bool {
+    all.values()
+        .any(|e| !e.archived && e.cwd.as_deref().is_some_and(cwd_gone))
+}
+
+fn archive_missing(all: &mut BTreeMap<String, Entry>) -> bool {
+    let mut changed = false;
+    for e in all.values_mut() {
+        if !e.archived && e.cwd.as_deref().is_some_and(cwd_gone) {
+            e.archived = true;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn roots(folders: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    folders
+        .iter()
+        .filter(|f| !f.as_os_str().is_empty())
+        .map(|f| (f.clone(), crate::os::real(f)))
+        .collect()
+}
+
+fn matches_any(cwd: &str, roots: &[(PathBuf, PathBuf)]) -> bool {
+    let raw = Path::new(cwd);
+    let real = crate::os::real(raw);
+    roots
+        .iter()
+        .any(|(r, real_r)| raw.starts_with(r) || real.starts_with(real_r))
+}
+
+fn archive_where(core: &AppState, pred: impl Fn(&Entry) -> bool) -> Result<()> {
+    edit_when(core, |all| {
+        let mut changed = false;
+        for e in all.values_mut() {
+            if !e.archived && pred(e) {
+                e.archived = true;
+                changed = true;
+            }
+        }
+        changed
     })
     .map(drop)
 }
@@ -204,6 +318,16 @@ fn edit(
     core: &AppState,
     f: impl FnOnce(&mut BTreeMap<String, Entry>),
 ) -> Result<BTreeMap<String, Entry>> {
+    edit_when(core, |all| {
+        f(all);
+        true
+    })
+}
+
+fn edit_when(
+    core: &AppState,
+    f: impl FnOnce(&mut BTreeMap<String, Entry>) -> bool,
+) -> Result<BTreeMap<String, Entry>> {
     std::fs::create_dir_all(&core.data_dir)?;
     let held = std::fs::File::options()
         .read(true)
@@ -222,10 +346,12 @@ fn edit(
     if unhomed {
         find_homes(core, &mut all);
     }
-    f(&mut all);
-    crate::store::atomic(&core.data_dir.join(FILE), &serde_json::to_vec(&all)?)?;
-    pending.clear();
-    if unhomed {
+    let changed = f(&mut all);
+    if changed || !pending.is_empty() || (unhomed && !all.is_empty()) {
+        crate::store::atomic(&core.data_dir.join(FILE), &serde_json::to_vec(&all)?)?;
+        pending.clear();
+    }
+    if unhomed && (changed || !all.is_empty()) {
         _ = std::fs::write(homed, b"");
     }
     Ok(all)
@@ -326,5 +452,100 @@ mod tests {
             super::index(&sb.state)["a"].cwd.as_deref(),
             Some("/scratch")
         );
+    }
+
+    #[test]
+    fn on_load_archives_entries_whose_cwd_is_gone_and_persists_them() {
+        let sb = Sandbox::new();
+        let live = sb.path("live");
+        let gone = sb.path("gone");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
+        // Existing install: HOMED already present before orphans accumulated.
+        std::fs::write(sb.state.data_dir.join(super::HOMED), b"").unwrap();
+        let seeded = serde_json::json!({
+            "ag": {"owner": "antigravity", "cwd": gone.display().to_string()},
+            "cl": {"owner": "claude", "cwd": gone.display().to_string()},
+            "cx": {"owner": "codex", "cwd": gone.display().to_string()},
+            "live": {"owner": "antigravity", "cwd": live.display().to_string()},
+            "nocwd": {"owner": "claude"},
+        });
+        std::fs::write(sb.state.data_dir.join(super::FILE), seeded.to_string()).unwrap();
+
+        let all = super::index(&sb.state);
+        assert!(all["ag"].archived);
+        assert!(all["cl"].archived);
+        assert!(all["cx"].archived);
+        assert!(!all["live"].archived);
+        assert!(!all["nocwd"].archived);
+
+        let disk: std::collections::BTreeMap<String, super::Entry> =
+            serde_json::from_slice(&std::fs::read(sb.state.data_dir.join(super::FILE)).unwrap())
+                .unwrap();
+        assert!(disk["ag"].archived && disk["cl"].archived && disk["cx"].archived);
+        assert!(!disk["live"].archived && !disk["nocwd"].archived);
+    }
+
+    #[test]
+    fn archive_session_paths_and_workspace_match_homing_and_subfolders_component_wise() {
+        let sb = Sandbox::new();
+        let wt = sb.path("wt");
+        let sub = wt.join("sub");
+        let sibling = sb.path("wt-other");
+        let shared = sb.path("shared");
+        for p in [&wt, &sub, &sibling, &shared] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let home = |ws: &str, s: &str, p: &str| Home {
+            workspace: ws.into(),
+            session: s.into(),
+            provider: Some(p.into()),
+            ..Home::default()
+        };
+        super::created_in(&sb.state, "s-ag", "antigravity", wt.to_str()).unwrap();
+        super::place(
+            &sb.state,
+            "s-ag",
+            wt.to_str().unwrap(),
+            home("w1", "s1", "antigravity"),
+        )
+        .unwrap();
+        super::created_in(&sb.state, "s-cl", "claude", sub.to_str()).unwrap();
+        super::created_in(&sb.state, "s-cx", "codex", shared.to_str()).unwrap();
+        super::place(
+            &sb.state,
+            "s-cx",
+            shared.to_str().unwrap(),
+            home("w1", "s1", "codex"),
+        )
+        .unwrap();
+        super::created_in(&sb.state, "sib", "antigravity", sibling.to_str()).unwrap();
+        super::created_in(&sb.state, "w2", "claude", shared.to_str()).unwrap();
+        super::place(
+            &sb.state,
+            "w2",
+            shared.to_str().unwrap(),
+            home("w2", "main", "claude"),
+        )
+        .unwrap();
+
+        super::archive_session(&sb.state, "w1", "s1", std::slice::from_ref(&wt)).unwrap();
+        let all = super::index(&sb.state);
+        assert!(all["s-ag"].archived && all["s-cl"].archived && all["s-cx"].archived);
+        assert!(!all["sib"].archived && !all["w2"].archived);
+
+        std::fs::remove_dir_all(&wt).unwrap();
+        super::unarchive_session(&sb.state, "w1", "s1").unwrap();
+        let all = super::index(&sb.state);
+        // Only the chat whose cwd still exists unarchives on session resume.
+        assert!(all["s-ag"].archived && !all["s-cx"].archived);
+
+        super::archive_workspace(&sb.state, "w1", &[]).unwrap();
+        let all = super::index(&sb.state);
+        assert!(all["s-cx"].archived);
+        assert!(!all["w2"].archived);
+
+        super::archive_paths(&sb.state, &[std::path::PathBuf::new()]).unwrap();
+        assert!(!super::index(&sb.state)["w2"].archived);
     }
 }

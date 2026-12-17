@@ -4923,6 +4923,7 @@ impl ChatView {
                     .on_hint_click(cx.listener(move |this, _, window, cx| {
                         let chat = this.session.read(cx);
                         if chat.is_mirror()
+                            || !Path::new(&cwd).is_dir()
                             || super::session::has_draft(&this.session, cx)
                             || !chat.is_new(cx)
                             || super::open(cx)

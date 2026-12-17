@@ -771,22 +771,31 @@ fn position(set: &Workset, repo: &str) -> Result<usize> {
 }
 
 pub fn archive(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
-    let _guard = lock(core)?;
-    let path = path(core, ws, id)?;
-    let mut set = load(&path)?;
-    active(&set)?;
-    for member in set.members.iter_mut().filter(|m| m.claims_path()) {
-        if let Some((tree, registration)) = checkout(core, member) {
-            member.branch = tree.branch;
-            member.bind(registration)?;
-        } else if !present(Path::new(&member.path)) {
-            member.stage = Stage::Removed;
-            member.state = MemberState::Removed;
-            member.error = None;
+    let (set, folders) = {
+        let _guard = lock(core)?;
+        let path = path(core, ws, id)?;
+        let mut set = load(&path)?;
+        active(&set)?;
+        let mut folders = Vec::new();
+        for member in set.members.iter_mut().filter(|m| m.claims_path()) {
+            folders.push(PathBuf::from(&member.path));
+            if let Some((tree, registration)) = checkout(core, member) {
+                member.branch = tree.branch;
+                member.bind(registration)?;
+            } else if !present(Path::new(&member.path)) {
+                member.stage = Stage::Removed;
+                member.state = MemberState::Removed;
+                member.error = None;
+            }
         }
-    }
-    set.archived = Some(crate::os::now());
-    save(&path, &set)?;
+        if let Some(root) = chat_root(core, ws, &set.id) {
+            folders.push(root);
+        }
+        set.archived = Some(crate::os::now());
+        save(&path, &set)?;
+        (set, folders)
+    };
+    let _ = crate::chat_index::archive_session(core, ws, id, &folders);
     Ok(set)
 }
 
@@ -1020,58 +1029,70 @@ pub fn remove_checked(
 }
 
 pub fn drop_member(core: &AppState, ws: &str, id: &str, repo: &str) -> Result<Workset> {
-    let _guard = lock(core)?;
-    let path = path(core, ws, id)?;
-    let mut set = load(&path)?;
-    active(&set)?;
-    let i = position(&set, repo)?;
-    set.members.remove(i);
-    save(&path, &set)?;
+    let (set, removed) = {
+        let _guard = lock(core)?;
+        let path = path(core, ws, id)?;
+        let mut set = load(&path)?;
+        active(&set)?;
+        let i = position(&set, repo)?;
+        let removed = set.members.remove(i);
+        save(&path, &set)?;
+        (set, removed)
+    };
+    if removed.claims_path() {
+        let _ = crate::chat_index::archive_paths(core, &[PathBuf::from(removed.path)]);
+    }
     Ok(set)
 }
 
 pub fn resume(core: &AppState, ws: &str, id: &str, recreate: bool) -> Result<Workset> {
-    let _guard = lock(core)?;
-    let path = path(core, ws, id)?;
-    let mut set = load(&path)?;
-    if set.archived.is_none() {
-        return Err(Error::Other("This session is already open".into()));
-    }
-    let mut missing = false;
-    for m in &mut set.members {
-        if let Some(owner) = other_owner(core, id, &m.path)? {
-            return Err(Error::Other(format!("Worktree path reserved by {owner}")));
+    let (set, reopened) = {
+        let _guard = lock(core)?;
+        let path = path(core, ws, id)?;
+        let mut set = load(&path)?;
+        if set.archived.is_none() {
+            return Err(Error::Other("This session is already open".into()));
         }
-        match checkout(core, m) {
-            Some((tree, registration)) if holds_claim(core, m) => {
-                m.branch = tree.branch;
-                m.bind(registration)?;
-                if m.stage == Stage::Removing {
-                    m.stage = Stage::Ready;
+        let mut missing = false;
+        for m in &mut set.members {
+            if let Some(owner) = other_owner(core, id, &m.path)? {
+                return Err(Error::Other(format!("Worktree path reserved by {owner}")));
+            }
+            match checkout(core, m) {
+                Some((tree, registration)) if holds_claim(core, m) => {
+                    m.branch = tree.branch;
+                    m.bind(registration)?;
+                    if m.stage == Stage::Removing {
+                        m.stage = Stage::Ready;
+                    }
                 }
+                _ if m.claims_path() && present(Path::new(&m.path)) => {
+                    return Err(Error::Other(format!(
+                        "{} has a different worktree registration",
+                        m.path
+                    )));
+                }
+                _ if m.stage != Stage::Pending => {
+                    m.stage = Stage::Removed;
+                    m.state = MemberState::Removed;
+                    missing = true;
+                }
+                _ => {}
             }
-            _ if m.claims_path() && present(Path::new(&m.path)) => {
-                return Err(Error::Other(format!(
-                    "{} has a different worktree registration",
-                    m.path
-                )));
-            }
-            _ if m.stage != Stage::Pending => {
-                m.stage = Stage::Removed;
-                m.state = MemberState::Removed;
-                missing = true;
-            }
-            _ => {}
         }
+        if missing && !recreate {
+            return Err(Error::Other(
+                "Confirm recreating the missing worktrees".into(),
+            ));
+        }
+        if !missing {
+            set.archived = None;
+        }
+        save(&path, &set)?;
+        (set, !missing)
+    };
+    if reopened {
+        let _ = crate::chat_index::unarchive_session(core, ws, id);
     }
-    if missing && !recreate {
-        return Err(Error::Other(
-            "Confirm recreating the missing worktrees".into(),
-        ));
-    }
-    if !missing {
-        set.archived = None;
-    }
-    save(&path, &set)?;
     Ok(set)
 }

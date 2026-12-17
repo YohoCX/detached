@@ -515,11 +515,13 @@ impl AppState {
 
     /// Drops workspace `id` from the settings; its folders and repos stay where they are.
     pub fn remove_workspace(&self, id: String) -> Result<()> {
+        let folders = crate::sessions::workspace_folders(self, &id);
         self.update_field("workspaces", |s| {
             s.workspaces.retain(|w| w.id != id);
             crate::knowledge::prune_workspace(s, &id);
-        })
-        .map(drop)
+        })?;
+        let _ = crate::chat_index::archive_workspace(self, &id, &folders);
+        Ok(())
     }
 
     pub fn set_repo_account(&self, repo: String, account_id: Option<String>) -> Result<Settings> {

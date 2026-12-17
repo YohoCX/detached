@@ -144,7 +144,7 @@ fn records(mut reader: impl BufRead) -> impl Iterator<Item = Result<Value>> {
 }
 
 fn real(path: &Path) -> PathBuf {
-    os::canonical(path).unwrap_or_else(|_| path.into())
+    os::real(path)
 }
 
 pub(super) fn past(
