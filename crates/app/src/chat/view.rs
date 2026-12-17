@@ -18,11 +18,12 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, Entity,
-    EntityId, ExternalPaths, FocusHandle, FontWeight, Global, ImageFormat, InteractiveElement,
-    IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement, Pixels,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task,
-    WeakEntity, Window, canvas, div, list, prelude::FluentBuilder, px, relative, transparent_black,
+    Anchor, AnyElement, AnyView, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div,
+    Entity, EntityId, ExternalPaths, FocusHandle, FontWeight, Global, ImageFormat,
+    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton,
+    ParentElement, Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Subscription, Task, WeakEntity, Window, canvas, div, list, prelude::FluentBuilder, px,
+    relative, transparent_black,
 };
 
 use detached_core::docs::Need;
@@ -369,6 +370,8 @@ impl ChatView {
                 cx.notify();
             }),
             cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
+            cx.observe_global::<super::Chats>(|_, cx| cx.notify()),
+            kernel::council::live::observe_runs(cx),
             cx.observe(&agents, |_, _, cx| cx.notify()),
             cx.on_focus_in(&composer_focus, window, |_, _, cx| cx.notify()),
             cx.on_focus_out(&composer_focus, window, |_, _, _, cx| cx.notify()),
@@ -969,26 +972,40 @@ impl ChatView {
         }
     }
 
-    fn checkout_label(&self, cx: &App) -> impl IntoElement + use<> {
+    fn checkout_label(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let s = self.session.read(cx);
         let name = super::label(&s.repo, cx);
+        if !crate::shell::is_chat_only(window, cx) {
+            let w = Workspace::get(cx);
+            let tab = super::tab_title(&s.repo, s.number, cx);
+            if name == w.session_name() || name == tab.as_ref() {
+                return None;
+            }
+        }
         let icon = if s.checkouts.iter().any(|r| r.path == s.repo) {
             Icon::Repo
         } else {
             Icon::Folder
         };
-        div()
-            .id("chat.checkout")
-            .test_support()
-            .aria_label(name.clone())
-            .flex()
-            .min_w_0()
-            .items_center()
-            .gap(space::XS)
-            .text_size(text::small())
-            .text_color(theme(cx).muted)
-            .child(icon.size(px(12.)))
-            .child(div().min_w_0().truncate().child(name))
+        let path = SharedString::from(s.repo.clone());
+        Some(
+            div()
+                .id("chat.checkout")
+                .test_support()
+                .aria_label(name.clone())
+                .aria_description(path.clone())
+                .tooltip(move |window, cx| tooltip(path.clone(), window, cx))
+                .flex()
+                .flex_none()
+                .min_w_0()
+                .items_center()
+                .gap(space::XS)
+                .text_size(text::small())
+                .text_color(theme(cx).muted)
+                .child(icon.size(control::SMALL_ICON))
+                .child(div().min_w_0().truncate().child(name))
+                .into_any_element(),
+        )
     }
 
     fn textarea(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1075,14 +1092,15 @@ impl ChatView {
             )
     }
 
-    /// One row under the text: Agent, titled Model, Effort and Permissions, More, then the 5-hour and weekly limits
-    /// and Send or Stop. Narrower, Week goes into More, then Model and Effort.
+    /// One row under the text: provider (before turn 1), Model, Effort, Permissions, More, compact context,
+    /// low quota warnings, Workers (when a named session has workers), and Send/Stop.
     fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let chat = self.session.read(cx);
         let terminal = chat.terminal;
         let s = chat.current().map(|s| s.read(cx));
         let p = chat.provider;
+        let is_new = chat.is_new(cx);
         let pick = |setting: Setting| {
             let (session, me) = (self.session.clone(), self.me.clone());
             move |window: &mut Window, cx: &mut App| {
@@ -1108,6 +1126,17 @@ impl ChatView {
         let preset = Settings::in_scope(cx, chat.scope())
             .map(Preset::read)
             .unwrap_or_default();
+        let account = s
+            .filter(|s| !matches!(s.state, State::Ended(_)))
+            .and_then(|s| s.account.as_ref())
+            .or_else(|| preset.providers.get(p.id)?.account.as_ref());
+        let locked_provider = (!is_new).then(|| match account {
+            Some(a) => match &a.email {
+                Some(e) => format!("{} · {} · {e}", p.name, a.plan),
+                None => format!("{} · {}", p.name, a.plan),
+            },
+            None => p.name.to_string(),
+        });
         let models = match s.map(|s| &s.models[..]) {
             Some(m) if !m.is_empty() => m,
             _ => preset.models(p.id),
@@ -1164,24 +1193,40 @@ impl ChatView {
                 }
                 None => &[],
             });
-        let has_week = limits.iter().any(|l| l.name == "Week");
-        let has_5h = limits.iter().any(|l| l.name == "5h");
+        let low_limit = |l: &&detached_core::backend::Limit| l.used.clamp(0., 100.) >= 90.;
+        let has_week = limits.iter().any(|l| l.name == "Week" && low_limit(&l));
+        let has_5h = limits.iter().any(|l| l.name == "5h" && low_limit(&l));
         let fallback_limit = (!has_week && !has_5h)
             .then(|| {
                 limits
                     .iter()
+                    .filter(low_limit)
                     .find(|l| l.name.eq_ignore_ascii_case(&model))
-                    .or_else(|| limits.first())
+                    .or_else(|| limits.iter().find(low_limit))
                     .map(|l| l.name.as_str())
             })
             .flatten();
+        let ws = Workspace::get(cx);
+        let target = chat.owner().map_or_else(|| ws.session_id(), |(_, id)| id);
+        let tab_only = ws
+            .sessions_in(chat.scope())
+            .iter()
+            .any(|s| s.id == target && s.tab_only());
+        let named_session = target != detached_core::sessions::MAIN && !tab_only;
+        let worker_count = if named_session {
+            super::board::cards(chat.scope(), target, cx).len()
+        } else {
+            0
+        };
         let end_extra = size::end_item()
             * (usize::from(chat.can_stop(cx) && online)
                 + usize::from(online && chat.can_restart(cx))
                 + usize::from(terminal)) as f32;
         let w = (self.bar_width - end_extra).max(px(0.));
-        let show_inline = w >= size::inline();
+        let provider_w = if is_new { size::provider_min() } else { px(0.) };
+        let show_inline = w >= size::inline() + provider_w;
         let mut used = size::bar_base()
+            + provider_w
             + if efforts.is_empty() {
                 px(0.)
             } else {
@@ -1197,24 +1242,25 @@ impl ChatView {
                 false
             }
         };
-        let mut show_ctx = take(show_inline && high_ctx && w >= size::week(), ctx_w);
+        let mut show_ctx = take(show_inline && high_ctx, ctx_w);
+        let show_workers = take(
+            show_inline && worker_count > 0,
+            size::end_item() + size::GAP,
+        );
         let show_week = take(
             show_inline && has_week && w >= size::week(),
-            size::limit_week(),
+            size::limit_week() + size::GAP,
         );
         let show_5h = take(
             show_inline && has_5h && (!has_week || show_week) && w >= size::five_hour(),
-            size::limit_5h(),
+            size::limit_5h() + size::GAP,
         );
         let show_fallback = take(
             show_inline && fallback_limit.is_some() && w >= size::week(),
-            size::limit_model(),
+            size::limit_model() + size::GAP,
         );
         if !show_ctx {
-            show_ctx = take(
-                show_inline && usage_vals.is_some() && w >= size::week(),
-                ctx_w,
-            );
+            show_ctx = take(show_inline && usage_vals.is_some(), ctx_w);
         }
         let mut more = DrawnMenu::default();
         let mut inline = vec![];
@@ -1225,7 +1271,7 @@ impl ChatView {
             }
         } else {
             let menu = (!models.is_empty()).then(|| add_models(DrawnMenu::default()));
-            inline.push(("chat.model", "Model", model, None, menu));
+            inline.push(("chat.model", "Model", model, locked_provider.clone(), menu));
             if !efforts.is_empty() {
                 let label = effort.map_or_else(|| "Default".into(), effort_label);
                 let menu = Some(add_efforts(DrawnMenu::default()));
@@ -1236,21 +1282,31 @@ impl ChatView {
             "chat.mode",
             "Permissions",
             mode.mode.label().into(),
-            Some(mode.about),
+            Some(mode.about.to_owned()),
             Some(modes),
         );
         let ctx = usage_vals.filter(|_| show_ctx).map(|(used, max)| {
             let pct = (used * 100 / max) as f32;
-            let label = format!("{} / {} ({pct:.0}%)", tokens(used), tokens(max));
-            ui::metric(label.clone(), size::ctx_min(), cx)
+            let short = format!("{pct:.0}%");
+            let full =
+                SharedString::from(format!("{} / {} ({pct:.0}%)", tokens(used), tokens(max)));
+            let tip = SharedString::from(format!("Context: {full}"));
+            div()
                 .id("chat.ctx")
                 .test_support()
-                .aria_label(SharedString::from(label))
+                .aria_label(full)
+                .aria_description(tip.clone())
+                .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_end()
+                .min_w(size::ctx_min())
                 .h(size::control())
+                .font_family(theme::mono(cx))
+                .whitespace_nowrap()
                 .text_color(if high_ctx { t.warning } else { t.muted })
+                .child(short.clone().test_text(short))
         });
         let usage = s.and_then(|s| {
             let (used, max) = s.usage.filter(|(_, max)| *max > 0)?;
@@ -1298,7 +1354,7 @@ impl ChatView {
                     .id(("chat.usage.part", i))
                     .test_support()
                     .aria_label(tip.clone())
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1331,25 +1387,42 @@ impl ChatView {
                     .children(parts),
             )
         });
-        let in_bar = |l: &&detached_core::backend::Limit| match l.name.as_str() {
-            "Week" => show_week,
-            "5h" => show_5h,
-            name if show_fallback && fallback_limit == Some(name) => true,
-            _ => false,
+        let in_bar = |l: &&detached_core::backend::Limit| {
+            low_limit(l)
+                && match l.name.as_str() {
+                    "Week" => show_week,
+                    "5h" => show_5h,
+                    name if show_fallback && fallback_limit == Some(name) => true,
+                    _ => false,
+                }
         };
         let windows = limits
             .iter()
             .filter(in_bar)
             .map(|l| ui::quota_meter(l, ui::QuotaLayout::Inline, cx))
             .collect::<Vec<_>>();
-        let hidden_limit_warn = limits
-            .iter()
-            .any(|l| !in_bar(&l) && l.used.clamp(0., 100.) >= 90.);
+        let hidden_limit_warn = limits.iter().any(|l| !in_bar(&l) && low_limit(&l));
         let more_warn = (high_ctx && !show_ctx) || hidden_limit_warn;
         let limits = limits.iter().filter_map(|l| {
             let shown_inline = in_bar(&l);
             (!shown_inline || l.resets.is_some())
                 .then(|| ui::quota_meter(l, ui::QuotaLayout::Menu { shown_inline }, cx))
+        });
+        let provider_info = locked_provider.map(|info| {
+            let aria = account.map_or_else(|| p.name.to_owned(), |a| a.plan.clone());
+            let tip = SharedString::from(info.clone());
+            div()
+                .id("chat.more.provider")
+                .test_support()
+                .aria_label(SharedString::from(aria))
+                .aria_description(tip.clone())
+                .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+                .min_w_0()
+                .w_full()
+                .truncate()
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(info.clone().test_text(info))
         });
         let meters = div()
             .flex()
@@ -1359,6 +1432,7 @@ impl ChatView {
             .gap(size::GAP)
             .text_size(text::small())
             .text_color(t.muted)
+            .children(provider_info)
             .children(usage)
             .children(limits);
         let more = self.messages(more, cx);
@@ -1371,12 +1445,40 @@ impl ChatView {
                 super::command(&session, ChatAction::SaveDefaults, cx);
                 me.update(cx, |this, cx| this.focus(window, cx)).ok();
             });
+        if named_session && !show_workers {
+            let chat = self.session.clone();
+            let label = if worker_count > 0 {
+                format!("Workers ({worker_count})")
+            } else {
+                "Workers".into()
+            };
+            more = more.item(label, move |window, cx| {
+                crate::sessions::open_workers_for_chat(&chat, window, cx);
+            });
+        }
         if chat.can_continue_in_terminal(cx) {
             let chat = self.session.clone();
             more = more.item("Continue in terminal", move |window, cx| {
                 super::session::continue_in_terminal(&chat, window, cx);
             });
         }
+        let workers = show_workers.then(|| {
+            let label = format!("Workers {worker_count}");
+            ui::titled_action(
+                ui::quiet_button("chat.workers.open", label.clone(), cx)
+                    .h(size::control())
+                    .px(size::CONTROL_PAD)
+                    .text_size(text::small()),
+                label,
+                "chat.workers",
+            )
+            .test_support()
+            .flex_none()
+            .on_hint_click(cx.listener(|this, _, window, cx| {
+                let chat = this.session.clone();
+                crate::sessions::open_workers_for_chat(&chat, window, cx);
+            }))
+        });
         let empty = self.composer_empty(cx);
         let stop = (chat.can_stop(cx) && online).then(|| {
             ui::titled_action(ui::button("chat.stop", "Stop", cx), "Stop", "chat.stop")
@@ -1468,7 +1570,7 @@ impl ChatView {
             .overflow_hidden()
             .items_center()
             .gap(size::GAP)
-            .child(provider)
+            .children(provider)
             .children(pickers);
         let left = div()
             .flex()
@@ -1485,6 +1587,7 @@ impl ChatView {
             .gap(size::GAP)
             .children(ctx)
             .children(windows)
+            .children(workers)
             .children(stop)
             .children(restart)
             .when(terminal, |bar| {
@@ -1509,9 +1612,17 @@ impl ChatView {
             .child(end)
     }
 
-    fn provider(&self, preset: &Preset, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn provider(
+        &self,
+        preset: &Preset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let t = theme(cx);
         let chat = self.session.read(cx);
+        if !chat.is_new(cx) {
+            return None;
+        }
         let p = chat.provider;
         let account = chat
             .current()
@@ -1530,17 +1641,14 @@ impl ChatView {
             .flex()
             .flex_none()
             .when_some(account, |d, a| {
-                let tip = match &a.email {
+                let tip = SharedString::from(match &a.email {
                     Some(e) => format!("{} · {e}", a.plan),
                     None => a.plan.clone(),
-                };
+                });
                 d.aria_label(SharedString::from(a.plan.clone()))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
             })
             .child(name);
-        if !chat.is_new(cx) {
-            return label.px(size::CONTROL_PAD).into_any_element();
-        }
         if chat.is_mirror() {
             let config = kernel::chat::provider_config_in(chat.scope(), cx);
             let menu = detached_core::adapters::PROVIDERS
@@ -1553,8 +1661,8 @@ impl ChatView {
                     })
                     .checked(p.id == provider.id)
                 });
-            return menu
-                .button(
+            return Some(
+                menu.button(
                     "chat.host.provider",
                     ui::icon_button("chat.provider.pick", label, cx),
                     window,
@@ -1562,7 +1670,8 @@ impl ChatView {
                 )
                 .anchor(Anchor::BottomLeft)
                 .flex_none()
-                .into_any_element();
+                .into_any_element(),
+            );
         }
         let rows = provider_rows(cx);
         let manage = rows.len();
@@ -1652,39 +1761,41 @@ impl ChatView {
                 cx.listener(move |this, _, window, cx| this.choose_provider(i, window, cx)),
             )
         };
-        ui::popup(
-            "chat.provider.menu",
-            trigger,
-            selected.map(|_| {
-                div()
-                    .id("chat.provider.options")
-                    .test_support()
-                    .role(Role::Menu)
-                    .flex()
-                    .flex_1()
-                    .flex_col()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(size::GAP)
-                    .min_w(size::menu())
-                    .children(
-                        rows.into_iter()
-                            .enumerate()
-                            .map(|(i, (o, status, enabled))| {
-                                row(i, o.name, status, enabled, Some(i) == current)
-                            }),
-                    )
-                    .child(div().h(size::LINE).my(size::GAP).bg(t.line))
-                    .child(row(manage, "Manage agents…", "", true, false))
-                    .into_any_element()
-            }),
-            self.close_menu(),
-            window,
-            cx,
+        Some(
+            ui::popup(
+                "chat.provider.menu",
+                trigger,
+                selected.map(|_| {
+                    div()
+                        .id("chat.provider.options")
+                        .test_support()
+                        .role(Role::Menu)
+                        .flex()
+                        .flex_1()
+                        .flex_col()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(size::GAP)
+                        .min_w(size::menu())
+                        .children(
+                            rows.into_iter()
+                                .enumerate()
+                                .map(|(i, (o, status, enabled))| {
+                                    row(i, o.name, status, enabled, Some(i) == current)
+                                }),
+                        )
+                        .child(div().h(size::LINE).my(size::GAP).bg(t.line))
+                        .child(row(manage, "Manage agents…", "", true, false))
+                        .into_any_element()
+                }),
+                self.close_menu(),
+                window,
+                cx,
+            )
+            .anchor(Anchor::BottomLeft)
+            .flex_none()
+            .into_any_element(),
         )
-        .anchor(Anchor::BottomLeft)
-        .flex_none()
-        .into_any_element()
     }
 
     fn close_menu(&self) -> impl Fn(&mut Window, &mut App) + use<> {
@@ -4430,119 +4541,58 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn footer(&self, has_rows: bool, cx: &App) -> Option<AnyElement> {
+    fn footer(&self, cx: &App) -> Option<AnyElement> {
         let t = theme(cx);
         let chat = self.session.read(cx);
-        let s = chat.current().map(|s| s.read(cx));
-        let busy = s.as_ref().is_some_and(|s| s.busy());
-        let has_tasks = s.as_ref().is_some_and(|s| !s.tasks.is_empty());
-        if !has_rows && !busy && !has_tasks {
+        let s = chat.current().map(|s| s.read(cx))?;
+        if s.tasks.is_empty() {
             return None;
         }
-        let stops = super::connected(chat, cx)
-            && s.as_ref()
-                .is_some_and(|s| !s.lacks.contains(&Piece::StopTask));
-        let tasks: Vec<_> = s
-            .as_ref()
-            .into_iter()
-            .flat_map(|s| {
-                s.tasks.iter().enumerate().map(|(i, task)| {
-                    let (chat, entry, id) = (
-                        self.session.clone(),
-                        s.entry_id().to_owned(),
-                        task.id.clone(),
-                    );
-                    div()
-                        .id(("chat.task", i))
-                        .test_support()
-                        .aria_label(SharedString::from(format!(
-                            "Background: {}",
-                            task.description
-                        )))
-                        .flex()
-                        .items_center()
-                        .gap(space::MD)
-                        .h(size::control())
-                        .overflow_hidden()
-                        .text_size(text::small())
-                        .child(ui::icon_slot(ui::spinner(t.muted)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(t.muted)
-                                .child(task.description.clone()),
-                        )
-                        .when(stops, |d| {
-                            d.child(
-                                ui::button(("chat.task.stop", i), "Stop", cx)
-                                    .test_support()
-                                    .on_hint_click(move |_, _, cx| {
-                                        super::command(
-                                            &chat,
-                                            ChatAction::StopTask {
-                                                entry: entry.clone(),
-                                                task: id.clone(),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                            )
-                        })
-                })
-            })
-            .collect();
-        let working = s.as_ref().filter(|s| s.busy()).map(|s| {
-            let status = if s.is_waiting() {
-                "Waiting for your response".into()
-            } else if s.state == State::Starting {
-                "Starting agent".into()
-            } else {
-                s.items
-                    .iter()
-                    .skip(s.history)
-                    .rev()
-                    .take_while(|item| !matches!(item, Item::End { .. }))
-                    .find_map(|item| match item {
-                        Item::Tool(tool)
-                            if matches!(
-                                tool.status.as_deref(),
-                                Some("pending" | "in_progress")
-                            ) =>
-                        {
-                            let summary = tool_summary_in(tool, Some(&s.spec.repo), Some(96));
-                            (!summary.is_empty()).then_some(summary)
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| "Working".into())
-            };
-            let icon = if s.is_waiting() {
-                Icon::Question.size(control::SMALL_ICON).into_any_element()
-            } else {
-                ui::spinner(t.accent).into_any_element()
-            };
-            let status = SharedString::from(status);
+        let stops = super::connected(chat, cx) && !s.lacks.contains(&Piece::StopTask);
+        let tasks = s.tasks.iter().enumerate().map(|(i, task)| {
+            let (chat, entry, id) = (
+                self.session.clone(),
+                s.entry_id().to_owned(),
+                task.id.clone(),
+            );
             div()
-                .id("chat.working")
+                .id(("chat.task", i))
                 .test_support()
-                .aria_label(status.clone())
+                .aria_label(SharedString::from(format!(
+                    "Background: {}",
+                    task.description
+                )))
                 .flex()
                 .items_center()
-                .min_w_0()
-                .w_full()
                 .gap(space::MD)
-                .h_full()
+                .h(size::control())
+                .overflow_hidden()
                 .text_size(text::small())
-                .text_color(t.muted)
-                .child(ui::icon_slot(icon))
+                .child(ui::icon_slot(ui::spinner(t.muted)))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(status.clone().test_text(status)),
+                        .text_color(t.muted)
+                        .child(task.description.clone()),
                 )
+                .when(stops, |d| {
+                    d.child(
+                        ui::button(("chat.task.stop", i), "Stop", cx)
+                            .test_support()
+                            .on_hint_click(move |_, _, cx| {
+                                super::command(
+                                    &chat,
+                                    ChatAction::StopTask {
+                                        entry: entry.clone(),
+                                        task: id.clone(),
+                                    },
+                                    cx,
+                                );
+                            }),
+                    )
+                })
         });
         Some(
             div()
@@ -4550,16 +4600,71 @@ impl ChatView {
                 .flex_col()
                 .gap(space::SM)
                 .children(tasks)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(size::status())
-                        .overflow_hidden()
-                        .children(working),
-                )
                 .into_any_element(),
         )
+    }
+
+    fn working_overlay(&self, cx: &App) -> Option<AnyElement> {
+        let t = theme(cx);
+        let chat = self.session.read(cx);
+        let s = chat.current().map(|s| s.read(cx))?;
+        if !s.busy() {
+            return None;
+        }
+        let status = if s.is_waiting() {
+            "Waiting for your response".into()
+        } else if s.state == State::Starting {
+            "Starting agent".into()
+        } else {
+            s.items
+                .iter()
+                .skip(s.history)
+                .rev()
+                .take_while(|item| !matches!(item, Item::End { .. }))
+                .find_map(|item| match item {
+                    Item::Tool(tool)
+                        if matches!(tool.status.as_deref(), Some("pending" | "in_progress")) =>
+                    {
+                        let summary = tool_summary_in(tool, Some(&s.spec.repo), Some(96));
+                        (!summary.is_empty()).then_some(summary)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| "Working".into())
+        };
+        let icon = if s.is_waiting() {
+            Icon::Question.size(control::SMALL_ICON).into_any_element()
+        } else {
+            ui::spinner(t.accent).into_any_element()
+        };
+        let status = SharedString::from(status);
+        let pill = div()
+            .id("chat.working")
+            .test_support()
+            .aria_label(status.clone())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .max_w_full()
+            .overflow_hidden()
+            .gap(space::SM)
+            .h(size::status())
+            .px(space::MD)
+            .rounded(radius::PILL)
+            .bg(t.popover_bg)
+            .border_1()
+            .border_color(t.panel_edge)
+            .shadow(t.shadow.clone())
+            .text_size(text::small())
+            .text_color(t.muted)
+            .child(ui::icon_slot(icon))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(status.clone().test_text(status)),
+            );
+        Some(pill.into_any_element())
     }
 
     fn suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -5473,7 +5578,10 @@ impl Render for ChatView {
             std::cmp::Ordering::Equal => {}
         }
         let has_rows = !rows.is_empty();
+        let row_count = rows.len();
         let empty = (!has_rows).then(|| self.empty(cx));
+        let working = self.working_overlay(cx);
+        let working_clearance = working.is_some();
         let list_h = self.list.viewport_bounds().size.height;
         let ask_pane_h = if list_h > Pixels::ZERO {
             list_h
@@ -5495,6 +5603,9 @@ impl Render for ChatView {
                 .flex()
                 .justify_center()
                 .px(size::INSET)
+                .when(working_clearance && ix + 1 == row_count, |d| {
+                    d.pb(size::status() + space::MD)
+                })
                 .child(
                     div()
                         .w_full()
@@ -5528,7 +5639,48 @@ impl Render for ChatView {
                 }))
         });
         let removed = self.queue_removed_toasts(cx);
-        let overlays = (latest.is_some() || removed.is_some()).then(|| {
+        let bottom_row = match (working, latest) {
+            (Some(working), Some(latest)) => Some(
+                div()
+                    .w_full()
+                    .max_w(size::CONVERSATION)
+                    .min_w_0()
+                    .flex()
+                    .items_end()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(working),
+                    )
+                    .child(latest.flex_none())
+                    .child(div().flex_1().min_w_0()),
+            ),
+            (Some(working), None) => Some(
+                div()
+                    .w_full()
+                    .max_w(size::CONVERSATION)
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .child(working),
+            ),
+            (None, Some(latest)) => Some(
+                div()
+                    .w_full()
+                    .max_w(size::CONVERSATION)
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(latest),
+            ),
+            (None, None) => None,
+        };
+        let overlays = (bottom_row.is_some() || removed.is_some()).then(|| {
             div()
                 .absolute()
                 .bottom(space::MD)
@@ -5539,7 +5691,7 @@ impl Render for ChatView {
                 .flex_col()
                 .items_center()
                 .gap(space::XS)
-                .children(latest)
+                .children(bottom_row)
                 .children(removed)
         });
         let me_transcript = self.me.clone();
@@ -5582,6 +5734,7 @@ impl Render for ChatView {
                             .w_full()
                             .max_w(size::CONVERSATION)
                             .min_w_0()
+                            .when(working_clearance, |d| d.pb(size::status() + space::MD))
                             .child(empty),
                     ),
                 None => d.child(rows.size_full()),
@@ -5613,7 +5766,6 @@ impl Render for ChatView {
             .size_full()
             .bg(t.panel_bg)
             .child(measure_panel)
-            .child(self.workers_header(cx))
             .child(transcript);
         let panel_h = if self.panel_height > Pixels::ZERO {
             self.panel_height
@@ -5621,7 +5773,7 @@ impl Render for ChatView {
             window.viewport_size().height
         };
         let has_review = self.session.read(cx).review.is_some();
-        let footer = self.footer(has_rows, cx);
+        let footer = self.footer(cx);
         let suggestions = self.suggestions(cx);
         let queue_rows = self.queue_rows(cx);
         let chips = self.chips(window, cx);
@@ -5711,7 +5863,7 @@ impl Render for ChatView {
                     .overflow_hidden()
                     .gap(size::PAD)
                     .children(stack)
-                    .child(div().flex_none().child(self.checkout_label(cx)))
+                    .children(self.checkout_label(window, cx))
                     .child(
                         div()
                             .id("chat.composer")
@@ -5771,40 +5923,6 @@ impl Render for ChatView {
     }
 }
 
-impl ChatView {
-    fn workers_header(&self, cx: &Context<Self>) -> Div {
-        let t = theme(cx);
-        div()
-            .flex()
-            .flex_none()
-            .justify_end()
-            .px(space::MD)
-            .py(space::XS)
-            .border_b_1()
-            .border_color(t.line)
-            .child(ui::key_hints::hint_button(
-                Button::new("chat.workers.open")
-                    .accessibility_label("Workers")
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .h(ui::theme::control::height())
-                    .px(space::MD)
-                    .rounded(radius::ITEM)
-                    .text_size(text::small())
-                    .text_color(t.fg)
-                    .hover(|s| s.bg(t.hover))
-                    .focus_visible(|s| s.bg(t.active_bg))
-                    .child("Workers"),
-                "Workers",
-                true,
-                cx.listener(|this, _, window, cx| {
-                    let chat = this.session.clone();
-                    crate::sessions::open_workers_for_chat(&chat, window, cx);
-                }),
-            ))
-    }
-}
-
 pub(super) struct Unavailable;
 
 impl Render for Unavailable {
@@ -5820,12 +5938,16 @@ fn unavailable(cx: &App) -> Div {
         .child("Chat unavailable")
 }
 
-/// A picker in the bar: its muted title and its value, opening `menu` into the pane.
+fn tooltip(tip: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+}
+
+/// A picker in the bar: its value only, with its title and details in `aria_label` and hover tooltip.
 fn picker(
     id: &'static str,
     title: &'static str,
     value: String,
-    tip: Option<&'static str>,
+    tip: Option<String>,
     menu: Option<DrawnMenu>,
     window: &mut Window,
     cx: &mut App,
@@ -5833,16 +5955,20 @@ fn picker(
     let t = theme(cx);
     // Only a model's name is long enough to need cutting.
     let shrink = id == "chat.model";
-    let tip = tip
-        .map(SharedString::from)
-        .or_else(|| shrink.then(|| SharedString::from(value.clone())));
-    let trigger = ui::icon_button(id, div().flex_none().child(title), cx)
+    let hover: SharedString = match tip {
+        Some(detail) => format!("{title}: {value} · {detail}").into(),
+        None => format!("{title}: {value}").into(),
+    };
+    let value_el = div()
+        .min_w_0()
+        .truncate()
+        .text_color(t.fg)
+        .child(value.clone().test_text(value.clone()));
+    let trigger = ui::icon_button(id, value_el, cx)
         .role(Role::Button)
         .aria_label(title)
-        .aria_description(SharedString::from(value.clone()))
-        .when_some(tip, |b, tip| {
-            b.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
+        .aria_description(SharedString::from(value))
+        .tooltip(move |window, cx| tooltip(hover.clone(), window, cx))
         .test_support()
         .h(size::control())
         .px(size::CONTROL_PAD)
@@ -5853,13 +5979,6 @@ fn picker(
                 .overflow_hidden()
                 .max_w(size::model_max())
         })
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(t.fg)
-                .child(value.clone().test_text(value)),
-        )
         .children(menu.is_some().then(|| Icon::Down.size(size::CHEVRON)));
     match menu {
         Some(menu) => (menu.button(

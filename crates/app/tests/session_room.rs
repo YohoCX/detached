@@ -1280,6 +1280,10 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
         )))
         .is_none()
     );
+    assert_eq!(
+        label(app, "chat.workers.open").as_deref(),
+        Some("Workers 5")
+    );
     app.click("chat.workers.open");
     let worker_card = SharedString::from(format!("room.board.card.{worker}"));
     wait_until(app, |app| {
