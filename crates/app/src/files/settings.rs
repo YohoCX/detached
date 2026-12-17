@@ -2,9 +2,9 @@ use detached_core::git::files::{self, TreeSettings};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, IntoElement, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::{Activity, Notice, ToastAction};
 use kernel::calls::{FileSettingsEdit, Scope, ScopeId, WriteOutcome};
@@ -342,25 +342,30 @@ impl Render for Page {
                 .font_family(theme::mono(cx))
                 .text_size(text::small())
                 .child(name.clone());
-            item(shown, Some("Hidden in every repository".into()), cx).child(button(
-                SharedString::from(format!("files.hidden.remove.{i}")),
-                "Show again",
-                !self.busy,
-                cx,
-                move |this, window, cx| {
-                    this.write(
-                        HIDDEN,
-                        FileSettingsEdit::Hidden {
-                            pattern: name.clone(),
-                            add: false,
-                        },
-                        window,
-                        cx,
-                    );
-                },
-            ))
+            item(shown, None, cx)
+                .id(SharedString::from(format!("files.hidden.row.{i}")))
+                .test_support()
+                .child(button(
+                    SharedString::from(format!("files.hidden.remove.{i}")),
+                    "Show again",
+                    !self.busy,
+                    cx,
+                    move |this, window, cx| {
+                        this.write(
+                            HIDDEN,
+                            FileSettingsEdit::Hidden {
+                                pattern: name.clone(),
+                                add: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    },
+                ))
         });
-        let rows = hidden.chain([add]).map(IntoElement::into_any_element);
+        let rows = hidden
+            .map(IntoElement::into_any_element)
+            .chain([add.into_any_element()]);
         let rows = rows.chain(self.error(HIDDEN, "files.hidden.error", cx));
         let about = "A name or a glob, such as .claude or *.log.";
         layout(

@@ -4,14 +4,14 @@ use std::iter::once;
 use detached_core::git::pull::auto_fetch_seconds;
 use detached_core::jira::{self, JiraAccount, JiraAccountInput, JiraFlavor};
 use detached_core::types::{Account, AccountInput, HostAccount, Provider, VerifyResult};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{Enter, InputState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    AnyElement, AnyView, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, WindowId, div,
     prelude::FluentBuilder, px,
 };
@@ -22,7 +22,7 @@ use kernel::calls::{JiraEdit, Machine, Scope, ScopeId, SettingsEdit, SettingsPag
 use kernel::settings::Settings as Snapshot;
 use kernel::workspace::Workspace;
 use ui::page::{
-    Opt, Pick, Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path,
+    Opt, Pick, Tone, button, card, danger, error, item, item_actions, labeled, layout, path,
     primary, select, tag,
 };
 use ui::{self, Icon, radius, text, theme, theme::mono};
@@ -1182,11 +1182,7 @@ impl Model {
             )
     }
 
-    fn knowledge_view(
-        &self,
-        repo: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn knowledge_view(&self, repo: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let scope = &self.scope;
         let mut rows = Vec::new();
@@ -1266,28 +1262,28 @@ impl Model {
                     .into_any_element(),
             );
         }
-        if rows.is_empty() {
-            rows.push(
-                item(
-                    muted(
-                        "No read-only knowledge base repositories in this workspace.",
-                        cx,
-                    ),
-                    None,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
         let about = "Agents read knowledge base repositories for context; nothing writes to them.";
+        if rows.is_empty() {
+            return empty_section(
+                "settings.knowledge",
+                "Knowledge base",
+                "No read-only knowledge base repositories in this workspace.",
+                Some(about),
+                cx,
+            )
+            .relative()
+            .child(ui::anchor("settings.knowledge"))
+            .into_any_element();
+        }
         card(Some("Knowledge base"), Some(about.into()), rows, cx)
             .id("settings.knowledge")
             .test_support()
             .relative()
             .child(ui::anchor("settings.knowledge"))
+            .into_any_element()
     }
 
-    fn repo_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn repo_view(&self, repo: &str, cx: &mut Context<Self>) -> AnyElement {
         let name = Workspace::get(cx).name_of_in(self.scope.id(), repo);
         let rows = self.data.hosts.iter().zip(&self.picks.hosts).enumerate();
         let rows: Vec<_> = rows
@@ -1295,22 +1291,28 @@ impl Model {
             .collect();
         let none = "No https remotes; git uses your own credentials (ssh agent, keychain).";
         let title = format!("Account for {name}");
-        match rows.is_empty() {
-            true => card(Some(&title), None, [item(muted(none, cx), None, cx)], cx),
-            false => card(Some(&title), None, rows, cx),
+        if rows.is_empty() {
+            empty_section("settings.repo", &title, none, None, cx).into_any_element()
+        } else {
+            card(Some(&title), None, rows, cx)
+                .id("settings.repo")
+                .test_support()
+                .into_any_element()
         }
-        .id("settings.repo")
-        .test_support()
     }
 
-    fn mrs_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn mrs_view(&self, repo: &str, cx: &mut Context<Self>) -> AnyElement {
         let name = Workspace::get(cx).name_of_in(self.scope.id(), repo);
         let title = format!("Merge requests for {name}");
         let (Some(f), Some((remote, picks))) = (&self.data.forge, &self.picks.forge) else {
-            let none = item(muted("No remote is on GitLab or GitHub.", cx), None, cx);
-            return card(Some(&title), None, [none], cx)
-                .id("settings.mrs")
-                .test_support();
+            return empty_section(
+                "settings.mrs",
+                &title,
+                "No remote is on GitLab or GitHub.",
+                None,
+                cx,
+            )
+            .into_any_element();
         };
         let remote = item("Remote", Some("Where merge requests are read".into()), cx).child(
             div()
@@ -1322,9 +1324,10 @@ impl Model {
         card(Some(&title), None, std::iter::once(remote).chain(rows), cx)
             .id("settings.mrs")
             .test_support()
+            .into_any_element()
     }
 
-    fn removed_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn removed_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let scope = &self.scope;
         let workspaces =
             Snapshot::in_scope(cx, scope.id()).map_or(&[][..], |s| s.workspaces.as_slice());
@@ -1334,7 +1337,7 @@ impl Model {
                 .iter()
                 .map(move |p| (w.name.clone(), w.id.clone(), p.clone()))
         });
-        let mut rows: Vec<_> = excluded
+        let rows: Vec<_> = excluded
             .enumerate()
             .map(|(i, (ws, id, path_))| {
                 let (w, p) = (id, path_.clone());
@@ -1354,14 +1357,21 @@ impl Model {
                     .into_any_element()
             })
             .collect();
-        if rows.is_empty() {
-            let none = item(muted("None.", cx), None, cx);
-            rows.push(none.into_any_element());
-        }
         let about = "Taken off the sidebar; Restore lists one again.";
+        if rows.is_empty() {
+            return empty_section(
+                "settings.removed",
+                "Removed repositories",
+                "None.",
+                Some(about),
+                cx,
+            )
+            .into_any_element();
+        }
         card(Some("Removed repositories"), Some(about.into()), rows, cx)
             .id("settings.removed")
             .test_support()
+            .into_any_element()
     }
 
     fn git_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1630,6 +1640,44 @@ fn jira_form_view(
                     cx,
                     |this, window, cx| this.close_jira_form(window, cx),
                 )),
+        )
+}
+
+fn empty_section(
+    id: &'static str,
+    title: &str,
+    note: &str,
+    tip: Option<&'static str>,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(format!("{title} · {note}"))
+        .when_some(tip, |d, tip| {
+            let tip = SharedString::from(tip);
+            d.aria_description(tip.clone()).tooltip(move |window, cx| {
+                let tip = tip.clone();
+                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+            })
+        })
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap(ui::space::SM)
+        .px(ui::space::XXS)
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.fg)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child(note.to_string()),
         )
 }
 

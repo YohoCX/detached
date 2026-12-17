@@ -10,6 +10,7 @@ use detached_core::api;
 use detached_core::sessions;
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Seed};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     ElementId, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
@@ -1232,7 +1233,7 @@ fn a_new_branch_named_dash_d_is_refused_and_its_start_branch_survives(cx: &mut T
     search(cx, "other", "other");
     cx.press("right");
     let items = labels(cx, "branches.actions.row");
-    let i = items.iter().position(|l| l == "New Branch from 'other'…");
+    let i = items.iter().position(|l| l == "New branch from here…");
     cx.click((
         "branches.actions.row",
         i.unwrap_or_else(|| panic!("{items:?}")),
@@ -1284,7 +1285,7 @@ fn the_current_branch_opens_its_menu_whose_keys_clamp_run_and_go_back(cx: &mut T
     search(cx, "feature", "feature");
     cx.press("enter");
     assert_eq!(label(cx, "branches.actions"), "feature");
-    let items = ["New Branch from 'feature'…", "Set Tracking Branch…"];
+    let items = ["New branch from here…", "Set Tracking Branch…"];
     assert_eq!(labels(cx, "branches.actions.row"), items);
     cx.press("left");
     assert_eq!(
@@ -1399,11 +1400,7 @@ fn deleting_a_remote_branch_asks_first_then_runs_as_an_op(cx: &mut TestAppContex
     switch_branch(cx);
     search(cx, "topic", "origin/topic");
     cx.press("right");
-    let items = [
-        "Checkout",
-        "New Branch from 'origin/topic'…",
-        "Delete on Remote…",
-    ];
+    let items = ["Checkout", "New branch from here…", "Delete on Remote…"];
     assert_eq!(labels(cx, "branches.actions.row"), items);
     cx.click(("branches.actions.row", 2usize));
     assert_eq!(label(cx, "overlay.panel"), "Delete topic on origin?");
@@ -2189,10 +2186,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     // Mod+B opens and toggles closed; Leader B opens again.
     cx.press("secondary-b");
     wait_until(cx, |cx| picked(cx).is_some());
-    assert_eq!(
-        labels(cx, "branches.picker.section"),
-        ["Recent", "Local", "Remote"]
-    );
+    assert_eq!(labels(cx, "branches.picker.section"), ["Local", "Remote"]);
     assert_eq!(labels(cx, "branches.picker.row"), ["alpha", "beta", "main"]);
     cx.press("secondary-b");
     assert!(cx.find("branches.picker").is_none());
@@ -2224,6 +2218,10 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     cx.press("secondary-b");
     wait_until(cx, |cx| picked(cx).is_some());
     // Recent has `main`; Tab switches to Local: ["alpha", "beta", "gamma", "main"].
+    assert_eq!(
+        labels(cx, "branches.picker.section"),
+        ["Recent", "Local", "Remote"]
+    );
     assert_eq!(picked(cx).as_deref(), Some("main"));
     cx.press("tab");
     assert_eq!(picked(cx).as_deref(), Some("alpha"));
@@ -2376,4 +2374,164 @@ fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppCo
         })
     });
     assert!(cx.find("overview.page").is_none());
+}
+
+#[gpui_kit::test]
+fn sidebar_uses_dense_rows_slim_toolbar_and_relative_branch_width(cx: &mut TestAppContext) {
+    let medium = "feature/wider-branch-label-display";
+    let huge = "feature/extremely-long-branch-name-that-exceeds-forty-percent-of-even-a-very-wide-repositories-tab-1234567890";
+    let cx = &mut open_app_with(cx, |sb| {
+        let a = repo(sb, "a-medium");
+        sb.git(&a, &["checkout", "-q", "-b", medium]);
+        let b = repo(sb, "b-huge");
+        sb.git(&b, &["checkout", "-q", "-b", huge]);
+        repo(sb, "c-short");
+    });
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    open_repositories(cx);
+    let a = path(cx.sb.path("repos/a-medium"));
+    let b = path(cx.sb.path("repos/b-huge"));
+    let c = path(cx.sb.path("repos/c-short"));
+    wait_until(cx, |cx| row(cx, &a).status == medium);
+
+    assert_eq!(
+        cx.find("sidebar.toolbar").unwrap().bounds().size.height,
+        ui::theme::repos::toolbar()
+    );
+    let row_a = row(cx, &a).id;
+    let row_b = row(cx, &b).id;
+    let row_c = row(cx, &c).id;
+    let (a_bounds, a_status, b_bounds, b_status) = cx.update(|w, cx| {
+        w.render_frame(cx);
+        (
+            w.find(row_a.clone()).bounds(),
+            w.within(row_a.clone()).find("status").bounds(),
+            w.find(row_b.clone()).bounds(),
+            w.within(row_b.clone()).find("status").bounds(),
+        )
+    });
+    assert_eq!(a_bounds.size.height, ui::theme::repos::row());
+    assert!(
+        a_status.size.width > px(96.),
+        "wide tab must not cap branch label at 96px: {a_status:?}"
+    );
+    assert!(
+        b_status.size.width <= b_bounds.size.width * ui::theme::repos::STATUS_MAX_FRAC + px(2.),
+        "huge branch must stay within 40% of row: {b_status:?} vs {b_bounds:?}"
+    );
+
+    cx.update(|w, cx| w.hover(row_c.clone(), cx));
+    settle(cx);
+    assert!(
+        cx.update(|w, _| w.within(row_c.clone()).find("remove").visible()),
+        "hover actions stay visible on a short-branch row"
+    );
+}
+
+#[gpui_kit::test]
+fn knowledge_row_moves_read_only_to_tooltip_without_badge(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "docs");
+    });
+    let docs = path(cx.sb.path("repos/docs"));
+    open_repositories(cx);
+    let docs_row = row(cx, &docs).id;
+    cx.update(|w, cx| w.right_click(docs_row, cx));
+    cx.update(|w, cx| assert!(menu::pick("Use as knowledge base", w, cx)));
+    wait_until(cx, |cx| cx.find("sidebar.knowledge").is_some());
+
+    let docs_row = row(cx, &docs).id;
+    let desc = cx
+        .find(docs_row.clone())
+        .and_then(|e| e.description().map(String::from))
+        .unwrap_or_default();
+    assert_eq!(desc.lines().next(), Some(docs.as_str()));
+    assert!(desc.contains("Read-only knowledge base"), "{desc}");
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            !texts(w)
+                .iter()
+                .any(|t| t.visible() && t.path().contains(&docs_row) && t.text() == "Read only"),
+            "knowledge row must not repeat a Read only badge"
+        );
+    });
+    cx.update(|w, cx| w.hover("sidebar.knowledge", cx));
+    settle(cx);
+    cx.update(|w, cx| w.hover(docs_row.clone(), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let visible: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_string())
+            .collect();
+        assert!(
+            visible.iter().any(|t| t.contains("Read-only knowledge base")),
+            "hovering the knowledge row must show Read-only knowledge base in its tooltip; got {visible:?}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let app = repo(sb, "app");
+        sb.git(&app, &["branch", "alpha"]);
+    });
+    let app = path(cx.sb.path("repos/app"));
+    cx.workspace(|w, cx| w.set_current(Some(app), cx));
+
+    cx.press("secondary-b");
+    wait_until(cx, |cx| picked(cx).is_some());
+    assert_eq!(labels(cx, "branches.picker.section"), ["Local", "Remote"]);
+    let rows = labels(cx, "branches.picker.row");
+    let main_ix = rows.iter().position(|r| r == "main").unwrap();
+    let main_row = ElementId::from(("branches.picker.row", main_ix));
+
+    let signal_label = cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            !texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text() == "current"),
+            "current branch row must not repeat 'current' text beside ready dot"
+        );
+        w.within(main_row.clone())
+            .find("signal")
+            .label()
+            .map(String::from)
+    });
+    assert_eq!(signal_label.as_deref(), Some("Current branch"));
+
+    cx.executor().advance_clock(Duration::from_millis(200));
+    settle(cx);
+    cx.update(|w, cx| w.hover(main_row.clone(), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let visible: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_string())
+            .collect();
+        assert!(
+            visible.iter().any(|t| t == "Current branch"),
+            "hovering the current branch row must show Current branch tooltip; got {visible:?}"
+        );
+    });
+
+    cx.click(main_row);
+    assert_eq!(label(cx, "branches.actions"), "main");
+    assert_eq!(
+        labels(cx, "branches.actions.row")
+            .first()
+            .map(String::as_str),
+        Some("New branch from here…")
+    );
 }

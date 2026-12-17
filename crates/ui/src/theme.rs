@@ -515,6 +515,16 @@ pub mod files {
 pub mod repos {
     use gpui_kit::{Pixels, px};
 
+    pub const STATUS_MAX_FRAC: f32 = 0.4;
+
+    pub fn row() -> Pixels {
+        super::scale(px(24.))
+    }
+
+    pub fn toolbar() -> Pixels {
+        super::scale(px(34.))
+    }
+
     pub fn author_max() -> Pixels {
         super::scale(px(120.))
     }
@@ -621,6 +631,10 @@ pub mod settings {
 
     pub fn custom_path_max() -> Pixels {
         super::scale(px(280.))
+    }
+
+    pub fn worktree_branch_input() -> Pixels {
+        super::scale(px(320.))
     }
 }
 
@@ -1747,6 +1761,13 @@ mod tests {
             apply("Two".into(), Ok(loaded), cx);
         });
         assert!(w3.upgrade().is_none(), "reloaded theme must not leak");
+    }
+
+    #[test]
+    fn repos_dense_metrics_fit_within_toolbar() {
+        assert_eq!(repos::row(), px(24.));
+        assert_eq!(repos::toolbar(), px(34.));
+        assert!(repos::row() < repos::toolbar());
     }
 }
 

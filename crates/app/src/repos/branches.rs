@@ -374,9 +374,6 @@ fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent, cx: &App) -
     let meta = match &b {
         Branch::Local(l) => {
             let mut parts: Vec<String> = Vec::new();
-            if l.current {
-                parts.push("current".into());
-            }
             if l.ahead > 0 {
                 parts.push(format!("↑{}", l.ahead));
             }
@@ -410,7 +407,7 @@ fn branch_row(b: Branch, state: Entity<BranchState>, intent: Intent, cx: &App) -
         })
         .drill(move |_, cx| actions_screen(drill_state.clone(), drill_b.clone(), cx));
     if b.current() {
-        row = row.signal(Signal::Ready);
+        row = row.signal(Signal::Ready).signal_label("Current branch");
     }
     if let Some(key) = jira_key {
         let st = state;
@@ -457,9 +454,8 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
         Intent::Delete => "Delete Branch",
         _ => "Branches",
     };
-    let initial_section = if state.read(cx).has_recent(cx) { 0 } else { 1 };
+    let has_recent = state.read(cx).has_recent(cx);
     let header_state = state.clone();
-    let recent_state = state.clone();
     let local_state = state.clone();
     let remote_state = state.clone();
     let search_state = state.clone();
@@ -467,11 +463,10 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
     let del_state = state.clone();
     let prune_state = state.clone();
 
-    Screen::new(SCREEN_ID, title)
+    let mut picker = Screen::new(SCREEN_ID, title)
         .picker()
         .list_first()
         .action("vcs.checkout")
-        .initial_section(initial_section)
         .empty("No branches match.")
         .open_label(if intent == Intent::Delete {
             "Delete"
@@ -494,11 +489,15 @@ fn build_picker(state: Entity<BranchState>, cx: &mut App) -> Screen {
                 cx,
             )
             .map_or_else(|| div().into_any_element(), |p| p.into_any_element())
-        })
-        .section("Recent", move |cx| {
+        });
+    if has_recent {
+        let recent_state = state.clone();
+        picker = picker.section("Recent", move |cx| {
             let list = recent_state.read(cx).recent(cx);
             section_rows(list, recent_state.clone(), intent, cx)
-        })
+        });
+    }
+    picker
         .section("Local", move |cx| {
             let list = local_state
                 .read(cx)
@@ -625,11 +624,9 @@ fn actions_screen(state: Entity<BranchState>, b: Branch, _cx: &mut App) -> Scree
                 let st = rows_state.clone();
                 let start = full.clone();
                 let label = full.clone();
-                rows.push(Row::new(format!("New Branch from '{full}'…")).open(
-                    move |window, cx| {
-                        open_new_sheet(st.clone(), start.clone(), label.clone(), window, cx);
-                    },
-                ));
+                rows.push(Row::new("New branch from here…").open(move |window, cx| {
+                    open_new_sheet(st.clone(), start.clone(), label.clone(), window, cx);
+                }));
             }
             match &rows_b {
                 Branch::Remote(r, full) => {

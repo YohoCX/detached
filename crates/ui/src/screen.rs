@@ -3,11 +3,12 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{
     Enter as InputEnter, InputEvent, InputState, MoveDown as InputMoveDown,
     MoveLeft as InputMoveLeft, MoveRight as InputMoveRight, MoveUp as InputMoveUp,
 };
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
     Global, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Keystroke, ParentElement,
@@ -144,6 +145,7 @@ pub struct Row {
     pub chord: Option<SharedString>,
     pub search: Option<SharedString>,
     pub signal: Option<Signal>,
+    pub signal_label: Option<SharedString>,
     pub group: Option<bool>,
     pub disabled: bool,
     pub open: Option<Action>,
@@ -163,6 +165,7 @@ impl Row {
             chord: None,
             search: None,
             signal: None,
+            signal_label: None,
             group: None,
             disabled: false,
             open: None,
@@ -212,6 +215,11 @@ impl Row {
 
     pub fn signal(mut self, signal: Signal) -> Self {
         self.signal = Some(signal);
+        self
+    }
+
+    pub fn signal_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.signal_label = Some(label.into());
         self
     }
 
@@ -1193,6 +1201,18 @@ impl Render for ScreenView {
                             .aria_label(row.label.clone())
                             .when_some(group, |el, expanded| el.aria_expanded(expanded))
                             .when_some(row.detail.clone(), |el, d| el.aria_description(d))
+                            .when_some(
+                                row.signal.and_then(|_| row.signal_label.clone()),
+                                |el, tip| {
+                                    el.tooltip(move |window, cx| {
+                                        let tip = tip.clone();
+                                        Tooltip::element(move |_, _| {
+                                            tip.clone().test_text(tip.clone())
+                                        })
+                                        .build(window, cx)
+                                    })
+                                },
+                            )
                             .aria_selected(sel)
                             .h(row_h)
                             .mx(space::SM)
@@ -1218,7 +1238,22 @@ impl Render for ScreenView {
                                 })
                             })
                             .children(group.map(super::tree::chevron))
-                            .children(row.signal.map(|s| signal_dot(s, cx)))
+                            .children(row.signal.map(|s| {
+                                let dot = signal_dot(s, cx);
+                                match row.signal_label.clone() {
+                                    Some(label) => div()
+                                        .id("signal")
+                                        .test_support()
+                                        .role(Role::Label)
+                                        .aria_label(label)
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .child(dot)
+                                        .into_any_element(),
+                                    None => dot.into_any_element(),
+                                }
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -1251,7 +1286,7 @@ impl Render for ScreenView {
                                         .font_family(mono(cx))
                                         .text_size(text::label())
                                         .text_color(t.muted)
-                                        .child(meta),
+                                        .child(meta.clone().test_text(meta)),
                                 )
                             })
                             .when(
@@ -1958,5 +1993,31 @@ mod tests {
             Some("Studin".into())
         );
         assert_eq!(ran_n.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn signal_label_sets_dot_aria_label_without_altering_row_label(cx: &mut TestAppContext) {
+        let (mut cx, _host, _overlay) = setup(cx);
+        cx.update(|w, cx| {
+            let screen = Screen::new("sig", "Branches")
+                .picker()
+                .list_first()
+                .section("Local", |_| {
+                    vec![
+                        Row::new("main")
+                            .signal(Signal::Ready)
+                            .signal_label("Current branch"),
+                        Row::new("other"),
+                    ]
+                });
+            toggle(screen, w, cx);
+            w.render_frame(cx);
+            assert_eq!(w.find(("sig.row", 0usize)).label(), Some("main"));
+            assert_eq!(
+                w.within(("sig.row", 0usize)).find("signal").label(),
+                Some("Current branch")
+            );
+            assert!(w.within(("sig.row", 1usize)).try_find("signal").is_none());
+        });
     }
 }

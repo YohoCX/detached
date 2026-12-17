@@ -7,7 +7,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::FluentBuilder, px,
+    div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::calls::{ScopeId, WorktreeEdit, WorktreeRecipe, WriteOutcome};
@@ -185,42 +185,57 @@ impl Render for Page {
             .recipe
             .as_ref()
             .and_then(|s| s.read(cx).value.as_ref()?.as_ref());
-        let said = match recipe {
-            None => format!("No {RECIPE}: worktrees get no copies, install or teardown."),
-            Some(i) if !i.trusted => format!(
-                "{} needs acceptance on the Sharing page before it runs.",
-                i.path
-            ),
-            Some(i) => format!("Recipe: {}", i.path),
-        };
-        let detail = recipe.is_none().then(|| {
-            SharedString::from("None: a new worktree gets no copies, install or teardown")
+        let recipe_row = recipe.map(|i| {
+            let said = if !i.trusted {
+                format!(
+                    "{} needs acceptance on the Sharing page before it runs.",
+                    i.path
+                )
+            } else {
+                format!("Recipe: {}", i.path)
+            };
+            item("Recipe", None, cx)
+                .id("worktrees.recipe")
+                .test_support()
+                .aria_label(said)
+                .child(path("worktrees.recipe.path", i.path.clone(), cx))
+                .when(!i.trusted, |r| {
+                    r.child(state("needs acceptance", Tone::Warn, cx))
+                        .when(scope.is_local(), |r| {
+                            r.child(button(
+                                "worktrees.sharing",
+                                "Open Sharing",
+                                true,
+                                cx,
+                                |_, _, cx| super::switch_page(cx, "sharing"),
+                            ))
+                        })
+                })
+                .into_any_element()
         });
-        let recipe_row = item("Recipe", detail, cx)
-            .id("worktrees.recipe")
-            .test_support()
-            .aria_label(said)
-            .children(recipe.map(|i| path("worktrees.recipe.path", i.path.clone(), cx)))
-            .when(recipe.is_some_and(|i| !i.trusted), |r| {
-                r.child(state("needs acceptance", Tone::Warn, cx))
-                    .when(scope.is_local(), |r| {
-                        r.child(button(
-                            "worktrees.sharing",
-                            "Open Sharing",
-                            true,
-                            cx,
-                            |_, _, cx| super::switch_page(cx, "sharing"),
-                        ))
-                    })
+        let branch_field = div()
+            .flex()
+            .flex_col()
+            .gap(ui::space::XS)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(ui::theme::settings::worktree_branch_input())
+                    .child(ui::input(&self.branch, cx).id("worktrees.branch")),
+            )
+            .when(recipe.is_none(), |d| {
+                let note = format!("No {RECIPE}: worktrees get no copies, install or teardown.");
+                d.child(
+                    div()
+                        .id("worktrees.recipe")
+                        .test_support()
+                        .aria_label(note.clone())
+                        .text_size(ui::text::small())
+                        .text_color(ui::theme(cx).muted)
+                        .child(note),
+                )
             });
-        let create = item(
-            div()
-                .w(px(320.))
-                .child(ui::input(&self.branch, cx).id("worktrees.branch")),
-            None,
-            cx,
-        )
-        .child(primary(
+        let create = item(branch_field, None, cx).child(primary(
             "worktrees.create",
             "Create",
             !self.busy,
@@ -231,8 +246,10 @@ impl Render for Page {
             let e = self.error.as_ref().filter(|e| e.0 == at);
             e.map(|(_, e)| error("worktrees.error", e.clone(), cx))
         };
-        let rows = [recipe_row.into_any_element(), create.into_any_element()];
-        let rows = rows.into_iter().chain(failed(CREATE));
+        let rows = recipe_row
+            .into_iter()
+            .chain([create.into_any_element()])
+            .chain(failed(CREATE));
         page = page.child(card(Some("New worktree"), None, rows, cx));
         let repos = Workspace::get(cx).repos();
         let main = repos
