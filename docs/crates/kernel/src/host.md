@@ -34,8 +34,9 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    through `RESOLVERS` (including `trackerIssue(key, tracker)` with `transitions`, `trackerSearch(query, tracker, limit)`,
    and `trackerProjects` with `issueTypes`, plus `jiraIssue`/`jiraSearch`/`jiraProjects` aliases via `detached_core::tracker`). A field lacking data records a `Need` and is `null` with an error.
 3. With needs, `hold` takes one `Interest` per distinct need (`forge::mrs` open or all,
-   `skills::get`, `docs::get`, `proc::definitions`) and triggers `invalidate::status_in` once per
-   repo for `Need::Status`, polling every `FRAME` until `ready` or 10 s.
+   `skills::get` per repo or workspace for `Need::SessionSkills`, `docs::get`, `proc::definitions`)
+   and triggers `invalidate::status_in` once per repo for `Need::Status`, polling every `FRAME`
+   until `ready` or 10 s.
 4. A second snapshot reads the held resources and the query runs again; its needs are ignored.
 5. Inbox messages the answer returned are marked read once it is final.
 6. Named sessions (set in `session.rs`): their chats add `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`;

@@ -47,10 +47,12 @@ resolves the commands their tabs and worktree recipes run. The UI side is
    copy) and `removes` (text shown at cleanup). With `profile`, install's stdout must be a JSON
    object of strings, saved as encrypted checkout overrides for that profile.
 7. `themes` are paths in the folder; enabled global installs add them to Appearance.
+8. `skills/<name>/SKILL.md` (with sibling files) contributes `Source::Plugin` skills once the
+   plugin is enabled and consented ([decision](../../../decisions/2026-12-17-plugin-skills.md)).
 
 ## Gotchas
 - Consent covers the copied files only; programs found on PATH can change on their own.
-- A plugin with no commands (themes only) is `On` without consent.
+- A plugin with no commands and no `skills/` (themes only) is `On` without consent.
 - A program is a bare name resolved on PATH's absolute entries, or a file inside the plugin folder;
   never a placeholder. Commands get the login environment with every `DETACHED_*` removed.
 - A substituted value at the start of an argument may not look like an option unless a literal

@@ -59,9 +59,12 @@ impl Page {
         }
     }
 
-    fn read_agents(&mut self, on: bool, cx: &mut Context<Self>) {
+    fn edit(
+        &mut self,
+        done: gpui_kit::Task<detached_core::error::Result<()>>,
+        cx: &mut Context<Self>,
+    ) {
         self.busy = true;
-        let done = self.scope.read_agents_skills(cx, on);
         cx.spawn(async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
@@ -76,6 +79,16 @@ impl Page {
         })
         .detach();
         cx.notify();
+    }
+
+    fn read_agents(&mut self, on: bool, cx: &mut Context<Self>) {
+        let done = self.scope.read_agents_skills(cx, on);
+        self.edit(done, cx);
+    }
+
+    fn toggle_skill(&mut self, key: String, on: bool, cx: &mut Context<Self>) {
+        let done = self.scope.toggle_skill(cx, key, on);
+        self.edit(done, cx);
     }
 }
 
@@ -128,86 +141,122 @@ impl Render for Page {
             return page.child(muted("Loading…", cx).id("skills.loading").test_support());
         };
         let value = value.clone();
-        let skills = value.all.iter().map(|s| {
-            let state = match (&s.error, s.overridden, s.trusted, s.source) {
-                (Some(e), ..) => Some(("not passed", format!("not passed: {e}"), Tone::Bad)),
-                (_, Some(by), ..) => {
-                    let why = format!("overridden by {}", by.title());
-                    Some(("overridden", why, Tone::Muted))
-                }
-                (_, _, false, Source::Project) => Some((
-                    "not trusted",
-                    "the repo's Claude settings are not trusted".into(),
-                    Tone::Warn,
-                )),
-                (_, _, false, _) => Some((
-                    "needs acceptance",
-                    "needs acceptance on the Sharing page".into(),
-                    Tone::Warn,
-                )),
-                _ => None,
-            };
-            let why = state
-                .as_ref()
-                .map_or(String::new(), |(_, why, _)| format!(" · {why}"));
-            let aria = format!("{} · {}{why}", s.name, s.source.title());
-            let description = s.description.clone().unwrap_or_default();
-            let tip: SharedString = match &state {
-                Some((_, why, _)) => format!("{description}\n\n{why}").trim().to_string().into(),
-                None => description.clone().into(),
-            };
-            let name = div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(ui::space::SM)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(s.name.clone()),
+        let skills = value
+            .all
+            .iter()
+            .map(|s| {
+                let state = match (&s.error, s.disabled, s.overridden, s.trusted, s.source) {
+                    (Some(e), ..) => Some(("not passed", format!("not passed: {e}"), Tone::Bad)),
+                    (_, true, ..) => Some(("off", "turned off".into(), Tone::Muted)),
+                    (_, _, Some(by), ..) => {
+                        let why = format!("overridden by {}", by.title());
+                        Some(("overridden", why, Tone::Muted))
+                    }
+                    (_, _, _, false, Source::Project) => Some((
+                        "not trusted",
+                        "the repo's Claude settings are not trusted".into(),
+                        Tone::Warn,
+                    )),
+                    (_, _, _, false, _) => Some((
+                        "needs acceptance",
+                        "needs acceptance on the Sharing page".into(),
+                        Tone::Warn,
+                    )),
+                    _ => None,
+                };
+                let why = state
+                    .as_ref()
+                    .map_or(String::new(), |(_, why, _)| format!(" · {why}"));
+                let source_title = s
+                    .plugin
+                    .as_ref()
+                    .map_or(s.source.title(), |p| p.name.as_str());
+                let chip = s
+                    .plugin
+                    .as_ref()
+                    .map_or(source(s.source), |p| p.name.as_str());
+                let aria = format!("{} · {source_title}{why}", s.name);
+                let description = s.description.clone().unwrap_or_default();
+                let tip: SharedString = match &state {
+                    Some((_, why, _)) => {
+                        format!("{description}\n\n{why}").trim().to_string().into()
+                    }
+                    None => description.clone().into(),
+                };
+                let name = div()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(ui::space::SM)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(s.name.clone()),
+                    )
+                    .child(tag("source", chip.to_string(), cx));
+                let first = description.lines().next().unwrap_or_default().to_string();
+                let row_id = match &s.plugin {
+                    Some(p) => format!("skills.Plugin.{}.{}", p.id, s.name),
+                    None => format!("skills.{:?}.{}", s.source, s.name),
+                };
+                let mut row = item(
+                    name,
+                    Some(first.into()).filter(|d: &SharedString| !d.is_empty()),
+                    cx,
                 )
-                .child(tag("source", source(s.source), cx));
-            let first = description.lines().next().unwrap_or_default().to_string();
-            let row = item(
-                name,
-                Some(first.into()).filter(|d: &SharedString| !d.is_empty()),
-                cx,
-            )
-            .id(SharedString::from(format!(
-                "skills.{:?}.{}",
-                s.source, s.name
-            )))
-            .test_support()
-            .aria_label(aria)
-            .when(!tip.is_empty(), |r| {
-                r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)));
-            let review = (!s.trusted && s.error.is_none() && s.overridden.is_none())
-                .then(|| {
-                    let scope = match s.source {
-                        Source::Local => detached_core::store::Scope::Local,
-                        Source::Shared => detached_core::store::Scope::Shared,
-                        _ => return None,
-                    };
-                    let name = s.name.clone();
-                    Some(button(
-                        format!("skills.review.{:?}.{name}", s.source),
-                        "Review in Sharing",
-                        true,
-                        cx,
-                        move |_, _, cx| super::open_shared_skill(name.clone(), scope, cx),
-                    ))
+                .id(SharedString::from(row_id))
+                .test_support()
+                .aria_label(aria)
+                .when(!tip.is_empty(), |r| {
+                    r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
-                .flatten();
-            match review {
-                Some(action) => item_actions(row, [action]).into_any_element(),
-                None => row.into_any_element(),
-            }
-        });
+                .children(state.map(|(word, _, tone)| ui::page::state(word, tone, cx)));
+                if s.error.is_none() && s.trusted && (s.overridden.is_none() || s.disabled) {
+                    let toggle_id = match &s.plugin {
+                        Some(p) => format!("skills.toggle.Plugin.{}.{}", p.id, s.name),
+                        None => format!("skills.toggle.{:?}.{}", s.source, s.name),
+                    };
+                    let key = s.key();
+                    let next = s.disabled;
+                    let switch = toggle(
+                        toggle_id,
+                        !s.disabled,
+                        format!("Enable {} skill", s.name),
+                        window,
+                        cx,
+                    );
+                    row = row.child(switch.when(!self.busy, |t| {
+                        t.on_hint_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_skill(key.clone(), next, cx)
+                        }))
+                    }));
+                }
+                let review = (!s.trusted && s.error.is_none() && s.overridden.is_none())
+                    .then(|| {
+                        let scope = match s.source {
+                            Source::Local => detached_core::store::Scope::Local,
+                            Source::Shared => detached_core::store::Scope::Shared,
+                            _ => return None,
+                        };
+                        let name = s.name.clone();
+                        Some(button(
+                            format!("skills.review.{:?}.{name}", s.source),
+                            "Review in Sharing",
+                            true,
+                            cx,
+                            move |_, _, cx| super::open_shared_skill(name.clone(), scope, cx),
+                        ))
+                    })
+                    .flatten();
+                match review {
+                    Some(action) => item_actions(row, [action]).into_any_element(),
+                    None => row.into_any_element(),
+                }
+            })
+            .collect::<Vec<_>>();
         let none = value.all.is_empty().then(|| {
             item(
                 labeled("skills.empty", "No skills found.")
@@ -217,7 +266,6 @@ impl Render for Page {
                 cx,
             )
         });
-        let skills: Vec<_> = skills.collect();
         page = page.child(card(
             Some("Skills"),
             None,
@@ -233,14 +281,27 @@ impl Render for Page {
                 (true, false) => Some("missing"),
                 (true, true) => None,
             };
-            let id = format!("skills.folder.{:?}", f.source);
+            let id = match &f.plugin {
+                Some(p) => format!("skills.folder.Plugin.{}", p.id),
+                None => format!("skills.folder.{:?}", f.source),
+            };
+            let title = f
+                .plugin
+                .as_ref()
+                .map_or(f.source.title(), |p| p.name.as_str());
             let path = f.path.display().to_string();
             let label = div()
                 .flex()
                 .items_center()
                 .min_w_0()
                 .gap(ui::space::MD)
-                .child(div().flex_none().w(px(136.)).child(f.source.title()))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(136.))
+                        .truncate()
+                        .child(title.to_string()),
+                )
                 .child(ui::page::path(
                     SharedString::from(format!("{id}.path")),
                     path.clone(),
@@ -250,8 +311,7 @@ impl Render for Page {
                 .id(SharedString::from(id.clone()))
                 .test_support()
                 .aria_label(format!(
-                    "{}: {path}{}",
-                    f.source.title(),
+                    "{title}: {path}{}",
                     match word {
                         Some("off") => " · not read",
                         Some(_) => " · not present",

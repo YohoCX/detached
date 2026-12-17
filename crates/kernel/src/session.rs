@@ -4217,16 +4217,16 @@ fn start(
     }
     spec.trusted = access.trusted;
     spec.extra_dirs.clone_from(&access.dirs);
+    let ws = room
+        .as_ref()
+        .map(|r| r.owner.0.clone())
+        .or_else(|| sessions::chat_owner(core, &spec.repo).map(|(ws, _)| ws.to_string()))
+        .or(workspace)
+        .or_else(|| detached_core::knowledge::workspace_of(core, Path::new(&spec.repo)));
     if spec.kind == backend::Kind::Chat {
         detached_core::knowledge::require_writable(core, Path::new(&spec.repo))?;
-        let ws = room
-            .as_ref()
-            .map(|r| r.owner.0.clone())
-            .or_else(|| sessions::chat_owner(core, &spec.repo).map(|(ws, _)| ws.to_string()))
-            .or(workspace)
-            .or_else(|| detached_core::knowledge::workspace_of(core, Path::new(&spec.repo)));
-        if let Some(ws) = ws {
-            spec.knowledge = detached_core::knowledge::repos(core, &ws)
+        if let Some(ws) = ws.as_deref() {
+            spec.knowledge = detached_core::knowledge::repos(core, ws)
                 .into_iter()
                 .filter(|r| r.path != spec.repo)
                 .map(|r| backend::KnowledgeRoot {
@@ -4238,7 +4238,7 @@ fn start(
     }
     let repo = (!spec.session_chat && Path::new(&spec.repo).join(".git").exists())
         .then_some(spec.repo.as_str());
-    spec.skills = Skills::load(core, repo).map_or_else(|_| vec![], |s| s.all);
+    spec.skills = Skills::load_in(core, ws.as_deref(), repo).map_or_else(|_| vec![], |s| s.all);
     let session = match past {
         Some(id) => backend.resume(core, &spec, id, events)?,
         None => backend.open(core, &spec, events)?,

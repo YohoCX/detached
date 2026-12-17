@@ -499,9 +499,16 @@ pub fn server_with(
     Arc::new(move |m: Value| {
         let p = &m["params"];
         let result = match m["method"].as_str().unwrap_or_default() {
-            "initialize" => json!({"protocolVersion": p["protocolVersion"],
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")}}),
+            "initialize" => {
+                let caps = if step {
+                    json!({"tools": {}})
+                } else {
+                    json!({"tools": {}, "prompts": {}})
+                };
+                json!({"protocolVersion": p["protocolVersion"],
+                    "capabilities": caps,
+                    "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")}})
+            }
             "tools/list" => {
                 let mut listed = tools(role);
                 if allow_plugins
@@ -522,6 +529,20 @@ pub fn server_with(
                 }
                 listed
             }
+            "prompts/list" if !step => match prompts_list(&answer) {
+                Ok(v) => v,
+                Err((code, message)) => {
+                    return json!({"jsonrpc": "2.0", "id": m["id"],
+                        "error": {"code": code, "message": message}});
+                }
+            },
+            "prompts/get" if !step => match prompts_get(&answer, p) {
+                Ok(v) => v,
+                Err((code, message)) => {
+                    return json!({"jsonrpc": "2.0", "id": m["id"],
+                        "error": {"code": code, "message": message}});
+                }
+            },
             "tools/call" => {
                 let (name, args) = (p["name"].as_str().unwrap_or_default(), &p["arguments"]);
                 if allow_plugins
@@ -586,6 +607,68 @@ pub fn server_with(
         let id = m.get("id").cloned().unwrap_or(json!(0));
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     })
+}
+
+fn skills_array(out: &Value) -> Result<Option<&[Value]>, (i32, String)> {
+    if let Some(list) = out["data"]["skills"].as_array() {
+        return Ok(Some(list.as_slice()));
+    }
+    if let Some(msg) = out["errors"][0]["message"].as_str() {
+        return Err((-32603, msg.to_string()));
+    }
+    Ok(None)
+}
+
+fn prompts_list(answer: &impl Fn(Call) -> Result<Value, String>) -> Result<Value, (i32, String)> {
+    let out =
+        answer(Call::Read("{ skills { name description } }".into())).map_err(|e| (-32603, e))?;
+    let prompts: Vec<Value> = skills_array(&out)?
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|s| {
+            let name = s["name"].as_str()?;
+            let mut item = serde_json::Map::new();
+            item.insert("name".into(), json!(name));
+            if let Some(desc) = s["description"].as_str() {
+                item.insert("description".into(), json!(desc));
+            }
+            Some(Value::Object(item))
+        })
+        .collect();
+    Ok(json!({"prompts": prompts}))
+}
+
+fn prompts_get(
+    answer: &impl Fn(Call) -> Result<Value, String>,
+    params: &Value,
+) -> Result<Value, (i32, String)> {
+    let name = params["name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| (-32602, "prompts/get needs a prompt `name`".to_string()))?;
+    let query = format!(
+        "{{ skills(name: {}) {{ name description body }} }}",
+        json!(name)
+    );
+    let out = answer(Call::Read(query)).map_err(|e| (-32603, e))?;
+    let skill = skills_array(&out)?
+        .and_then(|list| list.first())
+        .ok_or_else(|| (-32602, format!("No prompt {name}")))?;
+    let body = skill["body"].as_str().ok_or_else(|| {
+        let err = out["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("Skill body could not be read");
+        (-32603, err.to_string())
+    })?;
+    let mut res = serde_json::Map::new();
+    if let Some(desc) = skill["description"].as_str() {
+        res.insert("description".into(), json!(desc));
+    }
+    res.insert(
+        "messages".into(),
+        json!([{"role": "user", "content": {"type": "text", "text": body}}]),
+    );
+    Ok(Value::Object(res))
 }
 
 fn tools(role: Role) -> Value {
@@ -728,6 +811,8 @@ fn tools(role: Role) -> Value {
          `trackerSearch`, `trackerProjects`, with `jiraIssue`/`jiraSearch`/`jiraProjects` aliases), \
          skills, docs and defined processes with their logs, the agent sessions, \
          and this session's `inbox` and `group`. \
+         Check skills for the task at hand with `{ skills(query: \"...\") { name description body files } }` \
+         (or `{ skills { name source plugin description } }` to list all), and read extra files with `file(path)`. \
          Use `inboxPage` for large queues and reports. \
          A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
          by text. `{ schema }` returns the schema. Recipes: `{ playbook(name: \"cookbook\") }`. \
@@ -1502,5 +1587,66 @@ mod tests {
             json!({"action": "jira", "args": {"op": "comment", "key": "DET-101", "body": "x", "extra": 1}}),
         );
         assert_eq!(unknown["isError"], true);
+    }
+
+    #[test]
+    fn prompts_list_and_get_expose_skills_and_read_description_mentions_skills() {
+        let server = server(|call| match call {
+            Call::Read(q) if q.contains("name: \"find-docs\"") => Ok(json!({
+                "data": {"skills": [{"name": "find-docs", "description": "Search docs", "body": "Search Outline first."}]}
+            })),
+            Call::Read(q) if q.contains("name: \"missing\"") => Ok(json!({"data": {"skills": []}})),
+            Call::Read(q) if q.contains("skills") => Ok(json!({
+                "data": {"skills": [{"name": "find-docs", "description": "Search docs"}]}
+            })),
+            _ => Err("unexpected".into()),
+        });
+        let init = server(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"}}));
+        assert_eq!(init["result"]["capabilities"]["prompts"], json!({}));
+        let listed_tools = server(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+        let read_desc = listed_tools["result"]["tools"][0]["description"]
+            .as_str()
+            .unwrap();
+        assert!(read_desc.contains("skills(query:"), "{read_desc}");
+
+        let list = server(json!({"jsonrpc": "2.0", "id": 3, "method": "prompts/list"}));
+        assert_eq!(
+            list["result"]["prompts"],
+            json!([{"name": "find-docs", "description": "Search docs"}])
+        );
+
+        let got = server(json!({"jsonrpc": "2.0", "id": 4, "method": "prompts/get",
+            "params": {"name": "find-docs"}}));
+        assert_eq!(got["result"]["description"], "Search docs");
+        assert_eq!(
+            got["result"]["messages"],
+            json!([{"role": "user", "content": {"type": "text", "text": "Search Outline first."}}])
+        );
+
+        let missing = server(json!({"jsonrpc": "2.0", "id": 5, "method": "prompts/get",
+            "params": {"name": "missing"}}));
+        assert_eq!(missing["error"]["code"], -32602);
+
+        let step = server_as(Role::Step, |_| Ok(Value::Null));
+        let step_init = step(json!({"jsonrpc": "2.0", "id": 6, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"}}));
+        assert!(step_init["result"]["capabilities"].get("prompts").is_none());
+        let step_prompts = step(json!({"jsonrpc": "2.0", "id": 7, "method": "prompts/list"}));
+        assert_eq!(step_prompts["error"]["code"], -32601);
+
+        let failing = super::server(|_| {
+            Ok(json!({
+                "data": {"skills": null},
+                "errors": [{"message": "skills did not load in time"}]
+            }))
+        });
+        let list_err = failing(json!({"jsonrpc": "2.0", "id": 8, "method": "prompts/list"}));
+        assert_eq!(list_err["error"]["code"], -32603);
+        assert_eq!(list_err["error"]["message"], "skills did not load in time");
+        let get_err = failing(json!({"jsonrpc": "2.0", "id": 9, "method": "prompts/get",
+            "params": {"name": "find-docs"}}));
+        assert_eq!(get_err["error"]["code"], -32603);
+        assert_eq!(get_err["error"]["message"], "skills did not load in time");
     }
 }

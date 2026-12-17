@@ -18,6 +18,7 @@ type Query {
   jiraIssue(key: String!): TrackerIssue
   jiraSearch(jql: String, limit: Int): [TrackerIssue!]
   jiraProjects: [TrackerProject!]
+  skills(query: String, name: String): [Skill!] # active skills across this session's sources; omit query to list all
 }
 type Mission {
   revision: Int!  stage: MissionStage!  goal: String!  limits: String!  acceptance: String!
@@ -38,7 +39,7 @@ type AwaitingRepo { repo: String!  path: String!  state: String!  error: String 
 type Repo {
   path: String!  name: String!  readOnly: Boolean!  branch: String  ahead: Int  behind: Int  status: Status
   mrs(state: MrState): [MergeRequest!]       # null: not loaded
-  skills: [Skill!]                           # null: not loaded; the ones that load, by precedence
+  skills(query: String): [Skill!]            # null: not loaded; the ones that load, by precedence
   docs(query: String!): [DocSection!]        # null when docs are unavailable
   diff(base: String!, head: String!, path: String): String     # raw blobs: no textconv or filter
   log(range: String!, limit: Int): [Commit!]
@@ -61,7 +62,10 @@ type Finding { id: ID!  severity: String!  file: String!  line: Int!  title: Str
 type Status { changed: Int!  staged: Int!  conflicted: Int!  files(limit: Int): [FileChange!]! }
 type FileChange { path: String!  kind: ChangeKind!  repo: String!  source: ReadSource!  revision: String }
 type MergeRequest { id: ID!  title: String!  state: MrState!  author: String!  url: String! }
-type Skill { name: String!  source: SkillSource!  description: String  path: String! }
+type Skill {
+  name: String!  source: SkillSource!  plugin: String  description: String  path: String!
+  body: String  files: [String!]  file(path: String!): String
+}
 # Up to two hits from module index entries or the text of plans and decisions.
 # Each is a section or opening passage, or the whole doc (heading null) if short or unsectioned.
 type DocSection { path: String!  heading: String  line: Int!  text: String!
@@ -77,7 +81,7 @@ type Session { id: ID!  provider: String!  model: String  title: String  state: 
 enum ChangeKind { ADDED MODIFIED DELETED RENAMED CONFLICTED UNTRACKED }
 enum MrState { OPENED MERGED CLOSED }
 enum SessionState { IDLE RUNNING WAITING ENDED }
-enum SkillSource { LOCAL SHARED PROJECT USER AGENTS }
+enum SkillSource { LOCAL SHARED PROJECT PLUGIN USER AGENTS }
 enum ProcessAccess { OFF READ START }
 enum ProcessState { STOPPED STARTING RUNNING EXITED FAILED }
 type TrackerIssue {

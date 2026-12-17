@@ -759,10 +759,13 @@ fn a_distro_gets_the_user_s_skills_through_the_plugin_unless_its_cli_reads_their
     spec.skills = vec![Skill {
         name: "mine".into(),
         source: Source::User,
+        repo: None,
+        plugin: None,
         path: run.sb.path("claude-config/skills/mine"),
         description: None,
         hash: None,
         trusted: true,
+        disabled: false,
         error: None,
         overridden: None,
     }];
