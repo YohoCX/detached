@@ -6432,6 +6432,13 @@ fn edit_ask_renders_unified_diff_and_tool_row_splits_output_from_open_across_rep
         "clicking tool row toggles output without navigating away"
     );
 
+    // Open reveals on row hover.
+    assert!(
+        !cx.find(("chat.tool.open", tool_idx)).unwrap().visible(),
+        "Open stays hidden until hover"
+    );
+    cx.update(|w, cx| w.hover(("chat.item", tool_idx), cx));
+    assert!(cx.find(("chat.tool.open", tool_idx)).unwrap().visible());
     cx.click(("chat.tool.open", tool_idx));
     wait_until(cx, |cx| {
         cx.workspace(|w, _| {
@@ -7219,18 +7226,21 @@ fn transcript_tool_rows_thought_end_attached_and_tab_badge_stay_stable(cx: &mut 
     cx.click("chat.stop");
     idle(cx);
     assert_eq!(tab_width(cx), tab_idle);
+    // Completed tool + thought fold into one group once the turn stops.
+    cx.click(("chat.group", mcp_i));
     let thought_label = cx.find(("chat.thought.label", thought_i)).unwrap().bounds();
     assert_eq!(
         thinking_label.size.width, thought_label.size.width,
         "Thinking… and Thought keep the same reserved label width"
     );
 
-    // Turn end holds control height even without a copy button.
+    // Turn end holds status height even without a copy button.
     let end_i = index_of(cx, "Stopped after");
     let end_bounds = cx.find(("chat.item", end_i)).unwrap().bounds();
     assert!(
-        end_bounds.size.height >= ui::theme::chat::control() - px(1.),
-        "turn end holds control height: {end_bounds:?}"
+        end_bounds.size.height >= ui::theme::chat::status() - px(1.)
+            && end_bounds.size.height <= ui::theme::chat::status() + px(1.),
+        "turn end holds status height: {end_bounds:?}"
     );
 }
 
@@ -8304,4 +8314,347 @@ fn workers_action_hides_in_main_moves_to_more_when_empty_and_checkout_hides_when
         "narrow named session moves Workers (1) into chat.more"
     );
     cx.press("escape");
+}
+
+#[gpui_kit::test]
+fn interleaved_thoughts_and_tools_fold_into_one_group_while_live_thought_stays_out(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    say(cx, HANG);
+    working(cx);
+    let solo = cx.sb.solo().display().to_string();
+    let mut start = 0usize;
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            start = s.items.len();
+            s.items.push(Item::Thought("first plan".into()));
+            s.items.push(Item::Tool(Tool {
+                id: "t1".into(),
+                kind: Some("Read".into()),
+                title: Some("README.md".into()),
+                status: Some("completed".into()),
+                ..Tool::default()
+            }));
+            s.items.push(Item::Thought("second plan".into()));
+            s.items.push(Item::Tool(Tool {
+                id: "t2".into(),
+                kind: Some("Edit".into()),
+                title: Some("README.md".into()),
+                status: Some("completed".into()),
+                ..Tool::default()
+            }));
+            s.items.push(Item::Thought("live thinking".into()));
+            cx.notify();
+        });
+    });
+
+    // Completed thoughts and tools fold into one group; live thought stays out.
+    let group = ("chat.group", start);
+    assert_eq!(
+        label(cx, group).as_deref(),
+        Some("2 actions · Read, Edit · 2 thoughts")
+    );
+    assert!(cx.find(("chat.thought", start)).is_none(), "folded");
+    assert!(cx.find(("chat.item", start + 1)).is_none(), "folded");
+    let live = start + 4;
+    assert_eq!(
+        label(cx, ("chat.thought", live)).as_deref(),
+        Some("Thinking")
+    );
+    assert_eq!(
+        label(cx, ("chat.thought.body", live)).as_deref(),
+        Some("live thinking")
+    );
+
+    // Once the turn stops, the trailing thought folds into the same group; clicking expands all.
+    cx.click("chat.stop");
+    idle(cx);
+    assert_eq!(
+        label(cx, group).as_deref(),
+        Some("2 actions · Read, Edit · 3 thoughts")
+    );
+    assert!(cx.find(("chat.thought", live)).is_none());
+    cx.click(group);
+    assert_eq!(
+        label(cx, ("chat.thought", start)).as_deref(),
+        Some("Thought")
+    );
+    assert_eq!(
+        label(cx, ("chat.thought", live)).as_deref(),
+        Some("Thought")
+    );
+    cx.click(("chat.thought", start));
+    assert_eq!(
+        label(cx, ("chat.thought.body", start)).as_deref(),
+        Some("first plan")
+    );
+}
+
+#[gpui_kit::test]
+fn turn_end_footer_is_compact_shows_model_on_change_and_keeps_full_tooltip(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    let end1 = index_of(cx, "Done in");
+    let shown1 = label(cx, ("chat.end.label", end1)).unwrap();
+    let tip1 = description(cx, ("chat.end.label", end1)).unwrap();
+    assert!(
+        !shown1.contains("sonnet") && !shown1.contains("Done in") && !shown1.contains("tokens"),
+        "compact footer drops unchanged model and prose: {shown1:?}"
+    );
+    assert!(
+        tip1.contains("sonnet") && tip1.contains("Done in ") && tip1.contains("110 tokens"),
+        "tooltip keeps full metadata: {tip1:?}"
+    );
+    assert!(
+        shown1.contains("110"),
+        "compact footer keeps token count: {shown1:?}"
+    );
+    let h1 = cx.find(("chat.item", end1)).unwrap().bounds().size.height;
+    assert!(
+        (h1 - ui::theme::chat::status()).abs() <= px(1.),
+        "compact turn end uses status height: {h1:?}"
+    );
+
+    say(cx, "again");
+    wait_for_item(cx, "said again");
+    idle(cx);
+    let end2 = items(cx)
+        .iter()
+        .rposition(|i| i.contains("Done in"))
+        .unwrap();
+    let shown2 = label(cx, ("chat.end.label", end2)).unwrap();
+    assert!(
+        !shown2.contains("sonnet"),
+        "unchanged turn omits repeated model: {shown2:?}"
+    );
+
+    // Switching model shows the new model on the turn where it changed, then hides it on the next.
+    pick(cx, "chat.model", "opus");
+    wait_until(cx, |cx| {
+        description(cx, "chat.model").as_deref() == Some("opus")
+    });
+    say(cx, "switched");
+    wait_for_item(cx, "said switched");
+    idle(cx);
+    let end3 = items(cx)
+        .iter()
+        .rposition(|i| i.contains("Done in"))
+        .unwrap();
+    let shown3 = label(cx, ("chat.end.label", end3)).unwrap();
+    assert!(
+        shown3.starts_with("opus · "),
+        "model change appears inline: {shown3:?}"
+    );
+
+    say(cx, "steady");
+    wait_for_item(cx, "said steady");
+    idle(cx);
+    let end4 = items(cx)
+        .iter()
+        .rposition(|i| i.contains("Done in"))
+        .unwrap();
+    let shown4 = label(cx, ("chat.end.label", end4)).unwrap();
+    assert!(
+        !shown4.contains("opus"),
+        "steady turn omits model again: {shown4:?}"
+    );
+
+    // Stopped turns show a concise Stopped prefix; tooltip keeps full wording.
+    say(cx, HANG);
+    working(cx);
+    cx.click("chat.stop");
+    idle(cx);
+    let stopped = index_of(cx, "Stopped after");
+    let shown_stop = label(cx, ("chat.end.label", stopped)).unwrap();
+    let tip_stop = description(cx, ("chat.end.label", stopped)).unwrap();
+    assert!(
+        shown_stop.starts_with("Stopped · "),
+        "stopped turn shows concise Stopped prefix: {shown_stop:?}"
+    );
+    assert!(
+        tip_stop.contains("Stopped after "),
+        "tooltip keeps full stopped wording: {tip_stop:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn transcript_uses_tighter_gaps_and_narrow_inset_below_conversation_width(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    say(cx, "alpha");
+    wait_for_item(cx, "said alpha");
+    idle(cx);
+    say(cx, "beta");
+    wait_for_item(cx, "said beta");
+    idle(cx);
+
+    let user1 = cx.find(("chat.item", 0usize)).unwrap().bounds();
+    let text1 = cx.find(("chat.item", 1usize)).unwrap().bounds();
+    let end1 = cx.find(("chat.item", 2usize)).unwrap().bounds();
+    let user2 = cx.find(("chat.item", 3usize)).unwrap().bounds();
+    assert!(
+        (text1.top() - user1.bottom() - ui::space::MD).abs() <= px(1.),
+        "distinct item gap uses space::MD: {} vs {}",
+        text1.top() - user1.bottom(),
+        ui::space::MD
+    );
+    assert!(
+        (end1.top() - text1.bottom() - ui::space::XS).abs() <= px(1.),
+        "turn end gap uses space::XS: {} vs {}",
+        end1.top() - text1.bottom(),
+        ui::space::XS
+    );
+    assert!(
+        (user2.top() - end1.bottom() - ui::space::LG).abs() <= px(1.),
+        "user message gap uses space::LG: {} vs {}",
+        user2.top() - end1.bottom(),
+        ui::space::LG
+    );
+
+    // Below CONVERSATION width, horizontal inset drops from INSET (20px) to space::LG (12px).
+    cx.simulate_resize(size(px(700.), px(800.)));
+    wait_until(cx, |cx| {
+        let panel = cx.find("chat").unwrap().bounds();
+        let composer = cx.find("chat.composer").unwrap().bounds();
+        panel.size.width < ui::theme::chat::CONVERSATION
+            && (composer.left() - panel.left() - ui::space::LG).abs() <= px(1.)
+    });
+    let panel = cx.find("chat").unwrap().bounds();
+    let row = cx.find(("chat.item", 1usize)).unwrap().bounds();
+    assert!(
+        (row.left() - panel.left() - ui::space::LG).abs() <= px(1.),
+        "narrow transcript row uses space::LG inset: {} vs {}",
+        row.left() - panel.left(),
+        ui::space::LG
+    );
+}
+
+#[gpui_kit::test]
+fn tool_group_children_trim_indent_and_reveal_open_on_hover(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    let solo = cx.sb.solo().display().to_string();
+    let mut start = 0usize;
+    cx.update(|_, cx| {
+        let session = chat::find(&solo, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone();
+        session.update(cx, |s, cx| {
+            start = s.items.len();
+            s.items.push(Item::Tool(Tool {
+                id: "g-read".into(),
+                kind: Some("Read".into()),
+                title: Some(format!("{solo}/README.md")),
+                input: Some(json!({"file_path": format!("{solo}/README.md")})),
+                status: Some("completed".into()),
+                ..Tool::default()
+            }));
+            s.items.push(Item::Tool(Tool {
+                id: "g-run".into(),
+                kind: Some("Bash".into()),
+                title: Some("echo ok".into()),
+                status: Some("completed".into()),
+                ..Tool::default()
+            }));
+            cx.notify();
+        });
+    });
+
+    let group = ("chat.group", start);
+    cx.click(group);
+    let header = cx.find(group).unwrap().bounds();
+    let child = cx.find(("chat.item", start)).unwrap().bounds();
+    let indent = child.left() - header.left();
+    let want = ui::space::MD + ui::space::SM + px(1.);
+    assert!(
+        (indent - want).abs() <= px(1.5),
+        "group child indent trimmed to ml(MD)+pl(SM)+border: {indent:?} vs {want:?}"
+    );
+    let name = cx.find(("chat.tool.name", start)).unwrap().bounds();
+    let name_inset = name.left() - child.left();
+    let want_name_inset = ui::theme::control::SMALL_ICON + ui::space::SM;
+    assert!(
+        (name_inset - want_name_inset).abs() <= px(1.5),
+        "grouped child omits px(MD) so tool name follows icon+SM gap: {name_inset:?} vs {want_name_inset:?}"
+    );
+    assert!(
+        !cx.find(("chat.tool.open", start)).unwrap().visible(),
+        "Open button hidden at rest"
+    );
+    cx.update(|w, cx| w.hover(("chat.item", start), cx));
+    assert!(
+        cx.find(("chat.tool.open", start)).unwrap().visible(),
+        "Open button reveals on row hover"
+    );
+}
+
+#[gpui_kit::test]
+fn changes_rows_align_to_status_height_and_queue_chips_wrap_horizontally(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, EDIT);
+    let i = index_of(cx, "2 files changed");
+    idle(cx);
+
+    let files_h = cx.find(("chat.files", i)).unwrap().bounds().size.height;
+    let back_h = cx.find(("chat.back", i)).unwrap().bounds().size.height;
+    assert!(
+        (files_h - ui::theme::chat::status()).abs() <= px(1.) && (files_h - back_h).abs() <= px(1.),
+        "chat.files aligns to status height beside chat.back: {files_h:?} vs {back_h:?}"
+    );
+    cx.click(("chat.files", i));
+    let f0 = cx
+        .find(SharedString::from(format!("chat.file.{i}.0")))
+        .unwrap()
+        .bounds();
+    let f1 = cx
+        .find(SharedString::from(format!("chat.file.{i}.1")))
+        .unwrap()
+        .bounds();
+    assert!(
+        (f1.top() - f0.bottom() - ui::space::XXS).abs() <= px(1.),
+        "expanded changed files use space::XXS gap: {}",
+        f1.top() - f0.bottom()
+    );
+
+    queued_two(cx);
+    let q0 = cx.find("chat.queue.0").unwrap().bounds();
+    let q1 = cx.find("chat.queue.1").unwrap().bounds();
+    assert!(
+        (q0.top() - q1.top()).abs() <= px(1.) && q1.left() >= q0.right(),
+        "short queue chips wrap onto the same row: {q0:?} vs {q1:?}"
+    );
+    cx.click("chat.queue.1");
+    wait_until(cx, |cx| cx.find("chat.queue.editor").is_some());
+    assert_eq!(
+        label(cx, "chat.queue.editor").as_deref(),
+        Some("Edit queued message")
+    );
+    let has_heading = cx.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w).iter().any(|t| {
+            t.path().contains(&"chat.queue.editor".into()) && t.text() == "Edit queued message"
+        })
+    });
+    assert!(
+        !has_heading,
+        "redundant Edit queued message heading is removed from queue editor"
+    );
+    cx.click("chat.stop");
+    idle(cx);
 }

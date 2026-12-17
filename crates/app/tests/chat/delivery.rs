@@ -444,3 +444,21 @@ fn a_client_request_after_the_fixture_host_closes_returns_an_error(cx: &mut Test
     let request = app.update(|_, cx| scope.remote_info(cx));
     assert!(app.foreground_executor().block_test(request).is_err());
 }
+
+#[gpui_kit::test]
+fn delivery_row_omits_control_min_height_when_there_are_no_actions(cx: &mut TestAppContext) {
+    let mut f = HostChat::open(cx);
+    f.app.input("in flight");
+    let _hold = f.hold_request();
+    f.app.click("chat.send");
+    let i = wait_status(&mut f.app, "Sending…");
+    let bubble = f.app.find(("chat.item", i)).unwrap().bounds();
+    let status = f.app.find(("chat.delivery", i)).unwrap().bounds();
+    let bottom_pad = bubble.bottom() - status.bottom();
+    assert!(
+        (bottom_pad - ui::space::MD).abs() <= px(1.5),
+        "status-only delivery footer omits control min-height padding: {bottom_pad:?} vs {:?}",
+        ui::space::MD
+    );
+    f.host.update(|cx| kernel::chat::close(&f.chat, cx));
+}
