@@ -1,6 +1,7 @@
-//! Plugins from a folder: a manifest's themes, tabs and commands, installed as a
-//! copy, global or a workspace's own. A command runs only through `spec`, while the plugin is on
-//! and its files hash to the ones the owner accepted.
+//! Plugins from a folder: themes, tabs, commands and MCP servers, installed as a copy,
+//! global or a workspace's own. Commands run only through `spec`, while on and accepted.
+
+pub mod mcp;
 
 pub(crate) mod rpc;
 
@@ -45,6 +46,10 @@ pub struct Manifest {
     pub worktree: Option<Worktree>,
     #[serde(default)]
     pub tracker: Option<DaemonDef>,
+    #[serde(default)]
+    pub mcp: Option<Mcp>,
+    #[serde(default)]
+    pub secrets: Vec<Secret>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -52,6 +57,32 @@ pub struct Manifest {
 pub struct DaemonDef {
     #[serde(default)]
     pub run: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mcp {
+    pub run: Vec<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub always_confirm: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Secret {
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub default: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +133,14 @@ impl Manifest {
             .flat_map(|t| (t.source.iter().chain(&t.tui)).chain(t.actions.iter().map(|a| &a.run)))
             .chain(self.worktree.iter().flat_map(|w| [&w.install, &w.teardown]))
             .chain(self.tracker.iter().filter_map(|t| t.run.as_ref()))
+            .chain(self.mcp.iter().map(|m| &m.run))
+    }
+
+    pub fn mcp_prefix(&self) -> &str {
+        self.mcp
+            .as_ref()
+            .and_then(|m| m.prefix.as_deref())
+            .unwrap_or(&self.id)
     }
 }
 
@@ -144,6 +183,7 @@ pub enum Cmd<'a> {
     Install,
     Teardown,
     Tracker,
+    Mcp,
 }
 
 #[derive(Debug)]
@@ -245,6 +285,10 @@ impl Plugin {
             id: self.manifest.id.clone(),
         }
     }
+
+    pub fn mcp_prefix(&self) -> &str {
+        self.manifest.mcp_prefix()
+    }
 }
 
 impl Action {
@@ -342,30 +386,33 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
     if manifest(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
-    let settings = crate::sessions::lock(state)?;
-    let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
-    let parent = dir
-        .parent()
-        .ok_or_else(|| other("Plugin folder has no parent"))?;
-    let staged = tempfile::Builder::new()
-        .prefix(".update-")
-        .tempdir_in(parent)?;
-    let (new, old) = (staged.path().join("new"), staged.path().join("old"));
-    store::copy(&from, &new, &files, &links)?;
-    fs::rename(&dir, &old)?;
-    if let Err(e) = fs::rename(&new, &dir) {
-        fs::rename(&old, &dir)?;
-        return Err(e.into());
-    }
-    if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| {
-        entry.get_or_insert_default().source = Some(from.display().to_string());
-    }) {
-        fs::rename(&dir, new)?;
-        fs::rename(&old, dir)?;
-        return Err(e);
+    {
+        let settings = crate::sessions::lock(state)?;
+        let lock = state.locks.get(&dir);
+        let _guard = lock.lock().unwrap();
+        let parent = dir
+            .parent()
+            .ok_or_else(|| other("Plugin folder has no parent"))?;
+        let staged = tempfile::Builder::new()
+            .prefix(".update-")
+            .tempdir_in(parent)?;
+        let (new, old) = (staged.path().join("new"), staged.path().join("old"));
+        store::copy(&from, &new, &files, &links)?;
+        fs::rename(&dir, &old)?;
+        if let Err(e) = fs::rename(&new, &dir) {
+            fs::rename(&old, &dir)?;
+            return Err(e.into());
+        }
+        if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| {
+            entry.get_or_insert_default().source = Some(from.display().to_string());
+        }) {
+            fs::rename(&dir, new)?;
+            fs::rename(&old, dir)?;
+            return Err(e);
+        }
     }
     state.plugin_rpc.stop(&p.scope, &p.manifest.id);
+    state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     Ok(())
 }
 
@@ -385,36 +432,44 @@ pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
 }
 
 pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
-    let settings = crate::sessions::lock(state)?;
-    let dir = home(state, p)?;
-    let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
-    if !dir.is_dir() {
-        return Err(other("Plugin folder is missing"));
+    {
+        let settings = crate::sessions::lock(state)?;
+        let dir = home(state, p)?;
+        let lock = state.locks.get(&dir);
+        let _guard = lock.lock().unwrap();
+        if !dir.is_dir() {
+            return Err(other("Plugin folder is missing"));
+        }
+        change(&settings, &p.scope, &p.manifest.id, |e| {
+            e.get_or_insert_default().on = on
+        })?;
     }
-    change(&settings, &p.scope, &p.manifest.id, |e| {
-        e.get_or_insert_default().on = on
-    })?;
     if !on {
         state.plugin_rpc.stop(&p.scope, &p.manifest.id);
+        state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     }
     Ok(())
 }
 
 /// Deletes the copy and its entry; the folder it came from stays.
 pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
-    let settings = crate::sessions::lock(state)?;
-    let dir = home(state, p)?;
-    let lock = state.locks.get(&dir);
-    let _guard = lock.lock().unwrap();
-    let trash = tempfile::tempdir_in(dir.parent().unwrap())?;
-    let old = trash.path().join("plugin");
-    fs::rename(&dir, &old)?;
-    if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| *entry = None) {
-        fs::rename(old, dir)?;
-        return Err(e);
+    {
+        let settings = crate::sessions::lock(state)?;
+        let dir = home(state, p)?;
+        let lock = state.locks.get(&dir);
+        let _guard = lock.lock().unwrap();
+        let trash = tempfile::tempdir_in(dir.parent().unwrap())?;
+        let old = trash.path().join("plugin");
+        fs::rename(&dir, &old)?;
+        if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| *entry = None) {
+            fs::rename(old, dir)?;
+            return Err(e);
+        }
     }
     state.plugin_rpc.stop(&p.scope, &p.manifest.id);
+    state.plugin_mcp.stop(&p.scope, &p.manifest.id);
+    mcp::clear_cache(state, &p.scope, &p.manifest.id);
+    _ = crate::secrets::remove_plugin(state, &p.scope, &p.manifest.id);
     Ok(())
 }
 
@@ -430,6 +485,40 @@ pub fn with_spec<T>(
     cmd: Cmd<'_>,
     cwd: &Path,
     start: impl FnOnce(proc::Spec) -> Result<T>,
+) -> Result<T> {
+    with_spec_inner(state, p, cmd, cwd, |spec, _| start(spec))
+}
+
+pub(super) fn mcp_spec(state: &AppState, p: &Plugin) -> Result<(proc::Spec, Vec<String>)> {
+    with_spec_inner(state, p, Cmd::Mcp, &p.dir, |spec, redact| {
+        Ok((spec, redact))
+    })
+}
+
+pub(super) fn verify_mcp(state: &AppState, p: &Plugin) -> Result<()> {
+    let dir = home(state, p)?;
+    let lock = state.locks.get(&dir);
+    let _guard = lock.lock().unwrap();
+    let (m, hash) = load(&dir)?;
+    let entry = entry(state, &p.scope, &m.id);
+    if !entry.on {
+        return Err(other(format!("{} is off", m.name)));
+    }
+    if entry.hash.as_ref() != Some(&hash) || p.hash != hash {
+        return Err(other(format!("{} changed: review it first", m.name)));
+    }
+    if m.mcp.is_none() {
+        return Err(other(format!("{} has no such command", m.name)));
+    }
+    Ok(())
+}
+
+fn with_spec_inner<T>(
+    state: &AppState,
+    p: &Plugin,
+    cmd: Cmd<'_>,
+    cwd: &Path,
+    start: impl FnOnce(proc::Spec, Vec<String>) -> Result<T>,
 ) -> Result<T> {
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
@@ -457,30 +546,67 @@ pub fn with_spec<T>(
         Cmd::Install => m.worktree.map(|w| w.install),
         Cmd::Teardown => m.worktree.map(|w| w.teardown),
         Cmd::Tracker => m.tracker.and_then(|t| t.run),
+        Cmd::Mcp => m.mcp.map(|m| m.run),
     };
     let argv = argv.ok_or_else(none)?;
-    let env = env(state, matches!(cmd, Cmd::Tui(_)));
+    let mut env = env(state, matches!(cmd, Cmd::Tui(_)));
+    let mut redact = Vec::new();
+    if matches!(cmd, Cmd::Mcp) && !m.secrets.is_empty() {
+        let stored = crate::secrets::plugin_values(state, &p.scope, &m.id)?;
+        redact = crate::processes::redactions(stored.values().map(String::as_str));
+        let norm = |k: &str| {
+            if cfg!(windows) {
+                k.to_ascii_uppercase()
+            } else {
+                k.to_owned()
+            }
+        };
+        for secret in &m.secrets {
+            let value = stored
+                .get(&secret.name)
+                .filter(|v| !v.is_empty())
+                .or(secret.default.as_ref());
+            let Some(value) = value else {
+                if secret.required {
+                    return Err(other(format!("{} requires secret {}", m.name, secret.name)));
+                }
+                continue;
+            };
+            let k = norm(&secret.name);
+            env.retain(|(existing, _)| existing != &k);
+            env.push((k, value.into()));
+        }
+    }
     let path = env
         .iter()
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.as_os_str());
-    let expand_dir = !matches!(cmd, Cmd::Action(..));
-    start(proc::Spec {
-        program: program(&dir, &argv[0], path.unwrap_or_default())?,
-        args: argv[1..]
+    let args = match cmd {
+        Cmd::Action(..) => argv[1..].iter().map(OsString::from).collect(),
+        Cmd::Mcp => argv[1..]
             .iter()
-            .map(|a| {
-                OsString::from(if expand_dir {
-                    a.replace("{plugin_dir}", &plugin_dir)
-                } else {
-                    a.clone()
-                })
-            })
+            .map(|a| expand_plugin_dir(a, &dir))
             .collect(),
-        cwd: cwd.into(),
-        env,
-        temporary_dir: None,
-    })
+        _ => argv[1..]
+            .iter()
+            .map(|a| OsString::from(a.replace("{plugin_dir}", &plugin_dir)))
+            .collect(),
+    };
+    let cwd = if matches!(cmd, Cmd::Mcp) {
+        dir.clone()
+    } else {
+        cwd.into()
+    };
+    start(
+        proc::Spec {
+            program: program(&dir, &argv[0], path.unwrap_or_default())?,
+            args,
+            cwd,
+            env,
+            temporary_dir: None,
+        },
+        redact,
+    )
 }
 
 pub fn has_enabled(settings: &crate::settings::Settings, ws: Option<&str>) -> bool {
@@ -685,16 +811,19 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
     let text = std::str::from_utf8(text).map_err(|_| other("plugin.toml is not UTF-8"))?;
     let bad = |e: toml::de::Error| other(format!("plugin.toml: {}", e.message()));
     let raw: toml::Table = toml::from_str(text).map_err(bad)?;
-    match raw.get("detached").and_then(toml::Value::as_integer) {
-        Some(1 | 2) => {}
+    let version = match raw.get("detached").and_then(toml::Value::as_integer) {
+        Some(v @ (1 | 2)) => v,
         Some(3..) => return Err(other("This plugin needs a newer Detached")),
         _ => return Err(other("plugin.toml needs detached = 1 or 2")),
-    }
+    };
     let m: Manifest = toml::from_str(text).map_err(bad)?;
     if let Some(t) = &m.tracker
         && t.run.is_none()
     {
         return Err(other("[tracker] needs run"));
+    }
+    if version < 2 && (m.mcp.is_some() || !m.secrets.is_empty()) {
+        return Err(other("[mcp] and [[secrets]] require detached = 2"));
     }
     if let Some(profile) = m.worktree.as_ref().and_then(|w| w.profile.as_deref()) {
         crate::secrets::check_profile(profile)?;
@@ -753,10 +882,174 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             return Err(other(format!("{theme} is not in the plugin's folder")));
         }
     }
+    let mut secret_names = BTreeSet::new();
+    for secret in &m.secrets {
+        crate::secrets::check_var_name(&secret.name)?;
+        if secret.name.to_ascii_uppercase().starts_with("DETACHED_") {
+            return Err(other(format!(
+                "{}: plugin secrets cannot start with DETACHED_",
+                secret.name
+            )));
+        }
+        if !secret_names.insert(&secret.name) {
+            return Err(other(format!("Two secrets are {}", secret.name)));
+        }
+        if secret.default.as_deref().is_some_and(|d| d.contains('\0')) {
+            return Err(other(format!("{} contains a NUL byte.", secret.name)));
+        }
+    }
+    if let Some(mcp) = &m.mcp {
+        if let Some(prefix) = &mcp.prefix
+            && (!valid(prefix) || prefix.len() > mcp::MAX_PREFIX)
+        {
+            return Err(other(format!(
+                "{prefix:?} is not an MCP prefix: a-z, 0-9 and -, at most {}",
+                mcp::MAX_PREFIX
+            )));
+        }
+        check_mcp_runner(&mcp.run)?;
+        let prefix = m.mcp_prefix();
+        if let Some(tools) = &mcp.tools {
+            for tool in tools {
+                if tool.is_empty() {
+                    return Err(other("An [mcp] tools entry cannot be empty"));
+                }
+                mcp::check_exposed_name(prefix, tool)?;
+            }
+        }
+        for tool in &mcp.always_confirm {
+            if tool.is_empty() {
+                return Err(other("An [mcp] always_confirm entry cannot be empty"));
+            }
+        }
+    }
     Ok(m)
 }
 
-fn id(id: &str) -> Result<()> {
+fn expand_plugin_dir(arg: &str, dir: &Path) -> OsString {
+    if let Some(rest) = arg.strip_prefix("{plugin_dir}") {
+        if rest.is_empty() {
+            return dir.as_os_str().to_os_string();
+        }
+        if let Some(rel) = rest.strip_prefix(['/', '\\']) {
+            let mut out = dir.to_path_buf();
+            for c in Path::new(rel).components() {
+                out.push(c);
+            }
+            return out.into_os_string();
+        }
+    }
+    if arg.contains("{plugin_dir}") {
+        return OsString::from(arg.replace("{plugin_dir}", &dir.to_string_lossy()));
+    }
+    OsString::from(arg)
+}
+
+fn check_mcp_runner(argv: &[String]) -> Result<()> {
+    let stem = argv
+        .first()
+        .and_then(|p| Path::new(p).file_stem())
+        .and_then(OsStr::to_str)
+        .unwrap_or_default();
+    if stem.eq_ignore_ascii_case("uvx") {
+        let pkg = runner_pkg(
+            &argv[1..],
+            &["--from"],
+            &[
+                "--with",
+                "--python",
+                "-p",
+                "--directory",
+                "--index-url",
+                "--extra-index-url",
+            ],
+        );
+        let pinned = pkg.is_some_and(|s| {
+            s.split_once("==")
+                .is_some_and(|(n, v)| !n.is_empty() && !v.is_empty() && !v.contains('*'))
+        });
+        if !pinned {
+            let base = pkg
+                .and_then(|p| p.split(['=', '<', '>', '!', '~']).next())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("package");
+            return Err(other(format!(
+                "Pin the uvx package version in [mcp] run (e.g. {base}==<version>)"
+            )));
+        }
+    } else if stem.eq_ignore_ascii_case("npx") {
+        let pkg = runner_pkg(&argv[1..], &["-p", "--package"], &["-c", "--call"]);
+        let pinned = pkg.is_some_and(|s| {
+            s.rsplit_once('@')
+                .is_some_and(|(n, v)| !n.is_empty() && is_pinned_semver(v))
+        });
+        if !pinned {
+            let base = pkg
+                .map(|p| match p.rsplit_once('@') {
+                    Some((n, _)) if !n.is_empty() => n,
+                    _ => p,
+                })
+                .filter(|n| !n.is_empty() && *n != "@")
+                .unwrap_or("package");
+            return Err(other(format!(
+                "Pin the npx package version in [mcp] run (e.g. {base}@<version>)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_pinned_semver(v: &str) -> bool {
+    let core = v.split_once(['-', '+']).map_or(v, |(c, _)| c);
+    let mut parts = core.split('.');
+    let digits =
+        |p: Option<&str>| p.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    digits(parts.next())
+        && digits(parts.next())
+        && digits(parts.next())
+        && parts.next().is_none()
+        && !v
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'|' | b'<' | b'>' | b'*'))
+}
+
+fn runner_pkg<'a>(args: &'a [String], pkg_flags: &[&str], value_flags: &[&str]) -> Option<&'a str> {
+    let mut positional = None;
+    let mut i = 0;
+    let mut end_opts = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !end_opts && arg == "--" {
+            end_opts = true;
+            i += 1;
+            continue;
+        }
+        if !end_opts {
+            if let Some(val) = pkg_flags
+                .iter()
+                .find_map(|f| arg.strip_prefix(&format!("{f}=")))
+            {
+                return Some(val);
+            }
+            if pkg_flags.contains(&arg) {
+                return args.get(i + 1).map(String::as_str);
+            }
+            if value_flags.contains(&arg) {
+                i += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                i += 1;
+                continue;
+            }
+        }
+        positional.get_or_insert(arg);
+        i += 1;
+    }
+    positional
+}
+
+pub(crate) fn id(id: &str) -> Result<()> {
     match valid(id) {
         true => Ok(()),
         false => Err(other(format!(
@@ -1027,6 +1320,8 @@ mod tests {
             version: "0.1.0".into(),
             worktree: None,
             tracker: None,
+            mcp: None,
+            secrets: vec![],
             themes: vec!["themes/dusk.json".into()],
             tabs: vec![
                 Tab {
@@ -1604,6 +1899,190 @@ run = [\"pg-dev\", \"{plugin_dir}/run.py\", \"{name}\"]
                 OsString::from(format!("{dir}/run.py")),
                 OsString::from("{plugin_dir}"),
             ]
+        );
+    }
+
+    #[test]
+    fn mcp_and_secrets_manifest_rules_and_outline_example_parse() {
+        const HEAD2: &str = "detached = 2\nid = \"p\"\nname = \"P\"\n";
+        let outline_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/plugins/outline")
+            .canonicalize()
+            .unwrap();
+        let (files, links) = store::read(&outline_dir, false).unwrap();
+        let m = manifest(&files, &links).unwrap();
+        assert_eq!(m.detached, 2);
+        assert_eq!(m.id, "outline");
+        let mcp = m.mcp.as_ref().unwrap();
+        assert!(
+            mcp.tools
+                .as_ref()
+                .unwrap()
+                .contains(&"search_documents".into())
+        );
+        assert!(
+            mcp.tools
+                .as_ref()
+                .unwrap()
+                .contains(&"read_document".into())
+        );
+        assert!(
+            !mcp.tools
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|t| t.contains("delete") || t.contains("create"))
+        );
+        assert_eq!(m.commands().count(), 1);
+        assert_eq!(m.secrets.len(), 2);
+        assert_eq!(m.secrets[0].name, "OUTLINE_API_KEY");
+        assert!(m.secrets[0].required);
+        assert_eq!(m.secrets[1].name, "OUTLINE_API_URL");
+        assert_eq!(
+            m.secrets[1].default.as_deref(),
+            Some("https://app.getoutline.com/api")
+        );
+
+        let refused = [
+            (
+                format!("{HEAD}[mcp]\nrun = [\"fake-mcp\"]\n"),
+                "require detached = 2",
+            ),
+            (
+                format!("{HEAD}[[secrets]]\nname = \"A\"\ntitle = \"A\"\n"),
+                "require detached = 2",
+            ),
+            (
+                format!("{HEAD2}[[secrets]]\nname = \"1BAD\"\ntitle = \"Bad\"\n"),
+                "is not a variable name",
+            ),
+            (
+                format!("{HEAD2}[[secrets]]\nname = \"DETACHED_X\"\ntitle = \"Bad\"\n"),
+                "cannot start with DETACHED_",
+            ),
+            (
+                format!(
+                    "{HEAD2}[[secrets]]\nname = \"A\"\ntitle = \"A\"\n[[secrets]]\nname = \"A\"\ntitle = \"B\"\n"
+                ),
+                "Two secrets are A",
+            ),
+            (format!("{HEAD2}[mcp]\nrun = []\n"), "A command is empty"),
+            (
+                format!(
+                    "{HEAD2}[mcp]\nrun = [\"fake-mcp\"]\nprefix = \"{}\"\n",
+                    "a".repeat(17)
+                ),
+                "is not an MCP prefix",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"fake-mcp\"]\nprefix = \"Bad_Prefix\"\n"),
+                "is not an MCP prefix",
+            ),
+            (
+                "detached = 2\nid = \"very-long-plugin-identifier\"\nname = \"Long\"\n[mcp]\nrun = [\"fake-mcp\"]\ntools = [\"a_very_long_tool_name\"]\n"
+                    .to_string(),
+                "max 36",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"uvx\", \"mcp-outline\"]\n"),
+                "Pin the uvx package version",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"uvx\", \"--from\", \"mcp-outline\", \"cmd\"]\n"),
+                "Pin the uvx package version",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"uvx\", \"mcp-outline==1.*\"]\n"),
+                "e.g. mcp-outline==<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"my-mcp\"]\n"),
+                "e.g. my-mcp@<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"-y\", \"@scope/pkg\"]\n"),
+                "e.g. @scope/pkg@<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"-y\", \"@scope/pkg@latest\"]\n"),
+                "e.g. @scope/pkg@<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"my-mcp@latest\"]\n"),
+                "e.g. my-mcp@<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"my-mcp@1.*\"]\n"),
+                "e.g. my-mcp@<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"my-mcp@1.x\"]\n"),
+                "e.g. my-mcp@<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"my-mcp@1.2.X\"]\n"),
+                "e.g. my-mcp@<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"my-mcp@1.2\"]\n"),
+                "e.g. my-mcp@<version>",
+            ),
+            (
+                format!("{HEAD2}[mcp]\nrun = [\"npx\", \"-p\", \"my-mcp\", \"cmd\"]\n"),
+                "e.g. my-mcp@<version>",
+            ),
+        ];
+        for (toml, why) in refused {
+            let got = err(parse(&toml, &[]));
+            assert!(got.contains(why), "{toml}\n{got}");
+        }
+
+        let accepted = [
+            format!("{HEAD2}[mcp]\nrun = [\"uvx\", \"mcp-outline==1.11.0\"]\n"),
+            format!(
+                "{HEAD2}[mcp]\nrun = [\"uvx\", \"--from\", \"mcp-outline==1.11.0\", \"cmd\"]\n"
+            ),
+            format!("{HEAD2}[mcp]\nrun = [\"npx\", \"-y\", \"@scope/pkg@1.2.3\"]\n"),
+            format!("{HEAD2}[mcp]\nrun = [\"npx\", \"my-mcp@1.0.0\"]\n"),
+            format!("{HEAD2}[mcp]\nrun = [\"npx\", \"my-mcp@1.2.3-next.1\"]\n"),
+            format!("{HEAD2}[mcp]\nrun = [\"npx\", \"-p\", \"my-mcp@1.0.0\", \"cmd\"]\n"),
+            "detached = 2\nid = \"very-long-plugin-identifier\"\nname = \"Long\"\n[mcp]\nrun = [\"fake-mcp\"]\nprefix = \"short\"\ntools = [\"a_very_long_tool_name\"]\nalways_confirm = [\"a_very_long_tool_name\"]\n"
+                .to_string(),
+        ];
+        for toml in accepted {
+            assert!(parse(&toml, &[]).is_ok(), "{toml}");
+        }
+    }
+
+    #[test]
+    fn mcp_spec_expands_plugin_dir_uses_plugin_cwd_and_remove_clears_secrets() {
+        let sb = sandbox();
+        let dir = sb.path("src/dir-demo");
+        put(
+            &dir.join("plugin.toml"),
+            "detached = 2\nid = \"dir-demo\"\nname = \"Dir Demo\"\n[mcp]\nrun = [\"pg-dev\", \"{plugin_dir}/server.py\", \"--root={plugin_dir}\"]\n[[secrets]]\nname = \"TOK\"\ntitle = \"Tok\"\n",
+        );
+        let p = ready(&sb, &dir);
+        crate::secrets::save_plugin(
+            &sb.state,
+            &Scope::Global,
+            "dir-demo",
+            &[("TOK".into(), Some("secret-val".into()))],
+        )
+        .unwrap();
+        let s = spec(&sb.state, &p, Cmd::Mcp, sb.dir.path()).unwrap();
+        assert_eq!(s.cwd, p.dir);
+        assert_eq!(s.args[0], p.dir.join("server.py").into_os_string());
+        assert_eq!(
+            s.args[1],
+            OsString::from(format!("--root={}", p.dir.display()))
+        );
+
+        remove(&sb.state, &p).unwrap();
+        assert!(
+            crate::secrets::plugin_names(&sb.state, &Scope::Global, "dir-demo")
+                .unwrap()
+                .is_empty()
         );
     }
 }

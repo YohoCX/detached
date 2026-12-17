@@ -30,6 +30,7 @@ pub struct AppState {
     pub(crate) accounts_lock: Mutex<()>,
     pub(crate) limits_lock: Mutex<()>,
     pub(crate) sandbox_probe: Mutex<()>,
+    pub(crate) plugin_mcp: crate::plugins::mcp::Pool,
 }
 
 impl AppState {
@@ -68,6 +69,7 @@ impl AppState {
             accounts_lock: Default::default(),
             limits_lock: Default::default(),
             sandbox_probe: Default::default(),
+            plugin_mcp: Default::default(),
         }
     }
 
@@ -98,6 +100,10 @@ impl AppState {
 
     pub fn set_display(&self, display: Option<crate::owner::DisplayEnv>) {
         self.env.write().unwrap().display = display;
+    }
+
+    pub fn stop_plugin_mcp(&self) {
+        self.plugin_mcp.stop_all();
     }
 
     /// Runs `f` as the operation `id`, which `ops.cancel(id)` cancels meanwhile.

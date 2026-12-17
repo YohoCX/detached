@@ -354,7 +354,7 @@ fn start_run(
     let mut lines = Lines {
         pending: vec![],
         skipping: false,
-        redact: redactions(&values),
+        redact: redactions(values.iter().map(|(_, v)| v.as_str())),
         ready,
     };
     let (read, done) = mpsc::channel::<()>();
@@ -469,15 +469,23 @@ fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> Result<()> {
 }
 
 /// Each line of each value long enough, longest first.
-fn redactions(values: &[(String, String)]) -> Vec<String> {
+pub(crate) fn redactions<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut all: Vec<String> = values
-        .iter()
-        .flat_map(|(_, v)| v.lines())
+        .into_iter()
+        .flat_map(str::lines)
         .filter(|l| l.chars().count() >= REDACT_FROM)
         .map(String::from)
         .collect();
     all.sort_by_key(|v| std::cmp::Reverse(v.len()));
     all
+}
+
+pub(crate) fn redact_str(text: &str, needles: &[String]) -> String {
+    let mut out = text.to_string();
+    for v in needles {
+        out = out.replace(v.as_str(), REDACTED);
+    }
+    out
 }
 
 /// Output cut into lines, each plain and redacted. A line past `LINE` keeps its start, redacted
@@ -548,11 +556,7 @@ impl Lines {
     }
 
     fn redacted(&self, text: &str) -> String {
-        let mut text = text.to_string();
-        for v in &self.redact {
-            text = text.replace(v.as_str(), REDACTED);
-        }
-        text
+        redact_str(text, &self.redact)
     }
 
     /// Redacts the longest end of `line` that a value starts with.
@@ -610,7 +614,7 @@ mod tests {
         let mut lines = Lines {
             pending: vec![],
             skipping: false,
-            redact: redactions(&values),
+            redact: redactions(values.iter().map(|(_, v)| v.as_str())),
             ready: ready.map(|r| Regex::new(r).unwrap()),
         };
         chunks.iter().for_each(|c| lines.feed(c, &out));

@@ -462,12 +462,145 @@ pub fn all(cx: &App) -> impl Iterator<Item = Entity<Session>> {
         .filter_map(WeakEntity::upgrade)
 }
 
+struct SessionPlugins {
+    core: Arc<AppState>,
+    workspace: Option<String>,
+    me: WeakEntity<Session>,
+    tx: mpsc::UnboundedSender<Job>,
+}
+
+impl tools::PluginHost for SessionPlugins {
+    fn list(&self) -> Vec<tools::PluginTool> {
+        let Ok(all) = detached_core::plugins::list(&self.core, self.workspace.as_deref()) else {
+            return vec![];
+        };
+        let active: Vec<_> = all
+            .into_iter()
+            .filter(|p| {
+                !p.shadowed
+                    && p.state == detached_core::plugins::State::On
+                    && p.manifest.mcp.is_some()
+            })
+            .collect();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for p in &active {
+            *counts.entry(p.mcp_prefix()).or_default() += 1;
+        }
+        let cancel = detached_core::state::Cancel::default();
+        let mut out = Vec::new();
+        for p in &active {
+            if counts.get(p.mcp_prefix()).copied().unwrap_or_default() > 1 {
+                continue;
+            }
+            if let Ok(listed) = detached_core::plugins::mcp::list_tools(&self.core, p, &cancel) {
+                for tool in listed {
+                    out.push(tools::PluginTool {
+                        prefix: p.mcp_prefix().to_owned(),
+                        tool,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn call(
+        &self,
+        prefix: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> std::result::Result<serde_json::Value, String> {
+        let all = detached_core::plugins::list(&self.core, self.workspace.as_deref())
+            .map_err(|e| e.to_string())?;
+        let (mut on, off): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .filter(|p| !p.shadowed && p.manifest.mcp.is_some() && p.mcp_prefix() == prefix)
+            .partition(|p| p.state == detached_core::plugins::State::On);
+        let plugin = if on.len() > 1 {
+            return Err(format!("Multiple plugins use MCP prefix {prefix}"));
+        } else if let Some(p) = on.pop() {
+            p
+        } else if let Some(p) = off.into_iter().next() {
+            p
+        } else {
+            return Err(format!("Plugin {prefix} is missing"));
+        };
+        plugin.require_on().map_err(|e| e.to_string())?;
+        let cancel = detached_core::state::Cancel::default();
+        let info = detached_core::plugins::mcp::tool_info(&self.core, &plugin, tool, &cancel)
+            .map_err(|e| e.to_string())?;
+        if info.always_confirm || !info.read_only {
+            self.confirm(&plugin, tool, &arguments, info.always_confirm)?;
+        }
+        detached_core::plugins::mcp::call_tool(&self.core, &plugin, tool, arguments, &cancel)
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl SessionPlugins {
+    fn confirm(
+        &self,
+        plugin: &detached_core::plugins::Plugin,
+        tool: &str,
+        arguments: &serde_json::Value,
+        always_confirm: bool,
+    ) -> std::result::Result<(), String> {
+        let plugin_name = if plugin.manifest.name.is_empty() {
+            plugin.manifest.id.clone()
+        } else {
+            plugin.manifest.name.clone()
+        };
+        let card = backend::Tool {
+            id: backend::random(),
+            kind: Some("Plugin".into()),
+            title: Some(format!("{plugin_name}: {tool}")),
+            input: Some(arguments.clone()),
+            ..Default::default()
+        };
+        let (said, answer) = std::sync::mpsc::channel();
+        let me = self.me.clone();
+        let job: Job = Box::new(move |cx| {
+            let Some(session) = me.upgrade() else {
+                _ = said.send(Err("The session is gone.".into()));
+                return;
+            };
+            let reply = backend::Reply::new(move |a| _ = said.send(Ok(a)));
+            session.update(cx, |s, cx| {
+                if s.cancelled || matches!(s.state, State::Ended(_)) {
+                    return;
+                }
+                if always_confirm {
+                    s.ask_user(card, None, reply, cx);
+                } else {
+                    s.ask_action(card, None, reply, cx);
+                }
+            });
+        });
+        let gone = || "Detached closed before it answered".to_string();
+        self.tx.unbounded_send(job).map_err(|_| gone())?;
+        loop {
+            match answer.recv_timeout(Duration::from_millis(50)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if backend::call_ended() => {
+                    return Err("The agent exited before the call finished".into());
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return Err("The confirmation request ended.".into()),
+                Ok(Ok(backend::Answer::Allow)) => return Ok(()),
+                Ok(Ok(backend::Answer::Reject)) => return Err("Declined by the user.".into()),
+                Ok(Ok(_)) => return Err("The confirmation request ended.".into()),
+                Ok(Err(e)) => return Err(e),
+            }
+        }
+    }
+}
+
 /// The host's tools as `who`: each call is answered on the main thread.
 fn host_tools(
     who: Identity,
     me: WeakEntity<Session>,
     tx: mpsc::UnboundedSender<Job>,
     core: Option<Arc<AppState>>,
+    plugins: Option<(Arc<AppState>, Option<String>)>,
 ) -> backend::Tools {
     let step = who.can.contains(&"report_step");
     let role = if step {
@@ -481,6 +614,14 @@ fn host_tools(
     } else {
         tools::Role::Chat
     };
+    let plugin_host: Option<Arc<dyn tools::PluginHost>> = plugins.map(|(core, workspace)| {
+        Arc::new(SessionPlugins {
+            core,
+            workspace,
+            me: me.clone(),
+            tx: tx.clone(),
+        }) as Arc<dyn tools::PluginHost>
+    });
     let answer = move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
@@ -902,7 +1043,7 @@ fn host_tools(
             }
         }
     };
-    tools::server_as(role, answer)
+    tools::server_with(role, plugin_host, answer)
 }
 
 /// A session's stream, as jobs for its entity; `id` is a resume's until `Opened` says it.
@@ -1363,8 +1504,16 @@ impl Session {
             });
             who.repos = Some(repos);
             who.workset = workset;
+            let allow_plugins = spec.kind == backend::Kind::Chat
+                && who.council.is_none()
+                && who.subject.is_none()
+                && !who.can.contains(&"report_step");
+            let plugins = allow_plugins.then(|| {
+                let ws = (!scope.workspace.is_empty()).then(|| scope.workspace.clone());
+                (crate::core(cx).clone(), ws)
+            });
             let tx = cx.global::<Sessions>().tx.clone();
-            spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
+            spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core, plugins));
             let backend = configured(spec.provider, cx);
             let mut s = Self::new(spec, past, who, seat, scope, backend);
             s.worker = worker;

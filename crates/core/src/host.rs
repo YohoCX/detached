@@ -464,6 +464,19 @@ pub enum Role {
     Participant,
 }
 
+/// A plugin MCP tool advertised through `detached-host` as `<prefix>__<tool.name>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginTool {
+    pub prefix: String,
+    pub tool: crate::plugins::mcp::ToolInfo,
+}
+
+/// Plugin MCP bridge for `detached-host`: lists enabled plugin tools and dispatches calls.
+pub trait PluginHost: Send + Sync + 'static {
+    fn list(&self) -> Vec<PluginTool>;
+    fn call(&self, prefix: &str, tool: &str, arguments: Value) -> Result<Value, String>;
+}
+
 /// The server: `answer` takes each tool call, and its error goes back to the agent as the call's.
 pub fn server(answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static) -> Tools {
     server_as(Role::Chat, answer)
@@ -473,48 +486,95 @@ pub fn server_as(
     role: Role,
     answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
 ) -> Tools {
+    server_with(role, None, answer)
+}
+
+pub fn server_with(
+    role: Role,
+    plugins: Option<Arc<dyn PluginHost>>,
+    answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
+) -> Tools {
     let step = role == Role::Step;
+    let allow_plugins = !matches!(role, Role::Step | Role::Participant);
     Arc::new(move |m: Value| {
         let p = &m["params"];
         let result = match m["method"].as_str().unwrap_or_default() {
             "initialize" => json!({"protocolVersion": p["protocolVersion"],
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")}}),
-            "tools/list" => tools(role),
+            "tools/list" => {
+                let mut listed = tools(role);
+                if allow_plugins
+                    && let Some(plugins) = &plugins
+                    && let Some(arr) = listed["tools"].as_array_mut()
+                {
+                    for pt in plugins.list() {
+                        arr.push(json!({
+                            "name": format!("{}__{}", pt.prefix, pt.tool.name),
+                            "description": pt.tool.description,
+                            "inputSchema": pt.tool.input_schema,
+                            "annotations": {
+                                "readOnlyHint": pt.tool.read_only,
+                                "destructiveHint": pt.tool.always_confirm,
+                            },
+                        }));
+                    }
+                }
+                listed
+            }
             "tools/call" => {
                 let (name, args) = (p["name"].as_str().unwrap_or_default(), &p["arguments"]);
-                let call = match name {
-                    READ if !step => args["query"]
-                        .as_str()
-                        .map(|q| Call::Read(q.into()))
-                        .ok_or_else(|| "detached_read takes a `query` string".to_string()),
-                    ACT => serde_json::from_value(args.clone())
-                        .map(Call::Act)
-                        .map_err(|e| format!("detached_act: {e}")),
-                    _ => Err(format!("No tool {name}")),
-                };
-                let (text, error) = match call.and_then(|call| {
-                    if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
-                        return Err("A plan step can only call proc or report_step.".into());
+                if allow_plugins
+                    && name != READ
+                    && name != ACT
+                    && let Some(plugins) = &plugins
+                    && let Some((prefix, tool_name)) = name.split_once("__")
+                {
+                    let args = if args.is_null() {
+                        json!({})
+                    } else {
+                        args.clone()
+                    };
+                    match plugins.call(prefix, tool_name, args) {
+                        Ok(raw) => raw,
+                        Err(e) => {
+                            json!({"content": [{"type": "text", "text": e}], "isError": true})
+                        }
                     }
-                    if role == Role::Participant
-                        && matches!(call, Call::Act(Act::Jira(_) | Act::Tracker(_)))
-                    {
-                        return Err(format!(
-                            "This session cannot {}.",
-                            match call {
-                                Call::Act(a) => a.name(),
-                                _ => "tracker",
-                            }
-                        ));
-                    }
-                    answer(call)
-                }) {
-                    Ok(Value::String(s)) => (s, false),
-                    Ok(v) => (v.to_string(), false),
-                    Err(e) => (e, true),
-                };
-                json!({"content": [{"type": "text", "text": text}], "isError": error})
+                } else {
+                    let call = match name {
+                        READ if !step => args["query"]
+                            .as_str()
+                            .map(|q| Call::Read(q.into()))
+                            .ok_or_else(|| "detached_read takes a `query` string".to_string()),
+                        ACT => serde_json::from_value(args.clone())
+                            .map(Call::Act)
+                            .map_err(|e| format!("detached_act: {e}")),
+                        _ => Err(format!("No tool {name}")),
+                    };
+                    let (text, error) = match call.and_then(|call| {
+                        if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
+                            return Err("A plan step can only call proc or report_step.".into());
+                        }
+                        if role == Role::Participant
+                            && matches!(call, Call::Act(Act::Jira(_) | Act::Tracker(_)))
+                        {
+                            return Err(format!(
+                                "This session cannot {}.",
+                                match call {
+                                    Call::Act(a) => a.name(),
+                                    _ => "tracker",
+                                }
+                            ));
+                        }
+                        answer(call)
+                    }) {
+                        Ok(Value::String(s)) => (s, false),
+                        Ok(v) => (v.to_string(), false),
+                        Err(e) => (e, true),
+                    };
+                    json!({"content": [{"type": "text", "text": text}], "isError": error})
+                }
             }
             _ if m.get("id").is_none() => json!({}),
             "ping" => json!({}),

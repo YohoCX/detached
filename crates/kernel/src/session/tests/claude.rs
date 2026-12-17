@@ -1001,3 +1001,314 @@ fn remote_transcript_larger_than_one_frame_survives_attach_and_reconnect(cx: &mu
         assert!(matches!(&mirror.read(cx).items[1..], [Item::Text(a), Item::Text(b)] if a == "online append" && b == "offline append"));
     });
 }
+
+#[gpui::test]
+fn plugin_mcp_tools_scope_by_role_and_workspace_and_confirm_writes(cx: &mut TestAppContext) {
+    use detached_core::plugins::{self, Scope as PluginScope};
+
+    let f = boot(cx, &[]);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let bin = f.dir.path().join("mcp-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        detached_core::testutil::fake_mcp(),
+        bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    {
+        let mut env = core.env.write().unwrap();
+        let old = env.path.clone();
+        env.path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+            .unwrap()
+            .into_string()
+            .unwrap();
+    }
+    let install_mcp = |id: &str, name: &str, scope: PluginScope, extra: &str| {
+        let src = f.dir.path().join(format!("plugin-{id}"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            format!(
+                "detached = 2\nid = \"{id}\"\nname = \"{name}\"\n[mcp]\nrun = [\"fake-mcp\", \"--with-destructive\"]\n{extra}"
+            ),
+        )
+        .unwrap();
+        let p = plugins::install(&core, &src, &scope).unwrap();
+        plugins::set_on(&core, &p, true).unwrap();
+        plugins::accept(&core, &p).unwrap();
+        plugins::list(
+            &core,
+            match &scope {
+                PluginScope::Global => None,
+                PluginScope::Workspace(ws) => Some(ws.as_str()),
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .find(|p| p.scope == scope && p.manifest.id == id)
+        .unwrap()
+    };
+    let notes = install_mcp(
+        "notes-long-plugin-id",
+        "Notes",
+        PluginScope::Global,
+        "prefix = \"notes\"\nalways_confirm = [\"write_item\"]\n",
+    );
+    let own_ws = core.save_workspace("Main".into(), None).unwrap();
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(own_ws.clone(), cx)));
+    wait_until(cx, |cx| Workspace::get(cx).id() == Some(own_ws.as_str()));
+    assert_eq!(
+        cx.read(|cx| Workspace::get(cx).local_id().workspace.clone()),
+        own_ws
+    );
+    install_mcp("own-ws", "Own WS", PluginScope::Workspace(own_ws), "");
+    let other_ws = core.save_workspace("Other".into(), None).unwrap();
+    install_mcp(
+        "ws-only",
+        "WS Only",
+        PluginScope::Workspace(other_ws.clone()),
+        "",
+    );
+
+    // Pre-populate disk cache via Test and stop servers; chat tools/list must not respawn `notes`.
+    plugins::mcp::test(&core, &notes, &detached_core::state::Cancel::default()).unwrap();
+    core.stop_plugin_mcp();
+    let notes_log = plugins::mcp::log_path(&core, &notes.scope, &notes.manifest.id);
+    let _ = std::fs::remove_file(&notes_log);
+
+    let list_names = |s: &Entity<Session>, cx: &mut TestAppContext| -> Vec<String> {
+        let listed: Value = serde_json::from_str(&turn(s, "mcp", cx)).unwrap();
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Regular chat sees global (under its [mcp] prefix) and own-workspace plugins, not other workspaces'.
+    let chat = open(&f, Kind::Chat, cx);
+    let chat_tools = list_names(&chat, cx);
+    assert!(
+        !notes_log.exists(),
+        "tools/list should answer from disk cache without spawning notes"
+    );
+    assert!(
+        chat_tools.contains(&"notes__read_item".into()),
+        "{chat_tools:?}"
+    );
+    assert!(
+        chat_tools.contains(&"notes__write_item".into()),
+        "{chat_tools:?}"
+    );
+    assert!(
+        chat_tools.contains(&"notes__delete_item".into()),
+        "{chat_tools:?}"
+    );
+    assert!(
+        chat_tools.contains(&"own-ws__read_item".into()),
+        "{chat_tools:?}"
+    );
+    assert!(
+        !chat_tools.contains(&"ws-only__read_item".into()),
+        "{chat_tools:?}"
+    );
+
+    // A session in the other workspace sees global and `ws-only`, not `own-ws`.
+    let other_chat = cx.update(|cx| {
+        Session::open_in_workset(
+            f.spec(Kind::Chat),
+            None,
+            vec![],
+            (other_ws, detached_core::sessions::MAIN.into()),
+            cx,
+        )
+    });
+    wait_until(cx, |cx| other_chat.read(cx).state == State::Idle);
+    let other_tools = list_names(&other_chat, cx);
+    assert!(
+        other_tools.contains(&"notes__read_item".into()),
+        "{other_tools:?}"
+    );
+    assert!(
+        other_tools.contains(&"ws-only__read_item".into()),
+        "{other_tools:?}"
+    );
+    assert!(
+        !other_tools.contains(&"own-ws__read_item".into()),
+        "{other_tools:?}"
+    );
+
+    // Council participant and untrusted session get no plugin tools.
+    let seat = Seat {
+        who: Identity::participant(
+            &f.repo,
+            crate::host::Scope {
+                run: "r1".into(),
+                participant: "finder".into(),
+                finding: None,
+            },
+            &["report_finding", "done"],
+        ),
+        accept: None,
+    };
+    let council = cx.update(|cx| Session::open_as(f.spec(Kind::Chat), None, Some(seat), cx));
+    wait_until(cx, |cx| council.read(cx).state == State::Idle);
+    let council_tools = list_names(&council, cx);
+    assert!(
+        !council_tools.iter().any(|t| t.starts_with("notes__")),
+        "{council_tools:?}"
+    );
+    let denied_council = call(&council, "notes__read_item", json!({"key": "k"}), cx);
+    assert_eq!(denied_council["isError"], true);
+
+    let untrusted = open(&f, Kind::Untrusted, cx);
+    let untrusted_tools = list_names(&untrusted, cx);
+    assert!(
+        !untrusted_tools.iter().any(|t| t.starts_with("notes__")),
+        "{untrusted_tools:?}"
+    );
+
+    // Read-only plugin tool runs at once without confirmation.
+    let before_items = chat.read_with(cx, |s, _| s.items.len());
+    let read = call(&chat, "notes__read_item", json!({"key": "doc-1"}), cx);
+    assert_eq!(read["isError"], false);
+    assert_eq!(read["content"][0]["text"], "read:doc-1");
+    assert!(cx.read(|cx| asked(&chat, before_items, cx)).is_none());
+
+    // Writing plugin tool waits for confirmation in Ask mode, naming plugin, tool and args.
+    let write_msg = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": "notes__write_item", "arguments": {"key": "k1", "value": "v1"}},
+    });
+    let start_items = chat.read_with(cx, |s, _| s.items.len());
+    chat.update(cx, |s, cx| s.prompt(format!("mcp {write_msg}"), cx));
+    wait_until(cx, |cx| asked(&chat, start_items, cx).is_some());
+    let (ask_id, card_title, card_input) = chat.read_with(cx, |s, _| {
+        s.items[start_items..]
+            .iter()
+            .find_map(|i| match i {
+                Item::Ask { id, tool, .. } => {
+                    Some((id.clone(), tool.title.clone(), tool.input.clone()))
+                }
+                _ => None,
+            })
+            .unwrap()
+    });
+    assert_eq!(card_title.as_deref(), Some("Notes: write_item"));
+    assert_eq!(card_input, Some(json!({"key": "k1", "value": "v1"})));
+    chat.update(cx, |s, cx| s.answer(&ask_id, Answer::Rejected, cx))
+        .unwrap();
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let rejected: Value = serde_json::from_str(&chat.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                Item::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }))
+    .unwrap();
+    assert_eq!(rejected["result"]["isError"], true);
+    assert!(
+        rejected["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Declined")
+    );
+
+    // Allowing once runs the write tool and returns its result verbatim.
+    let start_items = chat.read_with(cx, |s, _| s.items.len());
+    chat.update(cx, |s, cx| s.prompt(format!("mcp {write_msg}"), cx));
+    wait_until(cx, |cx| asked(&chat, start_items, cx).is_some());
+    let (ask_id, _) = cx.read(|cx| asked(&chat, start_items, cx)).unwrap();
+    chat.update(cx, |s, cx| s.answer(&ask_id, Answer::Once, cx))
+        .unwrap();
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let allowed: Value = serde_json::from_str(&chat.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                Item::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }))
+    .unwrap();
+    assert_eq!(allowed["result"]["isError"], false);
+    assert_eq!(allowed["result"]["content"][0]["text"], "wrote:k1=v1");
+
+    // In Auto mode, normal write tools run without asking, while always_confirm and destructiveHint still ask.
+    chat.update(cx, |s, _| s.set(Setting::Mode(Mode::Auto.as_str().into())))
+        .unwrap();
+    wait_until(cx, |cx| {
+        chat.read(cx).option("mode") == Some(Mode::Auto.as_str())
+    });
+    let auto_write = call(
+        &chat,
+        "own-ws__write_item",
+        json!({"key": "k2", "value": "v2"}),
+        cx,
+    );
+    assert_eq!(auto_write["isError"], false);
+    assert_eq!(auto_write["content"][0]["text"], "wrote:k2=v2");
+
+    for (tool_name, args) in [
+        ("notes__write_item", json!({"key": "k3", "value": "v3"})),
+        ("notes__delete_item", json!({"key": "d1"})),
+    ] {
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": tool_name, "arguments": args},
+        });
+        let start_items = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| s.prompt(format!("mcp {msg}"), cx));
+        wait_until(cx, |cx| asked(&chat, start_items, cx).is_some());
+        let (ask_id, _) = cx.read(|cx| asked(&chat, start_items, cx)).unwrap();
+        chat.update(cx, |s, cx| s.answer(&ask_id, Answer::Rejected, cx))
+            .unwrap();
+        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    }
+
+    // An Off plugin sharing the same prefix does not block calling the On plugin; two On plugins do.
+    let notes_alt = install_mcp(
+        "notes-alt",
+        "Notes Alt",
+        PluginScope::Global,
+        "prefix = \"notes\"\n",
+    );
+    plugins::set_on(&core, &notes_alt, false).unwrap();
+    let tools_with_off = list_names(&chat, cx);
+    assert!(tools_with_off.contains(&"notes__read_item".into()));
+    let ok = call(&chat, "notes__read_item", json!({"key": "ok"}), cx);
+    assert_eq!(ok["isError"], false);
+    assert_eq!(ok["content"][0]["text"], "read:ok");
+
+    plugins::set_on(&core, &notes_alt, true).unwrap();
+    let dup = call(&chat, "notes__read_item", json!({"key": "dup"}), cx);
+    assert_eq!(dup["isError"], true);
+    assert!(
+        dup["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Multiple plugins use MCP prefix notes")
+    );
+
+    plugins::set_on(&core, &notes, false).unwrap();
+    plugins::set_on(&core, &notes_alt, false).unwrap();
+    let off = call(&chat, "notes__read_item", json!({"key": "off"}), cx);
+    assert_eq!(off["isError"], true);
+    assert!(
+        off["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("is off")
+    );
+}

@@ -59,6 +59,7 @@ pub const ALLOWED: &[&str] = &[
 /// How long an adapter gets to exit once its stdin closes, before a kill.
 pub const GRACE: Duration = Duration::from_secs(5);
 const TAIL: usize = 4000;
+const MAX_STDERR_LOG: u64 = 1 << 20;
 
 /// `ALLOWED` and `extra`, each only when `get` has it.
 pub fn env(extra: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<(String, OsString)> {
@@ -257,7 +258,18 @@ pub struct Proc {
 
 impl Proc {
     pub fn spawn(spec: &Spec) -> Result<Proc> {
-        Self::start(spec, Self::command(spec), None, None, None)
+        Self::start(spec, Self::command(spec), None, None, None, None)
+    }
+
+    pub fn spawn_logged(spec: &Spec, log: PathBuf, redact: Vec<String>) -> Result<Proc> {
+        Self::start(
+            spec,
+            Self::command(spec),
+            None,
+            None,
+            None,
+            Some((log, redact)),
+        )
     }
 
     fn command(spec: &Spec) -> Command {
@@ -279,10 +291,10 @@ impl Proc {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let (cmd, control) = leash::command(spec, temp.as_ref().map(|dir| &dir.lease))?;
-            Self::start(spec, cmd, Some(control), exit_guard, temp)
+            Self::start(spec, cmd, Some(control), exit_guard, temp, None)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Self::start(spec, Self::command(spec), None, exit_guard, temp)
+        Self::start(spec, Self::command(spec), None, exit_guard, temp, None)
     }
 
     fn start(
@@ -291,6 +303,7 @@ impl Proc {
         _control: Option<io::PipeWriter>,
         exit_guard: Option<ExitGuard>,
         temp: Option<AgentTemp>,
+        log: Option<(PathBuf, Vec<String>)>,
     ) -> Result<Proc> {
         cmd.current_dir(&spec.cwd)
             .env_clear()
@@ -313,12 +326,46 @@ impl Proc {
         if let Some(mut pipe) = child.stderr.take() {
             let tail = stderr.clone();
             thread::spawn(move || {
-                let mut buf = [0; 4096];
-                while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                use std::io::Write;
+                let (log, redact) = match log {
+                    Some((p, r)) => (Some(p), r),
+                    None => (None, vec![]),
+                };
+                let mut file = log.and_then(|path| {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let truncate = std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_STDERR_LOG);
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .append(!truncate)
+                        .truncate(truncate)
+                        .open(&path)
+                        .ok()
+                });
+                let mut written = 0u64;
+                let mut emit = |bytes: &[u8]| {
+                    if let Some(f) = file.as_mut()
+                        && written < MAX_STDERR_LOG
+                    {
+                        let take = (bytes.len() as u64).min(MAX_STDERR_LOG - written) as usize;
+                        if f.write_all(&bytes[..take]).is_ok() {
+                            written += take as u64;
+                        }
+                    }
                     let mut t = tail.lock().unwrap();
-                    t.extend_from_slice(&buf[..n]);
+                    t.extend_from_slice(bytes);
                     let over = t.len().saturating_sub(TAIL);
                     t.drain(..over);
+                };
+                if redact.is_empty() {
+                    let mut buf = [0; 4096];
+                    while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                        emit(&buf[..n]);
+                    }
+                } else {
+                    drain_redacted(pipe, &redact, emit);
                 }
                 drop(stderr_done);
             });
@@ -452,6 +499,54 @@ fn failed() -> ExitStatus {
     return std::os::unix::process::ExitStatusExt::from_raw(1 << 8);
     #[cfg(windows)]
     return std::os::windows::process::ExitStatusExt::from_raw(1);
+}
+
+fn drain_redacted(mut reader: impl Read, redact: &[String], mut emit: impl FnMut(&[u8])) {
+    let max_len = redact.iter().map(String::len).max().unwrap_or(0);
+    let overlap = max_len.saturating_sub(1);
+    let window = 16 * 1024 + max_len;
+    let mut buf = [0; 4096];
+    let mut pending = Vec::new();
+    while let Ok(n @ 1..) = reader.read(&mut buf) {
+        pending.extend_from_slice(&buf[..n]);
+        loop {
+            if let Some(i) = pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=i).collect();
+                let clean = crate::processes::redact_str(&String::from_utf8_lossy(&line), redact);
+                emit(clean.as_bytes());
+            } else if pending.len() >= window {
+                // Keep any trailing incomplete UTF-8 sequence whole for the next read.
+                let mut split = pending.len();
+                while split > 0 && pending.len() - split < 3 && (pending[split - 1] & 0xC0) == 0x80
+                {
+                    split -= 1;
+                }
+                if split > 0
+                    && std::str::from_utf8(&pending[split - 1..])
+                        .is_err_and(|e| e.error_len().is_none())
+                {
+                    split -= 1;
+                } else {
+                    split = pending.len();
+                }
+                let tail = pending.split_off(split);
+                let clean =
+                    crate::processes::redact_str(&String::from_utf8_lossy(&pending), redact);
+                let cut = clean.floor_char_boundary(clean.len().saturating_sub(overlap));
+                emit(&clean.as_bytes()[..cut]);
+                pending.clear();
+                pending.extend_from_slice(&clean.as_bytes()[cut..]);
+                pending.extend_from_slice(&tail);
+                break;
+            } else {
+                break;
+            }
+        }
+    }
+    if !pending.is_empty() {
+        let clean = crate::processes::redact_str(&String::from_utf8_lossy(&pending), redact);
+        emit(clean.as_bytes());
+    }
 }
 
 #[cfg(windows)]
@@ -674,5 +769,33 @@ mod tests {
             (missing.unwrap_err().kind(), calls),
             (io::ErrorKind::NotFound, 1)
         );
+    }
+
+    #[test]
+    fn drain_redacted_masks_secrets_straddling_overlong_line_window() {
+        let secret = "SECRET_TOKEN_9876543210";
+        let utf8_secret = "k€y_§ecret_value";
+        let redact = crate::processes::redactions([secret, utf8_secret]);
+
+        // Reads are 4096 bytes; the first flush hits at 5 * 4096 (20480), the second at 10 * 4096
+        // (40960). Straddle `secret` across 20480 and `utf8_secret`'s 3-byte `€` across 40960.
+        let mut payload = vec![b'a'; 5 * 4096 - 7];
+        payload.extend_from_slice(secret.as_bytes());
+        payload.resize(10 * 4096 - 2, b'b');
+        payload.extend_from_slice(utf8_secret.as_bytes());
+        payload.extend_from_slice(b"tail");
+
+        let mut out = Vec::new();
+        drain_redacted(io::Cursor::new(&payload), &redact, |chunk| {
+            out.extend_from_slice(chunk);
+        });
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("SECRET_"), "{text}");
+        assert!(!text.contains("9876543210"), "{text}");
+        assert!(!text.contains("§ecret"), "{text}");
+        assert!(!text.contains("k€y_"), "{text}");
+        assert!(!text.contains('\u{FFFD}'), "corrupted UTF-8 in {text}");
+        assert_eq!(text.matches("[redacted]").count(), 2);
+        assert!(text.ends_with("tail"));
     }
 }
