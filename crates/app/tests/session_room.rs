@@ -3495,18 +3495,24 @@ fn session_rail_replaces_repo_cards_with_compact_line_and_conflict_warning(
             .unwrap()
     });
     let web_ix = 1 - api_ix;
-    app.repo(&paths[0], |r, cx| {
-        if let Some(Ok(status)) = r.status.as_mut() {
-            status.changes.push(FileChange {
-                path: "conflict.rs".into(),
-                orig_path: None,
-                index: 'U',
-                worktree: 'U',
-                conflicted: true,
-            });
-        }
-        cx.notify();
-    });
+    // The conflict lives only in memory, so a status reload drops it; add it again after one.
+    let conflict = |app: &mut VisualTestContext| {
+        app.repo(&paths[0], |r, cx| {
+            if let Some(Ok(status)) = r.status.as_mut()
+                && !status.changes.iter().any(|c| c.conflicted)
+            {
+                status.changes.push(FileChange {
+                    path: "conflict.rs".into(),
+                    orig_path: None,
+                    index: 'U',
+                    worktree: 'U',
+                    conflicted: true,
+                });
+            }
+            cx.notify();
+        })
+    };
+    conflict(app);
     wait_until(app, |app| {
         label(app, ("overview.repo.warning", api_ix)).as_deref() == Some("api · 1 conflict")
     });
@@ -3523,6 +3529,7 @@ fn session_rail_replaces_repo_cards_with_compact_line_and_conflict_warning(
     tasks::edit(&app.sb.state, &ws, &session, &edit).unwrap();
     app.update(|_, cx| kernel::invalidate::activated(cx));
     wait_until(app, |app| {
+        conflict(app);
         label(app, ("overview.repo.warning", web_ix)).as_deref() == Some("web · no upstream")
             && label(app, ("overview.repo.warning", api_ix))
                 .as_deref()

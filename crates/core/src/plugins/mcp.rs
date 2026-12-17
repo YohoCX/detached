@@ -1252,21 +1252,19 @@ source = ["pg-dev", "env"]
         let handle =
             thread::spawn(move || list_tools(&started_state, &started_plugin, &Cancel::default()));
 
-        crate::testutil::eventually("stalled server spawned", || {
-            fs::read_to_string(&log)
-                .map(|s| s.contains("fake_mcp ready"))
-                .unwrap_or(false)
-        });
-        let pid: u32 = fs::read_to_string(&log)
-            .unwrap()
-            .split("pid=")
-            .nth(1)
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
+        // The ready line can reach the log in more than one write.
+        let read_pid = || {
+            let log = fs::read_to_string(&log).ok()?;
+            log.split("pid=")
+                .nth(1)?
+                .split_once('\n')?
+                .0
+                .trim()
+                .parse::<u32>()
+                .ok()
+        };
+        crate::testutil::eventually("stalled server spawned", || read_pid().is_some());
+        let pid = read_pid().unwrap();
 
         let t0 = Instant::now();
         set_on(&state, &p, false).unwrap();
