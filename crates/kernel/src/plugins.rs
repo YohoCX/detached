@@ -746,7 +746,13 @@ tui = ["sh", "-c", "read line"]
             r#"{"notice":{"level":"warn","title":"From json"}}"#,
         )
         .unwrap();
-        sb.state.env.write().unwrap().path = bin.display().to_string();
+        // Keep system PATH so Windows git calls in resolve_context still find sh.
+        let old = sb.state.env().path.clone();
+        sb.state.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
         let source = sb.path("kit");
         fs::create_dir(&source).unwrap();
         fs::write(

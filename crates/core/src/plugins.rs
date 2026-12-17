@@ -1731,6 +1731,14 @@ run = ["pg-dev", "args", "{nope}"]
         }
 
         let sb = sandbox();
+        // Keep system PATH so Windows git finds sh while pg-dev still resolves from bin.
+        let old = std::env::var("PATH").unwrap();
+        sb.state.env.write().unwrap().path = std::env::join_paths(
+            std::iter::once(sb.path("bin")).chain(std::env::split_paths(&old)),
+        )
+        .unwrap()
+        .into_string()
+        .unwrap();
         let dir = sb.path("src/kit");
         put(&dir.join("plugin.toml"), v2);
         let installed = install(&sb.state, &dir, &Scope::Global).unwrap();
