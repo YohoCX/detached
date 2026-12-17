@@ -1,0 +1,5 @@
+detached    = 2
+id          = "team-conventions"
+name        = "Team Conventions"
+description = "Shared Rust/API review skills and incident mission playbook."
+version     = "0.2.0"

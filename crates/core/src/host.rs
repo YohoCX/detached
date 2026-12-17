@@ -859,7 +859,7 @@ fn tools(role: Role) -> Value {
                     "limits": s("What may change and what is excluded"),
                     "acceptance": s("What counts as done"),
                     "verification": s("How to check it"),
-                    "playbook": s("work, brainstorm, plan-review or loop"),
+                    "playbook": s("work, brainstorm, plan-review, loop, or <plugin-id>:<name>"),
                     "decisions": {"type": "array", "items": {"type": "string"}},
                     "workers": {"type": "array", "items": {"type": "object"}, "description": "The exact work arguments for each assignment"},
                     "loops": {"type": "array", "items": {"type": "object"}, "description": "The exact loop arguments for each plan"}

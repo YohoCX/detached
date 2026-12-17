@@ -79,6 +79,7 @@ pub enum Edit {
     Enable(InstallRef, bool),
     Remove(InstallRef),
     Approve(InstallRef),
+    SetSetting(InstallRef, String, plugins::SettingValue),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -325,6 +326,10 @@ fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
         }
         Edit::Approve(target) => {
             plugins::accept(core, &current(target)?)?;
+            return Ok(Reply::PluginConsent(None));
+        }
+        Edit::SetSetting(target, key, value) => {
+            plugins::set_setting(core, &current(target)?, &key, value)?;
             return Ok(Reply::PluginConsent(None));
         }
     };

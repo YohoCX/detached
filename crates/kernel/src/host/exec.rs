@@ -44,6 +44,8 @@ pub struct Snap {
     pub councils: Vec<CouncilSnap>,
     pub env: Option<Env>,
     pub core: Option<Arc<AppState>>,
+    pub workspace: Option<String>,
+    pub allow_plugins: bool,
     pub gate_logs: bool,
     /// The asking session's messages, and the ids of the others in its group.
     pub inbox: Arc<Inbox>,
@@ -266,22 +268,55 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
             .ok_or("Select a main repository from workspace.available or workspace.knowledge.")?;
         c.search(std::path::Path::new(&repo.path), a)
     }),
+    ("Query", "playbooks", |c, _, a| {
+        let repo = if let Some(path) = text(a, "repo") {
+            let repo = c
+                .repo(Some(path))
+                .ok_or_else(|| format!("{path} is outside this session's repository scope"))?;
+            Some(c.path(repo))
+        } else {
+            None
+        };
+        let core = c.snap.core.as_deref();
+        if repo.is_some() && core.is_none() {
+            return Err("The repo's store is unavailable".into());
+        }
+        let ws = c.snap.workspace.as_deref();
+        let list =
+            playbooks::list(core, repo, ws, c.snap.allow_plugins).map_err(|e| e.to_string())?;
+        Ok(Out::Rows(list.into_iter().map(playbook_info_row).collect()))
+    }),
+    ("PlaybookInfo", "name", |_, n, _| {
+        Ok(Out::Value(n.row()["name"].clone()))
+    }),
+    ("PlaybookInfo", "source", |_, n, _| {
+        Ok(Out::Value(n.row()["source"].clone()))
+    }),
+    ("PlaybookInfo", "plugin", |_, n, _| {
+        Ok(Out::Value(n.row()["plugin"].clone()))
+    }),
+    ("PlaybookInfo", "title", |_, n, _| {
+        Ok(Out::Value(n.row()["title"].clone()))
+    }),
     ("Query", "playbook", |c, _, a| {
         let repo = if let Some(path) = text(a, "repo") {
             let repo = c
                 .repo(Some(path))
                 .ok_or_else(|| format!("{path} is outside this session's repository scope"))?;
-            let core = c
-                .snap
-                .core
-                .as_deref()
-                .ok_or("The repo's store is unavailable")?;
-            Some((core, c.path(repo)))
+            Some(c.path(repo))
         } else {
             None
         };
+        let core = c.snap.core.as_deref();
+        if repo.is_some() && core.is_none() {
+            return Err("The repo's store is unavailable".into());
+        }
         let name = text(a, "name").unwrap_or_default();
-        val(playbooks::load(name, repo).map_err(|e| e.to_string())?)
+        let ws = c.snap.workspace.as_deref();
+        val(
+            playbooks::resolve(name, core, repo, ws, c.snap.allow_plugins)
+                .map_err(|e| e.to_string())?,
+        )
     }),
     ("Query", "sessions", |c, _, a| {
         let of = |s: &&SessionSnap| text(a, "repo").is_none_or(|r| s.repo == r);
@@ -751,6 +786,21 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
 
 fn val<'a>(v: impl Serialize) -> Result<Out<'a>, String> {
     Ok(Out::Value(json!(v)))
+}
+
+fn playbook_info_row(info: playbooks::PlaybookInfo) -> Value {
+    let source = match info.source {
+        playbooks::Source::Local => "LOCAL",
+        playbooks::Source::Shared => "SHARED",
+        playbooks::Source::Plugin => "PLUGIN",
+        playbooks::Source::Builtin => "BUILTIN",
+    };
+    json!({
+        "name": info.name,
+        "source": source,
+        "plugin": info.plugin,
+        "title": info.title,
+    })
 }
 
 fn jira_issue_row(issue: &detached_core::jira::JiraIssue) -> Value {

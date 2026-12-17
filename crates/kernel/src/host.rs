@@ -516,6 +516,8 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         councils: councils(cx, who, visible_repos),
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
+        workspace: (!scope.workspace.is_empty()).then(|| scope.workspace.clone()),
+        allow_plugins,
         gate_logs: who.subject.is_none(),
         skills: session_skills,
     }

@@ -6,7 +6,8 @@ type Query {
   mission: Mission
   repo(path: String!): Repo
   availableSearch(path: String!, pattern: String!, source: ReadSource!, rev: String, limit: Int): [Match!]
-  playbook(name: String!, repo: String): String # conductor, work, brainstorm, plan-review, loop or cookbook; omit repo for the built-in
+  playbooks(repo: String): [PlaybookInfo!]! # built-ins, repo playbooks, and enabled plugin playbooks
+  playbook(name: String!, repo: String): String # built-in, repo, or <plugin-id>:<name>; omit repo for defaults
   sessions(repo: String): [Session!]!
   councils(run: String, repo: String): [Council!]! # this session's runs and its conductor's; a participant its own run alone
   inbox(all: Boolean): [Message!]!           # this session's unread messages, or all; read once returned
@@ -80,6 +81,8 @@ enum SessionState { IDLE RUNNING WAITING ENDED }
 enum SkillSource { LOCAL SHARED PROJECT PLUGIN USER AGENTS }
 enum ProcessAccess { OFF READ START }
 enum ProcessState { STOPPED STARTING RUNNING EXITED FAILED }
+type PlaybookInfo { name: String!  source: PlaybookSource!  plugin: String  title: String }
+enum PlaybookSource { LOCAL SHARED PLUGIN BUILTIN }
 type JiraIssue {
   key: String!  summary: String!  status: String!  statusCategory: String!
   issueType: String!  priority: String  assignee: String  reporter: String

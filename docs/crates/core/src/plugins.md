@@ -12,11 +12,14 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 [app plugins](../../app/src/plugins.md).
 
 ## Public API
-- `Manifest` — `plugin.toml`: `detached = 1`, `id`, `name`, optional `tabs`, `worktree`, `themes`.
+- `Manifest` — `plugin.toml`: `detached = 1 | 2`, `id`, `name`, optional `tabs`, `worktree`,
+  `themes`, `settings` (`[[settings]]`: `key`, `title`, `kind = "string" | "bool" | "enum"`,
+  `options`, `default`).
 - `list(state, ws)` — global installs plus the workspace's, with `State` (`Off`, `On`, `Consent`,
-  `Broken`) and `shadowed`; `active(state, ws, id)` — the unshadowed install of an id.
+  `Broken`), `shadowed`, and saved `settings`; `active(state, ws, id)` — the unshadowed install of an id.
 - `install(state, from, scope)` copies a folder in the off state; `update` replaces the copy of the
-  same id and keeps its entry; `set_on`, `accept` (the listed hash), `remove` (the copy only).
+  same id and keeps its entry; `set_on`, `set_setting`, `accept` (the listed hash), `remove` (the copy only).
+- `setting_env(state, scope, manifest)` — `PLUGIN_OPT_<UPPER_KEY>` pairs for a plugin's declared settings.
 - `provider(state, ws)` — the worktree provider; `Plugin::provider()` / `Provider::load(state)`
   record and reload the one a session used.
 - `spec`, `with_spec`, `execute(…, confirmed, cancel)` — resolve and spawn a `Cmd` after the
@@ -41,8 +44,11 @@ resolves the commands their tabs and worktree recipes run. The UI side is
    copy) and `removes` (text shown at cleanup). With `profile`, install's stdout must be a JSON
    object of strings, saved as encrypted checkout overrides for that profile.
 7. `themes` are paths in the folder; enabled global installs add them to Appearance.
-8. `skills/<name>/SKILL.md` (with sibling files) contributes `Source::Plugin` skills once the
-   plugin is enabled and consented ([decision](../../../decisions/2026-12-17-plugin-skills.md)).
+8. `skills/<name>/SKILL.md` (with sibling files) contributes `Source::Plugin` skills and
+   `playbooks/<name>.md` contributes `<plugin-id>:<name>` mission playbooks once the plugin is
+   enabled and consented ([decision](../../../decisions/2026-12-17-plugin-skills.md)).
+9. `[[settings]]` values persist in the plugin's `settings` map inside the `plugins` block of
+   `settings.json` and reach every command and server of that plugin as `PLUGIN_OPT_<UPPER_KEY>`.
 
 ## Gotchas
 - Consent covers the copied files only; programs found on PATH can change on their own.

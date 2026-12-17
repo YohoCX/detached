@@ -32,7 +32,8 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    for `owner`, the chat's sole repo for single-repo agent chats, `null` in multi-repo chats), statuses as
    loaded, sessions, inbox, group and Councils (with `repo` and `councils(repo)` filter); no MRs, skills, docs or processes yet.
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
-   through `RESOLVERS` (including `jiraIssue(key)` and `jiraSearch(jql, limit)` via `detached_core::jira`). A field lacking data records a `Need` and is `null` with an error.
+   through `RESOLVERS` (including `playbooks(repo)`, `playbook(name, repo)`, `jiraIssue(key)`, and
+   `jiraSearch(jql, limit)`). Plugin playbooks are visible only when `who.allows_plugin_skills()` holds. A field lacking data records a `Need` and is `null` with an error.
 3. With needs, `hold` takes one `Interest` per distinct need (`forge::mrs` open or all,
    `skills::get` per repo or workspace for `Need::SessionSkills`, `docs::get`, `proc::definitions`)
    and triggers `invalidate::status_in` once per repo for `Need::Status`, polling every `FRAME`

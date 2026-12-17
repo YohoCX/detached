@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-17
 covers:
   - crates/core/src/playbooks.rs
   - crates/core/src/playbooks
@@ -12,16 +12,21 @@ Markdown instructions a session's conductor reads before proposing a way of work
 Served by the `playbook(name, repo)` query of `detached_read` (`crates/kernel/src/host/exec.rs`).
 
 ## Public API
-- `load(name, repo: Option<(&AppState, &Path)>) -> Result<String>` — the playbook, with the
-  scope-estimate guidance appended to all but `cookbook`; an unknown name is an error.
+- `load(name, repo: Option<(&AppState, &Path)>) -> Result<String>` — built-in or repo-overridden
+  playbook, with scope-estimate guidance appended to all but `cookbook` and `conductor`.
+- `resolve(name, core, repo, workspace, allow_plugins) -> Result<String>` — resolves a playbook in
+  precedence order: repo store (`Local` > `Shared`, including `<plugin-id>/<name>.md` overrides for
+  plugin playbooks), enabled consented plugins (`<plugin-id>:<name>`), then built-ins.
+- `list(core, repo, workspace, allow_plugins) -> Result<Vec<PlaybookInfo>>` — lists active playbooks
+  (`name`, `source`, `plugin`, `title`) in the same precedence order.
 
 ## Flow
-1. Without a checkout, return the built-in embedded in the binary, so a session reads it before
-   it has repositories.
-2. With one, `RepoStore` looks for `<name>.md` locally (`<git common dir>/detached/local/playbooks/`)
-   then shared (`<checkout>/.detached/playbooks/`), else the built-in.
-3. Append the scope guidance: work items, files, repos, owner decisions and context fit, never time
-   or usage, revised on the owner's corrections.
+1. Without a checkout, check enabled plugins (when allowed) and built-ins embedded in the binary.
+2. With a checkout, `RepoStore` looks in `Kind::Playbooks` (`Local` then `Shared`) for `<name>.md`
+   or `<plugin-id>/<stem>.md` before falling back to plugins or built-ins.
+3. Enabled, consented, unshadowed plugins contribute `playbooks/<name>.md` as `<plugin-id>:<name>`
+   (workspace plugins before global, 64 KiB cap, no symlinks).
+4. Append the scope guidance to every mission playbook (all except `cookbook` and `conductor`).
 
 ## Gotchas
 - A shared override must be accepted in Settings › Sharing, and again after every edit; until
