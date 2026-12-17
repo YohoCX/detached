@@ -100,10 +100,28 @@ fn a_named_session_reports_partial_status_until_both_repos_are_checked(cx: &mut 
     });
 }
 
+fn hover_texts(app: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
+    let id = id.into();
+    if app.find("room.mission").is_some() {
+        app.update(|w, cx| w.hover("room.mission", cx));
+        settle(app);
+    }
+    app.update(|w, cx| w.hover(id, cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_millis(500));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_owned())
+            .collect()
+    })
+}
+
 #[gpui_kit::test]
-fn named_overview_shows_each_checkout_and_creates_an_mr_for_the_clicked_repo(
-    cx: &mut TestAppContext,
-) {
+fn named_overview_shows_compact_repo_line_warnings_and_tooltip_details(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge(cx);
     seed.projects[0].mrs[0].draft = true;
     seed.projects[1].mrs.clear();
@@ -123,8 +141,11 @@ fn named_overview_shows_each_checkout_and_creates_an_mr_for_the_clicked_repo(
     open_session(&mut app, &paths);
     assert_eq!(
         label(&mut app, "overview.repositories").as_deref(),
-        Some("Repositories")
+        Some("2 repos · feature")
     );
+    assert!(app.find(("overview.repo", 0usize)).is_none());
+    assert!(app.find(("overview.repo.name", 0usize)).is_none());
+    assert!(app.find(("overview.repo.createMr", 0usize)).is_none());
 
     let index = |app: &mut TestApp, path: &str| {
         app.workspace(|w, _| {
@@ -135,77 +156,42 @@ fn named_overview_shows_each_checkout_and_creates_an_mr_for_the_clicked_repo(
         })
     };
     let [gitlab, github] = paths.each_ref().map(|path| index(&mut app, path));
-    for (ix, name, pipeline) in [
-        (gitlab, "gitlab", "Pipeline #100 · success"),
-        (github, "github", "Pipeline #200 · failed"),
-    ] {
-        wait_until(&mut app, |cx| {
-            label(cx, ("overview.repo.base", ix)).as_deref() == Some("Base origin/HEAD · ↑2 ↓1")
-                && label(cx, ("overview.repo.pipeline", ix)).as_deref() == Some(pipeline)
-        });
-        assert_eq!(
-            label(&mut app, ("overview.repo.name", ix)).as_deref(),
-            Some(name)
-        );
-        assert_eq!(
-            label(&mut app, ("overview.repo.branch", ix)).as_deref(),
-            Some("feature")
-        );
-        assert_eq!(
-            label(&mut app, ("overview.repo.upstream", ix)).as_deref(),
-            Some("Upstream origin/feature · ↑1 ↓0")
-        );
-    }
     wait_until(&mut app, |cx| {
-        label(cx, ("overview.repo.mr", gitlab)).as_deref() == Some("!1 · Draft · Add feature")
-            && label(cx, ("overview.repo.createMr", github)).as_deref() == Some("Create MR")
+        label(cx, ("overview.repo.warning", gitlab)).as_deref()
+            == Some("gitlab · ↓1 behind origin/HEAD")
+            && label(cx, ("overview.repo.warning", github)).as_deref()
+                == Some("github · ↓1 behind origin/HEAD")
     });
-    assert!(app.find(("overview.repo.createMr", gitlab)).is_none());
 
-    app.workspace(|w, cx| w.set_current(Some(paths[0].clone()), cx));
-    let main = app.sb.forge_dir().join("github");
-    let newer = app
-        .sb
-        .commit(&main, "new-base.txt", "new\n", "Advance origin");
-    app.sb
-        .git(&main, &["update-ref", "refs/remotes/origin/main", &newer]);
-    app.sb.commit(
-        Path::new(&paths[1]),
-        "more.txt",
-        "more\n",
-        "More local work",
-    );
-    app.update(|_, cx| invalidate::status(cx, &paths[1]).detach());
     wait_until(&mut app, |cx| {
-        label(cx, ("overview.repo.base", github)).as_deref() == Some("Base origin/HEAD · ↑3 ↓1")
-            && label(cx, ("overview.repo.upstream", github)).as_deref()
-                == Some("Upstream origin/feature · ↑2 ↓0")
-            && label(cx, ("overview.repo.createMr", github)).is_some()
+        let drawn = hover_texts(cx, "overview.repositories");
+        drawn.iter().any(|t| t == "gitlab · feature")
+            && drawn.iter().any(|t| t == "github · feature")
+            && drawn.iter().any(|t| t == "Base origin/HEAD · ↑2 ↓1")
+            && drawn.iter().any(|t| t == "Upstream origin/feature · ↑1 ↓0")
+            && drawn.iter().any(|t| t == "!1 · Draft · Add feature")
+            && drawn.iter().any(|t| t == "Pipeline #100 · success")
+            && drawn.iter().any(|t| t == "Pipeline #200 · failed")
     });
-    app.click(("overview.repo.createMr", github));
-    wait_until(&mut app, |cx| {
-        label(cx, "mr.from").as_deref() == Some("owner/app:feature into owner/app")
-    });
-    assert_eq!(
-        app.workspace(|w, _| w.current().map(String::from)),
-        Some(paths[0].clone())
-    );
 
+    app.click("overview.repositories");
+    wait_until(&mut app, |cx| cx.find("room.changes").is_some());
     app.press("escape");
+    wait_until(&mut app, |cx| cx.find("room.changes").is_none());
+
     app.sb
         .git(Path::new(&paths[1]), &["switch", "-qc", "other"]);
     app.update(|_, cx| invalidate::status(cx, &paths[1]).detach());
     wait_until(&mut app, |cx| {
-        label(cx, ("overview.repo.branch", github)).as_deref() == Some("other")
+        label(cx, "overview.repositories").as_deref() == Some("2 repos")
     });
-    assert_eq!(
-        label(&mut app, ("overview.repo.branch", gitlab)).as_deref(),
-        Some("feature")
-    );
+    let drawn = hover_texts(&mut app, "overview.repositories");
+    assert!(drawn.iter().any(|t| t == "github · other"), "{drawn:?}");
+    assert!(drawn.iter().any(|t| t == "gitlab · feature"), "{drawn:?}");
 }
 
 #[gpui_kit::test]
-fn changing_the_mr_remote_updates_the_overview_link_and_reopened_page(cx: &mut TestAppContext) {
+fn changing_the_mr_remote_updates_the_overview_tooltip_and_reopened_page(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge(cx);
     let mut parent = seed.projects[0].clone();
     parent.path = "group/parent".into();
@@ -225,22 +211,11 @@ fn changing_the_mr_remote_updates_the_overview_link_and_reopened_page(cx: &mut T
     );
     open_session(&mut app, std::slice::from_ref(&path));
 
-    let row = ("overview.repo.mr", 0usize);
     wait_until(&mut app, |cx| {
-        label(cx, row).as_deref() == Some("!1 · Open · Add feature")
+        hover_texts(cx, "overview.repositories")
+            .iter()
+            .any(|t| t == "!1 · Open · Add feature")
     });
-    app.click(row);
-    assert_eq!(
-        app.workspace(|w, _| w.shown().cloned()),
-        Some(kernel::doc::Doc::Mr {
-            repo: path.clone(),
-            number: 1
-        })
-    );
-    wait_until(&mut app, |cx| {
-        label(cx, "mr.title").as_deref() == Some("Add feature")
-    });
-    app.click("doc.session-overview");
 
     let set_remote = |app: &mut TestApp, remote: Option<&'static str>| {
         let repo = path.clone();
@@ -256,16 +231,10 @@ fn changing_the_mr_remote_updates_the_overview_link_and_reopened_page(cx: &mut T
         });
     };
     set_remote(&mut app, Some("parent"));
-    assert_ne!(
-        label(&mut app, row).as_deref(),
-        Some("!1 · Open · Add feature")
-    );
     wait_until(&mut app, |cx| {
-        label(cx, row).as_deref() == Some("!1 · Open · Parent feature")
-    });
-    app.click(row);
-    wait_until(&mut app, |cx| {
-        label(cx, "mr.title").as_deref() == Some("Parent feature")
+        hover_texts(cx, "overview.repositories")
+            .iter()
+            .any(|t| t == "!1 · Open · Parent feature")
     });
 
     app.workspace(|w, cx| w.set_current(Some(path.clone()), cx));
@@ -287,33 +256,26 @@ fn the_base_label_keeps_the_creation_error_when_the_ref_is_restored(cx: &mut Tes
         .git(&main, &["update-ref", "-d", "refs/remotes/origin/main"]);
     open_session(&mut app, std::slice::from_ref(&path));
 
-    let base = ("overview.repo.base", 0usize);
-    let unavailable = |cx: &mut VisualTestContext| {
-        label(cx, base).as_deref() == Some("Base origin/HEAD · comparison unavailable")
-    };
-    wait_until(&mut app, unavailable);
+    let warning = ("overview.repo.warning", 0usize);
+    wait_until(&mut app, |cx| {
+        label(cx, warning).as_deref() == Some("gitlab · base unavailable")
+    });
     app.sb
         .git(&main, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     app.sb
         .commit(Path::new(&path), "work.txt", "work\n", "Local work");
     app.update(|_, cx| invalidate::status(cx, &path).detach());
     wait_until(&mut app, |cx| {
-        unavailable(cx)
-            && label(cx, ("overview.repo.upstream", 0usize)).as_deref()
-                == Some("Upstream origin/feature · ↑1 ↓0")
-    });
-    app.update(|w, cx| w.hover(base, cx));
-    settle(&app);
-    app.executor().advance_clock(Duration::from_millis(500));
-    settle(&app);
-    wait_until(&mut app, |cx| {
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            texts(w)
+        label(cx, warning).as_deref() == Some("gitlab · base unavailable")
+            && hover_texts(cx, warning)
                 .iter()
-                .any(|t| t.visible() && t.text().contains("Needed a single revision"))
-        })
+                .any(|t| t == "Upstream origin/feature · ↑1 ↓0")
     });
+    let drawn = hover_texts(&mut app, warning);
+    assert!(
+        drawn.iter().any(|t| t.contains("Needed a single revision")),
+        "{drawn:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -325,12 +287,11 @@ fn a_failed_forge_refresh_keeps_the_failed_badge_until_fresh_success(cx: &mut Te
     open_session(&mut app, std::slice::from_ref(&path));
     app.workspace(|w, cx| w.set_current(Some(path.clone()), cx));
 
-    let mr = ("overview.repo.mr", 0usize);
-    let pipeline = ("overview.repo.pipeline", 0usize);
     wait_until(&mut app, |cx| {
-        label(cx, mr).is_some()
-            && label(cx, pipeline).as_deref() == Some("Pipeline #100 · failed")
-            && label(cx, "pipeline.badge").is_some()
+        label(cx, "pipeline.badge").is_some()
+            && hover_texts(cx, "overview.repositories")
+                .iter()
+                .any(|t| t == "Pipeline #100 · failed")
     });
     let (current_mr, pipelines) = app.update(|_, cx| {
         let scope = kernel::workspace::Workspace::get(cx).scope().clone();
@@ -377,14 +338,14 @@ fn a_failed_forge_refresh_keeps_the_failed_badge_until_fresh_success(cx: &mut Te
     app.executor().advance_clock(Duration::from_secs(30));
     app.update(|_, cx| invalidate::activated(cx));
     wait_until(&mut app, |cx| {
-        label(cx, ("overview.repo.mrError", 0usize)).as_deref()
-            == Some("MR: No token stored for Fake GitLab")
-            && label(cx, ("overview.repo.pipelineError", 0usize)).as_deref()
-                == Some("Pipeline: No token stored for Fake GitLab")
+        let drawn = hover_texts(cx, "overview.repositories");
+        drawn
+            .iter()
+            .any(|t| t == "MR: No token stored for Fake GitLab")
+            && drawn
+                .iter()
+                .any(|t| t == "Pipeline: No token stored for Fake GitLab")
     });
-    assert!(app.find(mr).is_none());
-    assert!(app.find(("overview.repo.createMr", 0usize)).is_none());
-    assert!(app.find(pipeline).is_none());
     assert!(app.find("mr.chip").is_none());
     let badge = app
         .find("pipeline.badge")
@@ -403,8 +364,10 @@ fn a_failed_forge_refresh_keeps_the_failed_badge_until_fresh_success(cx: &mut Te
     app.executor().advance_clock(Duration::from_secs(30));
     app.update(|_, cx| invalidate::activated(cx));
     wait_until(&mut app, |cx| {
-        label(cx, pipeline).as_deref() == Some("Pipeline #100 · success")
-            && label(cx, "pipeline.badge").as_deref() == Some("✓success")
+        label(cx, "pipeline.badge").as_deref() == Some("✓success")
+            && hover_texts(cx, "overview.repositories")
+                .iter()
+                .any(|t| t == "Pipeline #100 · success")
     });
 }
 

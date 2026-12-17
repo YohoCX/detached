@@ -9,12 +9,12 @@ use detached_core::types::{
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EntityId, FontWeight, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div,
 };
 use kernel::calls::ScopeId;
 use kernel::council::{self, fixes, live};
-use kernel::doc::Doc;
 use kernel::inbox::Messages;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
@@ -24,10 +24,15 @@ use kernel::waiting::{Kind, Waiting};
 use kernel::workspace::Workspace;
 use kernel::{forge, proc, workset};
 
-use super::{Overview, status};
-use crate::{chat, dock, util};
+use super::Overview;
+use super::board::{
+    self, AgentTooltip, format_elapsed, format_started_at, format_tokens_cost,
+    session_provider_model,
+};
+use crate::{chat, util};
 use ui::key_hints::HintClick;
-use ui::{self, Icon, Signal, space, text, theme};
+use ui::theme::{mono, room as room_size};
+use ui::{self, Icon, Signal, radius, space, text, theme};
 
 pub(super) struct OverviewActivity {
     repos: HashMap<String, MonitoredRepo>,
@@ -86,14 +91,15 @@ impl OverviewActivity {
 
     pub(super) fn rows(
         &mut self,
+        conductors: &HashSet<EntityId>,
         cx: &mut Context<Overview>,
-    ) -> (Vec<AnyElement>, Vec<AnyElement>, Vec<AnyElement>) {
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let workspace = Workspace::get(cx);
         let session = workspace.session_id();
         let Some(workspace) = workspace.id().filter(|_| session != MAIN) else {
             self.repos.clear();
             self.observed.clear();
-            return (vec![], vec![], vec![]);
+            return (vec![], vec![]);
         };
         let repos = Workspace::get(cx).session_repos().to_vec();
         let in_session = |repo: &str| repos.iter().find(|r| r.path == repo);
@@ -120,52 +126,53 @@ impl OverviewActivity {
         let fixes = fixes::all(cx).collect::<Vec<_>>();
         let mut seen = HashSet::new();
         let mut needs = waiting_rows(false, cx);
-        let (mut running, mut statuses) = (vec![], vec![]);
+        let mut running = vec![];
+        let now = util::now();
         for (repo, n, entity) in chats {
             self.watch(&entity, &mut seen, cx);
             let chat = entity.read(cx);
             if chat.state(cx) == chat::State::Failed {
                 needs.push(super::super::attention::failed_row(&entity, cx));
             }
+            if conductors.contains(&entity.entity_id()) {
+                continue;
+            }
             let Some(s) = chat.current() else {
                 continue;
             };
-            if !running_turn(s, cx) {
+            if s.read(cx).is_worker() || !running_turn(s, cx) {
                 continue;
             }
-            let topic = chat
+            let run = s.read(cx);
+            let title = chat
                 .topic(cx)
-                .map_or_else(|| "New chat".into(), util::first_line);
-            let detail = format!(
-                "{} · {} · {topic}",
-                chat::label(&repo, cx),
-                chat.provider.name
-            );
-            running.push(row(
+                .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
+                .map_or_else(|| chat::label(&repo, cx), str::to_owned);
+            let trailing = run
+                .turn_began_ms()
+                .map(|ms| format_elapsed(now, ms))
+                .unwrap_or_else(|| "working".into());
+            let tip = AgentTooltip {
+                title: title.clone(),
+                provider_model: Some(session_provider_model(run)),
+                repo_branch: Some(chat::label(&repo, cx)),
+                resources: run.resources(cx).map(|u| ui::format_usage(&u)),
+                tokens_cost: format_tokens_cost(run.tokens, run.cost),
+                started_at: run.turn_began_ms().map(format_started_at),
+                detail: None,
+            };
+            running.push(compact_row(
                 format!("overview.chat.{repo}.{n}"),
-                "Agent running".into(),
-                detail,
+                title,
+                trailing,
                 Signal::Pulse,
-                Some(s.read(cx).resources(cx)),
+                Some(tip),
                 move |_, cx| chat::show_chat(&entity, cx),
                 cx,
             ));
         }
         for s in workers {
             self.watch(&s, &mut seen, cx);
-            if !running_turn(&s, cx) {
-                continue;
-            }
-            let run = s.read(cx);
-            running.push(row(
-                format!("overview.worker.{}", s.entity_id().as_u64()),
-                format!("{} worker", run.spec.provider.name),
-                chat::label(&run.spec.repo, cx),
-                Signal::Pulse,
-                Some(run.resources(cx)),
-                move |_, cx| chat::foreground_worker(s.clone(), cx),
-                cx,
-            ));
         }
         for council in councils {
             let c = council.read(cx);
@@ -175,44 +182,14 @@ impl OverviewActivity {
                 continue;
             }
             self.watch(&council, &mut seen, cx);
-            let c = council.read(cx);
-            let doc = Doc::Council {
-                repo: c.repo.clone(),
-                task: c.task.clone(),
-                round: c.run.clone(),
-            };
-            let detail = format!("{} · Council · {}", chat::label(&c.repo, cx), c.title());
-            let members: Vec<_> = c
+            let sessions: Vec<_> = council
+                .read(cx)
                 .live
                 .iter()
-                .filter(|m| m.status == live::Status::Running)
-                .filter_map(|m| {
-                    let (entry, resources) = m.activity(cx)?;
-                    Some((
-                        entry.to_owned(),
-                        m.name.clone(),
-                        m.session.clone(),
-                        resources,
-                    ))
-                })
+                .filter_map(|m| m.session.clone())
                 .collect();
-            for (entry, name, session, resources) in members {
-                if let Some(s) = &session {
-                    self.watch(s, &mut seen, cx);
-                    if !running_turn(s, cx) {
-                        continue;
-                    }
-                }
-                let doc = doc.clone();
-                running.push(row(
-                    format!("overview.councilAgent.{entry}"),
-                    format!("{name} is running"),
-                    detail.clone(),
-                    Signal::Pulse,
-                    Some(resources),
-                    move |w, cx| dock::open_doc(doc.clone(), true, w, cx),
-                    cx,
-                ));
+            for s in sessions {
+                self.watch(&s, &mut seen, cx);
             }
         }
         for fix in fixes {
@@ -229,18 +206,40 @@ impl OverviewActivity {
             self.watch(&s, &mut seen, cx);
             let f = fix.read(cx);
             if running_turn(&s, cx) {
-                running.push(finding_row(
-                    [&f.repo, &f.task, &f.run, &f.finding],
-                    "Fix agent running",
+                let run = s.read(cx);
+                let title = f.task.clone();
+                let trailing = run
+                    .turn_began_ms()
+                    .map(|ms| format_elapsed(now, ms))
+                    .unwrap_or_else(|| "working".into());
+                let tip = AgentTooltip {
+                    title: title.clone(),
+                    provider_model: Some(session_provider_model(run)),
+                    repo_branch: Some(chat::label(&f.repo, cx)),
+                    resources: run.resources(cx).map(|u| ui::format_usage(&u)),
+                    tokens_cost: format_tokens_cost(run.tokens, run.cost),
+                    started_at: run.turn_began_ms().map(format_started_at),
+                    detail: Some("Fix agent".into()),
+                };
+                let (repo, task, round, id) = (
+                    f.repo.clone(),
                     f.task.clone(),
+                    f.run.clone(),
+                    f.finding.clone(),
+                );
+                running.push(compact_row(
+                    format!("overview.councilFinding.{repo}.{task}.{round}.{id}"),
+                    title,
+                    trailing,
                     Signal::Pulse,
-                    Some(s.read(cx).resources(cx)),
+                    Some(tip),
+                    move |_, cx| crate::council::show_finding(&repo, &task, &round, Some(&id), cx),
                     cx,
                 ));
             }
         }
         self.repos.retain(|r, _| in_session(r).is_some());
-        for (index, repo) in repos.iter().enumerate() {
+        for repo in &repos {
             let scope = Workspace::get(cx).scope().id();
             let processes = proc::runs_in(cx, scope, &repo.path).collect::<Vec<_>>();
             for p in processes {
@@ -248,10 +247,10 @@ impl OverviewActivity {
                 let p = p.read(cx);
                 if p.state == proc::State::Running {
                     let (path, name) = (p.repo.clone(), p.name.clone());
-                    running.push(row(
+                    running.push(compact_row(
                         format!("overview.process.{}.{}", p.repo, p.name),
                         p.name.clone(),
-                        format!("{} · Process running", repo.name),
+                        repo.name.clone(),
                         Signal::Ready,
                         None,
                         move |w, cx| crate::processes::show_run(path.clone(), name.clone(), w, cx),
@@ -261,7 +260,6 @@ impl OverviewActivity {
             }
             let monitor = self.repos.entry(repo.path.clone()).or_default();
             monitor.follow(repo, cx);
-            statuses.push(status::row(index, repo, monitor, cx));
             monitor.findings(repo, &mut needs, Signal::Wait, cx);
             for (mr, p) in monitor.failed(cx) {
                 let Ok(url) = url::Url::parse(&p.web_url) else {
@@ -293,7 +291,7 @@ impl OverviewActivity {
             }
         }
         self.observed.retain(|id, _| seen.contains(id));
-        (needs, running, statuses)
+        (needs, running)
     }
 
     fn watch<T: 'static>(
@@ -499,7 +497,6 @@ impl MonitoredRepo {
                     "Council review blocked",
                     thread.title.clone(),
                     signal,
-                    None,
                     cx,
                 ));
             }
@@ -515,7 +512,7 @@ pub(super) fn waiting_rows(global: bool, cx: &App) -> Vec<AnyElement> {
             let (label, detail, signal) = crate::waiting::label(e, cx);
             let resources = match &e.kind {
                 Kind::Ask { session, .. } if !global => {
-                    Some(session.upgrade().and_then(|s| s.read(cx).resources(cx)))
+                    session.upgrade().and_then(|s| s.read(cx).resources(cx))
                 }
                 _ => None,
             };
@@ -575,7 +572,6 @@ fn finding_row(
     label: &str,
     title: String,
     signal: Signal,
-    resources: Option<Option<Usage>>,
     cx: &App,
 ) -> AnyElement {
     let detail = format!("{} · {title}", chat::label(repo, cx));
@@ -586,10 +582,58 @@ fn finding_row(
         label.into(),
         detail,
         signal,
-        resources,
+        None,
         move |_, cx| crate::council::show_finding(&repo, &task, &round, Some(&id), cx),
         cx,
     )
+}
+
+fn compact_row(
+    id: String,
+    label: String,
+    trailing: String,
+    signal: Signal,
+    tooltip: Option<AgentTooltip>,
+    open: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
+    let mut el = ui::pressable(SharedString::from(id))
+        .test_support()
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label(format!("{label} · {trailing}"))
+        .w_full()
+        .min_w_0()
+        .h(room_size::row())
+        .gap(space::SM)
+        .px(space::XS)
+        .rounded(radius::ITEM)
+        .hover(|s| s.bg(t.hover))
+        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+        .on_hint_click(move |_, w, cx| open(w, cx))
+        .child(div().flex_none().child(ui::signal_dot(signal, cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(text::small())
+                .text_color(t.fg)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(trailing),
+        );
+    if let Some(tip) = tooltip {
+        el = el.tooltip(move |w, cx| board::render_agent_tooltip(&tip, w, cx));
+    }
+    el.into_any_element()
 }
 
 fn row(
@@ -597,21 +641,30 @@ fn row(
     label: String,
     detail: String,
     signal: Signal,
-    resources: Option<Option<Usage>>,
+    resources: Option<Usage>,
     open: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
-    ui::card_button(SharedString::from(id), cx)
+    let tip = resources.map(|u| AgentTooltip {
+        title: label.clone(),
+        provider_model: None,
+        repo_branch: None,
+        resources: Some(ui::format_usage(&u)),
+        tokens_cost: None,
+        started_at: None,
+        detail: Some(detail.clone()),
+    });
+    let mut el = ui::card_button(SharedString::from(id), cx)
         .test_support()
         .role(Role::Button)
         .aria_label(format!("{label} · {detail}"))
         .cursor_pointer()
         .w_full()
         .min_w_0()
-        .gap(space::MD)
-        .px(space::MD)
-        .py(space::SM)
+        .gap(space::SM)
+        .px(space::SM)
+        .py(space::XS)
         .child(ui::signal_dot(signal, cx))
         .child(
             div()
@@ -633,10 +686,6 @@ fn row(
                         .text_size(text::label())
                         .text_color(t.muted)
                         .child(detail),
-                )
-                .children(
-                    resources
-                        .map(|usage| ui::agent_resources_slot("room.agent.resources", usage, cx)),
                 ),
         )
         .child(
@@ -645,8 +694,11 @@ fn row(
                 .text_color(t.muted)
                 .child(Icon::Chevron.size(theme::control::SMALL_ICON)),
         )
-        .on_hint_click(move |_, w, cx| open(w, cx))
-        .into_any_element()
+        .on_hint_click(move |_, w, cx| open(w, cx));
+    if let Some(tip) = tip {
+        el = el.tooltip(move |w, cx| board::render_agent_tooltip(&tip, w, cx));
+    }
+    el.into_any_element()
 }
 
 #[cfg(test)]

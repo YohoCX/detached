@@ -183,6 +183,7 @@ struct NamedOverview {
     narrow: bool,
     board_narrow: bool,
     details_open: bool,
+    rail_done_open: bool,
     board: board::State,
     mission: Interest<workset::MissionView>,
     expanded_turns: HashSet<(EntityId, (usize, usize))>,
@@ -190,7 +191,7 @@ struct NamedOverview {
     prompt: Entity<InputState>,
     quick_prompt: Option<(String, String, Task<()>)>,
     _prompt_sub: Subscription,
-    tasks: Entity<tasks::TaskList>,
+    tasks: tasks::TaskList,
     activity: OverviewActivity,
     overlaps: Option<Interest<Vec<Overlap>>>,
     overlaps_open: bool,
@@ -215,6 +216,7 @@ impl NamedOverview {
             narrow: false,
             board_narrow: false,
             details_open: false,
+            rail_done_open: false,
             board: board::State::default(),
             mission,
             expanded_turns: HashSet::new(),
@@ -222,7 +224,7 @@ impl NamedOverview {
             prompt,
             quick_prompt: None,
             _prompt_sub,
-            tasks: cx.new(|cx| tasks::TaskList::new(window, cx)),
+            tasks: tasks::TaskList::new(window, cx),
             activity: OverviewActivity::new(cx),
             overlaps: None,
             overlaps_open: false,
@@ -356,7 +358,7 @@ impl Overview {
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();
 
-        let (scope_id, session_id, mut waiting, running, statuses) = {
+        let (scope_id, session_id) = {
             let Some(named) = self.named.as_mut() else {
                 return div().into_any_element();
             };
@@ -367,14 +369,7 @@ impl Overview {
             } else {
                 named.overlaps = None;
             }
-            let (waiting, running, statuses) = named.activity.rows(cx);
-            (
-                named.scope.clone(),
-                named.session.clone(),
-                waiting,
-                running,
-                statuses,
-            )
+            (named.scope.clone(), named.session.clone())
         };
 
         let chats = chat::chats_of(&scope_id, &session_id, cx);
@@ -396,13 +391,19 @@ impl Overview {
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
         }
 
-        let snap = {
+        let (snap, mut waiting, extra_running) = {
             let Some(named) = self.named.as_mut() else {
                 return div().into_any_element();
             };
             let snap = board::Snapshot::build(&scope_id, &session_id, &chats, &named.board, cx);
             named.board.observe(&snap, cx);
-            snap
+            let conductors: HashSet<EntityId> = snap
+                .conductors
+                .iter()
+                .filter_map(|c| c.tab.chat.as_ref().map(|e| e.entity_id()))
+                .collect();
+            let (waiting, extra_running) = named.activity.rows(&conductors, cx);
+            (snap, waiting, extra_running)
         };
 
         let w = Workspace::get(cx);
@@ -418,7 +419,15 @@ impl Overview {
                     .checked()
                     .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
             });
-        let start = clean && waiting.is_empty() && running.is_empty() && snap.total_cards == 0;
+        let conductor_active = snap
+            .conductors
+            .iter()
+            .any(|c| matches!(c.state(cx), chat::State::Working | chat::State::Waiting));
+        let start = clean
+            && !conductor_active
+            && waiting.is_empty()
+            && extra_running.is_empty()
+            && snap.total_cards == 0;
 
         let turns = room::session_turns(cx);
         let group = room::session_group(cx);
@@ -645,14 +654,27 @@ impl Overview {
             group.inbox_total,
             cx,
         );
+        let task_list = named.tasks.list(cx);
+        let (task_workers, unmatched_workers) =
+            board::partition_rail_workers(&scope_id, &snap, &task_list, cx);
+        let tasks_el = named.tasks.render(&task_list, &task_workers, cx);
+        let workers_el =
+            board::workers_section(&unmatched_workers, extra_running, named.rail_done_open, cx);
+        let repos_el = status::compact_block(
+            &repos,
+            named.activity.monitors(),
+            &task_list,
+            &group.plans,
+            cx,
+        );
         let details_section = div()
             .id("room.details")
             .test_support()
             .flex()
             .flex_col()
             .min_w_0()
-            .gap(space::MD)
-            .pt(space::MD)
+            .gap(space::SM)
+            .pt(space::SM)
             .border_t_1()
             .border_color(t.line)
             .child(
@@ -721,10 +743,10 @@ impl Overview {
             .min_w_0()
             .when(!narrow, |d| d.flex_1().min_h_0().overflow_y_scroll())
             .p(space::MD)
-            .gap(space::MD)
+            .gap(space::SM)
             .child(mission_el)
-            .child(conductor_el)
-            .child(named.tasks.clone())
+            .children(conductor_el)
+            .child(tasks_el)
             .when(!waiting.is_empty(), |d| {
                 d.child(
                     div()
@@ -751,20 +773,9 @@ impl Overview {
                     cx,
                 ))
             })
-            .when(!running.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XS)
-                        .child(section_label("overview.running", "Working now", cx))
-                        .children(running),
-                )
-            })
+            .children(workers_el)
             .when(has_group, |d| d.child(room::group_section(&group, cx)))
-            .when(!statuses.is_empty(), |d| {
-                d.child(status::block(statuses, cx))
-            })
+            .children(repos_el)
             .child(details_section)
             .when(start, |d| d.child(start_actions(cx)));
 

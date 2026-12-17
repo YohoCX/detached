@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use detached_core::inbox::WorkerOutcome;
-use gpui_kit::base::{ElementExt, TestSupportExt};
+use detached_core::sessions::tasks::Task as SessionTask;
+use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
@@ -26,7 +27,7 @@ use crate::shell::popups::{NoteOpen, QuickLookItem, ask_sheet, open_quick_look};
 use crate::{chat, dock, keymap, util};
 use ui::key_hints::HintClick;
 use ui::theme::{mono, room as room_size, segment};
-use ui::{self, Signal, radius, space, text, theme};
+use ui::{self, Signal, radius, space, text, theme, tree};
 
 const DONE_LIMIT: usize = 6;
 const LANES: [Lane; 4] = [Lane::Planned, Lane::Working, Lane::NeedsYou, Lane::Done];
@@ -46,6 +47,7 @@ pub(super) struct Snapshot {
     pub(super) multi_conductor: bool,
     pub(super) filter: Option<String>,
     pub(super) lanes: [Vec<Card>; 4],
+    pub(super) rail_cards: Vec<Card>,
     pub(super) done_total: usize,
     pub(super) total_cards: usize,
 }
@@ -87,6 +89,12 @@ impl Snapshot {
                 .cmp(&Reverse(b.started))
                 .then(a.key.cmp(&b.key))
         });
+        let rail_cards = lanes[1]
+            .iter()
+            .chain(&lanes[2])
+            .chain(&lanes[3])
+            .cloned()
+            .collect();
         let done_total = lanes[3].len();
         if !state.done_expanded && lanes[3].len() > DONE_LIMIT {
             lanes[3].truncate(DONE_LIMIT);
@@ -96,6 +104,7 @@ impl Snapshot {
             multi_conductor,
             filter,
             lanes,
+            rail_cards,
             done_total,
             total_cards,
         }
@@ -830,8 +839,9 @@ pub(super) fn mission_block(
         .aria_label(format!("{session_name} · {stage_label}"))
         .flex()
         .flex_col()
-        .gap(space::XS)
-        .p(space::MD)
+        .gap(space::XXS)
+        .px(space::MD)
+        .py(space::SM)
         .child(
             div()
                 .flex()
@@ -882,7 +892,7 @@ pub(super) fn mission_block(
                     .min_w_0()
                     .line_clamp(2)
                     .text_ellipsis()
-                    .text_size(text::small())
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .child(goal),
@@ -899,7 +909,7 @@ pub(super) fn conductor_summary(
     watches_count: usize,
     inbox_count: usize,
     cx: &Context<Overview>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let t = theme(cx);
     let now = util::now();
     let messages = Messages::in_scope(scope, cx);
@@ -938,8 +948,9 @@ pub(super) fn conductor_summary(
             let key = chat.key(cx);
             let is_selected = selected == Some((0, idx));
             let is_filtered = snap.filter.as_deref() == Some(key.as_str());
-            let (state_text, signal) = conductor_state(chat, now, cx);
+            let (state_text, full_state, signal) = conductor_state(chat, now, cx);
             let title = chat.title(cx);
+            let tip = conductor_tooltip_data(chat, &title, &full_state, cx);
             let open_chat = chat.clone();
             let filter_key = key.clone();
             let multi = snap.multi_conductor;
@@ -951,12 +962,13 @@ pub(super) fn conductor_summary(
                 .aria_selected(is_selected || is_filtered)
                 .w_full()
                 .min_w_0()
+                .h(room_size::row())
                 .gap(space::SM)
-                .px(space::MD)
-                .py(space::SM)
+                .px(space::SM)
                 .when(is_selected || is_filtered, |d| {
                     d.bg(t.selected).shadow(vec![ui::marker(cx)])
                 })
+                .tooltip(move |w, cx| render_agent_tooltip(&tip, w, cx))
                 .on_hint_click(cx.listener(move |this, _, window, cx| {
                     if let Some(named) = this.named.as_mut() {
                         named.board.lane = 0;
@@ -979,31 +991,25 @@ pub(super) fn conductor_summary(
                 .child(div().flex_none().child(ui::signal_dot(signal, cx)))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::small())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.fg)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::label())
-                                .text_color(match signal {
-                                    Signal::Wait => t.wait,
-                                    Signal::Fail => t.fail,
-                                    _ => t.muted,
-                                })
-                                .child(state_text),
-                        ),
+                        .truncate()
+                        .text_size(text::small())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(mono(cx))
+                        .text_size(text::label())
+                        .text_color(match signal {
+                            Signal::Wait => t.wait,
+                            Signal::Fail => t.fail,
+                            _ => t.muted,
+                        })
+                        .child(state_text),
                 )
                 .into_any_element()
         })
@@ -1043,7 +1049,7 @@ pub(super) fn conductor_summary(
             .w_full()
             .min_w_0()
             .px(space::SM)
-            .py(space::XS)
+            .py(space::XXS)
             .rounded(radius::ITEM)
             .text_size(text::label())
             .text_color(t.muted)
@@ -1065,39 +1071,39 @@ pub(super) fn conductor_summary(
             .child(div().min_w_0().truncate().child(summary))
     });
 
-    let counts_text = format!("Watches {watches_count} · Inbox {inbox_count}");
-    div()
-        .id("room.conductor.state")
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap(space::XS)
-        .when(conductor_cards.is_empty(), |d| {
-            d.child(
-                div()
-                    .px(space::SM)
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child("Conductor: Idle"),
-            )
-        })
-        .children(conductor_cards)
-        .children(report_row)
-        .child(
-            div()
-                .id("room.conductor.counts")
-                .test_support()
-                .aria_label(counts_text.clone())
-                .px(space::SM)
-                .font_family(mono(cx))
-                .text_size(text::label())
-                .text_color(t.muted)
-                .child(counts_text),
-        )
-        .into_any_element()
+    let show_counts = watches_count > 0 || inbox_count > 0;
+    if conductor_cards.is_empty() && report_row.is_none() && !show_counts {
+        return None;
+    }
+
+    let counts_row = show_counts.then(|| {
+        let counts_text = format!("Watches {watches_count} · Inbox {inbox_count}");
+        div()
+            .id("room.conductor.counts")
+            .test_support()
+            .aria_label(counts_text.clone())
+            .px(space::SM)
+            .font_family(mono(cx))
+            .text_size(text::label())
+            .text_color(t.muted)
+            .child(counts_text)
+    });
+
+    Some(
+        div()
+            .id("room.conductor.state")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .children(conductor_cards)
+            .children(report_row)
+            .children(counts_row)
+            .into_any_element(),
+    )
 }
 
-fn conductor_state(chat: &chat::SessionChat, now: i64, cx: &App) -> (String, Signal) {
+fn conductor_state(chat: &chat::SessionChat, now: i64, cx: &App) -> (String, String, Signal) {
     match chat.state(cx) {
         chat::State::Working => {
             let elapsed = chat
@@ -1106,12 +1112,12 @@ fn conductor_state(chat: &chat::SessionChat, now: i64, cx: &App) -> (String, Sig
                 .as_ref()
                 .and_then(|c| c.read(cx).current())
                 .and_then(|s| s.read(cx).turn_began_ms())
-                .map(|ms| util::age((now - ms / 1000).max(0)));
+                .map(|ms| format_elapsed(now, ms));
             let label = match elapsed {
                 Some(dur) => format!("Working {dur}"),
                 None => "Working".into(),
             };
-            (label, Signal::Pulse)
+            (label.clone(), label, Signal::Pulse)
         }
         chat::State::Waiting => {
             let ask = chat
@@ -1136,16 +1142,535 @@ fn conductor_state(chat: &chat::SessionChat, now: i64, cx: &App) -> (String, Sig
                         _ => None,
                     })
                 });
-            let label = match ask {
-                Some(q) => format!("Waiting · {}", util::clip(&q, 48)),
+            let full = match ask {
+                Some(q) => format!("Waiting · {}", util::clip(&q, 64)),
                 None => "Waiting for you".into(),
             };
-            (label, Signal::Wait)
+            ("Waiting".into(), full, Signal::Wait)
         }
-        chat::State::Failed => ("Failed".into(), Signal::Fail),
-        chat::State::Stopped => ("Stopped".into(), Signal::Neutral),
-        chat::State::Idle | chat::State::Done => ("Idle".into(), Signal::Neutral),
+        chat::State::Failed => ("Failed".into(), "Failed".into(), Signal::Fail),
+        chat::State::Stopped => ("Stopped".into(), "Stopped".into(), Signal::Neutral),
+        chat::State::Idle | chat::State::Done => ("Idle".into(), "Idle".into(), Signal::Neutral),
     }
+}
+
+#[derive(Clone)]
+pub(super) struct AgentTooltip {
+    pub(super) title: String,
+    pub(super) provider_model: Option<String>,
+    pub(super) repo_branch: Option<String>,
+    pub(super) resources: Option<String>,
+    pub(super) tokens_cost: Option<String>,
+    pub(super) started_at: Option<String>,
+    pub(super) detail: Option<String>,
+}
+
+pub(super) fn render_agent_tooltip(
+    tip: &AgentTooltip,
+    w: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::AnyView {
+    let tip = tip.clone();
+    Tooltip::element(move |_, cx| {
+        let t = theme(cx);
+        let line = |text: String, is_mono: bool| {
+            let d = div()
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(text.clone().test_text(text));
+            if is_mono { d.font_family(mono(cx)) } else { d }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::XXS)
+            .child(
+                div()
+                    .text_size(text::small())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.fg)
+                    .child(tip.title.clone().test_text(tip.title.clone())),
+            )
+            .when_some(tip.provider_model.clone(), |d, pm| d.child(line(pm, false)))
+            .when_some(tip.repo_branch.clone(), |d, rb| d.child(line(rb, true)))
+            .when_some(tip.resources.clone(), |d, res| {
+                d.child(
+                    div()
+                        .id("room.agent.resources")
+                        .test_support()
+                        .aria_label(res.clone())
+                        .font_family(mono(cx))
+                        .text_size(text::label())
+                        .text_color(t.muted)
+                        .child(res.clone().test_text(res)),
+                )
+            })
+            .when_some(tip.tokens_cost.clone(), |d, tc| d.child(line(tc, true)))
+            .when_some(tip.started_at.clone(), |d, st| d.child(line(st, false)))
+            .when_some(tip.detail.clone(), |d, det| d.child(line(det, false)))
+    })
+    .build(w, cx)
+}
+
+fn conductor_tooltip_data(
+    chat: &chat::SessionChat,
+    title: &str,
+    full_state: &str,
+    cx: &App,
+) -> AgentTooltip {
+    let live = chat.tab.chat.as_ref().map(|c| c.read(cx));
+    let session = live.and_then(|c| c.current()).map(|s| s.read(cx));
+    let provider_model = session
+        .map(session_provider_model)
+        .or_else(|| {
+            live.map(|c| {
+                match c
+                    .model
+                    .as_deref()
+                    .filter(|m| !m.is_empty() && *m != "default")
+                {
+                    Some(m) => format!("{} · {m}", c.provider.name),
+                    None => c.provider.name.to_owned(),
+                }
+            })
+        })
+        .or_else(|| chat.past.as_ref().map(|(p, ..)| p.name.to_owned()));
+    let resources = session
+        .and_then(|s| s.resources(cx))
+        .map(|u| ui::format_usage(&u));
+    let tokens_cost = session.and_then(|s| format_tokens_cost(s.tokens, s.cost));
+    let started_at = session
+        .and_then(|s| s.turn_began_ms())
+        .map(format_started_at);
+    let detail =
+        (full_state != "Idle" && !full_state.starts_with("Working")).then(|| full_state.to_owned());
+    AgentTooltip {
+        title: title.to_owned(),
+        provider_model,
+        repo_branch: None,
+        resources,
+        tokens_cost,
+        started_at,
+        detail,
+    }
+}
+
+pub(super) type WorkerOpen = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub(super) struct RailWorker {
+    pub(super) key: String,
+    pub(super) name: String,
+    pub(super) signal: Signal,
+    pub(super) trailing: String,
+    pub(super) folded: bool,
+    pub(super) tooltip: AgentTooltip,
+    pub(super) open: WorkerOpen,
+}
+
+pub(super) fn partition_rail_workers(
+    scope: &ScopeId,
+    snap: &Snapshot,
+    tasks: &[SessionTask],
+    cx: &App,
+) -> (HashMap<u32, RailWorker>, Vec<RailWorker>) {
+    let now = util::now();
+    let messages = Messages::in_scope(scope, cx);
+    let plans: Vec<_> = plan_loop::plans(scope, cx).collect();
+    let mut by_task: HashMap<u32, RailWorker> = HashMap::new();
+    let mut unmatched: Vec<RailWorker> = Vec::new();
+
+    for card in &snap.rail_cards {
+        let matched_task = match_task_for_card(card, &plans, tasks);
+        let name = matched_task
+            .map(|t| t.title.clone())
+            .unwrap_or_else(|| worker_task_name(card, messages, &plans, cx));
+        let worker = build_rail_worker(scope, card, name, now, cx);
+        if let Some(task) = matched_task {
+            let replace = by_task
+                .get(&task.id)
+                .is_none_or(|prev| prev.folded && !worker.folded);
+            if replace {
+                by_task.insert(task.id, worker);
+            }
+        } else {
+            unmatched.push(worker);
+        }
+    }
+
+    (by_task, unmatched)
+}
+
+fn match_task_for_card<'a>(
+    card: &Card,
+    plans: &[&plan_loop::StepView],
+    tasks: &'a [SessionTask],
+) -> Option<&'a SessionTask> {
+    let matching = || {
+        tasks
+            .iter()
+            .filter(|t| t.by.as_deref() == Some(card.key.as_str()))
+    };
+    if let Some(task) = matching().find(|t| !t.done).or_else(|| matching().next()) {
+        return Some(task);
+    }
+    if let CardKind::Loop { step, .. } = card.kind
+        && let Some(plan) = plans
+            .iter()
+            .find(|p| p.step.worker.as_deref() == Some(card.key.as_str()))
+    {
+        let by_key = format!("loop:{}", plan.step.plan);
+        let loop_tasks: Vec<_> = tasks
+            .iter()
+            .filter(|t| t.by.as_deref() == Some(by_key.as_str()))
+            .collect();
+        return loop_tasks
+            .iter()
+            .copied()
+            .find(|t| !t.done && t.title == plan.step.item)
+            .or_else(|| {
+                loop_tasks
+                    .iter()
+                    .copied()
+                    .find(|t| t.title == plan.step.item)
+            })
+            .or_else(|| step.checked_sub(1).and_then(|i| loop_tasks.get(i).copied()));
+    }
+    None
+}
+
+fn worker_task_name(
+    card: &Card,
+    messages: Option<&kernel::inbox::View>,
+    plans: &[&plan_loop::StepView],
+    cx: &App,
+) -> String {
+    let first = |s: &str| {
+        s.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(dispatch) = messages.and_then(|m| m.saved.dispatches.get(&card.key))
+        && let Some(line) = first(&dispatch.brief)
+    {
+        return line;
+    }
+    if let Some(plan) = plans
+        .iter()
+        .find(|p| p.step.worker.as_deref() == Some(card.key.as_str()))
+        && let Some(line) = first(&plan.step.item)
+    {
+        return util::short_text_paths(&line, Some(&plan.repo), None);
+    }
+    if let Some(chat) = &card.conversation
+        && let Some(line) = first(chat.topic(cx))
+    {
+        return line;
+    }
+    if let Some(line) = first(&card.title) {
+        return line;
+    }
+    card.repo
+        .as_deref()
+        .and_then(|r| r.split(" · ").next())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "Worker".into())
+}
+
+fn build_rail_worker(scope: &ScopeId, card: &Card, name: String, now: i64, cx: &App) -> RailWorker {
+    let (signal, trailing, folded) = match card.lane {
+        Lane::Working => {
+            let dur = card
+                .started
+                .map(|ms| format_elapsed(now, ms))
+                .unwrap_or_else(|| "working".into());
+            (Signal::Pulse, dur, false)
+        }
+        Lane::NeedsYou => (Signal::Wait, "waiting".into(), false),
+        Lane::Done => match card.outcome {
+            Some(WorkerOutcome::Failed) => (Signal::Fail, "failed".into(), false),
+            Some(WorkerOutcome::Cancelled) => (Signal::Neutral, "cancelled".into(), true),
+            Some(WorkerOutcome::Completed) | None => (Signal::Ready, "done".into(), true),
+        },
+        Lane::Planned => (Signal::Neutral, "planned".into(), true),
+    };
+
+    let session_entity = card_session(card, cx);
+    let session = session_entity.as_ref().map(|s| s.read(cx));
+
+    let (provider_model, resources, cost) = match &card.kind {
+        CardKind::Council {
+            repo,
+            task,
+            run,
+            active,
+            total,
+        } => {
+            let live = council::all_in(scope, cx).into_iter().find(|r| {
+                let r = r.read(cx);
+                r.repo == *repo && r.task == *task && r.run == *run
+            });
+            let pm = Some(format!("Council · {active}/{total} seats"));
+            let res = live.and_then(|r| council_resources(r.read(cx), cx));
+            (pm, res, None)
+        }
+        _ => {
+            let pm = session.map(session_provider_model);
+            let res = session
+                .and_then(|s| s.resources(cx))
+                .map(|u| ui::format_usage(&u));
+            let cost = session.and_then(|s| s.cost);
+            (pm, res, cost)
+        }
+    };
+
+    let tokens = session
+        .map(|s| s.tokens.max(card.tokens))
+        .unwrap_or(card.tokens);
+    let tokens_cost = format_tokens_cost(tokens, cost);
+    let started_at = card.started.map(format_started_at);
+    let detail = match card.lane {
+        Lane::NeedsYou => card.ask.clone().or_else(|| Some(card.status.clone())),
+        Lane::Done if card.outcome == Some(WorkerOutcome::Failed) => {
+            (!card.status.is_empty() && card.status != "Failed").then(|| card.status.clone())
+        }
+        _ => None,
+    };
+
+    let tooltip = AgentTooltip {
+        title: name.clone(),
+        provider_model,
+        repo_branch: card.repo.clone(),
+        resources,
+        tokens_cost,
+        started_at,
+        detail,
+    };
+
+    let click_chat = card.conversation.clone();
+    let click_kind = card.kind.clone();
+    let click_ql = card.report.is_some().then(|| card_quick_look(card, cx));
+    let open: WorkerOpen = Rc::new(move |window, cx| {
+        open_card(
+            click_chat.as_ref(),
+            &click_kind,
+            click_ql.as_ref(),
+            window,
+            cx,
+        );
+    });
+
+    RailWorker {
+        key: card.key.clone(),
+        name,
+        signal,
+        trailing,
+        folded,
+        tooltip,
+        open,
+    }
+}
+
+fn council_resources(run: &council::Council, cx: &App) -> Option<String> {
+    let mut mem = 0u64;
+    let mut cpu = 0u32;
+    let mut has_cpu = false;
+    let mut any = false;
+    let mut partial = false;
+    let mut shared = false;
+    for seat in &run.live {
+        if let Some((_, Some(u))) = seat.activity(cx) {
+            any = true;
+            mem = mem.saturating_add(u.process.memory_bytes);
+            if let Some(c) = u.process.cpu_percent {
+                cpu = cpu.saturating_add(c);
+                has_cpu = true;
+            }
+            partial |= u.process.partial;
+            shared |= u.shared;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let usage = kernel::session::resources::Usage {
+        process: detached_core::os::ProcessUsage {
+            memory_bytes: mem,
+            cpu_percent: has_cpu.then_some(cpu),
+            partial,
+        },
+        shared,
+    };
+    Some(ui::format_usage(&usage))
+}
+
+pub(super) fn workers_section(
+    workers: &[RailWorker],
+    extra_running: Vec<AnyElement>,
+    done_open: bool,
+    cx: &Context<Overview>,
+) -> Option<AnyElement> {
+    let active: Vec<&RailWorker> = workers.iter().filter(|w| !w.folded).collect();
+    let done: Vec<&RailWorker> = workers.iter().filter(|w| w.folded).collect();
+    if active.is_empty() && done.is_empty() && extra_running.is_empty() {
+        return None;
+    }
+    let t = theme(cx);
+    let done_block = (!done.is_empty()).then(|| {
+        let label = format!("{} done", done.len());
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::XXS)
+            .child(
+                ui::pressable("room.workers.done")
+                    .test_support()
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(label.clone())
+                    .aria_expanded(done_open)
+                    .w_full()
+                    .min_w_0()
+                    .gap(space::XS)
+                    .px(space::XS)
+                    .py(space::XXS)
+                    .rounded(radius::ITEM)
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .hover(|s| s.bg(t.hover).text_color(t.fg))
+                    .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
+                        if let Some(named) = this.named.as_mut() {
+                            named.rail_done_open = !named.rail_done_open;
+                            cx.notify();
+                        }
+                    }))
+                    .child(tree::chevron(done_open))
+                    .child(label),
+            )
+            .when(done_open, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XXS)
+                        .pl(space::SM)
+                        .children(done.iter().map(|w| worker_row(w, cx))),
+                )
+            })
+    });
+
+    Some(
+        div()
+            .id("room.workers")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(space::XXS)
+            .child(super::section_label("overview.running", "Workers", cx))
+            .children(active.iter().map(|w| worker_row(w, cx)))
+            .children(extra_running)
+            .children(done_block)
+            .into_any_element(),
+    )
+}
+
+fn worker_row(worker: &RailWorker, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let tip = worker.tooltip.clone();
+    let open = worker.open.clone();
+    let status_color = match worker.signal {
+        Signal::Wait => t.wait,
+        Signal::Fail => t.fail,
+        _ => t.muted,
+    };
+    ui::pressable(SharedString::from(format!("room.worker.{}", worker.key)))
+        .test_support()
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label(format!("{} · {}", worker.name, worker.trailing))
+        .w_full()
+        .min_w_0()
+        .h(room_size::row())
+        .gap(space::SM)
+        .px(space::XS)
+        .rounded(radius::ITEM)
+        .hover(|s| s.bg(t.hover))
+        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+        .tooltip(move |w, cx| render_agent_tooltip(&tip, w, cx))
+        .on_hint_click(move |_, w, cx| open(w, cx))
+        .child(div().flex_none().child(ui::signal_dot(worker.signal, cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(text::small())
+                .text_color(if worker.folded { t.muted } else { t.fg })
+                .child(worker.name.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(status_color)
+                .child(worker.trailing.clone()),
+        )
+        .into_any_element()
+}
+
+pub(super) fn session_provider_model(session: &Session) -> String {
+    let provider = session.spec.provider.name;
+    let model = session
+        .turn_metrics()
+        .and_then(|m| m.model.as_deref())
+        .or_else(|| session.option("model"))
+        .or(session.spec.model.as_deref())
+        .or_else(|| {
+            session.items.iter().rev().find_map(|item| match item {
+                Item::End { config, record, .. } => record
+                    .as_ref()
+                    .and_then(|r| r.metrics.model.as_deref())
+                    .or(config.model.as_deref()),
+                _ => None,
+            })
+        })
+        .filter(|m| !m.is_empty() && *m != "default");
+    match model {
+        Some(m) => format!("{provider} · {m}"),
+        None => provider.to_owned(),
+    }
+}
+
+pub(super) fn format_tokens_cost(tokens: u64, cost: Option<f64>) -> Option<String> {
+    let tk = (tokens > 0).then(|| format_tokens(tokens));
+    let usd = cost.filter(|c| *c > 0.0).map(|c| {
+        if c < 0.01 {
+            format!("${c:.4}")
+        } else {
+            format!("${c:.2}")
+        }
+    });
+    match (tk, usd) {
+        (Some(t), Some(c)) => Some(format!("{t} · {c}")),
+        (Some(t), None) => Some(t),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    }
+}
+
+pub(super) fn format_elapsed(now_secs: i64, started_ms: i64) -> String {
+    let secs = (now_secs - started_ms / 1000).max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        util::age(secs)
+    }
+}
+
+pub(super) fn format_started_at(started_ms: i64) -> String {
+    format!("Started {}", util::when(started_ms / 1000))
 }
 
 pub(super) fn board_view(

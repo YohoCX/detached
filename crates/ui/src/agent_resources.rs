@@ -8,7 +8,7 @@ use kernel::session::resources::Usage;
 
 use super::{text, theme};
 
-pub fn agent_resources_label(usage: Usage) -> String {
+pub fn format_usage(usage: &Usage) -> String {
     let bytes = usage.process.memory_bytes;
     let memory = if bytes == 0 && usage.process.partial {
         "unavailable".into()
@@ -31,8 +31,12 @@ pub fn agent_resources_label(usage: Usage) -> String {
     }
 }
 
+pub fn agent_resources_label(usage: Usage) -> String {
+    format_usage(&usage)
+}
+
 fn agent_resources(id: impl Into<ElementId>, usage: Usage, cx: &App) -> impl IntoElement {
-    let label = agent_resources_label(usage);
+    let label = format_usage(&usage);
     let tip = match (usage.shared, usage.process.partial) {
         (true, true) => {
             "Shared adapter process tree · Some processes or CPU counters were unavailable"
