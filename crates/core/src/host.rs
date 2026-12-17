@@ -15,6 +15,9 @@ use crate::sessions::tasks::Edit;
 
 pub const READ: &str = "detached_read";
 pub const ACT: &str = "detached_act";
+pub const TOOL: &str = "detached_tool";
+pub const DIRECT_TOOL_BUDGET: usize = 12;
+const SEARCH_LIMIT: usize = 8;
 
 /// A tool call: a read's query, or an action.
 #[derive(Clone, Debug, PartialEq)]
@@ -297,6 +300,8 @@ pub struct WorkAct {
     pub scope: Option<Scope>,
     #[serde(default, skip_serializing_if = "AgentChoice::is_empty")]
     pub agent: AgentChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -433,13 +438,18 @@ pub enum Role {
 /// A plugin MCP tool advertised through `detached-host` as `<prefix>__<tool.name>`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginTool {
+    pub plugin: String,
     pub prefix: String,
+    pub exposure: crate::plugins::Exposure,
     pub tool: crate::plugins::mcp::ToolInfo,
 }
 
 /// Plugin MCP bridge for `detached-host`: lists enabled plugin tools and dispatches calls.
 pub trait PluginHost: Send + Sync + 'static {
     fn list(&self) -> Vec<PluginTool>;
+    fn list_cached(&self) -> Vec<PluginTool> {
+        self.list()
+    }
     fn call(&self, prefix: &str, tool: &str, arguments: Value) -> Result<Value, String>;
 }
 
@@ -469,43 +479,31 @@ pub fn server_with(
                 "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")}}),
             "tools/list" => {
                 let mut listed = tools(role);
-                if !step
-                    && let Some(plugins) = &plugins
+                if let Some(plugins) = &plugins
                     && let Some(arr) = listed["tools"].as_array_mut()
                 {
-                    for pt in plugins.list() {
-                        arr.push(json!({
-                            "name": format!("{}__{}", pt.prefix, pt.tool.name),
-                            "description": pt.tool.description,
-                            "inputSchema": pt.tool.input_schema,
-                            "annotations": {
-                                "readOnlyHint": pt.tool.read_only,
-                                "destructiveHint": pt.tool.always_confirm,
-                            },
-                        }));
+                    let (direct, brokered) = partition(plugins.list());
+                    for pt in direct {
+                        arr.push(direct_tool(&pt));
+                    }
+                    if !brokered.is_empty() {
+                        arr.push(broker_tool(&brokered));
                     }
                 }
                 listed
             }
             "tools/call" => {
                 let (name, args) = (p["name"].as_str().unwrap_or_default(), &p["arguments"]);
-                if !step
-                    && name != READ
+                if name == TOOL
+                    && let Some(plugins) = &plugins
+                {
+                    handle_broker(plugins.as_ref(), args)
+                } else if name != READ
                     && name != ACT
                     && let Some(plugins) = &plugins
                     && let Some((prefix, tool_name)) = name.split_once("__")
                 {
-                    let args = if args.is_null() {
-                        json!({})
-                    } else {
-                        args.clone()
-                    };
-                    match plugins.call(prefix, tool_name, args) {
-                        Ok(raw) => raw,
-                        Err(e) => {
-                            json!({"content": [{"type": "text", "text": e}], "isError": true})
-                        }
-                    }
+                    call_plugin(plugins.as_ref(), prefix, tool_name, args)
                 } else {
                     let call = match name {
                         READ if !step => args["query"]
@@ -540,6 +538,189 @@ pub fn server_with(
         let id = m.get("id").cloned().unwrap_or(json!(0));
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     })
+}
+
+fn partition(tools: Vec<PluginTool>) -> (Vec<PluginTool>, Vec<PluginTool>) {
+    let mut direct = Vec::new();
+    let mut brokered = Vec::new();
+    for pt in tools {
+        if pt.exposure == crate::plugins::Exposure::Direct && direct.len() < DIRECT_TOOL_BUDGET {
+            direct.push(pt);
+        } else {
+            brokered.push(pt);
+        }
+    }
+    (direct, brokered)
+}
+
+fn direct_tool(pt: &PluginTool) -> Value {
+    json!({
+        "name": format!("{}__{}", pt.prefix, pt.tool.name),
+        "description": pt.tool.description,
+        "inputSchema": pt.tool.input_schema,
+        "annotations": {
+            "readOnlyHint": pt.tool.read_only,
+            "destructiveHint": pt.tool.always_confirm,
+        },
+    })
+}
+
+fn broker_tool(brokered: &[PluginTool]) -> Value {
+    let mut plugins: Vec<&str> = Vec::new();
+    for pt in brokered {
+        if !plugins.contains(&pt.plugin.as_str()) {
+            plugins.push(&pt.plugin);
+        }
+    }
+    let summary = match plugins.len() {
+        ..=SEARCH_LIMIT => plugins.join(", "),
+        n => format!(
+            "{}, +{} more",
+            plugins[..SEARCH_LIMIT].join(", "),
+            n - SEARCH_LIMIT
+        ),
+    };
+    let description = format!(
+        "Search and call {} deferred plugin tool(s) ({summary}). \
+         Call with {{\"op\": \"search\", \"query\": \"...\"}} (optional \"plugin\") for up to \
+         {SEARCH_LIMIT} matching tool definitions with inputSchema, then \
+         {{\"op\": \"call\", \"tool\": \"<prefix>__<name>\", \"arguments\": {{...}}}} to run one.",
+        brokered.len()
+    );
+    json!({
+        "name": TOOL,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["search", "call"], "description": "search cached deferred tools or call one"},
+                "query": {"type": "string", "description": "Keywords for op=search"},
+                "plugin": {"type": "string", "description": "Optional plugin id or prefix filter for op=search"},
+                "tool": {"type": "string", "description": "Full <prefix>__<name> tool name for op=call"},
+                "arguments": {"type": "object", "description": "Arguments for op=call"},
+            },
+            "required": ["op"],
+        },
+    })
+}
+
+fn handle_broker(plugins: &dyn PluginHost, args: &Value) -> Value {
+    match args["op"].as_str() {
+        Some("search") => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let plugin = args
+                .get("plugin")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let (_, brokered) = partition(plugins.list_cached());
+            let filtered: Vec<PluginTool> = brokered
+                .into_iter()
+                .filter(|pt| {
+                    plugin.is_none_or(|f| {
+                        pt.plugin.eq_ignore_ascii_case(f) || pt.prefix.eq_ignore_ascii_case(f)
+                    })
+                })
+                .collect();
+            let matched: Vec<PluginTool> = if query.is_empty() {
+                filtered
+            } else {
+                let mut scored: Vec<(u32, PluginTool)> = filtered
+                    .into_iter()
+                    .filter_map(|pt| {
+                        let score = search_score(&pt, query);
+                        (score > 0).then_some((score, pt))
+                    })
+                    .collect();
+                scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+                scored.into_iter().map(|(_, pt)| pt).collect()
+            };
+            let total = matched.len();
+            let tools: Vec<Value> = matched
+                .into_iter()
+                .take(SEARCH_LIMIT)
+                .map(|pt| {
+                    json!({
+                        "name": format!("{}__{}", pt.prefix, pt.tool.name),
+                        "plugin": pt.plugin,
+                        "description": pt.tool.description,
+                        "inputSchema": pt.tool.input_schema,
+                        "readOnly": pt.tool.read_only,
+                    })
+                })
+                .collect();
+            let text = json!({"tools": tools, "total": total}).to_string();
+            json!({"content": [{"type": "text", "text": text}], "isError": false})
+        }
+        Some("call") => {
+            let Some(full) = args.get("tool").and_then(Value::as_str) else {
+                return tool_err("detached_tool call requires a `tool` string");
+            };
+            let Some((prefix, tool_name)) = full
+                .split_once("__")
+                .filter(|(p, t)| !p.is_empty() && !t.is_empty())
+            else {
+                return tool_err(format!("Invalid plugin tool name {full:?}"));
+            };
+            let call_args = match args.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(v) if v.is_object() => v.clone(),
+                Some(_) => return tool_err("detached_tool call `arguments` must be an object"),
+            };
+            call_plugin(plugins, prefix, tool_name, &call_args)
+        }
+        _ => tool_err("detached_tool `op` must be \"search\" or \"call\""),
+    }
+}
+
+fn search_score(pt: &PluginTool, query: &str) -> u32 {
+    let q = query.to_ascii_lowercase();
+    let full = format!("{}__{}", pt.prefix, pt.tool.name).to_ascii_lowercase();
+    let name = pt.tool.name.to_ascii_lowercase();
+    let plugin = pt.plugin.to_ascii_lowercase();
+    let prefix = pt.prefix.to_ascii_lowercase();
+    let desc = pt.tool.description.to_ascii_lowercase();
+    let mut score = 0u32;
+    if full == q || name == q {
+        score += 100;
+    } else if full.contains(&q) {
+        score += 40;
+    } else if desc.contains(&q) {
+        score += 20;
+    }
+    for term in q
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+    {
+        if name.contains(term) {
+            score += 15;
+        } else if prefix.contains(term) || plugin.contains(term) {
+            score += 10;
+        } else if desc.contains(term) {
+            score += 5;
+        }
+    }
+    score
+}
+
+fn call_plugin(plugins: &dyn PluginHost, prefix: &str, tool: &str, args: &Value) -> Value {
+    let args = if args.is_null() {
+        json!({})
+    } else {
+        args.clone()
+    };
+    match plugins.call(prefix, tool, args) {
+        Ok(raw) => raw,
+        Err(e) => tool_err(e),
+    }
+}
+
+fn tool_err(msg: impl Into<String>) -> Value {
+    json!({"content": [{"type": "text", "text": msg.into()}], "isError": true})
 }
 
 fn tools(role: Role) -> Value {
@@ -768,11 +949,13 @@ fn tools(role: Role) -> Value {
                     "description": "Expected changed paths, relative to the checkout, for doc lookup"}}),
             &["item", "check"],
         );
+        let plugins_arg = json!({"type": "array", "items": {"type": "string"},
+            "description": "Plugin ids this worker may use; defaults to this session's selection"});
         args.extend([
             object(
                 json!({"repo": s("The session worktree's absolute path; this session's when left out"),
                     "brief": s("Goal, allowed changes, expected result and check"),
-                    "agent": agent, "scope": scope, "requestId": request}),
+                    "agent": agent, "scope": scope, "requestId": request, "plugins": plugins_arg}),
                 &["brief"],
             ),
             object(
@@ -781,7 +964,7 @@ fn tools(role: Role) -> Value {
                     "requestId": request,
                     "budget": {"type": "integer", "minimum": 1,
                         "description": "Reported input plus output tokens after which the plan pauses for approval"},
-                    "agent": agent}),
+                    "agent": agent, "plugins": plugins_arg}),
                 &["repo", "branch", "steps"],
             ),
             object(
@@ -803,6 +986,8 @@ fn tools(role: Role) -> Value {
              any estimate on dispatch. Read its final report through `detached_read`'s `inbox`. \
              `agent` picks the provider, model and effort of a worker or of every plan step; what \
              it leaves out comes from this chat, and another provider starts on its defaults. \
+             `plugins` limits a worker or plan step to the listed plugin ids; omit it to inherit \
+             this session's selection. \
              `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
              progress and any pause arrive as inbox reports. Use `resume_loop` to retry a paused \
              step with the same worker conversation, or with `commit` to accept a step that is \
@@ -1357,5 +1542,281 @@ mod tests {
             json!({"action": "finish_session", "args": {"deleteBranch": true}}),
         );
         assert_eq!(bad["isError"], true);
+    }
+
+    #[test]
+    fn broker_enforces_direct_budget_searches_cached_and_dispatches_calls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::plugins::Exposure;
+        use crate::plugins::mcp::ToolInfo;
+
+        struct MockPlugins {
+            tools: Vec<PluginTool>,
+            live_lists: AtomicUsize,
+            called: Mutex<Vec<(String, String, Value)>>,
+        }
+
+        impl PluginHost for MockPlugins {
+            fn list(&self) -> Vec<PluginTool> {
+                self.live_lists.fetch_add(1, Ordering::SeqCst);
+                self.tools.clone()
+            }
+
+            fn list_cached(&self) -> Vec<PluginTool> {
+                self.tools.clone()
+            }
+
+            fn call(&self, prefix: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+                self.called
+                    .lock()
+                    .unwrap()
+                    .push((prefix.into(), tool.into(), arguments.clone()));
+                Ok(json!({
+                    "content": [{"type": "text", "text": format!("{prefix}:{tool}:{arguments}")}],
+                    "isError": false,
+                }))
+            }
+        }
+
+        let make = |plugin: &str, prefix: &str, exposure: Exposure, name: &str, read_only: bool| {
+            PluginTool {
+                plugin: plugin.into(),
+                prefix: prefix.into(),
+                exposure,
+                tool: ToolInfo {
+                    name: name.into(),
+                    description: format!("Run {name} in {plugin}"),
+                    input_schema: json!({"type": "object", "properties": {"id": {"type": "string"}}}),
+                    read_only,
+                    always_confirm: false,
+                },
+            }
+        };
+
+        // 12 direct tools: all direct, no detached_tool.
+        let twelve: Vec<_> = (1..=12)
+            .map(|i| make("alpha", "alpha", Exposure::Direct, &format!("t{i}"), true))
+            .collect();
+        let host = Arc::new(MockPlugins {
+            tools: twelve.clone(),
+            live_lists: AtomicUsize::new(0),
+            called: Mutex::new(vec![]),
+        });
+        let srv = server_with(Role::Chat, Some(host), |_| Ok(Value::Null));
+        let listed = srv(json!({"id": 1, "method": "tools/list"}));
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2 + 12);
+        assert!(!names.contains(&TOOL));
+
+        // 13th direct tool + 9 search-only tools: 12 direct + detached_tool; search caps at 8 and never calls live list().
+        let mut many = twelve;
+        many.push(make("alpha", "alpha", Exposure::Direct, "t13_write", false));
+        for i in 1..=9 {
+            many.push(make(
+                "sentry",
+                "sn",
+                Exposure::Search,
+                &format!("issue_{i}"),
+                true,
+            ));
+        }
+        let host = Arc::new(MockPlugins {
+            tools: many,
+            live_lists: AtomicUsize::new(0),
+            called: Mutex::new(vec![]),
+        });
+        let srv = server_with(Role::Chat, Some(host.clone()), |_| Ok(Value::Null));
+        let listed = srv(json!({"id": 1, "method": "tools/list"}));
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2 + 12 + 1);
+        assert!(names.contains(&"alpha__t12"));
+        assert!(!names.contains(&"alpha__t13_write"));
+        assert!(!names.contains(&"sn__issue_1"));
+        assert!(names.contains(&TOOL));
+        assert_eq!(host.live_lists.load(Ordering::SeqCst), 1);
+
+        let search_13 = call(&srv, TOOL, json!({"op": "search", "query": "t13_write"}));
+        assert_eq!(search_13["isError"], false);
+        assert_eq!(
+            host.live_lists.load(Ordering::SeqCst),
+            1,
+            "search must read cached tools without live list()"
+        );
+        let found: Value =
+            serde_json::from_str(search_13["content"][0]["text"].as_str().unwrap()).unwrap();
+        let found_tools = found["tools"].as_array().unwrap();
+        assert_eq!(found_tools.len(), 1);
+        assert_eq!(found_tools[0]["name"], "alpha__t13_write");
+        assert_eq!(found_tools[0]["readOnly"], false);
+        assert_eq!(
+            found_tools[0]["inputSchema"]["properties"]["id"]["type"],
+            "string"
+        );
+
+        let search_sentry = call(
+            &srv,
+            TOOL,
+            json!({"op": "search", "query": "issue", "plugin": "sentry"}),
+        );
+        let found_sentry: Value =
+            serde_json::from_str(search_sentry["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(found_sentry["total"], 9);
+        assert_eq!(found_sentry["tools"].as_array().unwrap().len(), 8);
+
+        let ran = call(
+            &srv,
+            TOOL,
+            json!({"op": "call", "tool": "alpha__t13_write", "arguments": {"id": "42"}}),
+        );
+        assert_eq!(ran["isError"], false);
+        assert_eq!(
+            host.called.lock().unwrap().as_slice(),
+            &[(
+                "alpha".to_string(),
+                "t13_write".to_string(),
+                json!({"id": "42"})
+            )]
+        );
+    }
+
+    #[test]
+    fn work_and_loop_accept_optional_plugins() {
+        let work: Act = serde_json::from_value(json!({
+            "action": "work",
+            "args": {"brief": "Do it", "plugins": ["outline", "sentry"]}
+        }))
+        .unwrap();
+        let Act::Work(w) = work else { panic!() };
+        assert_eq!(w.plugins, Some(vec!["outline".into(), "sentry".into()]));
+
+        let plan: Act = serde_json::from_value(json!({
+            "action": "loop",
+            "args": {
+                "repo": "/stage",
+                "branch": "feat/x",
+                "steps": [{"item": "Step 1", "check": "cargo test"}],
+                "plugins": ["outline"]
+            }
+        }))
+        .unwrap();
+        let Act::Loop(p) = plan else { panic!() };
+        assert_eq!(p.plugins, Some(vec!["outline".into()]));
+
+        let listed = tools(Role::Session);
+        let schemas = listed["tools"][1]["inputSchema"]["properties"]["args"]["anyOf"]
+            .as_array()
+            .unwrap();
+        let names = listed["tools"][1]["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        for action in ["work", "loop"] {
+            let idx = names.iter().position(|n| n == action).unwrap();
+            assert!(
+                schemas[idx]["properties"].get("plugins").is_some(),
+                "{action} schema missing plugins"
+            );
+        }
+    }
+
+    #[test]
+    fn step_role_exposes_scoped_plugin_tools_and_keeps_step_restrictions() {
+        use crate::plugins::Exposure;
+        use crate::plugins::mcp::ToolInfo;
+
+        struct StepPlugins(Vec<PluginTool>);
+
+        impl PluginHost for StepPlugins {
+            fn list(&self) -> Vec<PluginTool> {
+                self.0.clone()
+            }
+
+            fn call(&self, prefix: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+                Ok(json!({
+                    "content": [{"type": "text", "text": format!("{prefix}:{tool}:{arguments}")}],
+                    "isError": false,
+                }))
+            }
+        }
+
+        let plugin_tool = |plugin: &str, exposure: Exposure, name: &str| PluginTool {
+            plugin: plugin.into(),
+            prefix: plugin.into(),
+            exposure,
+            tool: ToolInfo {
+                name: name.into(),
+                description: format!("Run {name}"),
+                input_schema: json!({"type": "object"}),
+                read_only: true,
+                always_confirm: false,
+            },
+        };
+        let host = Arc::new(StepPlugins(vec![
+            plugin_tool("alpha", Exposure::Direct, "read_item"),
+            plugin_tool("docs", Exposure::Search, "lookup"),
+        ]));
+        let srv = server_with(Role::Step, Some(host), |call| match call {
+            Call::Act(Act::ReportStep(r)) => Ok(json!({"sha": r.sha})),
+            _ => Err("unexpected".into()),
+        });
+
+        let listed = srv(json!({"id": 1, "method": "tools/list"}));
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, [ACT, "alpha__read_item", TOOL]);
+
+        let direct = call(&srv, "alpha__read_item", json!({"id": "1"}));
+        assert_eq!(direct["isError"], false);
+        assert_eq!(
+            direct["content"][0]["text"],
+            r#"alpha:read_item:{"id":"1"}"#
+        );
+
+        let broker_call = call(
+            &srv,
+            TOOL,
+            json!({"op": "call", "tool": "docs__lookup", "arguments": {"q": "x"}}),
+        );
+        assert_eq!(broker_call["isError"], false);
+        assert_eq!(
+            broker_call["content"][0]["text"],
+            r#"docs:lookup:{"q":"x"}"#
+        );
+
+        let blocked_read = call(&srv, READ, json!({"query": "{ version }"}));
+        assert_eq!(blocked_read["isError"], true);
+        let blocked_act = call(
+            &srv,
+            ACT,
+            json!({"action": "work", "args": {"brief": "nope"}}),
+        );
+        assert_eq!(blocked_act["isError"], true);
+        assert!(
+            blocked_act["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("proc or report_step")
+        );
+
+        let step_ok = call(
+            &srv,
+            ACT,
+            json!({"action": "report_step", "args": {"sha": "abc123", "summary": "done"}}),
+        );
+        assert_eq!(step_ok["isError"], false);
     }
 }

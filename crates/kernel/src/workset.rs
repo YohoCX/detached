@@ -62,7 +62,10 @@ impl MissionView {
             let mut unmatched_workers = vec![];
             let mut loop_launched = vec![false; mission.brief.loops.len()];
             let same_worker = |a: &WorkAct, b: &WorkAct| {
-                a.brief == b.brief && a.scope == b.scope && a.agent == b.agent
+                a.brief == b.brief
+                    && a.scope == b.scope
+                    && a.agent == b.agent
+                    && a.plugins == b.plugins
             };
             for act in launched {
                 match act {
@@ -86,6 +89,7 @@ impl MissionView {
                                     && p.steps == plan.steps
                                     && p.budget == plan.budget
                                     && p.agent == plan.agent
+                                    && p.plugins == plan.plugins
                             })
                         {
                             loop_launched[i] = true;
@@ -644,6 +648,7 @@ mod tests {
             request_id: None,
             scope: None,
             agent: Default::default(),
+            plugins: None,
         };
         let plan = Plan {
             repo: "/api".into(),
@@ -656,6 +661,7 @@ mod tests {
             budget: Some(50),
             request_id: None,
             agent: Default::default(),
+            plugins: None,
         };
         let mission = Mission {
             revision: 2,
@@ -684,6 +690,75 @@ mod tests {
                 title: "Fix".into(),
                 repo: Some("/api".into()),
             }]
+        );
+    }
+
+    #[test]
+    fn mission_view_matches_workers_and_loops_by_plugins() {
+        use detached_core::sessions::mission::{Approval, Brief};
+        use detached_core::sessions::plan_loop::{Plan, Step};
+
+        let worker = |repo: Option<&str>, plugins: Option<Vec<&str>>| WorkAct {
+            repo: repo.map(str::to_owned),
+            brief: "Fix".into(),
+            request_id: None,
+            scope: None,
+            agent: Default::default(),
+            plugins: plugins.map(|v| v.into_iter().map(str::to_owned).collect()),
+        };
+        let plan = |plugins: Option<Vec<&str>>| Plan {
+            repo: "/api".into(),
+            branch: "topic".into(),
+            steps: vec![Step {
+                item: "Ship step".into(),
+                check: "Check step".into(),
+                paths: vec![],
+            }],
+            budget: Some(50),
+            request_id: None,
+            agent: Default::default(),
+            plugins: plugins.map(|v| v.into_iter().map(str::to_owned).collect()),
+        };
+        let mission = Mission {
+            revision: 2,
+            brief: Brief {
+                goal: "Ship".into(),
+                limits: "Scope".into(),
+                acceptance: "Passes".into(),
+                verification: "cargo test".into(),
+                workers: vec![
+                    worker(None, Some(vec!["a"])),
+                    worker(Some("/api"), Some(vec!["b"])),
+                ],
+                loops: vec![plan(Some(vec!["a"])), plan(Some(vec!["b"]))],
+                ..Brief::default()
+            },
+            approval: Some(Approval {
+                revision: 2,
+                at: 1,
+                decision: "ok".into(),
+            }),
+        };
+        let launched = vec![
+            Act::Work(worker(Some("/api"), Some(vec!["a"]))),
+            Act::Loop(plan(Some(vec!["b"]))),
+            Act::Loop(plan(Some(vec!["b"]))),
+        ];
+        let view = MissionView::from_mission(&mission, &launched);
+        assert_eq!(
+            view.planned,
+            vec![
+                Assignment {
+                    kind: AssignmentKind::Worker,
+                    title: "Fix".into(),
+                    repo: Some("/api".into()),
+                },
+                Assignment {
+                    kind: AssignmentKind::Loop { steps: 1 },
+                    title: "Ship step".into(),
+                    repo: Some("/api".into()),
+                },
+            ]
         );
     }
 }

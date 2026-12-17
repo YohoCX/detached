@@ -8,6 +8,7 @@ use detached_core::backend::{self, Answer, Cause, Mode, Reply, Spec, StopReason,
 use detached_core::council::record::now;
 use detached_core::error::Error;
 use detached_core::host::{Act, ResumeLoop, StopLoop};
+use detached_core::plugins::PluginFilter;
 use detached_core::processes::gate;
 use detached_core::run_record::{GateResult, Metrics, PlanStep, StepRecord, Store, TurnOutcome};
 use detached_core::sessions::plan_loop::{Guard, Plan, Recovery, StepReport};
@@ -289,6 +290,9 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             if !plan.agent.is_empty() {
                 input["agent"] = json!(plan.agent);
             }
+            if let Some(plugins) = &plan.plugins {
+                input["plugins"] = json!(plugins);
+            }
             let tool = Tool {
                 id: KIND.into(),
                 kind: Some(KIND.into()),
@@ -312,6 +316,7 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             }
             let id = backend::random();
             let result = launch_result(&id, &plan);
+            let plugins = me.read(cx).worker_plugins(plan.plugins.as_deref());
             let launch = Launch {
                 plan,
                 owner,
@@ -321,6 +326,7 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 effort: spec.effort.clone(),
                 start: base,
                 mission_revision,
+                plugins,
             };
             let mut progress = Progress::first(&id, &launch);
             progress.baseline = Some(guard);
@@ -620,6 +626,8 @@ struct Launch {
     start: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mission_revision: Option<u64>,
+    #[serde(default)]
+    plugins: PluginFilter,
 }
 
 struct Run {
@@ -1495,6 +1503,7 @@ impl Run {
                 checkout,
                 self.launch.owner.clone(),
                 Worker::Step(trust),
+                self.launch.plugins.clone(),
                 cx,
             );
             self.control(cx).worker = Some(worker.session.downgrade());
@@ -2212,6 +2221,7 @@ mod tests {
                 }],
                 request_id: None,
                 budget: None,
+                plugins: None,
             },
             owner,
             conductor: conductor.clone(),
@@ -2220,6 +2230,7 @@ mod tests {
             effort: None,
             start: start.clone(),
             mission_revision: None,
+            plugins: PluginFilter::default(),
         };
         let store = Store::open(&f.core, Path::new(&repo)).unwrap();
         let mut p = Progress::first("plan", &launch);

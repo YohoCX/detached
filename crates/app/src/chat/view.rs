@@ -243,6 +243,7 @@ pub struct ChatView {
     /// The past conversations of the provider it names.
     past: Option<(&'static str, Interest<Vec<Past>>)>,
     quota: Option<Interest<Snapshot>>,
+    plugins: Option<Interest<Vec<detached_core::plugins::Plugin>>>,
     /// The provider the box's placeholder names.
     named: &'static str,
     me: WeakEntity<ChatView>,
@@ -393,6 +394,8 @@ impl ChatView {
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
             .map(|scope| Interest::shared_view(kernel::session::limits::get(cx, scope), cx));
+        let plugins = super::route(session.read(cx).scope(), cx)
+            .map(|scope| Interest::shared_view(kernel::plugins::list(cx, scope), cx));
         let list = ListState::new(0, ListAlignment::Bottom, px(200.));
         let me = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
@@ -432,6 +435,7 @@ impl ChatView {
             changed_files: HashSet::new(),
             past,
             quota,
+            plugins,
             named: p.id,
             me: cx.weak_entity(),
             unlisted: false,
@@ -1150,6 +1154,40 @@ impl ChatView {
                     .checked(effort == Some(e.as_str()))
             })
         };
+        let mcp_plugins: Vec<_> = if s.is_some_and(kernel::session::Session::is_worker) {
+            vec![]
+        } else {
+            self.plugins
+                .as_ref()
+                .and_then(|r| r.read(cx).value.as_ref())
+                .map(|all| {
+                    all.iter()
+                        .filter(|p| {
+                            !p.shadowed
+                                && p.state == detached_core::plugins::State::On
+                                && p.manifest.mcp.is_some()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let add_plugins = |menu: DrawnMenu| {
+            mcp_plugins.iter().fold(menu, |menu, plugin| {
+                let id = plugin.manifest.id.clone();
+                let label = if plugin.manifest.name.is_empty() {
+                    id.clone()
+                } else {
+                    plugin.manifest.name.clone()
+                };
+                let checked = chat.plugin_enabled(&id);
+                let (session, me) = (self.session.clone(), self.me.clone());
+                menu.item(label, move |window, cx| {
+                    super::command(&session, ChatAction::TogglePlugin(id.clone()), cx);
+                    me.update(cx, |this, cx| this.focus(window, cx)).ok();
+                })
+                .checked(checked)
+            })
+        };
         let online = super::connected(chat, cx);
         let usage_vals = s.and_then(|s| s.usage.filter(|(_, max)| *max > 0));
         let limits = self
@@ -1197,6 +1235,7 @@ impl ChatView {
                 false
             }
         };
+        let show_plugins = take(show_inline && !mcp_plugins.is_empty(), size::effort_min());
         let mut show_ctx = take(show_inline && high_ctx && w >= size::week(), ctx_w);
         let show_week = take(
             show_inline && has_week && w >= size::week(),
@@ -1231,6 +1270,21 @@ impl ChatView {
                 let menu = Some(add_efforts(DrawnMenu::default()));
                 inline.push(("chat.effort", "Effort", label, None, menu));
             }
+        }
+        if show_plugins {
+            let enabled = mcp_plugins
+                .iter()
+                .filter(|p| chat.plugin_enabled(&p.manifest.id))
+                .count();
+            let label = if enabled == mcp_plugins.len() {
+                enabled.to_string()
+            } else {
+                format!("{enabled}/{}", mcp_plugins.len())
+            };
+            let menu = Some(add_plugins(DrawnMenu::default()));
+            inline.push(("chat.plugins", "Plugins", label, None, menu));
+        } else if !mcp_plugins.is_empty() {
+            more = add_plugins(more.section("Plugins"));
         }
         let modes = (
             "chat.mode",

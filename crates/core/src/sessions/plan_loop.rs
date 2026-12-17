@@ -27,6 +27,8 @@ pub struct Plan {
     pub budget: Option<u64>,
     #[serde(default, skip_serializing_if = "AgentChoice::is_empty")]
     pub agent: AgentChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -397,6 +399,7 @@ mod tests {
             }],
             request_id: None,
             budget: None,
+            plugins: None,
         };
         let tree = Path::new(&plan.repo);
         let mut def = processes::Definition {
@@ -584,6 +587,7 @@ mod tests {
             ],
             request_id: None,
             budget: None,
+            plugins: None,
         };
         let report = StepReport {
             sha: "44".repeat(20),

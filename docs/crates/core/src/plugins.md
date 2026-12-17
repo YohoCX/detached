@@ -14,11 +14,12 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 
 ## Public API
 - `Manifest` — `plugin.toml`: `detached = 1` (`id`, `name`, optional `tabs`, `worktree`, `themes`),
-  or `detached = 2` (adds `[mcp]` with `run`, optional `prefix` ≤ 16, `tools`, `always_confirm` and
-  `[[secrets]]` with optional `default`).
+  or `detached = 2` (adds `[mcp]` with `run`, optional `prefix` ≤ 16, `tools`, `always_confirm`,
+  `exposure = "direct" | "search"` and `[[secrets]]` with optional `default`).
 - `plugins::mcp` — one stdio MCP process per `(scope, id)`, disk-cached `tools/list` under
-  `cache_dir/plugin-mcp` keyed by scope, id and plugin hash, 36-char `<prefix>__<tool>` cap, and
-  redacted stderr logs.
+  `cache_dir/plugin-mcp` keyed by scope, id and plugin hash (`cached_tools` reads caches without
+  spawning), 36-char `<prefix>__<tool>` cap, and redacted stderr logs.
+- `PluginFilter` — per-session exclude set or per-worker allowlist narrowing what a session exposes.
 - `list(state, ws)` — global installs plus the workspace's, with `State` (`Off`, `On`, `Consent`,
   `Broken`) and `shadowed`; `active(state, ws, id)` — the unshadowed install of an id.
 - `install(state, from, scope)` copies a folder in the off state; `update` replaces the copy of the

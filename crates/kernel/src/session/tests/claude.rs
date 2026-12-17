@@ -1269,3 +1269,419 @@ fn plugin_mcp_tools_scope_by_role_and_workspace_and_confirm_writes(cx: &mut Test
             .contains("is off")
     );
 }
+
+#[gpui::test]
+fn plugin_broker_session_toggle_and_worker_plugins(cx: &mut TestAppContext) {
+    use std::collections::BTreeSet;
+
+    use detached_core::adapters::CouncilStart;
+    use detached_core::git::runner::{Kind as Git, out};
+    use detached_core::plugins::{self, PluginFilter, Scope as PluginScope};
+
+    let f = boot(cx, &[]);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let bin = f.dir.path().join("mcp-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        detached_core::testutil::fake_mcp(),
+        bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    {
+        let mut env = core.env.write().unwrap();
+        let old = env.path.clone();
+        env.path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+            .unwrap()
+            .into_string()
+            .unwrap();
+    }
+    let install_mcp = |id: &str, name: &str, run: &str, extra: &str| {
+        let src = f.dir.path().join(format!("plugin-{id}"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            format!("detached = 2\nid = \"{id}\"\nname = \"{name}\"\n[mcp]\nrun = {run}\n{extra}"),
+        )
+        .unwrap();
+        let p = plugins::install(&core, &src, &PluginScope::Global).unwrap();
+        plugins::set_on(&core, &p, true).unwrap();
+        plugins::accept(&core, &p).unwrap();
+        plugins::list(&core, None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.manifest.id == id)
+            .unwrap()
+    };
+    let mut direct_plugins = Vec::new();
+    for i in 1..=6 {
+        let id = format!("a{i}");
+        let name = format!("Alpha {i}");
+        direct_plugins.push(install_mcp(&id, &name, "[\"fake-mcp\"]", ""));
+    }
+    let zbig = install_mcp("zbig", "ZBig", "[\"fake-mcp\"]", "");
+    let docs = install_mcp("docs", "Docs", "[\"fake-mcp\"]", "exposure = \"search\"\n");
+
+    let cancel = detached_core::state::Cancel::default();
+    for p in direct_plugins.iter().chain([&zbig, &docs]) {
+        plugins::mcp::test(&core, p, &cancel).unwrap();
+    }
+    core.stop_plugin_mcp();
+    let zbig_log = plugins::mcp::log_path(&core, &zbig.scope, &zbig.manifest.id);
+    let docs_log = plugins::mcp::log_path(&core, &docs.scope, &docs.manifest.id);
+    let _ = std::fs::remove_file(&zbig_log);
+    let _ = std::fs::remove_file(&docs_log);
+
+    let list_names = |s: &Entity<Session>, cx: &mut TestAppContext| -> Vec<String> {
+        let listed: Value = serde_json::from_str(&turn(s, "mcp", cx)).unwrap();
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // 14 direct tools (a1..a6 = 12, zbig = 13th/14th) + search-only docs.
+    let chat = open(&f, Kind::Chat, cx);
+    let names = list_names(&chat, cx);
+    assert!(names.contains(&"a1__read_item".into()), "{names:?}");
+    assert!(names.contains(&"a6__write_item".into()), "{names:?}");
+    assert!(!names.contains(&"zbig__read_item".into()), "{names:?}");
+    assert!(!names.contains(&"zbig__write_item".into()), "{names:?}");
+    assert!(!names.contains(&"docs__read_item".into()), "{names:?}");
+    assert!(names.contains(&"detached_tool".into()), "{names:?}");
+    assert!(!zbig_log.exists() && !docs_log.exists());
+
+    // `detached_tool` search answers from cache with zero spawns and returns schema + readOnly.
+    let searched = call(
+        &chat,
+        "detached_tool",
+        json!({"op": "search", "query": "write", "plugin": "zbig"}),
+        cx,
+    );
+    assert_eq!(searched["isError"], false);
+    assert!(!zbig_log.exists() && !docs_log.exists());
+    let payload: Value =
+        serde_json::from_str(searched["content"][0]["text"].as_str().unwrap()).unwrap();
+    let found = payload["tools"].as_array().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["name"], "zbig__write_item");
+    assert_eq!(found[0]["readOnly"], false);
+    assert!(found[0]["inputSchema"]["properties"]["key"].is_object());
+
+    // `detached_tool` call goes through the same confirmation rule as a direct call.
+    let call_msg = json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+            "name": "detached_tool",
+            "arguments": {"op": "call", "tool": "zbig__write_item", "arguments": {"key": "k", "value": "v"}},
+        },
+    });
+    let start_items = chat.read_with(cx, |s, _| s.items.len());
+    chat.update(cx, |s, cx| s.prompt(format!("mcp {call_msg}"), cx));
+    wait_until(cx, |cx| asked(&chat, start_items, cx).is_some());
+    let (ask_id, card_title) = chat.read_with(cx, |s, _| {
+        s.items[start_items..]
+            .iter()
+            .find_map(|i| match i {
+                Item::Ask { id, tool, .. } => Some((id.clone(), tool.title.clone())),
+                _ => None,
+            })
+            .unwrap()
+    });
+    assert_eq!(card_title.as_deref(), Some("ZBig: write_item"));
+    chat.update(cx, |s, cx| s.answer(&ask_id, Answer::Once, cx))
+        .unwrap();
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let ran: Value = serde_json::from_str(&chat.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                Item::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }))
+    .unwrap();
+    assert_eq!(ran["result"]["isError"], false);
+    assert_eq!(ran["result"]["content"][0]["text"], "wrote:k=v");
+
+    // Read-only deferred tool runs at once without confirmation.
+    let before = chat.read_with(cx, |s, _| s.items.len());
+    let read_docs = call(
+        &chat,
+        "detached_tool",
+        json!({"op": "call", "tool": "docs__read_item", "arguments": {"key": "d1"}}),
+        cx,
+    );
+    assert_eq!(read_docs["isError"], false);
+    assert_eq!(read_docs["content"][0]["text"], "read:d1");
+    assert!(cx.read(|cx| asked(&chat, before, cx)).is_none());
+
+    // Turning off a plugin removes its tools from the next tools/list and refuses calls.
+    chat.update(cx, |s, _| {
+        s.set_plugin_filter(PluginFilter::Exclude(BTreeSet::from(["a1".into()])));
+    });
+    let after_a1_off = list_names(&chat, cx);
+    assert!(
+        !after_a1_off.iter().any(|n| n.starts_with("a1__")),
+        "{after_a1_off:?}"
+    );
+    assert!(after_a1_off.contains(&"zbig__read_item".into()));
+    assert!(after_a1_off.contains(&"detached_tool".into()));
+    let refused = call(&chat, "a1__read_item", json!({"key": "x"}), cx);
+    assert_eq!(refused["isError"], true);
+    assert!(
+        refused["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("off for this session")
+    );
+
+    // Turning off `docs` leaves 12 direct tools (a2..a6 + zbig) and removes `detached_tool`.
+    chat.update(cx, |s, _| {
+        s.set_plugin_filter(PluginFilter::Exclude(BTreeSet::from([
+            "a1".into(),
+            "docs".into(),
+        ])));
+    });
+    let after_docs_off = list_names(&chat, cx);
+    assert!(!after_docs_off.contains(&"detached_tool".into()));
+
+    // `work` with `plugins` limits the worker's tools; omitting `plugins` inherits the parent's selection.
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let tree = f.dir.path().join("worker-tree");
+    out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "worker-tree",
+            tree.to_str().unwrap(),
+        ],
+        Git::Write,
+    )
+    .unwrap();
+    let set = detached_core::sessions::adopt(&f.core, &ws, "Room", &[tree.display().to_string()])
+        .unwrap();
+    let checkout = set.members[0].path.clone();
+    detached_core::council::marks::mark_repo(&f.core, &f.repo).unwrap();
+    let changed = cx.update(|cx| crate::agents::set_council(cx, CouncilStart::Free));
+    assert!(cx.foreground_executor().block_test(changed));
+    cx.update(|cx| {
+        crate::workset::publish(&crate::calls::ScopeId::local(ws.clone()), Some(&set), cx);
+    });
+
+    let mut spec = Spec::new(f.provider, &checkout, Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let conductor = cx.update(|cx| {
+        Session::open_in_workset(spec, None, vec![], (ws.clone(), set.id.clone()), cx)
+    });
+    wait_until(cx, |cx| conductor.read(cx).state == State::Idle);
+
+    let run_worker = |work: Value, cx: &mut TestAppContext| -> Vec<String> {
+        let reply = turn(&conductor, &format!("act {work}"), cx);
+        let launched: Value =
+            serde_json::from_str(&reply).unwrap_or_else(|e| panic!("{e}: {reply}"));
+        let worker_id = launched["worker"].as_str().unwrap().to_owned();
+        let worker = cx
+            .update(|cx| all(cx).find(|s| s.read(cx).id.as_deref() == Some(worker_id.as_str())))
+            .unwrap();
+        wait_until(cx, |cx| {
+            matches!(worker.read(cx).state, State::Ended(_))
+                && conductor.read(cx).state == State::Idle
+                && !conductor.read(cx).busy()
+                && conductor.read(cx).wake_due.is_none()
+        });
+        let worker_text = worker.read_with(cx, |s, _| {
+            s.items
+                .iter()
+                .rev()
+                .find_map(|i| match i {
+                    Item::Text(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        });
+        let worker_listed: Value = serde_json::from_str(&worker_text).unwrap();
+        worker_listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Worker limited to `["a1"]` sees only `a1__*` and no other plugins or `detached_tool`.
+    let worker_tools = run_worker(
+        json!({
+            "action": "work",
+            "args": {"repo": checkout, "brief": "fake: mcp", "plugins": ["a1"]}
+        }),
+        cx,
+    );
+    assert_eq!(
+        worker_tools,
+        [
+            "detached_read",
+            "detached_act",
+            "a1__read_item",
+            "a1__write_item"
+        ]
+    );
+
+    // Worker with `plugins: []` gets no plugin tools and no `detached_tool`.
+    let none_tools = run_worker(
+        json!({
+            "action": "work",
+            "args": {"repo": checkout, "brief": "fake: mcp", "plugins": []}
+        }),
+        cx,
+    );
+    assert_eq!(none_tools, ["detached_read", "detached_act"]);
+
+    // Turning off `a1` on the conductor and launching a worker without `plugins` inherits the conductor's selection.
+    conductor.update(cx, |s, _| {
+        s.set_plugin_filter(PluginFilter::Exclude(BTreeSet::from(["a1".into()])));
+    });
+    let inherit_tools = run_worker(
+        json!({
+            "action": "work",
+            "args": {"repo": checkout, "brief": "fake: mcp"}
+        }),
+        cx,
+    );
+    assert!(
+        !inherit_tools.iter().any(|t| t.starts_with("a1__")),
+        "{inherit_tools:?}"
+    );
+    assert!(
+        inherit_tools.contains(&"zbig__read_item".into()),
+        "{inherit_tools:?}"
+    );
+    assert!(
+        inherit_tools.contains(&"detached_tool".into()),
+        "{inherit_tools:?}"
+    );
+
+    // A worker cannot re-enable a plugin (`a1`) disabled on its conductor.
+    let narrowed_tools = run_worker(
+        json!({
+            "action": "work",
+            "args": {"repo": checkout, "brief": "fake: mcp", "plugins": ["a1", "a2"]}
+        }),
+        cx,
+    );
+    assert_eq!(
+        narrowed_tools,
+        [
+            "detached_read",
+            "detached_act",
+            "a2__read_item",
+            "a2__write_item"
+        ]
+    );
+
+    // `Chat::toggle_plugin` rejects a live worker session without changing its plugin filter.
+    let live_worker = cx.update(|cx| {
+        let mut spec = Spec::new(f.provider, &checkout, Kind::Chat);
+        spec.mode = Mode::Auto.as_str().into();
+        let filter = PluginFilter::Allow(BTreeSet::from(["a2".into()]));
+        Session::open_with(
+            spec,
+            None,
+            OpenOpts {
+                workset: Some((ws.clone(), set.id.clone())),
+                worker: Some(Worker::Brief),
+                plugins: filter,
+                ..OpenOpts::default()
+            },
+            cx,
+        )
+    });
+    wait_until(cx, |cx| live_worker.read(cx).state == State::Idle);
+    let worker_chat = cx.update(|cx| {
+        let chat = crate::chat::local(ws.clone(), set.id.clone(), checkout.clone(), 9, vec![], cx);
+        chat.update(cx, |c, cx| c.attach_worker(live_worker.clone(), cx));
+        chat
+    });
+    assert!(
+        worker_chat
+            .update(cx, |c, cx| c.toggle_plugin("a1".into(), cx))
+            .is_err()
+    );
+    assert_eq!(
+        live_worker.read_with(cx, |s, _| s.plugin_filter()),
+        PluginFilter::Allow(BTreeSet::from(["a2".into()]))
+    );
+    live_worker.update(cx, |s, cx| s.close(End::Closed, cx));
+    wait_until(cx, |cx| {
+        matches!(live_worker.read(cx).state, State::Ended(_))
+    });
+
+    // `loop` with `plugins` scopes its `Role::Step` worker and cannot re-enable `a1`.
+    detached_core::processes::save(
+        &f.core,
+        Path::new(&f.repo),
+        &detached_core::processes::Definition {
+            name: detached_core::processes::gate::NAME.into(),
+            command: "git --version".into(),
+            agents: detached_core::processes::Agents::Start,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let plan = json!({
+        "action": "loop",
+        "args": {
+            "repo": checkout,
+            "branch": "worker-tree",
+            "steps": [{
+                "item": "fake: mcp; write step.txt done; commit step; report-step Done",
+                "check": "step.txt exists"
+            }],
+            "plugins": ["a1", "a2"]
+        }
+    });
+    let plan_reply = turn(&conductor, &act_prompt(&plan), cx);
+    assert!(plan_reply.contains("\"plan\""), "{plan_reply}");
+    wait_until(cx, |cx| {
+        all(cx).any(|s| matches!(s.read(cx).worker, Some(Worker::Step(_))))
+    });
+    let step_worker = cx
+        .update(|cx| all(cx).find(|s| matches!(s.read(cx).worker, Some(Worker::Step(_)))))
+        .unwrap();
+    wait_until(cx, |cx| {
+        matches!(step_worker.read(cx).state, State::Ended(_))
+            && !plan_loop::busy(cx, &checkout)
+            && conductor.read(cx).state == State::Idle
+            && !conductor.read(cx).busy()
+            && conductor.read(cx).wake_due.is_none()
+    });
+    let step_text = step_worker.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(t) if t.contains("\"tools\"") => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap()
+    });
+    let step_listed: Value = serde_json::from_str(&step_text).unwrap();
+    let step_tools: Vec<String> = step_listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        step_tools,
+        ["detached_act", "a2__read_item", "a2__write_item"]
+    );
+}

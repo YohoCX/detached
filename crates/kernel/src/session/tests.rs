@@ -4531,6 +4531,7 @@ fn mission_reloads_on_proposal_and_approval_locally_and_on_mirror(cx: &mut TestA
                     request_id: None,
                     scope: None,
                     agent: Default::default(),
+                    plugins: None,
                 }],
                 ..Brief::default()
             },

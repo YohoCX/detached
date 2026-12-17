@@ -1,7 +1,7 @@
 //! The host's ownership and archive flags, beside the agents' own transcripts, and the session
 //! each chat belongs to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -54,6 +54,8 @@ pub struct Home {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_repos: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_plugins: BTreeSet<String>,
     /// Milliseconds since the epoch.
     #[serde(default)]
     pub at: u64,

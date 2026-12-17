@@ -742,3 +742,196 @@ run = ["fake-mcp", "--long-tool"]
             .is_some_and(|text| text.contains("max 36") && text.contains("prefix"))
     });
 }
+
+#[gpui_kit::test]
+fn chat_composer_toggles_mcp_plugins_for_the_session(cx: &mut TestAppContext) {
+    use detached_core::plugins::{self, Scope as PluginScope};
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        let bin = sb.path("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::copy(
+            detached_core::testutil::fake_mcp(),
+            bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+        let old = sb.state.env().path.clone();
+        sb.state.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
+        for (id, name) in [("notes", "Notes"), ("docs", "Docs")] {
+            let src = sb.path(&format!("src-{id}"));
+            fs::create_dir(&src).unwrap();
+            fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    "detached = 2\nid = \"{id}\"\nname = \"{name}\"\n[mcp]\nrun = [\"fake-mcp\"]\n"
+                ),
+            )
+            .unwrap();
+            let p = plugins::install(&sb.state, &src, &PluginScope::Global).unwrap();
+            plugins::set_on(&sb.state, &p, true).unwrap();
+            plugins::accept(&sb.state, &p).unwrap();
+        }
+    });
+
+    let pick = |app: &mut TestApp, trigger: &'static str, label: &str| {
+        if trigger == "pane.new" && app.find("pane.new").is_none() {
+            app.click("sessions.row.main");
+        }
+        app.click(trigger);
+        let n = app
+            .update(|w, cx| {
+                w.render_frame(cx);
+                (0usize..32).find(|&n| {
+                    w.try_find(("menu.item", n))
+                        .is_some_and(|e| e.label() == Some(label))
+                })
+            })
+            .unwrap_or_else(|| panic!("{label} not in {trigger} menu"));
+        app.click(("menu.item", n));
+    };
+    pick(&mut app, "pane.new", "New chat in a repo…");
+    if app.find("palette").is_some() {
+        app.input("api");
+        app.press("enter");
+    }
+    wait_until(&mut app, |cx| {
+        cx.find("chat.plugins")
+            .and_then(|e| e.description().map(str::to_owned))
+            .as_deref()
+            == Some("2")
+    });
+
+    // Toggle Notes off in the composer menu.
+    pick(&mut app, "chat.plugins", "Notes");
+    wait_until(&mut app, |cx| {
+        cx.find("chat.plugins")
+            .and_then(|e| e.description().map(str::to_owned))
+            .as_deref()
+            == Some("1/2")
+    });
+
+    // Next tools/list on the session excludes Notes and keeps Docs, and saves the selection.
+    app.input("mcp");
+    app.press("enter");
+    let repo_path = app.sb.path("repos/api").display().to_string();
+    let latest_tools = |cx: &mut gpui_kit::VisualTestContext| -> Option<Vec<String>> {
+        let text = cx.update(|_, cx| {
+            let chat = detached_app::chat::find(&repo_path, 0, cx)?;
+            let chat = chat.read(cx);
+            let s = chat.current()?.read(cx);
+            if s.busy() {
+                return None;
+            }
+            s.items.iter().rev().find_map(|i| match i {
+                kernel::session::Item::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+        })?;
+        let val: serde_json::Value = serde_json::from_str(&text).ok()?;
+        Some(
+            val["result"]["tools"]
+                .as_array()?
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_owned))
+                .collect(),
+        )
+    };
+    wait_until(&mut app, |cx| latest_tools(cx).is_some());
+    let tools_off = latest_tools(&mut app).unwrap();
+    assert!(
+        !tools_off.contains(&"notes__read_item".into()),
+        "{tools_off:?}"
+    );
+    assert!(
+        tools_off.contains(&"docs__read_item".into()),
+        "{tools_off:?}"
+    );
+
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            detached_core::chat_index::index(kernel::core(cx))
+                .values()
+                .any(|e| {
+                    e.home
+                        .as_ref()
+                        .is_some_and(|h| h.disabled_plugins.contains("notes"))
+                })
+        })
+    });
+
+    // Toggle Notes back on; the next tools/list includes Notes again.
+    pick(&mut app, "chat.plugins", "Notes");
+    wait_until(&mut app, |cx| {
+        cx.find("chat.plugins")
+            .and_then(|e| e.description().map(str::to_owned))
+            .as_deref()
+            == Some("2")
+    });
+    let prev_items = app.update(|_, cx| {
+        detached_app::chat::find(&repo_path, 0, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .items
+            .len()
+    });
+    app.input("mcp");
+    app.press("enter");
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            let chat = detached_app::chat::find(&repo_path, 0, cx).unwrap();
+            let s = chat.read(cx).current().unwrap().read(cx);
+            !s.busy() && s.items.len() > prev_items
+        })
+    });
+    let tools_on = latest_tools(&mut app).unwrap();
+    assert!(
+        tools_on.contains(&"notes__read_item".into()),
+        "{tools_on:?}"
+    );
+    assert!(tools_on.contains(&"docs__read_item".into()), "{tools_on:?}");
+    assert!(!tools_on.contains(&"detached_tool".into()), "{tools_on:?}");
+
+    // Narrowing into the 640-709px bar range folds Plugins into More without clipping Permissions.
+    wait_until(&mut app, |cx| {
+        cx.find("chat.model").is_some()
+            && cx.find("chat.effort").is_some()
+            && cx.find("chat.plugins").is_some()
+    });
+    let chrome =
+        app.update(|w, _| w.viewport_size().width) - app.find("chat").unwrap().bounds().size.width;
+    app.simulate_resize(gpui_kit::size(
+        chrome + gpui_kit::px(740.),
+        gpui_kit::px(900.),
+    ));
+    wait_until(&mut app, |cx| {
+        cx.find("chat.model").is_some()
+            && cx.find("chat.effort").is_some()
+            && cx.find("chat.plugins").is_none()
+    });
+    let mode = app.find("chat.mode").unwrap().bounds();
+    let more = app.find("chat.more").unwrap().bounds();
+    assert!(
+        mode.right() <= more.left() + gpui_kit::px(1.),
+        "chat.mode clipped past more: {mode:?} vs {more:?}"
+    );
+    pick(&mut app, "chat.more", "Notes");
+    app.simulate_resize(gpui_kit::size(
+        chrome + gpui_kit::px(960.),
+        gpui_kit::px(900.),
+    ));
+    wait_until(&mut app, |cx| {
+        cx.find("chat.plugins")
+            .and_then(|e| e.description().map(str::to_owned))
+            .as_deref()
+            == Some("1/2")
+    });
+}

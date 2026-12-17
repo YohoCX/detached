@@ -5,6 +5,7 @@ use detached_core::backend::{AgentChoice, Answer, Kind, Model, Reply, Spec, Stop
 use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
 use detached_core::inbox::{Dispatch, GitSnapshot, ObservedActivity, WorkerOutcome};
+use detached_core::plugins::PluginFilter;
 use detached_core::run_record::{self, Scope};
 use detached_core::sessions;
 use detached_core::types::RepoInfo;
@@ -13,7 +14,7 @@ use futures::channel::{mpsc, oneshot};
 use gpui::{App, AsyncApp, Entity, Subscription, Task};
 use serde_json::{Value, json};
 
-use super::{End, Item, Session, State, Worker};
+use super::{End, Item, OpenOpts, Session, State, Worker};
 use crate::activity::Activity;
 use crate::calls::ScopeId;
 use crate::resource::On;
@@ -71,15 +72,19 @@ impl Live {
         checkout: RepoInfo,
         owner: (String, String),
         kind: Worker,
+        plugins: PluginFilter,
         cx: &mut App,
     ) -> Self {
         let session = Session::open_with(
             spec,
             past,
-            None,
-            Some(vec![checkout]),
-            Some(owner),
-            Some(kind),
+            OpenOpts {
+                repos: Some(vec![checkout]),
+                workset: Some(owner),
+                worker: Some(kind),
+                plugins,
+                ..OpenOpts::default()
+            },
             cx,
         );
         Self::watch(session, cx)
@@ -99,12 +104,28 @@ impl Live {
     fn restart(&mut self, cx: &mut App) {
         let previous = self.session.clone();
         let s = previous.read(cx);
-        let (spec, id, worker) = (s.spec.clone(), s.id.clone(), s.worker.clone());
+        let (spec, id, worker, plugins) = (
+            s.spec.clone(),
+            s.id.clone(),
+            s.worker.clone(),
+            s.plugin_filter(),
+        );
         let (repos, owner) = (
             s.who.repos_in(s.workspace(), cx).to_vec(),
             s.who.workset.clone(),
         );
-        let session = Session::open_with(spec, id, None, Some(repos), owner, worker, cx);
+        let session = Session::open_with(
+            spec,
+            id,
+            OpenOpts {
+                repos: Some(repos),
+                workset: owner,
+                worker,
+                plugins,
+                ..OpenOpts::default()
+            },
+            cx,
+        );
         session.update(cx, |s, cx| s.take_over(&previous, cx));
         *self = Self::watch(session, cx);
     }
@@ -272,6 +293,9 @@ pub(super) fn start(
                 input["scope"] = json!(scope);
                 input["estimate"] = json!(estimate);
             }
+            if let Some(plugins) = &act.plugins {
+                input["plugins"] = json!(plugins);
+            }
             let tool = Tool {
                 id: KIND.into(),
                 kind: Some(KIND.into()),
@@ -304,7 +328,16 @@ pub(super) fn start(
                 return Err("The mission scope changed before the worker opened.".into());
             }
             let spec = spec(me.read(cx), &repo, &act.agent, cx)?;
-            Ok::<_, String>(Live::open(spec, None, checkout, owner, Worker::Brief, cx))
+            let plugins = me.read(cx).worker_plugins(act.plugins.as_deref());
+            Ok::<_, String>(Live::open(
+                spec,
+                None,
+                checkout,
+                owner,
+                Worker::Brief,
+                plugins,
+                cx,
+            ))
         })?;
         let id = worker.ready(cx).await?;
         if id == conductor {
