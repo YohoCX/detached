@@ -44,7 +44,7 @@ struct State {
     /// Per repo, newest first; in memory only.
     recent: HashMap<(ScopeId, String), Vec<String>>,
     hosts: HashMap<ScopeId, Entity<Remote>>,
-    selection: Option<Subscription>,
+    selection: Vec<Subscription>,
     _actions: Vec<Registration>,
 }
 
@@ -62,7 +62,7 @@ impl State {
             sync: HashMap::new(),
             recent: HashMap::new(),
             hosts: HashMap::new(),
-            selection: None,
+            selection: Vec::new(),
             _actions: register_actions(cx),
         });
         cx.set_global(GlobalState(state.clone()));
@@ -361,9 +361,16 @@ pub(crate) fn workspace_then(
     })
 }
 
+pub(crate) fn cancel_selection(cx: &mut App) {
+    if let Some(g) = cx.try_global::<GlobalState>() {
+        g.0.clone().update(cx, |s, _| s.selection.clear());
+    }
+}
+
 pub(crate) fn remove_host_scopes(host: &str, cx: &mut App) {
     if let Some(g) = cx.try_global::<GlobalState>() {
         g.0.clone().update(cx, |s, _| {
+            s.selection.clear();
             s.hosts.retain(
                 |id, _| !matches!(&id.machine, kernel::calls::Machine::Host(h) if h == host),
             );

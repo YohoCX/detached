@@ -635,7 +635,7 @@ fn workspace_rows(cx: &mut VisualTestContext) -> Vec<(ElementId, String, bool)> 
                 let id = ElementId::from(("places.row", i));
                 let e = w.try_find(id.clone())?;
                 let label = e.label()?.to_string();
-                if label.starts_with("+ ") {
+                if label.starts_with("+ ") || label == "Connect a device…" {
                     return None;
                 }
                 Some((id, label, e.selected() == Some(true)))
@@ -672,7 +672,9 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     assert_eq!(label(cx, "workspaces"), local_pill("Default"));
     cx.press("secondary-o");
     assert!(cx.find("places").is_some());
-    cx.press("n");
+    assert!(cx.find("overlay.back").is_none());
+    cx.click("places.machine.more.local");
+    cx.update(|w, cx| assert!(menu::pick("New workspace…", w, cx)));
     wait_until(cx, |cx| cx.find("places.new.input").is_some());
     cx.input("Home");
     cx.press("enter");
@@ -716,18 +718,19 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
         "its current repo is back"
     );
 
-    // Rename Home with keyboard `r` after moving selection down.
+    // Rename Home via row "⋯" menu after moving selection down.
     cx.press("secondary-o");
     assert_eq!(
         cx.find(("places.row", 0usize)).unwrap().selected(),
         Some(true)
     );
-    cx.press("j");
+    cx.press("down");
     assert_eq!(
         cx.find(("places.row", 1usize)).unwrap().selected(),
         Some(true)
     );
-    cx.press("r");
+    cx.click(("places.more", 1usize));
+    cx.update(|w, cx| assert!(menu::pick("Rename…", w, cx)));
     let input = cx.find("places.rename.input").unwrap();
     assert_eq!(input.label(), Some("Workspace name"));
     assert_eq!(input.value(), Some("Home"));
@@ -736,12 +739,14 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     wait_until(cx, |cx| names(cx) == ["Default", "Family"]);
     assert_eq!(id_of(cx, "Family"), home, "a rename keeps the id");
 
-    // Delete Family with keyboard `d`, cancel once, then confirm (selection stays on Family).
-    cx.press("d");
+    // Delete Family via row "⋯" menu, cancel once, then confirm.
+    cx.click(("places.more", 1usize));
+    cx.update(|w, cx| assert!(menu::pick("Delete…", w, cx)));
     assert!(cx.find("places.delete.confirm").is_some());
     cx.click("places.delete.cancel");
     assert_eq!(names(cx), ["Default", "Family"]);
-    cx.press("d");
+    cx.click(("places.more", 1usize));
+    cx.update(|w, cx| assert!(menu::pick("Delete…", w, cx)));
     cx.click("places.delete.confirm");
     wait_until(cx, |cx| names(cx) == ["Default"]);
     cx.press("escape");
@@ -764,7 +769,8 @@ fn deleting_the_current_workspace_switches_to_another(cx: &mut TestAppContext) {
     });
     cx.press("secondary-o");
     // Cursor opens on the current workspace (Empty).
-    cx.press("d");
+    cx.press("shift-f10");
+    cx.update(|w, cx| assert!(menu::pick("Delete…", w, cx)));
     cx.click("places.delete.confirm");
     wait_until(cx, |cx| {
         label(cx, "workspaces") == local_pill("Default")
@@ -805,25 +811,27 @@ fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_se
     assert!(cx.find("places").is_some());
     assert_eq!(selected_name(cx).as_deref(), Some("Home"));
     // Cancel rename via Back returns to Places; Mod+O closes Places even from a sub-sheet.
-    cx.press("r");
+    cx.press("f2");
     assert!(cx.find("places.rename.input").is_some());
     cx.click("places.rename.cancel");
     assert!(cx.find("places.rename.input").is_none());
     assert!(cx.find("places").is_some());
-    cx.press("r");
+    cx.press("f2");
     assert!(cx.find("places.rename.input").is_some());
     cx.press("secondary-o");
     assert!(cx.find("places.rename.input").is_none());
     assert!(cx.find("places").is_none());
 
-    // Filter across levels matches a loaded session under Default even while on Home.
+    // Filter across levels matches a loaded session in its own Sessions group even while on Home.
     cx.press("secondary-o");
-    cx.press("/");
     cx.input("Alpha work");
     wait_until(cx, |cx| {
-        cx.find(("places.row", 0usize))
-            .and_then(|e| e.label().map(str::to_owned))
-            .is_some_and(|l| l.contains("Default") && l.contains("Alpha work"))
+        cx.find("places.group.sessions").is_some()
+            && cx
+                .find(("places.row", 0usize))
+                .and_then(|e| e.label().map(str::to_owned))
+                .as_deref()
+                == Some("Alpha work")
     });
     cx.press("enter");
     wait_until(cx, |cx| {
@@ -869,7 +877,8 @@ fn places_opens_on_current_workspace_filters_across_levels_and_takes_tab_from_se
 fn duplicate_workspace_name_is_said_in_red_and_f2_renames(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     cx.press("secondary-o");
-    cx.press("n");
+    cx.click("places.machine.more.local");
+    cx.update(|w, cx| assert!(menu::pick("New workspace…", w, cx)));
     wait_until(cx, |cx| cx.find("places.new.input").is_some());
     cx.input("Default");
     cx.press("enter");
@@ -962,7 +971,8 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
     cx.click("workspaces");
-    cx.press("n");
+    cx.click("places.machine.more.host");
+    cx.update(|w, cx| assert!(menu::pick("New workspace…", w, cx)));
     wait_until(cx, |cx| cx.find("places.new.input").is_some());
     cx.input("Remote work");
     cx.press("enter");
@@ -1996,12 +2006,13 @@ fn branches_and_workspaces_popups_stay_bounded_with_long_names_and_many_entries(
     cx.press("escape");
     wait_until(cx, |cx| cx.find("branches.picker").is_none());
 
-    // Places picker caps height and pins its footer inside the viewport with many workspaces.
+    // Places popover caps height at 70% of viewport and pins its footer inside the viewport.
     cx.click("workspaces");
     wait_until(cx, |cx| cx.find("places").is_some());
     let ws_popup = cx.find("places").unwrap().bounds();
     let footer = cx.find("places.footer").unwrap().bounds();
     assert!(ws_popup.bottom() <= px(520.));
+    assert!(ws_popup.size.height <= px(520. * 0.7 + 2.));
     assert!(footer.bottom() <= px(520.));
     let row0 = cx.find(("places.row", 0usize)).unwrap().bounds();
     assert!(row0.right() <= ws_popup.right() + px(1.));
@@ -2280,7 +2291,6 @@ fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppCo
             .unwrap_or_default()
     };
     let repos_root = detached_app::util::shorten_home(&path(cx.sb.path("repos")));
-    let detached_path = detached_app::util::shorten_home(&path(cx.sb.path("detached")));
     let sick_path = path(cx.sb.path("repos/sick-leave"));
     let default_id = cx.workspace(|w, _| w.scope().id().workspace.clone());
 
@@ -2289,25 +2299,35 @@ fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppCo
 
     cx.press("secondary-o");
     wait_until(cx, |cx| cx.find("places").is_some());
+    assert!(cx.find("overlay.back").is_none());
+    let pill_b = cx.find("workspaces").unwrap().bounds();
+    let popup_b = cx.find("places").unwrap().bounds();
+    assert!(
+        popup_b.top() >= pill_b.bottom(),
+        "places popover anchors under the pill"
+    );
+    assert!(
+        popup_b.size.height < px(420.),
+        "compact popover fits content instead of an empty modal, got {:?}",
+        popup_b.size.height
+    );
     assert_eq!(label(cx, ("places.row", 0usize)), "Default");
-    assert_eq!(
-        desc(cx, ("places.row", 0usize).into()),
-        format!("3 repos · {repos_root}")
-    );
+    assert_eq!(desc(cx, ("places.row", 0usize).into()), "3 repos");
     assert_eq!(label(cx, ("places.row", 1usize)), "Detached");
-    assert_eq!(
-        desc(cx, ("places.row", 1usize).into()),
-        format!("1 repo · {detached_path}")
-    );
-    for hint in [
-        "places.key.enter",
-        "places.key.drill",
+    assert_eq!(desc(cx, ("places.row", 1usize).into()), "1 repo");
+    for hint in ["places.key.enter", "places.key.drill", "places.key.esc"] {
+        assert!(cx.find(hint).is_some(), "missing footer hint {hint}");
+    }
+    for old_hint in [
         "places.key.c",
         "places.key.n",
         "places.key.r",
         "places.key.d",
     ] {
-        assert!(cx.find(hint).is_some(), "missing footer hint {hint}");
+        assert!(
+            cx.find(old_hint).is_none(),
+            "unexpected footer hint {old_hint}"
+        );
     }
 
     cx.press("right");
@@ -2376,4 +2396,23 @@ fn workspaces_detail_inspect_and_rail_count_exclude_worktrees(cx: &mut TestAppCo
         })
     });
     assert!(cx.find("overview.page").is_none());
+
+    // Mod+1..Mod+9 pick visible rows in Places without leaking to window shortcuts.
+    cx.press("secondary-o");
+    wait_until(cx, |cx| cx.find("places").is_some());
+    cx.press("secondary-9");
+    assert!(
+        cx.find("places").is_some(),
+        "out-of-range Mod+digit stays in Places instead of leaking"
+    );
+    cx.press("secondary-2");
+    wait_until(cx, |cx| cx.workspace(|w, _| w.repos().len() == 1));
+    assert!(cx.find("places").is_none());
+    cx.press("secondary-o");
+    wait_until(cx, |cx| cx.find("places").is_some());
+    cx.press("secondary-1");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.scope().id().workspace == default_id && w.repos().len() == 6)
+    });
+    assert!(cx.find("places").is_none());
 }
