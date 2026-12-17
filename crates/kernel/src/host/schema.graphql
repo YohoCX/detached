@@ -18,6 +18,8 @@ type Query {
   jiraIssue(key: String!): TrackerIssue
   jiraSearch(jql: String, limit: Int): [TrackerIssue!]
   jiraProjects: [TrackerProject!]
+  externalDocs(query: String!, provider: String, limit: Int): [ExternalDocHit!]
+  externalDoc(provider: String!, id: String!): ExternalDoc
   skills(query: String, name: String): [Skill!] # active skills across this session's sources; omit query to list all
   usage(period: UsagePeriod, groupBy: UsageGroup): UsageReport
 }
@@ -113,6 +115,14 @@ type TrackerIssue {
 type TrackerComment { id: ID!  author: String!  body: String!  created: String! }
 type TrackerTransition { id: ID!  name: String!  toStatus: String!  toCategory: String! }
 type TrackerProject { key: String!  name: String!  tracker: String!  issueTypes: [String!]! }
+type ExternalDocHit {
+  provider: String!  providerName: String!  id: String!  title: String!
+  collection: String  url: String  snippet: String  updated: Int
+}
+type ExternalDoc {
+  provider: String!  providerName: String!  id: String!  title: String!
+  collection: String  url: String  markdown: String!  updated: Int
+}
 enum UsagePeriod { TODAY DAYS_7 DAYS_30 ALL }
 enum UsageGroup { PROVIDER MODEL REPO KIND SESSION DAY }
 type UsageReport {

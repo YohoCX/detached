@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use super::log::path as log_path;
-use super::{Plugin, Scope, format_argv, log, mcp_spec, verify_mcp};
+use super::{Plugin, Scope, docs_spec, format_argv, log, mcp_spec, verify_docs, verify_mcp};
 use crate::backend;
 use crate::error::{Error, Result};
 use crate::proc::{Proc, StderrSink};
@@ -60,10 +60,17 @@ pub fn check_exposed_name(prefix: &str, tool: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Service {
+    Mcp,
+    Docs,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     scope: Scope,
     id: String,
+    service: Service,
 }
 
 #[derive(Default)]
@@ -100,10 +107,11 @@ impl Drop for Pool {
 }
 
 impl Pool {
-    fn slot(&self, scope: &Scope, id: &str) -> Arc<Mutex<Slot>> {
+    fn slot(&self, scope: &Scope, id: &str, service: Service) -> Arc<Mutex<Slot>> {
         let key = Key {
             scope: scope.clone(),
             id: id.into(),
+            service,
         };
         self.slots.lock().unwrap().entry(key).or_default().clone()
     }
@@ -112,6 +120,7 @@ impl Pool {
         let key = Key {
             scope: scope.clone(),
             id: id.into(),
+            service: Service::Mcp,
         };
         let slot = self.slots.lock().unwrap().get(&key).cloned();
         slot.is_some_and(|slot| {
@@ -121,12 +130,21 @@ impl Pool {
     }
 
     pub(crate) fn stop(&self, scope: &Scope, id: &str) {
-        let key = Key {
-            scope: scope.clone(),
-            id: id.into(),
+        let slots: Vec<_> = {
+            let map = self.slots.lock().unwrap();
+            [Service::Mcp, Service::Docs]
+                .into_iter()
+                .filter_map(|service| {
+                    map.get(&Key {
+                        scope: scope.clone(),
+                        id: id.into(),
+                        service,
+                    })
+                    .cloned()
+                })
+                .collect()
         };
-        let slot = self.slots.lock().unwrap().get(&key).cloned();
-        if let Some(slot) = slot {
+        for slot in slots {
             let server = clear_slot(&mut slot.lock().unwrap());
             drop(server);
         }
@@ -249,7 +267,7 @@ fn fetch_live(
     slot: &Arc<Mutex<Slot>>,
     cancel: &Cancel,
 ) -> Result<Vec<ToolInfo>> {
-    let server = ensure_server(state, plugin, slot, cancel)?;
+    let server = ensure_server(state, plugin, Service::Mcp, slot, cancel)?;
     let timeout = state.plugin_mcp.timeout();
     let raw = fetch_tools(&server, timeout, cancel).inspect_err(|e| {
         if !matches!(e, Error::Cancelled) {
@@ -283,7 +301,9 @@ fn fetch_live(
 /// Lists tools from `plugin`'s MCP server, answering from the disk cache when valid.
 pub fn list_tools(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<ToolInfo>> {
     verify_mcp(state, plugin)?;
-    let slot = state.plugin_mcp.slot(&plugin.scope, &plugin.manifest.id);
+    let slot = state
+        .plugin_mcp
+        .slot(&plugin.scope, &plugin.manifest.id, Service::Mcp);
     {
         let s = slot.lock().unwrap();
         if s.hash == plugin.hash
@@ -301,7 +321,9 @@ pub fn list_tools(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<
 
 /// Resets backoff and lists tools live from `plugin`'s MCP server (for the Settings Test button).
 pub fn test(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<ToolInfo>> {
-    let slot = state.plugin_mcp.slot(&plugin.scope, &plugin.manifest.id);
+    let slot = state
+        .plugin_mcp
+        .slot(&plugin.scope, &plugin.manifest.id, Service::Mcp);
     let dropped = {
         let mut s = slot.lock().unwrap();
         s.crashes = 0;
@@ -353,8 +375,10 @@ pub fn call_tool(
         )));
     }
     check_exposed_name(plugin.mcp_prefix(), tool)?;
-    let slot = state.plugin_mcp.slot(&plugin.scope, &plugin.manifest.id);
-    let server = ensure_server(state, plugin, &slot, cancel)?;
+    let slot = state
+        .plugin_mcp
+        .slot(&plugin.scope, &plugin.manifest.id, Service::Mcp);
+    let server = ensure_server(state, plugin, Service::Mcp, &slot, cancel)?;
     let timeout = state.plugin_mcp.timeout();
     let params = json!({"name": tool, "arguments": arguments});
     let started = Instant::now();
@@ -389,19 +413,70 @@ pub fn call_tool(
     result
 }
 
+/// Sends one JSON-RPC request to `plugin`'s stdio server for `service`, sharing `[mcp]` when configured.
+pub(crate) fn request(
+    state: &AppState,
+    plugin: &Plugin,
+    service: Service,
+    method: &str,
+    params: Value,
+    cancel: &Cancel,
+) -> Result<Value> {
+    match service {
+        Service::Mcp if plugin.manifest.mcp.is_none() => {
+            return Err(Error::Other(format!(
+                "{} has no MCP server",
+                plugin.manifest.name
+            )));
+        }
+        Service::Docs if plugin.manifest.docs.is_none() => {
+            return Err(Error::Other(format!(
+                "{} has no docs provider",
+                plugin.manifest.name
+            )));
+        }
+        _ => {}
+    }
+    let slot_service = match service {
+        Service::Docs if plugin.manifest.docs_shares_mcp() => Service::Mcp,
+        other => other,
+    };
+    let slot = state
+        .plugin_mcp
+        .slot(&plugin.scope, &plugin.manifest.id, slot_service);
+    let server = ensure_server(state, plugin, slot_service, &slot, cancel)?;
+    let timeout = state.plugin_mcp.timeout();
+    server
+        .request(method, params, timeout, cancel, None)
+        .inspect_err(|_| {
+            if !server.alive() {
+                record_crash(&slot, &server, state.plugin_mcp.backoff_base());
+            }
+        })
+}
+
 fn ensure_server(
     state: &AppState,
     plugin: &Plugin,
+    service: Service,
     slot: &Arc<Mutex<Slot>>,
     cancel: &Cancel,
 ) -> Result<Arc<Server>> {
-    if let Err(e) = verify_mcp(state, plugin) {
+    let label = match service {
+        Service::Mcp => "mcp",
+        Service::Docs => "docs",
+    };
+    let verified = match service {
+        Service::Mcp => verify_mcp(state, plugin),
+        Service::Docs => verify_docs(state, plugin),
+    };
+    if let Err(e) = verified {
         let r = log::redactions(state, &plugin.scope, &plugin.manifest.id);
         log::line(
             state,
             &plugin.scope,
             &plugin.manifest.id,
-            &format!("mcp error: {e}"),
+            &format!("{label} error: {e}"),
             &r,
         );
         let dropped = clear_slot(&mut slot.lock().unwrap());
@@ -476,19 +551,31 @@ fn ensure_server(
                 stop,
                 left,
             } => {
-                let started = match mcp_spec(state, plugin, cancel, &stop) {
+                let spec = match service {
+                    Service::Mcp => mcp_spec(state, plugin, cancel, &stop),
+                    Service::Docs => docs_spec(state, plugin, cancel, &stop),
+                };
+                let handshake = service == Service::Mcp;
+                let started = match spec {
                     Ok((proc_spec, redact)) => {
                         let argv = format_argv(&proc_spec.program, &proc_spec.args);
                         log::line(
                             state,
                             &plugin.scope,
                             &plugin.manifest.id,
-                            &format!("mcp start {argv}"),
+                            &format!("{label} start {argv}"),
                             &redact,
                         );
                         let sink = log::sink(state, &plugin.scope, &plugin.manifest.id);
-                        let started =
-                            Server::start(&proc_spec, sink, redact.clone(), left, cancel, &stop);
+                        let started = Server::start(
+                            &proc_spec,
+                            sink,
+                            redact.clone(),
+                            handshake,
+                            left,
+                            cancel,
+                            &stop,
+                        );
                         if let Err(e) = &started
                             && !matches!(e, Error::Cancelled)
                         {
@@ -496,7 +583,7 @@ fn ensure_server(
                                 state,
                                 &plugin.scope,
                                 &plugin.manifest.id,
-                                &format!("mcp start error: {e}"),
+                                &format!("{label} start error: {e}"),
                                 &redact,
                             );
                         }
@@ -509,7 +596,7 @@ fn ensure_server(
                                 state,
                                 &plugin.scope,
                                 &plugin.manifest.id,
-                                &format!("mcp error: {e}"),
+                                &format!("{label} error: {e}"),
                                 &r,
                             );
                         }
@@ -677,17 +764,31 @@ impl Server {
         spec: &crate::proc::Spec,
         sink: StderrSink,
         redact: Vec<String>,
+        handshake: bool,
         timeout: Duration,
         cancel: &Cancel,
         stop: &Cancel,
     ) -> Result<Self> {
-        Self::start_with(spec, Some(sink), redact, timeout, cancel, stop).map(|(s, _)| s)
+        Self::start_inner(spec, Some(sink), redact, handshake, timeout, cancel, stop)
+            .map(|(s, _)| s)
     }
 
     pub(super) fn start_with(
         spec: &crate::proc::Spec,
         sink: Option<StderrSink>,
         redact: Vec<String>,
+        timeout: Duration,
+        cancel: &Cancel,
+        stop: &Cancel,
+    ) -> Result<(Self, Value)> {
+        Self::start_inner(spec, sink, redact, true, timeout, cancel, stop)
+    }
+
+    fn start_inner(
+        spec: &crate::proc::Spec,
+        sink: Option<StderrSink>,
+        redact: Vec<String>,
+        handshake: bool,
         timeout: Duration,
         cancel: &Cancel,
         stop: &Cancel,
@@ -722,13 +823,18 @@ impl Server {
             next_id: AtomicU64::new(1),
             started_at: Instant::now(),
         };
-        let init = json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "detached", "version": env!("CARGO_PKG_VERSION")},
-        });
-        let init_result = server.request("initialize", init, timeout, cancel, Some(stop))?;
-        server.notify("notifications/initialized", None)?;
+        let init_result = if handshake {
+            let init = json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "detached", "version": env!("CARGO_PKG_VERSION")},
+            });
+            let res = server.request("initialize", init, timeout, cancel, Some(stop))?;
+            server.notify("notifications/initialized", None)?;
+            res
+        } else {
+            Value::Null
+        };
         Ok((server, init_result))
     }
 

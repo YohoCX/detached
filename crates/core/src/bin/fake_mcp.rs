@@ -9,8 +9,13 @@ use serde_json::{Value, json};
 fn main() {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     let hang_init = cli_args.iter().any(|a| a == "--hang-init");
+    let reject_init = cli_args.iter().any(|a| a == "--reject-init");
     let with_destructive = cli_args.iter().any(|a| a == "--with-destructive");
     let long_tool = cli_args.iter().any(|a| a == "--long-tool");
+    let docs_tag = cli_args
+        .iter()
+        .find_map(|a| a.strip_prefix("--docs-tag="))
+        .unwrap_or_default();
     eprintln!("fake_mcp ready pid={}", std::process::id());
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
@@ -33,6 +38,11 @@ fn main() {
                 while lines.next().is_some() {}
                 return;
             }
+            "initialize" if reject_init => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32601, "message": "initialize is not supported"},
+            }),
             "initialize" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -142,6 +152,101 @@ fn main() {
                 };
                 json!({"jsonrpc": "2.0", "id": id, "result": result})
             }
+            "docs/search" => {
+                let query = params["query"].as_str().unwrap_or_default();
+                let limit = params["limit"].as_u64().unwrap_or(10) as usize;
+                if query == "crash" {
+                    eprintln!("fake_mcp docs crashing on search");
+                    std::process::exit(1);
+                }
+                if query == "hang" {
+                    while lines.next().is_some() {}
+                    return;
+                }
+                let hits = if query == "pid" {
+                    vec![json!({
+                        "id": "pid",
+                        "title": format!("PID {}", std::process::id()),
+                        "collection": "Runtime",
+                        "snippet": std::process::id().to_string(),
+                        "updated": 1797400000,
+                    })]
+                } else if let Some(var) = query.strip_prefix("env:") {
+                    let val = std::env::var(var).unwrap_or_default();
+                    vec![json!({
+                        "id": format!("env:{var}"),
+                        "title": format!("Env {var}"),
+                        "snippet": val,
+                    })]
+                } else {
+                    let q = query.to_ascii_lowercase();
+                    fake_docs(docs_tag)
+                        .into_iter()
+                        .filter(|d| {
+                            d.title.to_ascii_lowercase().contains(&q)
+                                || d.snippet.to_ascii_lowercase().contains(&q)
+                                || d.markdown.to_ascii_lowercase().contains(&q)
+                                || d.id.to_ascii_lowercase().contains(&q)
+                        })
+                        .take(limit)
+                        .map(|d| {
+                            json!({
+                                "id": d.id,
+                                "title": d.title,
+                                "collection": d.collection,
+                                "url": d.url,
+                                "snippet": d.snippet,
+                                "updated": d.updated,
+                            })
+                        })
+                        .collect()
+                };
+                json!({"jsonrpc": "2.0", "id": id, "result": {"hits": hits}})
+            }
+            "docs/get" => {
+                let doc_id = params["id"].as_str().unwrap_or_default();
+                if doc_id == "pid" {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "id": "pid",
+                            "title": "PID",
+                            "markdown": std::process::id().to_string(),
+                        }
+                    })
+                } else if let Some(var) = doc_id.strip_prefix("env:") {
+                    let val = std::env::var(var).unwrap_or_default();
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "id": doc_id,
+                            "title": format!("Env {var}"),
+                            "markdown": val,
+                        }
+                    })
+                } else if let Some(d) = fake_docs(docs_tag).into_iter().find(|d| d.id == doc_id) {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "id": d.id,
+                            "title": d.title,
+                            "collection": d.collection,
+                            "url": d.url,
+                            "markdown": d.markdown,
+                            "updated": d.updated,
+                        }
+                    })
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32004, "message": format!("Document {doc_id} not found")},
+                    })
+                }
+            }
             other => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -156,4 +261,44 @@ fn main() {
 
 fn ok_text(text: String) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": false})
+}
+
+struct FakeDoc {
+    id: String,
+    title: String,
+    collection: String,
+    url: String,
+    snippet: String,
+    markdown: String,
+    updated: i64,
+}
+
+fn fake_docs(tag: &str) -> Vec<FakeDoc> {
+    let prefix = if tag.is_empty() {
+        String::new()
+    } else {
+        format!("{tag}: ")
+    };
+    vec![
+        FakeDoc {
+            id: "doc_rate_limit".into(),
+            title: format!("{prefix}API Rate Limits"),
+            collection: "Architecture".into(),
+            url: "https://docs.example.test/doc/api-rate-limits".into(),
+            snippet: "Rate limit policy for public endpoints.".into(),
+            markdown: format!("# {prefix}API Rate Limits\n\nMax 100 requests per minute."),
+            updated: 1_797_400_000,
+        },
+        FakeDoc {
+            id: "doc_auth_guide".into(),
+            title: format!("{prefix}Auth Token Rotation"),
+            collection: "Security".into(),
+            url: "https://docs.example.test/doc/auth-token-rotation".into(),
+            snippet: "Rotate API keys every quarter.".into(),
+            markdown: format!(
+                "# {prefix}Auth Token Rotation\n\nStore keys in the encrypted vault."
+            ),
+            updated: 1_797_400_100,
+        },
+    ]
 }

@@ -436,6 +436,43 @@ impl Scope {
             _ => Err(invalid()),
         })
     }
+
+    pub fn search_ext_docs(
+        &self,
+        cx: &App,
+        query: String,
+        provider: Option<String>,
+        limit: usize,
+    ) -> Task<Result<Vec<detached_core::ext_docs::ProviderHits>>> {
+        self.query(
+            cx,
+            Call::PluginExtDocsSearch {
+                query,
+                provider,
+                limit,
+            },
+            |reply| match reply {
+                Reply::PluginExtDocsSearch(hits) => Ok(hits),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
+    pub fn get_ext_doc(
+        &self,
+        cx: &App,
+        provider: String,
+        id: String,
+    ) -> Task<Result<detached_core::ext_docs::ExternalDoc>> {
+        self.query(
+            cx,
+            Call::PluginExtDocGet { provider, id },
+            |reply| match reply {
+                Reply::PluginExtDocGet(doc) => Ok(*doc),
+                _ => Err(invalid()),
+            },
+        )
+    }
 }
 
 struct HostedRun {
@@ -1222,6 +1259,36 @@ pub(crate) fn check_update(
 ) -> Result<Reply> {
     let plugin = current_plugin(core, workspace, &target)?;
     plugins::check_git_update(core, &plugin, cancel).map(|u| Reply::PluginUpdate(u.map(Box::new)))
+}
+
+pub(crate) fn search_ext_docs(
+    core: &AppState,
+    workspace: &str,
+    query: &str,
+    provider: Option<&str>,
+    limit: usize,
+    cancel: &detached_core::state::Cancel,
+) -> Result<Reply> {
+    detached_core::ext_docs::search(
+        core,
+        workspace_id(workspace),
+        query,
+        provider,
+        limit,
+        cancel,
+    )
+    .map(Reply::PluginExtDocsSearch)
+}
+
+pub(crate) fn get_ext_doc(
+    core: &AppState,
+    workspace: &str,
+    provider: &str,
+    id: &str,
+    cancel: &detached_core::state::Cancel,
+) -> Result<Reply> {
+    detached_core::ext_docs::get(core, workspace_id(workspace), provider, id, cancel)
+        .map(|doc| Reply::PluginExtDocGet(Box::new(doc)))
 }
 
 pub(crate) fn read_rows(

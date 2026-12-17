@@ -2290,3 +2290,97 @@ fn plugin_skills_reach_chat_mission_and_worker_only_not_restricted_roles_or_coun
         assert_eq!(get["error"]["code"], -32602, "{label}");
     }
 }
+
+#[gpui::test]
+fn external_docs_resolve_for_chats_and_are_hidden_from_council_and_untrusted(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::plugins;
+    use std::env::consts::EXE_SUFFIX;
+
+    let (dir, _forge, a, _) = boot(cx);
+    cx.update(|cx| {
+        let core = crate::core(cx);
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(
+            detached_core::testutil::fake_mcp(),
+            bin.join(format!("fake-mcp{EXE_SUFFIX}")),
+        )
+        .unwrap();
+        let old = core.env().path.clone();
+        core.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
+        let src = dir.path().join("wiki-plugin");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            "detached = 2\nid = \"wiki\"\nname = \"Team Wiki\"\n[docs]\nrun = [\"fake-mcp\"]\n",
+        )
+        .unwrap();
+        let p = plugins::install(core, &src, &plugins::Scope::Global).unwrap();
+        plugins::set_on(core, &p, true).unwrap();
+        plugins::accept(core, &p).unwrap();
+    });
+
+    let chat = Identity::of(Kind::Chat, &a);
+    let hits = ask(
+        cx,
+        &chat,
+        r#"{ externalDocs(query: "rate limit", limit: 5) { provider providerName id title collection url snippet updated } }"#,
+    );
+    assert!(hits.get("errors").is_none(), "{hits}");
+    let items = hits["data"]["externalDocs"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["provider"], "wiki");
+    assert_eq!(items[0]["providerName"], "Team Wiki");
+    assert_eq!(items[0]["id"], "doc_rate_limit");
+    assert_eq!(items[0]["title"], "API Rate Limits");
+
+    let doc = ask(
+        cx,
+        &chat,
+        r#"{ externalDoc(provider: "wiki", id: "doc_rate_limit") { provider title markdown collection } }"#,
+    );
+    assert!(doc.get("errors").is_none(), "{doc}");
+    assert_eq!(doc["data"]["externalDoc"]["title"], "API Rate Limits");
+    assert!(
+        doc["data"]["externalDoc"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Max 100 requests per minute.")
+    );
+
+    // Council participants, untrusted, verifier, draft, and step workers get nothing from plugins.
+    let denied = [
+        Identity::of(Kind::Untrusted, &a),
+        Identity::of(Kind::Verifier, &a),
+        Identity::of(Kind::Draft, &a),
+        Identity::participant(
+            &a,
+            Scope {
+                run: "r1".into(),
+                participant: "p1".into(),
+                finding: None,
+            },
+            &[],
+        ),
+        Identity {
+            can: &["report_step"],
+            ..Identity::owner()
+        },
+    ];
+    for who in denied {
+        let r = ask(
+            cx,
+            &who,
+            r#"{ externalDocs(query: "rate") { id } externalDoc(provider: "wiki", id: "doc_rate_limit") { title } }"#,
+        );
+        assert!(r.get("errors").is_none(), "{r}");
+        assert_eq!(r["data"]["externalDocs"], json!([]));
+        assert!(r["data"]["externalDoc"].is_null());
+    }
+}

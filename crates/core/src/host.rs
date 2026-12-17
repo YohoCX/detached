@@ -885,7 +885,7 @@ fn tools(role: Role) -> Value {
         "Reads Detached's data: its repos, their status, merge requests (with threads, pipelines \
          and paged diff), forge issues (`issue`), CI pipelines with jobs and job logs (`pipelines`), \
          tracker issues (`trackerIssue`, `trackerSearch`, `trackerProjects`, with `jiraIssue`/`jiraSearch`/`jiraProjects` aliases), \
-         skills, docs and defined processes with their logs, the agent sessions, \
+         external docs plugins (`externalDocs`, `externalDoc`), skills, docs and defined processes with their logs, the agent sessions, \
          and this session's `inbox` and `group`. \
          Check skills for the task at hand with `{ skills(query: \"...\") { name description body files } }` \
          (or `{ skills { name source plugin description } }` to list all), and read extra files with `file(path)`. \

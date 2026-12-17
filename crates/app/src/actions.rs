@@ -175,6 +175,7 @@ pub const ACTIONS: &[Action] = &[
     a("jira.board.moveRight", "Move Jira Card Right", Group::Vcs),
     a("settings.project", "Project Settings…", Group::View),
     a("panel.usage", "Usage", Group::View),
+    a("extDoc.attach", "Attach Document to Chat", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

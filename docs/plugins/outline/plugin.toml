@@ -21,6 +21,9 @@ tools = [
   "list_drafts",
 ]
 
+[docs]
+run = ["python3", "{plugin_dir}/docs_provider.py"]
+
 [[secrets]]
 name        = "OUTLINE_API_KEY"
 title       = "API key"

@@ -1717,3 +1717,139 @@ size = 12
     );
     app.simulate_prompt_answer("Cancel");
 }
+
+#[gpui_kit::test]
+fn palette_shows_external_doc_hits_opens_markdown_tab_and_attaches_chat_chip(
+    cx: &mut TestAppContext,
+) {
+    use detached_app::actions;
+    use detached_core::plugins::{self, Scope};
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        let bin = sb.path("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::copy(
+            detached_core::testutil::fake_mcp(),
+            bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+        let old = sb.state.env().path.clone();
+        sb.state.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
+        let plugin = sb.path("wiki");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(
+            plugin.join("plugin.toml"),
+            r#"detached = 2
+id = "wiki"
+name = "Team Wiki"
+
+[docs]
+run = ["fake-mcp", "--reject-init"]
+"#,
+        )
+        .unwrap();
+        let p = plugins::install(&sb.state, &plugin, &Scope::Global).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+    });
+
+    app.update(|w, cx| actions::dispatch(w, cx, "search.everywhere"));
+    wait_until(&mut app, |cx| cx.find("palette.query").is_some());
+    app.input("rate limit");
+    // External docs wait for the 150ms debounce timer before querying the provider.
+    assert!(app.find(("palette.group", 0usize)).is_none());
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    wait_until(&mut app, |cx| {
+        (0..16usize).any(|i| {
+            cx.find(("palette.group", i))
+                .is_some_and(|e| e.label() == Some("Team Wiki"))
+        }) && (0..16usize).any(|i| {
+            cx.find(("palette.row", i))
+                .is_some_and(|e| e.label() == Some("API Rate Limits"))
+        })
+    });
+    // Pressing Enter opens the hit as a read-only markdown tab.
+    app.press("enter");
+    wait_until(&mut app, |cx| {
+        cx.find("ext_doc.title")
+            .is_some_and(|e| e.label() == Some("API Rate Limits"))
+            && cx.find("ext_doc.body").is_some()
+            && cx.find("ext_doc.attach").is_some()
+    });
+    assert!(app.find("doc.ext_doc.wiki.doc_rate_limit").is_some());
+    let attach_available = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            actions::all(cx)
+                .into_iter()
+                .find(|(a, _)| a.id == "extDoc.attach")
+                .is_some_and(|(_, on)| on)
+        })
+    };
+    assert!(attach_available(&mut app));
+
+    // Re-opening the same external doc with a changed title reuses its tab.
+    let ws = app.update(|_, cx| {
+        kernel::workspace::Workspace::get(cx)
+            .scope()
+            .id()
+            .workspace
+            .clone()
+    });
+    app.workspace(|w, cx| {
+        w.show(
+            kernel::doc::Doc::ExternalDoc {
+                workspace: ws.clone(),
+                provider: "wiki".into(),
+                id: "doc_rate_limit".into(),
+                title: "API Rate Limits (Renamed)".into(),
+            },
+            cx,
+        );
+    });
+    wait_until(&mut app, |cx| cx.find("ext_doc.attach").is_some());
+    let ext_tabs = app.update(|_, cx| {
+        detached_app::dock::tabs_of(&ws, cx)
+            .into_iter()
+            .filter(|t| t.read(cx).doc.kind() == "external-doc")
+            .count()
+    });
+    assert_eq!(ext_tabs, 1);
+
+    // Attaching from the opened doc tab adds a context chip and switches away, disabling the action.
+    app.click("ext_doc.attach");
+    wait_until(&mut app, |cx| {
+        cx.find("chat.attached.0")
+            .and_then(|e| e.label().map(str::to_owned))
+            .is_some_and(|l| l.contains("API Rate Limits.md"))
+    });
+    assert!(!attach_available(&mut app));
+
+    // Attaching directly from a palette hit adds another context chip to the chat composer.
+    app.update(|w, cx| actions::dispatch(w, cx, "search.everywhere"));
+    wait_until(&mut app, |cx| cx.find("palette.query").is_some());
+    app.input("auth token");
+    app.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    let mut hit_idx = None;
+    wait_until(&mut app, |cx| {
+        hit_idx = (0..16usize).find(|&i| {
+            cx.find(("palette.row", i))
+                .is_some_and(|e| e.label() == Some("Auth Token Rotation"))
+        });
+        hit_idx.is_some()
+    });
+    let idx = hit_idx.unwrap();
+    app.click(("palette.doc.attach", idx));
+    wait_until(&mut app, |cx| {
+        cx.find("chat.attached.1")
+            .and_then(|e| e.label().map(str::to_owned))
+            .is_some_and(|l| l.contains("Auth Token Rotation.md"))
+    });
+}

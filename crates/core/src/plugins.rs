@@ -1,4 +1,4 @@
-//! Plugins from a folder, a Git URL, or the signed catalog: themes, tabs, commands and MCP
+//! Plugins from a folder, a Git URL, or the signed catalog: themes, tabs, commands, MCP and docs
 //! servers, installed as a copy or linked in memory for dev mode, global or a workspace's own.
 //! Commands run only through `spec`, while on and accepted.
 
@@ -79,6 +79,8 @@ pub struct Manifest {
     #[serde(default)]
     pub mcp: Option<Mcp>,
     #[serde(default)]
+    pub docs: Option<Docs>,
+    #[serde(default)]
     pub secrets: Vec<Secret>,
     #[serde(default)]
     pub hooks: Vec<Hook>,
@@ -87,6 +89,13 @@ pub struct Manifest {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DaemonDef {
+    #[serde(default)]
+    pub run: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Docs {
     #[serde(default)]
     pub run: Option<Vec<String>>,
 }
@@ -260,6 +269,14 @@ impl Manifest {
             .chain(self.tracker.iter().filter_map(|t| t.run.as_ref()))
             .chain(self.mcp.iter().map(|m| &m.run))
             .chain(self.hooks.iter().map(|h| &h.run))
+            .chain(self.docs.iter().filter_map(|d| d.run.as_ref()))
+    }
+
+    pub fn docs_shares_mcp(&self) -> bool {
+        match (&self.docs, &self.mcp) {
+            (Some(d), Some(m)) => d.run.as_deref().is_none_or(|run| run == m.run.as_slice()),
+            _ => false,
+        }
     }
 
     pub fn mcp_prefix(&self) -> &str {
@@ -367,6 +384,7 @@ pub enum Cmd<'a> {
     Tracker,
     Mcp,
     Hook(&'a str),
+    Docs,
 }
 
 #[derive(Debug)]
@@ -965,6 +983,36 @@ pub(super) fn mcp_spec(
     )
 }
 
+pub(super) fn docs_spec(
+    state: &AppState,
+    p: &Plugin,
+    cancel: &Cancel,
+    stop: &Cancel,
+) -> Result<(proc::Spec, Vec<String>)> {
+    with_spec_inner(
+        state,
+        p,
+        Cmd::Docs,
+        &p.dir,
+        cancel,
+        Some(stop),
+        |spec, redact| Ok((spec, redact)),
+    )
+}
+
+pub(super) fn verify_docs(state: &AppState, p: &Plugin) -> Result<()> {
+    with_verified(state, p, |_, m| {
+        let has = m
+            .docs
+            .as_ref()
+            .is_some_and(|d| d.run.is_some() || m.mcp.is_some());
+        if !has {
+            return Err(other(format!("{} has no such command", m.name)));
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn verify_mcp(state: &AppState, p: &Plugin) -> Result<()> {
     with_verified(state, p, |_, m| {
         if m.mcp.is_none() {
@@ -1024,18 +1072,19 @@ fn with_spec_inner<T>(
             redact: Vec<String>,
         },
     }
-
     let mut start = Some(start);
     let ready = with_verified(state, p, |dir, m| {
         let none = || other(format!("{} has no such command", m.name));
         let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
         let plugin_dir = dir.to_string_lossy();
-        let mcp_binary = match cmd {
-            Cmd::Mcp => m
-                .mcp
+        let uses_mcp_run = matches!(cmd, Cmd::Mcp)
+            || (matches!(cmd, Cmd::Docs) && m.docs.as_ref().is_some_and(|d| d.run.is_none()));
+        let mcp_binary = if uses_mcp_run {
+            m.mcp
                 .as_ref()
-                .and_then(|mcp| catalog::select_binary(&mcp.binary).cloned()),
-            _ => None,
+                .and_then(|mcp| catalog::select_binary(&mcp.binary).cloned())
+        } else {
+            None
         };
         let argv = match cmd {
             Cmd::Source(t) => tab(t)?.source.clone(),
@@ -1061,12 +1110,14 @@ fn with_spec_inner<T>(
             Cmd::Teardown => m.worktree.map(|w| w.teardown),
             Cmd::Tracker => m.tracker.and_then(|t| t.run),
             Cmd::Mcp => m.mcp.map(|m| m.run),
+            Cmd::Docs => m.docs.and_then(|d| d.run.or_else(|| m.mcp.map(|m| m.run))),
             Cmd::Hook(h) => m.hooks.iter().find(|x| x.id == h).map(|h| h.run.clone()),
         };
         let argv = argv.ok_or_else(none)?;
+        let daemon = matches!(cmd, Cmd::Mcp | Cmd::Docs);
         let mut env = env(state, matches!(cmd, Cmd::Tui(_)));
         let mut redact = Vec::new();
-        if matches!(cmd, Cmd::Mcp) && !m.secrets.is_empty() {
+        if daemon && !m.secrets.is_empty() {
             let stored = crate::secrets::plugin_values(state, &p.scope, &m.id)?;
             redact = crate::processes::redactions(stored.values().map(String::as_str));
             let norm = |k: &str| {
@@ -1100,7 +1151,7 @@ fn with_spec_inner<T>(
             Cmd::Action(..) | Cmd::GlobalAction(..) => {
                 argv[1..].iter().map(OsString::from).collect()
             }
-            Cmd::Mcp | Cmd::Hook(_) => argv[1..]
+            Cmd::Mcp | Cmd::Docs | Cmd::Hook(_) => argv[1..]
                 .iter()
                 .map(|a| expand_plugin_dir(a, &dir))
                 .collect(),
@@ -1109,12 +1160,8 @@ fn with_spec_inner<T>(
                 .map(|a| OsString::from(a.replace("{plugin_dir}", &plugin_dir)))
                 .collect(),
         };
-        let cwd = if matches!(cmd, Cmd::Mcp) {
-            dir.clone()
-        } else {
-            cwd.into()
-        };
-        if matches!(cmd, Cmd::Mcp) && argv[0] == "{binary}" {
+        let cwd = if daemon { dir.clone() } else { cwd.into() };
+        if uses_mcp_run && argv[0] == "{binary}" {
             let binary = mcp_binary.ok_or_else(|| {
                 other(format!(
                     "{} has no MCP binary for {}",
@@ -1608,8 +1655,8 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
     {
         return Err(other("[tracker] needs run"));
     }
-    if version < 2 && (m.mcp.is_some() || !m.secrets.is_empty()) {
-        return Err(other("[mcp] and [[secrets]] require detached = 2"));
+    if version < 2 && (m.mcp.is_some() || m.docs.is_some() || !m.secrets.is_empty()) {
+        return Err(other("[mcp], [docs] and [[secrets]] require detached = 2"));
     }
     if let Some(profile) = m.worktree.as_ref().and_then(|w| w.profile.as_deref()) {
         crate::secrets::check_profile(profile)?;
@@ -1762,7 +1809,7 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
                 mcp::MAX_PREFIX
             )));
         }
-        check_mcp_runner(&mcp.run)?;
+        check_runner(&mcp.run, "[mcp]")?;
         let prefix = m.mcp_prefix();
         if let Some(tools) = &mcp.tools {
             for tool in tools {
@@ -1796,6 +1843,13 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             }
         }
     }
+    if let Some(docs) = &m.docs {
+        if let Some(run) = &docs.run {
+            check_runner(run, "[docs]")?;
+        } else if m.mcp.is_none() {
+            return Err(other("[docs] needs run or an [mcp] server"));
+        }
+    }
     Ok(m)
 }
 
@@ -1818,7 +1872,7 @@ fn expand_plugin_dir(arg: &str, dir: &Path) -> OsString {
     OsString::from(arg)
 }
 
-fn check_mcp_runner(argv: &[String]) -> Result<()> {
+fn check_runner(argv: &[String], section: &str) -> Result<()> {
     let stem = argv
         .first()
         .and_then(|p| Path::new(p).file_stem())
@@ -1847,7 +1901,7 @@ fn check_mcp_runner(argv: &[String]) -> Result<()> {
                 .filter(|n| !n.is_empty())
                 .unwrap_or("package");
             return Err(other(format!(
-                "Pin the uvx package version in [mcp] run (e.g. {base}==<version>)"
+                "Pin the uvx package version in {section} run (e.g. {base}==<version>)"
             )));
         }
     } else if stem.eq_ignore_ascii_case("npx") {
@@ -1865,7 +1919,7 @@ fn check_mcp_runner(argv: &[String]) -> Result<()> {
                 .filter(|n| !n.is_empty() && *n != "@")
                 .unwrap_or("package");
             return Err(other(format!(
-                "Pin the npx package version in [mcp] run (e.g. {base}@<version>)"
+                "Pin the npx package version in {section} run (e.g. {base}@<version>)"
             )));
         }
     }
@@ -2256,6 +2310,7 @@ mod tests {
             worktree: None,
             tracker: None,
             mcp: None,
+            docs: None,
             secrets: vec![],
             hooks: vec![],
             themes: vec!["themes/dusk.json".into()],
@@ -3001,7 +3056,13 @@ run = [\"pg-dev\", \"{plugin_dir}/run.py\", \"{name}\"]
                 .iter()
                 .any(|t| t.contains("delete") || t.contains("create"))
         );
-        assert_eq!(m.commands().count(), 1);
+        assert_eq!(m.commands().count(), 2);
+        assert!(
+            m.docs
+                .as_ref()
+                .and_then(|d| d.run.as_ref())
+                .is_some_and(|r| r == &["python3", "{plugin_dir}/docs_provider.py"])
+        );
         assert_eq!(m.secrets.len(), 2);
         assert_eq!(m.secrets[0].name, "OUTLINE_API_KEY");
         assert!(m.secrets[0].required);

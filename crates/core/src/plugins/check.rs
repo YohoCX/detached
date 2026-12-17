@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::mcp::{self, Server, ToolInfo};
 use super::{
-    HOOK_EVENTS, MAX, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, bare, check_mcp_runner,
+    HOOK_EVENTS, MAX, MIN_POLL_SECS, MIN_SCHEDULE_SECS, Manifest, bare, check_runner,
     expand_plugin_dir, id, inside, manifest, other, program, valid,
 };
 use crate::error::Result;
@@ -372,6 +372,12 @@ pub fn check(dir: &Path) -> Vec<Problem> {
                 message: "[mcp] requires detached = 2".into(),
             });
         }
+        if raw.contains_key("docs") {
+            problems.push(Problem {
+                key: "docs".into(),
+                message: "[docs] requires detached = 2".into(),
+            });
+        }
         if raw.contains_key("secrets") {
             problems.push(Problem {
                 key: "secrets".into(),
@@ -429,10 +435,12 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "worktree",
         "tracker",
         "mcp",
+        "docs",
         "secrets",
         "hooks",
     ];
     const MCP: &[&str] = &["run", "prefix", "tools", "always_confirm", "binary"];
+    const DOCS: &[&str] = &["run"];
     const BINARY: &[&str] = &["url", "sha256", "size"];
     const WORKTREE: &[&str] = &[
         "install", "teardown", "profile", "base", "copies", "removes",
@@ -471,6 +479,9 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
     }
     if let Some(toml::Value::Table(tracker)) = table.get_mut("tracker") {
         strip_unknown(tracker, "tracker", TRACKER, problems);
+    }
+    if let Some(toml::Value::Table(docs)) = table.get_mut("docs") {
+        strip_unknown(docs, "docs", DOCS, problems);
     }
     if let Some(toml::Value::Array(tabs)) = table.get_mut("tabs") {
         for (i, item) in tabs.iter_mut().enumerate() {
@@ -822,7 +833,7 @@ fn validate_manifest(m: &Manifest, files: &Files, links: &Links, problems: &mut 
         } else {
             check_argv("mcp.run", &mcp.run, files, links, problems);
         }
-        if let Err(e) = check_mcp_runner(&mcp.run) {
+        if let Err(e) = check_runner(&mcp.run, "[mcp]") {
             push(problems, "mcp.run", e.to_string());
         }
         for (target, bin) in &mcp.binary {
@@ -881,6 +892,16 @@ fn validate_manifest(m: &Manifest, files: &Files, links: &Links, problems: &mut 
                     "An [mcp] always_confirm entry cannot be empty",
                 );
             }
+        }
+    }
+    if let Some(docs) = &m.docs {
+        if let Some(run) = &docs.run {
+            check_argv("docs.run", run, files, links, problems);
+            if let Err(e) = check_runner(run, "[docs]") {
+                push(problems, "docs.run", e.to_string());
+            }
+        } else if m.mcp.is_none() {
+            push(problems, "docs", "[docs] needs run or an [mcp] server");
         }
     }
 }

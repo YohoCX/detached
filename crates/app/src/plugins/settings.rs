@@ -1213,6 +1213,7 @@ impl Page {
                 (usize::from(p.manifest.tracker.is_some()), "issue tracker"),
                 (usize::from(p.manifest.mcp.is_some()), "MCP server"),
                 (p.manifest.hooks.len(), "hook"),
+                (usize::from(p.manifest.docs.is_some()), "docs provider"),
             ];
             let mut about = vec![p.manifest.description.clone(), p.manifest.version.clone()];
             about.extend(

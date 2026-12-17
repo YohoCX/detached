@@ -50,6 +50,8 @@ pub struct Identity {
     pub repo: Option<String>,
     /// Whether plugin skills reach this session.
     pub plugin_skills: bool,
+    /// Whether this identity may reach plugins (never for Council participants or untrusted roles).
+    pub plugins: bool,
 }
 
 /// What a participant reads of its run: its own findings, and in verify the one it judges.
@@ -79,6 +81,7 @@ impl Identity {
             repos: None,
             repo: None,
             plugin_skills: true,
+            plugins: true,
         }
     }
 
@@ -94,6 +97,7 @@ impl Identity {
             repos: None,
             repo: None,
             plugin_skills: false,
+            plugins: false,
         }
     }
 
@@ -122,6 +126,7 @@ impl Identity {
             Kind::Draft => Identity {
                 repos: Some(vec![]),
                 plugin_skills: false,
+                plugins: false,
                 ..Identity::owner()
             },
         }
@@ -504,6 +509,12 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
             many => merge_skills(many),
         }
     };
+    let allow_plugins = who.plugins
+        && who.subject.is_none()
+        && who.council.is_none()
+        && !who.can.contains(&"report_step");
+    let plugins_ws =
+        allow_plugins.then(|| (!scope.workspace.is_empty()).then(|| scope.workspace.clone()));
     Snap {
         repos,
         knowledge,
@@ -527,6 +538,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         gate_logs: who.subject.is_none(),
         skills: session_skills,
         subject_mr: who.subject.as_ref().map(|s| s.mr),
+        plugins_ws,
     }
 }
 

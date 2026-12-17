@@ -172,6 +172,15 @@ pub enum Call {
     TestPluginMcp(crate::plugins::InstallRef),
     PluginGlobalActionPreview(crate::plugins::GlobalActionRef),
     CheckPluginUpdate(crate::plugins::InstallRef),
+    PluginExtDocsSearch {
+        query: String,
+        provider: Option<String>,
+        limit: usize,
+    },
+    PluginExtDocGet {
+        provider: String,
+        id: String,
+    },
     EnvOverrides {
         checkout: String,
     },
@@ -402,6 +411,8 @@ impl Call {
             | Self::TestPluginMcp(_)
             | Self::PluginGlobalActionPreview(_)
             | Self::CheckPluginUpdate(_)
+            | Self::PluginExtDocsSearch { .. }
+            | Self::PluginExtDocGet { .. }
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -1482,6 +1493,8 @@ pub(crate) enum Reply {
     PluginLog(String),
     PluginMcpTools(Vec<detached_core::plugins::mcp::ToolInfo>),
     PluginUpdate(Option<Box<detached_core::plugins::GitUpdate>>),
+    PluginExtDocsSearch(Vec<detached_core::ext_docs::ProviderHits>),
+    PluginExtDocGet(Box<detached_core::ext_docs::ExternalDoc>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
@@ -2150,6 +2163,21 @@ fn dispatch(
                 }
                 Call::CheckPluginUpdate(target) => {
                     crate::plugins::check_update(&core, &workspace, target, &cancel)
+                }
+                Call::PluginExtDocsSearch {
+                    query,
+                    provider,
+                    limit,
+                } => crate::plugins::search_ext_docs(
+                    &core,
+                    &workspace,
+                    &query,
+                    provider.as_deref(),
+                    limit,
+                    &cancel,
+                ),
+                Call::PluginExtDocGet { provider, id } => {
+                    crate::plugins::get_ext_doc(&core, &workspace, &provider, &id, &cancel)
                 }
                 Call::EnvOverrides { checkout } => {
                     detached_core::secrets::overrides(&core, checkout.as_ref())

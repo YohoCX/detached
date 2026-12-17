@@ -13,9 +13,9 @@ The host tools behind an agent: who asks (`Identity`), `detached_read` queries o
 assembly and `gate`. The session's tools and `detached-cli q` share this path; `core::host` wraps it for MCP.
 
 ## Public API
-- `Identity { subject, can, council, session, workset, repos, repo, plugin_skills }` — the caller's subject,
-  allowed acts, Council corner (`Scope`), session id (inbox, group), named session, repo scope, chat repo
-  and plugin-skill gate (`allows_plugin_skills()` requires `plugin_skills` and neither subject nor council).
+- `Identity { subject, can, council, session, workset, repos, repo, plugin_skills, plugins }` — the caller's subject,
+  allowed acts, Council corner (`Scope`), session id (inbox, group), named session, repo scope, chat repo,
+  plugin-skill gate (`allows_plugin_skills()` requires `plugin_skills` and neither subject nor council) and plugin access.
 - `Identity::repos_in(scope, cx)` — the repos visible to `self` in `scope`, falling back to `workspace.repos_in(scope)`.
 - `Identity::owner()` — the workspace, no acts. `subject(repo, mr)` — that repo and MR alone; may
   `report_finding`, `report_verdict`, `done` (verifier and untrusted sessions).
@@ -34,6 +34,8 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
    through `RESOLVERS` (including `trackerIssue(key, tracker)` with `transitions`, `trackerSearch(query, tracker, limit)`,
    and `trackerProjects` with `issueTypes`, plus `jiraIssue`/`jiraSearch`/`jiraProjects` aliases via `detached_core::tracker`,
+   `externalDocs(query, provider, limit)` / `externalDoc(provider, id)` via `detached_core::ext_docs`
+   (returning empty/null for Council participants, untrusted, verifier, draft and step roles),
    `usage(period, groupBy)` via `detached_core::usage`,
    and forge reads `Repo.mr(number)`, `Repo.issue(number)`, `Repo.pipelines(all)`, `MergeRequest.threads`/
    `pipelines`/`diff`, `Pipeline.jobs`, and `Job.log(tail, page)` via `detached_core::forge`). A field lacking data records a `Need` and is `null` with an error.

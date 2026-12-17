@@ -13,6 +13,7 @@ pub mod docs;
 pub mod drafts;
 pub mod env;
 pub mod error;
+pub mod ext_docs;
 pub mod forge;
 pub mod git;
 pub mod host;

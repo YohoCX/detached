@@ -55,6 +55,8 @@ pub struct Snap {
     pub gate_logs: bool,
     /// When set, limits `Repo.mr(number)` to that MR alone (Some(None) hides all MRs).
     pub subject_mr: Option<Option<u64>>,
+    /// `None` denies all plugin reads; `Some(ws)` resolves plugins in that workspace.
+    pub plugins_ws: Option<Option<String>>,
     /// The asking session's messages, and the ids of the others in its group.
     pub inbox: Arc<Inbox>,
     pub group: Vec<String>,
@@ -438,6 +440,113 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("Query", "skills", |c, _, a| {
         c.session_skills(text(a, "query"), text(a, "name"))
+    }),
+    ("Query", "externalDocs", |c, _, a| {
+        let Some(ws) = &c.snap.plugins_ws else {
+            return Ok(Out::Rows(vec![]));
+        };
+        let core = c
+            .snap
+            .core
+            .as_deref()
+            .ok_or("External docs are unavailable")?;
+        let query = text(a, "query").unwrap_or_default();
+        let provider = text(a, "provider");
+        let limit = int(a, "limit").map_or(10, |l| l.clamp(1, 50) as usize);
+        let cancel = detached_core::state::Cancel::default();
+        let groups =
+            detached_core::ext_docs::search(core, ws.as_deref(), query, provider, limit, &cancel)
+                .map_err(|e| e.to_string())?;
+        let rows = groups
+            .into_iter()
+            .flat_map(|g| g.hits)
+            .map(|h| {
+                json!({
+                    "provider": h.provider,
+                    "providerName": h.provider_name,
+                    "id": h.id,
+                    "title": h.title,
+                    "collection": h.collection,
+                    "url": h.url,
+                    "snippet": h.snippet,
+                    "updated": h.updated,
+                })
+            })
+            .collect();
+        Ok(Out::Rows(rows))
+    }),
+    ("Query", "externalDoc", |c, _, a| {
+        let Some(ws) = &c.snap.plugins_ws else {
+            return Ok(Out::Value(Value::Null));
+        };
+        let core = c
+            .snap
+            .core
+            .as_deref()
+            .ok_or("External docs are unavailable")?;
+        let provider = text(a, "provider").unwrap_or_default();
+        let id = text(a, "id").unwrap_or_default();
+        let cancel = detached_core::state::Cancel::default();
+        let doc = detached_core::ext_docs::get(core, ws.as_deref(), provider, id, &cancel)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Row(json!({
+            "provider": doc.provider,
+            "providerName": doc.provider_name,
+            "id": doc.id,
+            "title": doc.title,
+            "collection": doc.collection,
+            "url": doc.url,
+            "markdown": doc.markdown,
+            "updated": doc.updated,
+        })))
+    }),
+    ("ExternalDocHit", "provider", |_, n, _| {
+        Ok(Out::Value(n.row()["provider"].clone()))
+    }),
+    ("ExternalDocHit", "providerName", |_, n, _| {
+        Ok(Out::Value(n.row()["providerName"].clone()))
+    }),
+    ("ExternalDocHit", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("ExternalDocHit", "title", |_, n, _| {
+        Ok(Out::Value(n.row()["title"].clone()))
+    }),
+    ("ExternalDocHit", "collection", |_, n, _| {
+        Ok(Out::Value(n.row()["collection"].clone()))
+    }),
+    ("ExternalDocHit", "url", |_, n, _| {
+        Ok(Out::Value(n.row()["url"].clone()))
+    }),
+    ("ExternalDocHit", "snippet", |_, n, _| {
+        Ok(Out::Value(n.row()["snippet"].clone()))
+    }),
+    ("ExternalDocHit", "updated", |_, n, _| {
+        Ok(Out::Value(n.row()["updated"].clone()))
+    }),
+    ("ExternalDoc", "provider", |_, n, _| {
+        Ok(Out::Value(n.row()["provider"].clone()))
+    }),
+    ("ExternalDoc", "providerName", |_, n, _| {
+        Ok(Out::Value(n.row()["providerName"].clone()))
+    }),
+    ("ExternalDoc", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("ExternalDoc", "title", |_, n, _| {
+        Ok(Out::Value(n.row()["title"].clone()))
+    }),
+    ("ExternalDoc", "collection", |_, n, _| {
+        Ok(Out::Value(n.row()["collection"].clone()))
+    }),
+    ("ExternalDoc", "url", |_, n, _| {
+        Ok(Out::Value(n.row()["url"].clone()))
+    }),
+    ("ExternalDoc", "markdown", |_, n, _| {
+        Ok(Out::Value(n.row()["markdown"].clone()))
+    }),
+    ("ExternalDoc", "updated", |_, n, _| {
+        Ok(Out::Value(n.row()["updated"].clone()))
     }),
     ("TrackerIssue", "key", |_, n, _| {
         Ok(Out::Value(n.row()["key"].clone()))
