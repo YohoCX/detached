@@ -262,7 +262,7 @@ fn go_to_file_filters_moves_by_keyboard_under_a_resting_mouse_opens_and_ignores_
     cx.press("secondary-shift-o");
     assert_eq!(title(cx).as_deref(), Some("Go to File"));
     let query = cx.find("palette.query").unwrap();
-    assert_eq!(query.bounds().size.height, px(40.));
+    assert_eq!(query.bounds().size.height, px(34.));
     pick_repo(cx, "palette.repo", "app");
     assert_eq!(scope_label(cx, "palette.repo").as_deref(), Some("app"));
     search(cx, "comp", "src/components/comp-01.ts");
@@ -850,12 +850,11 @@ fn find_in_files_groups_by_file_highlights_and_a_new_query_replaces_the_old_one(
         Some("Find in Files".into())
     );
     pick_repo(cx, "find.repo", "solo");
-    let scope = cx.find("find.scope").unwrap();
-    assert_eq!(scope.label(), Some("solo · Working tree"));
+    assert!(cx.find("find.scope").is_none());
     let text = cx.find("find.text").unwrap();
     assert_eq!(text.placeholder(), Some("Text to find"));
     assert_eq!(text.focused(), Some(true));
-    assert_eq!(text.bounds().size.height, px(40.));
+    assert_eq!(text.bounds().size.height, px(32.));
     let glob = cx.find("find.glob").unwrap();
     assert_eq!(glob.bounds().size.height, px(28.));
 
@@ -1063,10 +1062,7 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     wait_status(cx, &format!("{n} matches in {n} files"));
     assert_eq!(counts(cx), want, "each header names its repo");
     pick_repo(cx, "find.repo", "solo");
-    assert_eq!(
-        cx.find("find.scope").unwrap().label(),
-        Some("solo · Working tree")
-    );
+    assert!(cx.find("find.scope").is_none());
 
     cx.click("find.regex");
     retype(cx, "(");
@@ -1163,29 +1159,24 @@ fn palette_and_find_rows_stay_bounded_at_narrow_130_percent(cx: &mut TestAppCont
     );
     app.press("escape");
 
-    // Disabled action selection keeps palette/row height and title/kbd bounds stable, showing hint.
+    // Disabled action selection keeps row/title/kbd bounds stable and shows palette.hint only then.
     app.press("secondary-shift-a");
+    assert!(app.find("palette.hint").is_none());
     app.input("fo");
     let entries = rows(&mut app);
     let forward = entries
         .iter()
         .position(|(name, _)| name == "Forward")
         .unwrap();
-    let pal_before = app.find("palette").unwrap().bounds();
     let row_before = app.find(row(forward)).unwrap().bounds();
     let title_before = app.find(("palette.row.title", forward)).unwrap().bounds();
     let kbd_before = app.find(("palette.row.kbd", forward)).unwrap().bounds();
     for _ in 0..forward {
         app.press("down");
     }
-    let pal_after = app.find("palette").unwrap().bounds();
     let row_after = app.find(row(forward)).unwrap().bounds();
     let title_after = app.find(("palette.row.title", forward)).unwrap().bounds();
     let kbd_after = app.find(("palette.row.kbd", forward)).unwrap().bounds();
-    assert!(
-        (pal_before.size.height - pal_after.size.height).abs() <= px(0.5),
-        "palette height shifted on disabled action: {pal_before:?} vs {pal_after:?}"
-    );
     assert!(
         (row_before.size.height - row_after.size.height).abs() <= px(0.5),
         "row height shifted on disabled action: {row_before:?} vs {row_after:?}"
@@ -1394,9 +1385,16 @@ fn palette_list_and_history_actions_stay_reachable_at_720x480_with_large_text(
     app.press("escape");
     wait_until(app, |cx| cx.find("palette").is_none());
 
-    // 2. Find Action palette list flexes inside modal so palette.hint stays reachable.
+    // 2. Find Action hides palette.hint on enabled rows and flexes palette.list when it appears.
     app.press("secondary-shift-p");
-    wait_until(app, |cx| cx.find("palette.hint").is_some());
+    assert!(app.find("palette.hint").is_none());
+    for _ in 0..detached_app::actions::ACTIONS.len() {
+        if app.find("palette.hint").is_some() {
+            break;
+        }
+        app.press("down");
+    }
+    assert!(app.find("palette.hint").is_some());
     assert_reachable(app, "palette.list");
     assert_reachable(app, "palette.hint");
 }
@@ -1481,4 +1479,147 @@ fn vcs_popup_and_find_action_sections_mod_digits_apps_and_switcher_ctrl_np(
     assert_eq!(selected(cx).map(|(i, _)| i), Some(0));
     cx.press("secondary-1");
     assert_eq!(title(cx), None);
+}
+
+#[gpui_kit::test]
+fn checkout_picker_shortens_paths_and_shows_full_path_on_hover(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    let cx = &mut app;
+    cx.update(|w, cx| actions::dispatch(w, cx, "vcs.checkout"));
+    assert_eq!(title(cx).as_deref(), Some("Choose checkout for branch"));
+    let items = rows(cx);
+    let (ix, (name, detail)) = items
+        .iter()
+        .enumerate()
+        .find(|(_, (name, _))| name == "app")
+        .unwrap();
+    let full = cx.sb.repo("app").display().to_string();
+    let expected = detached_app::util::shorten_home(
+        &cx.sb.repo("app").parent().unwrap().display().to_string(),
+    );
+    assert_eq!(name, "app");
+    assert_eq!(detail, &expected);
+    assert!(!detail.ends_with("/app") && !detail.ends_with("\\app"));
+    let row_bounds = cx.find(row(ix)).unwrap().bounds();
+    assert_eq!(row_bounds.size.height, px(30.));
+    assert!(cx.find(("palette.row.detail", ix)).is_some());
+
+    cx.update(|w, cx| w.hover(row(ix), cx));
+    settle(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            gpui_kit::base::test_support::texts(w).iter().any(|t| {
+                t.visible() && t.path().contains(&"tooltip-popup".into()) && t.text() == full
+            }),
+            "missing full-path tooltip {full}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn palette_merges_source_into_header_and_hides_empty_hint_footer(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    let cx = &mut app;
+    cx.press("secondary-shift-o");
+    let source = cx.find("palette.source").unwrap().bounds();
+    let picker = cx.find("palette.repo").unwrap().bounds();
+    let query = cx.find("palette.query").unwrap().bounds();
+    assert_eq!(query.size.height, px(34.));
+    assert!(
+        source.bottom() <= query.top()
+            && source.origin.y < picker.bottom()
+            && picker.origin.y < source.bottom(),
+        "source {source:?} should share header row with picker {picker:?} above query {query:?}"
+    );
+    cx.press("escape");
+
+    cx.press(VCS);
+    assert!(cx.find("palette.hint").is_none());
+    cx.press("escape");
+
+    cx.press("secondary-shift-a");
+    assert!(cx.find("palette.hint").is_none());
+    cx.input("fo");
+    let entries = rows(cx);
+    let forward = entries
+        .iter()
+        .position(|(name, _)| name == "Forward")
+        .unwrap();
+    let enabled = entries
+        .iter()
+        .position(|(name, _)| name == "Focus Pane Left")
+        .unwrap();
+    for _ in 0..forward {
+        cx.press("down");
+    }
+    assert_eq!(
+        cx.find("palette.hint")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("Unavailable in this view")
+    );
+    let step = if enabled > forward { "down" } else { "up" };
+    for _ in 0..enabled.abs_diff(forward) {
+        cx.press(step);
+    }
+    assert!(cx.find("palette.hint").is_none());
+}
+
+#[gpui_kit::test]
+fn find_merges_scope_into_header_omits_redundant_scope_and_raises_modal_height(
+    cx: &mut TestAppContext,
+) {
+    let (mut app, solo) = open_solo(cx, |_| {});
+    let cx = &mut app;
+    cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
+    cx.press("secondary-shift-f");
+    assert_eq!(cx.find("find").unwrap().bounds().size.height, px(680.));
+    assert_eq!(cx.find("find.text").unwrap().bounds().size.height, px(32.));
+
+    // All repos: find.scope shares the header row with find.repo above find.text.
+    pick_repo(cx, "find.repo", "All repos");
+    let scope = cx.find("find.scope").unwrap().bounds();
+    let picker = cx.find("find.repo").unwrap().bounds();
+    let input = cx.find("find.text").unwrap().bounds();
+    assert!(
+        scope.bottom() <= input.top()
+            && scope.origin.y < picker.bottom()
+            && picker.origin.y < scope.bottom(),
+        "scope {scope:?} should share header row with picker {picker:?} above input {input:?}"
+    );
+
+    // Single repo at working tree: redundant find.scope is hidden while find.repo shows it.
+    pick_repo(cx, "find.repo", "solo");
+    assert!(cx.find("find.scope").is_none());
+
+    // Single repo at a tree ref: find.scope returns in the header with the ref.
+    cx.repo(&solo, |r, cx| {
+        r.tree_ref = Some("main".into());
+        cx.notify();
+    });
+    assert_eq!(
+        cx.find("find.scope")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("solo @ main")
+    );
+}
+
+#[gpui_kit::test]
+fn find_keeps_scope_in_header_for_single_repo_workspace(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let _ = repo(sb, "only");
+    });
+    app.press("secondary-shift-f");
+    assert!(app.find("find.repo").is_none());
+    assert_eq!(
+        app.find("find.scope")
+            .and_then(|e| e.label().map(String::from))
+            .as_deref(),
+        Some("only · Working tree")
+    );
 }

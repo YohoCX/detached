@@ -6,13 +6,13 @@ use std::ops::Range;
 use std::time::Duration;
 
 use detached_core::types::FindQuery;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, BoxShadow, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
-    ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
@@ -505,16 +505,35 @@ impl Render for Find {
             window,
             cx,
         );
+        let show_scope = picker.is_none() || revision.is_some() || repos.len() != 1;
+        let scope_el = show_scope.then(|| {
+            let tip = SharedString::from(scope.clone());
+            div()
+                .id("find.scope")
+                .test_support()
+                .aria_label(scope.clone())
+                .min_w_0()
+                .max_w(theme::search::find_scope_max())
+                .truncate()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .tooltip(move |window, cx| {
+                    let tip = tip.clone();
+                    Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                        .build(window, cx)
+                })
+                .child(scope)
+        });
         let head = div()
             .flex()
             .items_center()
-            .gap(space::LG)
-            .pt(space::LG)
-            .pr(space::XL)
-            .pb(space::SM)
-            .pl(space::XL)
+            .gap(space::MD)
+            .pt(space::MD)
+            .px(space::LG)
+            .pb(space::XS)
             .child(
                 div()
+                    .flex_none()
                     .text_size(text::title())
                     .font_weight(FontWeight::BOLD)
                     .child("Find in Files"),
@@ -525,26 +544,24 @@ impl Render for Find {
                     .test_support()
                     .aria_label(status.clone())
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_color(t.muted)
                     .child(status),
             )
+            .children(scope_el)
             .children(picker);
-        let line = || {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::XS)
-                .py(space::XS)
-                .px(space::LG)
-        };
         // `Input::h` sizes only multi-line inputs.
-        let input = Styled::h(Input::new(&self.input).id("find.text"), px(40.))
-            .flex_1()
-            .px(space::LG)
-            .font_family(theme::mono(cx))
-            .text_size(text::title())
-            .rounded(radius::FIELD)
-            .bg(t.input);
+        let input = Styled::h(
+            Input::new(&self.input).id("find.text"),
+            theme::search::find_input(),
+        )
+        .flex_1()
+        .px(space::LG)
+        .font_family(theme::mono(cx))
+        .text_size(text::title())
+        .rounded(radius::FIELD)
+        .bg(t.input);
         let mono = theme::mono(cx);
         let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring)
             .spread_radius(px(1.))
@@ -558,8 +575,8 @@ impl Render for Find {
                 .aria_label(title)
                 .aria_toggled(on.into())
                 .justify_center()
-                .min_w(px(32.))
-                .h(theme::scale(px(30.)))
+                .min_w(theme::search::find_input())
+                .h(theme::control::height())
                 .rounded(radius::ICON_BUTTON)
                 .font_family(mono.clone())
                 .font_weight(FontWeight::SEMIBOLD)
@@ -574,22 +591,16 @@ impl Render for Find {
                 }))
                 .child(label)
         });
-        let glob = Styled::h(Input::new(&self.glob).id("find.glob"), px(28.))
-            .w(px(280.))
-            .px(space::MD)
-            .text_size(text::small())
-            .rounded(radius::ITEM)
-            .bg(t.input);
-        let scope = div()
-            .id("find.scope")
-            .test_support()
-            .aria_label(scope.clone())
-            .flex_1()
-            .text_right()
-            .truncate()
-            .text_size(text::small())
-            .text_color(t.muted)
-            .child(scope);
+        let glob = Styled::h(
+            Input::new(&self.glob).id("find.glob"),
+            theme::control::height(),
+        )
+        .w(theme::search::find_glob_w())
+        .max_w_full()
+        .px(space::MD)
+        .text_size(text::small())
+        .rounded(radius::ITEM)
+        .bg(t.input);
         let list = uniform_list(
             "find.list",
             self.rows.len(),
@@ -600,7 +611,6 @@ impl Render for Find {
         .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0()
-        .mt(space::SM)
         .py(space::XS)
         .px(space::MD)
         .border_t_1()
@@ -633,7 +643,7 @@ impl Render for Find {
             .flex_col()
             .min_h_0()
             .overflow_hidden()
-            .h(px(580.).min(size.height * 0.8))
+            .h(theme::search::FIND_MAX_HEIGHT.min(size.height * theme::search::FIND_HEIGHT_FRAC))
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
                 show(false, cx);
                 cx.stop_propagation();
@@ -660,8 +670,26 @@ impl Render for Find {
                 cx.stop_propagation();
             }))
             .child(head)
-            .child(line().child(input).children(toggles))
-            .child(line().child(glob).child(scope))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .pt(space::XS)
+                    .pb(space::XXS)
+                    .px(space::LG)
+                    .child(input)
+                    .children(toggles),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .pt(space::XXS)
+                    .pb(space::XS)
+                    .px(space::LG)
+                    .child(glob),
+            )
             .child(list)
             .children(note);
         ui::modal(

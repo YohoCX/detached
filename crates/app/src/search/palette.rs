@@ -3,15 +3,16 @@
 mod history;
 
 use std::ops::Range;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, BoxShadow, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyBinding, Modifiers, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role,
-    ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, WeakFocusHandle, Window, div, prelude::FluentBuilder, px,
     uniform_list,
 };
@@ -1005,7 +1006,15 @@ impl Palette {
                 (l.rev.as_ref().map_or(name.to_string(), at), false)
             }
             Item::Branch { .. } => ("Checkout".to_string(), false),
-            Item::Checkout { path, .. } => (path.clone(), false),
+            Item::Checkout { name, path } => {
+                let home = Workspace::get(cx)
+                    .scope()
+                    .id()
+                    .is_local()
+                    .then(std::env::home_dir)
+                    .flatten();
+                (checkout_detail(name, path, home.as_deref()), false)
+            }
             Item::Session(..) => ("Session".to_string(), false),
             Item::Archived(..) => ("Archived · Resume".to_string(), false),
             Item::Tab(..) => ("Tab".to_string(), false),
@@ -1230,7 +1239,12 @@ impl Palette {
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
                 .child(small.child(detail))
                 .children(jump),
-            Item::Checkout { .. } => base
+            Item::Checkout { path, .. } => {
+                let full = SharedString::from(path.clone());
+                base.tooltip(move |w, cx| {
+                    let full = full.clone();
+                    Tooltip::element(move |_, _| full.clone().test_text(full.clone())).build(w, cx)
+                })
                 .child(icon(Icon::Tree))
                 .child(
                     name(&label, &row.indices)
@@ -1240,13 +1254,16 @@ impl Palette {
                 )
                 .child(
                     div()
+                        .id(("palette.row.detail", i))
+                        .test_support()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_size(text::small())
                         .text_color(t.muted)
                         .child(detail),
-                ),
+                )
+            }
             Item::Action(..) | Item::DockApp { .. } => base
                 .when(off, |d| {
                     d.tooltip(|w, cx| Tooltip::new("Unavailable in this view").build(w, cx))
@@ -1394,6 +1411,41 @@ fn session_item(set: &detached_core::sessions::Workset) -> Item {
     }
 }
 
+/// Shortens a checkout path for the picker row, dropping a trailing copy of `name`.
+fn checkout_detail(name: &str, path: &str, home: Option<&Path>) -> String {
+    let unix = std::path::MAIN_SEPARATOR == '/';
+    let win = unix && path.contains('\\');
+    let to_path = |s: &str| {
+        if unix && s.contains('\\') {
+            PathBuf::from(s.replace('\\', "/"))
+        } else {
+            PathBuf::from(s)
+        }
+    };
+    let mut base = to_path(path);
+    let name_path = to_path(name);
+    let count = name_path.components().count();
+    if count > 0
+        && name_path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        && base.ends_with(&name_path)
+    {
+        let mut popped = base.clone();
+        if (0..count).all(|_| popped.pop()) && !popped.as_os_str().is_empty() {
+            base = popped;
+        }
+    }
+    let mut display = base.to_string_lossy().into_owned();
+    if win {
+        display = display.replace('/', "\\");
+        if matches!(display.as_bytes(), [d, b':'] if d.is_ascii_alphabetic()) {
+            display.push('\\');
+        }
+    }
+    crate::util::shorten_path(&display, home)
+}
+
 /// The name after the last `/` and the folder up to it, each with its share of the char `indices`.
 fn split<'a>(path: &'a str, indices: &[usize]) -> [(&'a str, Vec<usize>); 2] {
     let at = path.rfind('/').map_or(0, |b| b + 1);
@@ -1454,17 +1506,24 @@ impl Render for Palette {
                 )
             })
             .flatten();
+        let has_source = source.is_some();
         let head = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::LG)
-            .pt(space::LG)
+            .gap(space::MD)
+            .pt(space::MD)
             .px(space::XL)
-            .pb(space::SM)
+            .pb(space::XS)
             .child(
                 div()
-                    .flex_1()
+                    .map(|d| {
+                        if has_source {
+                            d.flex_none()
+                        } else {
+                            d.flex_1()
+                        }
+                    })
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
@@ -1472,13 +1531,36 @@ impl Render for Palette {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.clone()),
             )
+            .when_some(source, |d, source| {
+                let tip = SharedString::from(source.clone());
+                d.child(
+                    div()
+                        .id("palette.source")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .aria_label(source.clone())
+                        .text_color(t.muted)
+                        .text_size(text::small())
+                        .tooltip(move |w, cx| {
+                            let tip = tip.clone();
+                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                .build(w, cx)
+                        })
+                        .child(source),
+                )
+            })
             .children(picker);
         // `Input::h` sizes only multi-line inputs.
-        let query = Styled::h(Input::new(&self.input).id("palette.query"), px(40.))
-            .px(space::LG)
-            .text_size(text::title())
-            .rounded(radius::FIELD)
-            .bg(t.input);
+        let query = Styled::h(
+            Input::new(&self.input).id("palette.query"),
+            theme::search::palette_query(),
+        )
+        .px(space::LG)
+        .text_size(text::title())
+        .rounded(radius::FIELD)
+        .bg(t.input);
         let mixed_history_roles = scoped.then(|| {
             let mut roles = rows.iter().filter_map(|row| match &row.item {
                 Item::Chat(_, _, chat) => Some(chat_role(chat)),
@@ -1487,11 +1569,9 @@ impl Render for Palette {
             let first = roles.next();
             roles.any(|role| Some(role) != first)
         });
-        let has_actions = matches!(mode, Mode::Action | Mode::Vcs | Mode::Everywhere);
-        let selected_off = has_actions
-            && rows
-                .get(self.sel)
-                .is_some_and(|r| matches!(r.item, Item::Action(_, false)));
+        let selected_off = rows
+            .get(self.sel)
+            .is_some_and(|r| matches!(r.item, Item::Action(_, false)));
         let list = uniform_list(
             "palette.list",
             n,
@@ -1698,25 +1778,12 @@ impl Render for Palette {
             }))
             .child(head)
             .children(sections_bar)
-            .when_some(source, |d, source| {
-                d.child(
-                    div()
-                        .id("palette.source")
-                        .test_support()
-                        .flex_none()
-                        .aria_label(source.clone())
-                        .px(space::XL)
-                        .text_color(t.muted)
-                        .text_size(text::small())
-                        .child(source),
-                )
-            })
             .child(
                 div()
                     .flex_none()
                     .pt(space::XS)
                     .px(space::MD)
-                    .pb(space::MD)
+                    .pb(space::SM)
                     .child(query),
             )
             .map(|d| {
@@ -1726,12 +1793,8 @@ impl Render for Palette {
                     d.child(list)
                 }
             })
-            .when(has_actions, |d| {
-                let hint = if selected_off {
-                    "Unavailable in this view"
-                } else {
-                    ""
-                };
+            .when(selected_off, |d| {
+                let hint = "Unavailable in this view";
                 d.child(
                     div()
                         .id("palette.hint")
@@ -1779,6 +1842,48 @@ mod tests {
         for query in ["123", "!0", "#", "!+123", "#123 fix", "!１２３"] {
             assert_eq!(mr_number(query), None, "{query}");
         }
+    }
+
+    #[test]
+    fn checkout_detail_strips_repeated_name_and_shortens_home() {
+        let home = Some(Path::new("/Users/me"));
+        assert_eq!(
+            checkout_detail(
+                "console/api",
+                "/Users/me/dev/work/typescript/console/api",
+                home,
+            ),
+            "~/dev/work/typescript"
+        );
+        assert_eq!(checkout_detail("detached", "/Users/me/detached", home), "~");
+        assert_eq!(
+            checkout_detail("console/api", "/Users/me/worktrees/console/api/feat", home),
+            "~/worktrees/console/api/feat"
+        );
+        assert_eq!(
+            checkout_detail("console/api", "/srv/work/console/api", None),
+            "/srv/work"
+        );
+        assert_eq!(
+            checkout_detail("console/api", r"C:\Users\me\dev\console\api", None),
+            r"C:\Users\me\dev"
+        );
+        assert_eq!(
+            checkout_detail("console/api", r"C:\console\api", None),
+            r"C:\"
+        );
+        assert_eq!(
+            checkout_detail("console/api", r"\\files\share\work\console\api", None),
+            r"\\files\share\work"
+        );
+        assert_eq!(
+            checkout_detail(
+                "console/api",
+                r"C:\Users\me\dev\console\api",
+                Some(Path::new(r"C:\Users\me")),
+            ),
+            "~/dev"
+        );
     }
 
     #[test]
