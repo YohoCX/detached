@@ -109,7 +109,7 @@ impl Identity {
             Kind::Chat => Identity {
                 can: &[
                     "proc", "define", "gate", "send", "watch", "council", "title", "jira",
-                    "tracker",
+                    "tracker", "forge",
                 ],
                 repo: (!repo.is_empty()).then(|| repo.into()),
                 ..Identity::owner()
@@ -209,6 +209,9 @@ impl Identity {
         }
         if matches!(act, Act::Jira(_) | Act::Tracker(_)) && self.subject.is_some() {
             return Err(format!("This session cannot {}.", act.name()));
+        }
+        if matches!(act, Act::Forge(_)) && (self.subject.is_some() || self.council.is_some()) {
+            return Err("This session cannot use forge.".into());
         }
         if !self.can.contains(&act.name()) {
             return Err(format!("This session cannot {}.", act.name()));
@@ -508,6 +511,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         workspace: (!scope.workspace.is_empty()).then(|| scope.workspace.clone()),
         gate_logs: who.subject.is_none(),
         skills: session_skills,
+        subject_mr: who.subject.as_ref().map(|s| s.mr),
     }
 }
 

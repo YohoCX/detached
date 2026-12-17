@@ -605,8 +605,10 @@ fn host_tools(
     let step = who.can.contains(&"report_step");
     let role = if step {
         tools::Role::Step
-    } else if who.subject.is_some() {
+    } else if who.subject.is_some() || who.council.is_some() {
         tools::Role::Participant
+    } else if !who.can.contains(&"forge") {
+        tools::Role::Worker
     } else if who.can.contains(&"mission") {
         tools::Role::Mission
     } else if who.can.contains(&"work") {
@@ -696,6 +698,17 @@ fn host_tools(
                     let done = crate::proc::define(cx, &who, me, d);
                     cx.spawn(async move |_| _ = said.send(done.await.map(Into::into)))
                         .detach();
+                })
+            }
+            Call::Act(Act::Forge(act)) => {
+                who.may(&Act::Forge(act.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = crate::forge::act(cx, &who, me, *act);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
             Call::Act(Act::Gate(mut check)) => {
@@ -1457,6 +1470,7 @@ impl Session {
                         "title",
                         "jira",
                         "tracker",
+                        "forge",
                     ],
                     false => &[
                         "proc",
@@ -1474,6 +1488,7 @@ impl Session {
                         "title",
                         "jira",
                         "tracker",
+                        "forge",
                     ],
                 };
             }

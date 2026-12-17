@@ -1475,3 +1475,112 @@ fn issues_forks_and_a_seeded_repo_s_files() {
     assert!(f.requests().iter().all(|r| !r.path.contains(".git/")));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn issue_comments_and_metadata_record_writes_on_both_forges() {
+    let mut s = seed();
+    s["projects"][0]["mrs"] = s["projects"][1]["mrs"].clone();
+    let issue = json!({ "number": 5, "title": "Flaky test", "description": "See log", "author": "ann",
+        "comments": [] });
+    s["projects"][0]["issues"] = json!([issue.clone()]);
+    s["projects"][1]["issues"] = json!([issue]);
+    let f = Forge::start().unwrap();
+    f.reset(serde_json::from_value(s).unwrap());
+    f.set_mr_meta(
+        Kind::Gitlab,
+        "group/app",
+        1,
+        vec!["backend".into()],
+        true,
+        Some(2),
+    );
+    f.set_mr_meta(
+        Kind::Ghe,
+        "owner/app",
+        1,
+        vec!["frontend".into()],
+        true,
+        None,
+    );
+    f.set_issue_meta(
+        Kind::Gitlab,
+        "group/app",
+        5,
+        Some("closed".into()),
+        vec!["bug".into()],
+    );
+    f.set_issue_meta(
+        Kind::Ghe,
+        "owner/app",
+        5,
+        Some("closed".into()),
+        vec!["bug".into()],
+    );
+
+    let gl_mr = get(
+        &f,
+        "/gitlab/api/v4/projects/group%2Fapp/merge_requests/1",
+        &[GL],
+    )
+    .1;
+    assert_eq!(gl_mr["labels"], json!(["backend"]));
+    assert_eq!(gl_mr["has_conflicts"], true);
+    let gl_app = get(
+        &f,
+        "/gitlab/api/v4/projects/group%2Fapp/merge_requests/1/approvals",
+        &[GL],
+    )
+    .1;
+    assert_eq!(gl_app["approvals_required"], 2);
+
+    let gh_pr = get(&f, "/ghe/api/v3/repos/owner/app/pulls/1", &[GH]).1;
+    assert_eq!(gh_pr["labels"][0]["name"], "frontend");
+    assert_eq!(gh_pr["mergeable_state"], "dirty");
+
+    let gl_issue = "/gitlab/api/v4/projects/group%2Fapp/issues/5";
+    assert_eq!(get(&f, gl_issue, &[GL]).1["state"], "closed");
+    assert_eq!(get(&f, gl_issue, &[GL]).1["labels"], json!(["bug"]));
+    assert_eq!(
+        post(
+            &f,
+            &format!("{gl_issue}/notes"),
+            &[GL],
+            json!({"body": "On it"})
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        get(&f, &format!("{gl_issue}/notes"), &[GL]).1[0]["body"],
+        "On it"
+    );
+
+    let gh_issue = "/ghe/api/v3/repos/owner/app/issues/5";
+    assert_eq!(get(&f, gh_issue, &[GH]).1["state"], "closed");
+    assert_eq!(get(&f, gh_issue, &[GH]).1["labels"][0]["name"], "bug");
+    assert_eq!(
+        post(
+            &f,
+            &format!("{gh_issue}/comments"),
+            &[GH],
+            json!({"body": "Fixed"})
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        get(&f, &format!("{gh_issue}/comments"), &[GH]).1[0]["body"],
+        "Fixed"
+    );
+
+    assert!(
+        f.writes()
+            .iter()
+            .any(|w| w.path.ends_with("/issues/5/notes") && w.body["body"] == "On it")
+    );
+    assert!(
+        f.writes()
+            .iter()
+            .any(|w| w.path.ends_with("/issues/5/comments") && w.body["body"] == "Fixed")
+    );
+}

@@ -2743,6 +2743,24 @@ impl ChatView {
                             w.repo.as_deref().unwrap_or_default()
                         ),
                     },
+                    Act::Forge(f) => {
+                        let target = if let Some(mr) = f.mr {
+                            format!(" MR #{mr}")
+                        } else if let Some(issue) = f.issue {
+                            format!(" issue #{issue}")
+                        } else if let Some(job) = f.job {
+                            format!(" job #{job}")
+                        } else if let Some(pipeline) = f.pipeline {
+                            format!(" pipeline #{pipeline}")
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "Forge {}{target} in {}",
+                            f.op.as_str(),
+                            f.repo.as_deref().unwrap_or_default()
+                        )
+                    }
                     act => format!("{act:?}"),
                 };
                 self.row(i, text.clone())
@@ -2916,6 +2934,7 @@ impl ChatView {
         let define = tool.kind.as_deref() == Some(kernel::proc::DEFINE);
         let finish_session = tool.kind.as_deref() == Some(kernel::finish::KIND);
         let jira = tool.kind.as_deref() == Some(kernel::jira::ACT_KIND);
+        let forge = tool.kind.as_deref() == Some(kernel::forge::ACT_KIND);
         let resume_plan = plan
             && tool
                 .input
@@ -2954,6 +2973,10 @@ impl ChatView {
                     .unwrap_or("Jira");
                 format!("{name} asks to update {tracker}")
             }
+            _ if forge => tool.title.as_deref().filter(|t| !t.is_empty()).map_or_else(
+                || format!("{name} asks to run a forge action"),
+                |t| format!("{name} asks to {t}"),
+            ),
             _ if resume_plan => format!("{name} asks to continue the plan loop"),
             _ if plan => format!("{name} asks to start a plan loop"),
             _ if brief.is_some() => format!("{name} asks to approve the mission scope"),
@@ -2964,7 +2987,7 @@ impl ChatView {
             .input
             .as_ref()
             .and_then(|input| input["repo"].as_str())
-            .filter(|_| define);
+            .filter(|_| define || forge);
         let (place, place_path) = match repo {
             Some(path) => (format!("Repository · {path}"), path.to_owned()),
             None => self.ask_place(cx),
@@ -3030,7 +3053,8 @@ impl ChatView {
         let diff_has_file_header = diff.as_ref().and_then(|d| d.first()).is_some_and(|(k, s)| {
             *k == DiffLine::Header && (s.starts_with("---") || s.starts_with("+++"))
         });
-        let header_detail = (!tool_title.is_empty()
+        let header_detail = (!forge
+            && !tool_title.is_empty()
             && !diff_has_file_header
             && Some(tool_title.as_str()) != body.as_ref().map(|(s, _)| s.as_str()))
         .then(|| {
@@ -4730,7 +4754,8 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
         _ => serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()),
     };
     let define = tool.kind.as_deref() == Some(kernel::proc::DEFINE);
-    (!text.is_empty()).then_some((text, bash || work || define))
+    let forge = tool.kind.as_deref() == Some(kernel::forge::ACT_KIND);
+    (!text.is_empty()).then_some((text, bash || work || define || forge))
 }
 
 fn jira_ask_input(input: &Value) -> Option<String> {

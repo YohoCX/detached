@@ -5211,3 +5211,222 @@ fn chat_uses_active_workspace_knowledge_and_refuses_read_only_repo(cx: &mut Test
     };
     assert!(why.contains("read-only"), "{why}");
 }
+
+#[gpui::test]
+fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut TestAppContext) {
+    use detached_core::types::{AccountInput, MrAction, Provider};
+    use detached_forge_fake::{
+        Forge, Issue as FakeIssue, Job as FakeJob, Kind as ForgeKind, Mr, MrState,
+        Pipeline as FakePipeline, Project, Seed, Status as FakeStatus,
+    };
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let forge = Forge::start().unwrap();
+    let repo = Path::new(&f.repo);
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {:?}", out);
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let head = git(&["rev-parse", "HEAD"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        &format!("{}/group/app.git", forge.gitlab()),
+    ]);
+    git(&["checkout", "-q", "-b", "feature"]);
+
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: ForgeKind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![Mr {
+                number: 1,
+                title: "Fix review".into(),
+                description: "Body".into(),
+                author: "tester".into(),
+                state: MrState::Open,
+                draft: false,
+                source_branch: "feature".into(),
+                target_branch: "main".into(),
+                base_sha: head.clone(),
+                head_sha: head.clone(),
+                source: None,
+            }],
+            pipelines: vec![FakePipeline {
+                id: 30,
+                r#ref: "feature".into(),
+                sha: head.clone(),
+                status: FakeStatus::Failed,
+                jobs: vec![FakeJob {
+                    id: 31,
+                    name: "test".into(),
+                    stage: "test".into(),
+                    status: FakeStatus::Failed,
+                    log: "boom\n".into(),
+                }],
+                source: Some("push".into()),
+            }],
+            issues: vec![FakeIssue {
+                number: 4,
+                title: "Bug".into(),
+                description: "Desc".into(),
+                author: "ann".into(),
+                comments: vec![],
+            }],
+            git: None,
+        }],
+    });
+    api::save_account(
+        &f.core,
+        AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: forge.gitlab(),
+            username: "tester".into(),
+            label: "GitLab".into(),
+            token: Some("gitlab-token".into()),
+        },
+    )
+    .unwrap();
+    api::mr_action(
+        &f.core,
+        &f.repo,
+        1,
+        &MrAction::LineComment {
+            body: "Please handle nil".into(),
+            path: "a.rs".into(),
+            old_path: "a.rs".into(),
+            old_line: None,
+            new_line: Some(1),
+            base_sha: head.clone(),
+            start_sha: head.clone(),
+            head_sha: head.clone(),
+        },
+    )
+    .unwrap();
+    let thread_id = api::mr_threads(&f.core, &f.repo, 1).unwrap()[0].id.clone();
+
+    let mut spec = f.spec(Kind::Chat);
+    spec.mode = Mode::Full.as_str().into();
+    let chat = open_spec(spec, None, cx);
+
+    let act = |args: serde_json::Value| format!("act {}", json!({"action": "forge", "args": args}));
+
+    // open_mr refuses clearly when the branch has not been pushed yet.
+    let unpushed = turn(&chat, &act(json!({"op": "open_mr", "title": "New MR"})), cx);
+    assert!(unpushed.contains("not pushed"), "{unpushed}");
+
+    // Normal ops run automatically in Full mode: reply, resolve, retry_job, issue comment.
+    let replied = turn(
+        &chat,
+        &act(json!({"op": "reply", "mr": 1, "thread": thread_id, "body": "Handled nil."})),
+        cx,
+    );
+    assert!(replied.contains("\"ok\":true"), "{replied}");
+    let resolved = turn(
+        &chat,
+        &act(json!({"op": "resolve", "mr": 1, "thread": thread_id})),
+        cx,
+    );
+    assert!(resolved.contains("\"resolved\":true"), "{resolved}");
+    let retried = turn(&chat, &act(json!({"op": "retry_job", "job": 31})), cx);
+    assert!(retried.contains("\"job\":31"), "{retried}");
+    let commented = turn(
+        &chat,
+        &act(json!({"op": "comment", "issue": 4, "body": "Fixed in !1"})),
+        cx,
+    );
+    assert!(commented.contains("\"issue\":4"), "{commented}");
+
+    let writes = forge.writes();
+    assert!(writes.iter().any(
+        |w| w.path.ends_with(&format!("/discussions/{thread_id}/notes"))
+            && w.body["body"] == "Handled nil."
+    ));
+    assert!(
+        writes
+            .iter()
+            .any(|w| w.path.ends_with(&format!("/discussions/{thread_id}"))
+                && w.body["resolved"] == true)
+    );
+    assert!(writes.iter().any(|w| w.path.ends_with("/jobs/31/retry")));
+    assert!(
+        writes
+            .iter()
+            .any(|w| w.path.ends_with("/issues/4/notes") && w.body["body"] == "Fixed in !1")
+    );
+
+    // merge MUST wait for owner confirmation even in Full mode.
+    let from = chat.read_with(cx, |s, _| s.items.len());
+    chat.update(cx, |s, cx| {
+        s.prompt(act(json!({"op": "merge", "mr": 1})), cx)
+    });
+    wait_until(cx, |cx| {
+        !chat.read(cx).replies.is_empty() || chat.read(cx).state == State::Idle
+    });
+    let ask_id = chat.read_with(cx, |s, _| {
+        let (id, _) = s
+            .replies
+            .iter()
+            .next()
+            .expect("merge must wait for confirmation even in Full mode");
+        assert!(s.items[from..].iter().any(|item| matches!(
+            item,
+            Item::Ask { id: card, tool, answer: Answer::Waiting, .. }
+                if card == id
+                    && tool.kind.as_deref() == Some(crate::forge::ACT_KIND)
+                    && tool.input.as_ref().unwrap()["op"] == "merge"
+                    && tool.input.as_ref().unwrap()["delete_source_branch"] == false
+        )));
+        id.clone()
+    });
+    assert!(
+        !forge.writes().iter().any(|w| w.path.ends_with("/merge")),
+        "must not merge before owner allows"
+    );
+    chat.update(cx, |s, cx| s.answer(&ask_id, Answer::Once, cx))
+        .unwrap();
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let merge_write = forge
+        .writes()
+        .into_iter()
+        .find(|w| w.path.ends_with("/merge_requests/1/merge"))
+        .expect("merge recorded");
+    assert_eq!(merge_write.body["should_remove_source_branch"], false);
+    assert_eq!(merge_write.body["squash"], false);
+}
+
+#[gpui::test]
+fn host_tools_hides_forge_from_workers_and_draft_chats(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = open(&f, Kind::Chat, cx);
+    let me = chat.downgrade();
+    let (tx, _rx) = mpsc::unbounded();
+    let has_forge = |who: Identity| {
+        let tools = super::host_tools(who, me.clone(), tx.clone(), None, None);
+        let listed = tools(json!({"id": 1, "method": "tools/list"}))["result"]["tools"].clone();
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "detached_act")
+            .unwrap()["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "forge")
+    };
+    assert!(has_forge(Identity::of(Kind::Chat, &f.repo)));
+    assert!(!has_forge(Identity::fix()));
+    assert!(!has_forge(Identity::of(Kind::Draft, &f.repo)));
+    assert!(!has_forge(Identity::subject(&f.repo, None)));
+}

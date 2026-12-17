@@ -1125,7 +1125,8 @@ impl Council {
             | Act::Name(_)
             | Act::Title(_)
             | Act::Jira(_)
-            | Act::Tracker(_) => {}
+            | Act::Tracker(_)
+            | Act::Forge(_) => {}
         }
     }
 

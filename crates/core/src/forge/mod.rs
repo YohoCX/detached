@@ -71,6 +71,7 @@ pub trait Forge: Sync {
     fn mr(&self, p: &Project, n: u64) -> Result<MergeRequest>;
     fn threads(&self, p: &Project, n: u64) -> Result<Vec<Thread>>;
     fn issue(&self, p: &Project, n: u64) -> Result<Issue>;
+    fn comment_issue(&self, p: &Project, n: u64, body: &str) -> Result<()>;
     fn act(&self, p: &Project, n: u64, a: &MrAction) -> Result<()>;
     fn default_branch(&self, p: &Project) -> Result<String>;
     fn create(
@@ -273,6 +274,165 @@ pub fn mr_threads(state: &AppState, repo: &Path, number: u64) -> Result<Vec<Thre
 pub fn get_issue(state: &AppState, repo: &Path, number: u64) -> Result<Issue> {
     let (f, p) = mr_forge(state, repo)?;
     f.issue(&p, number)
+}
+
+pub fn comment_issue(state: &AppState, repo: &Path, number: u64, body: &str) -> Result<()> {
+    let (f, p) = mr_forge(state, repo)?;
+    f.comment_issue(&p, number, body)
+}
+
+/// Checks that the current branch is pushed to a forge remote without unpushed local commits.
+pub fn check_pushed(state: &AppState, repo: &Path) -> Result<()> {
+    let not_pushed = || {
+        Error::Other(
+            "The current branch is not pushed yet. Push it before opening a merge request.".into(),
+        )
+    };
+    let Some((_, s)) = source(state, repo)? else {
+        return Err(not_pushed());
+    };
+    let Some(sha) = s.sha else {
+        return Err(not_pushed());
+    };
+    let ancestor = runner::run(
+        &state.env(),
+        repo,
+        &["merge-base", "--is-ancestor", "HEAD", &sha],
+        Kind::Read,
+        runner::Opts::default(),
+    )?;
+    if ancestor.code != 0 {
+        return Err(Error::Other(
+            "The current branch has unpushed commits. Push it before opening a merge request."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The project used for pipeline reads and actions on `repo`.
+pub fn pipeline_project(state: &AppState, repo: &Path) -> Result<Project> {
+    match source(state, repo)? {
+        Some((r, _)) => r.project(),
+        None => project::mr(state, repo)?.project(),
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ForgeSettings {
+    delete_source_branch: bool,
+}
+
+/// Whether the user's settings opt into deleting the source branch when an agent merges an MR.
+pub fn delete_source_branch_on_merge(settings: &crate::settings::Settings) -> bool {
+    settings
+        .block::<ForgeSettings>("forge")
+        .is_some_and(|f| f.delete_source_branch)
+}
+
+/// Strips ANSI escapes, control characters, carriage-return overwrites and GitLab section markers.
+pub fn strip_ansi(raw: &str) -> String {
+    let mut lines = Vec::new();
+    for line in raw.split_terminator('\n') {
+        let mut cleaned = String::with_capacity(line.len());
+        let mut rest = line;
+        let mut had_section = false;
+        while let Some(idx) = rest.find("section_") {
+            cleaned.push_str(&rest[..idx]);
+            rest = &rest[idx..];
+            if let Some(len) = gitlab_section_len(rest) {
+                had_section = true;
+                rest = &rest[len..];
+            } else {
+                cleaned.push_str("section_");
+                rest = &rest["section_".len()..];
+            }
+        }
+        cleaned.push_str(rest);
+        let line = cleaned.trim_end_matches('\r');
+        let bytes = line.as_bytes();
+        let mut out = String::with_capacity(line.len());
+        let (mut at, mut i) = (0, 0);
+        while i < bytes.len() {
+            if (bytes[i] >= 0x20 && bytes[i] != 0x7f) || bytes[i] == b'\t' {
+                i += 1;
+                continue;
+            }
+            out.push_str(&line[at..i]);
+            i += match bytes[i] {
+                0x1b => escape_len(&line[i..]),
+                b'\r' => {
+                    out.clear();
+                    1
+                }
+                _ => 1,
+            };
+            at = i;
+        }
+        out.push_str(&line[at..]);
+        if had_section && out.is_empty() {
+            continue;
+        }
+        lines.push(out);
+    }
+    lines.join("\n")
+}
+
+fn gitlab_section_len(s: &str) -> Option<usize> {
+    let r = s.strip_prefix("section_")?;
+    let r = r
+        .strip_prefix("start:")
+        .or_else(|| r.strip_prefix("end:"))?;
+    let ts = r.bytes().take_while(u8::is_ascii_digit).count();
+    let r = r[ts..].strip_prefix(':').filter(|_| ts > 0)?;
+    let name = r
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b))
+        .count();
+    let mut r = &r[name..];
+    if let Some(opts) = r.strip_prefix('[') {
+        let end = opts.find(']')?;
+        r = &opts[end + 1..];
+    }
+    let r = r.strip_prefix('\r').filter(|_| name > 0)?;
+    let r = r.strip_prefix("\x1b[0K").unwrap_or(r);
+    Some(s.len() - r.len())
+}
+
+fn escape_len(s: &str) -> usize {
+    let b = s.as_bytes();
+    let next_char = |tail: &str| tail.chars().next().map_or(0, char::len_utf8);
+    match b.get(1) {
+        Some(b'[') => {
+            let params = b[2..]
+                .iter()
+                .take_while(|&&c| (0x30..=0x3f).contains(&c))
+                .count();
+            let mid = b[2 + params..]
+                .iter()
+                .take_while(|&&c| (0x20..=0x2f).contains(&c))
+                .count();
+            let end = 2 + params + mid;
+            if b.get(end).is_some_and(|&f| (0x40..=0x7e).contains(&f)) {
+                return end + 1;
+            }
+        }
+        Some(b']') => {
+            let k = 2 + b[2..]
+                .iter()
+                .take_while(|&&c| c != 0x07 && c != 0x1b)
+                .count();
+            match b.get(k) {
+                Some(0x07) => return k + 1,
+                Some(0x1b) if b.get(k + 1) == Some(&b'\\') => return k + 2,
+                _ => return b.len(),
+            }
+        }
+        Some(b'(' | b')' | b'*' | b'+') => return 2 + next_char(&s[2..]),
+        _ => {}
+    }
+    1 + next_char(&s[1..])
 }
 
 /// The ref holding MR `number`'s head on its forge.

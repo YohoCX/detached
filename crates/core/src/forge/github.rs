@@ -166,6 +166,8 @@ impl GitHub {
             reviewers,
             approved: approved_by.contains(&self.0.account.username),
             approved_by,
+            approvals_required: None,
+            has_conflicts: v["mergeable_state"].as_str() == Some("dirty"),
             blocking: blocking.map(String::from),
             merge_methods: [
                 (allowed("allow_merge_commit"), Merge),
@@ -257,6 +259,8 @@ impl Forge for GitHub {
                     reviewers: vec![],
                     approved: approved_by.iter().any(|u| u == me),
                     approved_by,
+                    approvals_required: None,
+                    has_conflicts: false,
                     blocking: None,
                     merge_methods: vec![],
                     can_delete_source_branch: false,
@@ -310,10 +314,22 @@ impl Forge for GitHub {
             number: n,
             title: s(&v["title"]),
             description: s(&v["body"]),
+            state: s(&v["state"]).to_ascii_lowercase(),
+            labels: arr(&v["labels"]).map(|l| s(&l["name"])).collect(),
             author: s(&v["user"]["login"]),
             web_url: s(&v["html_url"]),
             notes,
         })
+    }
+
+    fn comment_issue(&self, p: &Project, n: u64, body: &str) -> Result<()> {
+        self.0
+            .send(
+                "POST",
+                &format!("{}/issues/{n}/comments", repo(p)),
+                Some(json!({"body": body})),
+            )
+            .map(drop)
     }
 
     fn threads(&self, p: &Project, n: u64) -> Result<Vec<Thread>> {

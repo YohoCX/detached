@@ -3,6 +3,7 @@
 
 pub mod http;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,7 @@ pub enum Act {
     FinishSession(FinishSessionAct),
     Jira(JiraAct),
     Tracker(TrackerAct),
+    Forge(Box<ForgeAct>),
 }
 
 impl Act {
@@ -87,6 +89,7 @@ impl Act {
             Act::FinishSession(_) => "finish_session",
             Act::Jira(_) => "jira",
             Act::Tracker(_) => "tracker",
+            Act::Forge(_) => "forge",
         }
     }
 }
@@ -324,6 +327,73 @@ pub struct FinishSessionAct {
     pub force: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeOp {
+    OpenMr,
+    Comment,
+    Reply,
+    Resolve,
+    Unresolve,
+    RetryJob,
+    CancelPipeline,
+    RunPipeline,
+    Approve,
+    Merge,
+}
+
+impl ForgeOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ForgeOp::OpenMr => "open_mr",
+            ForgeOp::Comment => "comment",
+            ForgeOp::Reply => "reply",
+            ForgeOp::Resolve => "resolve",
+            ForgeOp::Unresolve => "unresolve",
+            ForgeOp::RetryJob => "retry_job",
+            ForgeOp::CancelPipeline => "cancel_pipeline",
+            ForgeOp::RunPipeline => "run_pipeline",
+            ForgeOp::Approve => "approve",
+            ForgeOp::Merge => "merge",
+        }
+    }
+}
+
+/// Performs a GitLab or GitHub action through Detached's configured forge account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForgeAct {
+    pub op: ForgeOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mr: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub ref_: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variables: Option<BTreeMap<String, String>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TitleAct {
@@ -458,6 +528,8 @@ pub enum Role {
     Session,
     /// The session's own chat, which conducts its mission.
     Mission,
+    /// A worker or draft chat: no `define`, `council`, `tracker`, `jira` or `forge`.
+    Worker,
     /// A plan step's worker: `proc` and `report_step` alone.
     Step,
     /// A Council participant or untrusted role: reports alone.
@@ -577,14 +649,17 @@ pub fn server_with(
                         if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
                             return Err("A plan step can only call proc or report_step.".into());
                         }
-                        if role == Role::Participant
-                            && matches!(call, Call::Act(Act::Jira(_) | Act::Tracker(_)))
+                        if matches!(role, Role::Participant | Role::Worker)
+                            && matches!(
+                                call,
+                                Call::Act(Act::Jira(_) | Act::Tracker(_) | Act::Forge(_))
+                            )
                         {
                             return Err(format!(
                                 "This session cannot {}.",
                                 match call {
                                     Call::Act(a) => a.name(),
-                                    _ => "tracker",
+                                    _ => "act",
                                 }
                             ));
                         }
@@ -807,8 +882,9 @@ fn tools(role: Role) -> Value {
         &["query"],
     );
     let mut read_description = String::from(
-        "Reads Detached's data: its repos, their status, merge requests, tracker issues (`trackerIssue`, \
-         `trackerSearch`, `trackerProjects`, with `jiraIssue`/`jiraSearch`/`jiraProjects` aliases), \
+        "Reads Detached's data: its repos, their status, merge requests (with threads, pipelines \
+         and paged diff), forge issues (`issue`), CI pipelines with jobs and job logs (`pipelines`), \
+         tracker issues (`trackerIssue`, `trackerSearch`, `trackerProjects`, with `jiraIssue`/`jiraSearch`/`jiraProjects` aliases), \
          skills, docs and defined processes with their logs, the agent sessions, \
          and this session's `inbox` and `group`. \
          Check skills for the task at hand with `{ skills(query: \"...\") { name description body files } }` \
@@ -846,6 +922,22 @@ fn tools(role: Role) -> Value {
         json!({"repo": s("The scoped checkout's absolute path; this session's when left out")}),
         &[],
     );
+    let title = object(
+        json!({"title": s("A few words, like a task title")}),
+        &["title"],
+    );
+    if role == Role::Worker {
+        let actions = ["proc", "gate", "send", "watch", "title"];
+        let args = vec![proc, gate, send, watch, title];
+        let act = object(
+            json!({"action": one_of(&actions), "args": {"anyOf": args, "description": "The action's arguments"}}),
+            &["action", "args"],
+        );
+        return json!({"tools": [
+            {"name": READ, "inputSchema": read, "description": read_description},
+            {"name": ACT, "inputSchema": act, "description": "`proc` starts, stops or restarts a defined process where its definition lets agents; `gate` runs a trusted checkout's agent-enabled `check` process and waits for its exit result and failure summary; `send` messages a session of this one's group; `watch` puts one message into this session's inbox when a process is ready or a pipeline ends; `title` titles this chat in Detached's lists."},
+        ]});
+    }
     let define = object(
         json!({"repo": s("The repo's path; this session's when left out"),
             "name": s("The process's name: letters, digits, '.', '_' or '-'"),
@@ -888,10 +980,6 @@ fn tools(role: Role) -> Value {
         "tracker",
         "jira",
     ];
-    let title = object(
-        json!({"title": s("A few words, like a task title")}),
-        &["title"],
-    );
     let mut args = vec![
         finding, verdict, group, outcome, synthesis, idea, rank, done, proc, define, gate, send,
         watch, council, assemble, title, tracker, jira,
@@ -922,6 +1010,38 @@ fn tools(role: Role) -> Value {
          serve the task, without asking first. Changing a defined process, giving one a `profile` or defining `check`, \
          and a Council blocked on unaccepted agent settings wait for the user in every mode. \
          `title` titles this chat in Detached's lists; retitle it when its work changes.",
+    );
+    actions.push("forge");
+    let forge = object(
+        json!({
+            "op": one_of(&[
+                "open_mr", "comment", "reply", "resolve", "unresolve",
+                "retry_job", "cancel_pipeline", "run_pipeline", "approve", "merge"
+            ]),
+            "repo": s("The repo's path; this session's when left out"),
+            "mr": {"type": "integer", "description": "Merge request number"},
+            "issue": {"type": "integer", "description": "Forge issue number (for comment)"},
+            "thread": s("Review thread id (for reply, resolve, unresolve)"),
+            "pipeline": {"type": "integer", "description": "Pipeline id"},
+            "job": {"type": "integer", "description": "Job id (for retry_job)"},
+            "title": s("MR title (for open_mr)"),
+            "description": s("MR description (for open_mr)"),
+            "target": s("Target branch (for open_mr; repo default when left out)"),
+            "draft": {"type": "boolean", "description": "Open as draft (for open_mr)"},
+            "body": s("Comment or reply markdown text"),
+            "ref": s("Branch or tag ref (for run_pipeline; current branch when left out)"),
+            "workflow": s("GitHub workflow id or name (for run_pipeline)"),
+            "variables": {"type": "object", "additionalProperties": {"type": "string"},
+                "description": "Pipeline variables or workflow inputs (for run_pipeline)"}
+        }),
+        &["op"],
+    );
+    args.push(forge);
+    act_description.push_str(
+        " `forge` runs forge ops (`open_mr`, `comment`, `reply`, `resolve`, `unresolve`, \
+         `retry_job`, `cancel_pipeline`, `run_pipeline`, `approve`, `merge`) through Detached's \
+         account; `open_mr` needs the branch pushed already. Ops confirm unless Auto or Full, \
+         except `approve` and `merge` which wait for the user in every mode.",
     );
     if matches!(role, Role::Session | Role::Mission) {
         actions.extend(["work", "loop", "resume_loop", "stop_loop", "finish_session"]);
@@ -1537,6 +1657,7 @@ mod tests {
             (Role::Chat, true),
             (Role::Session, true),
             (Role::Mission, true),
+            (Role::Worker, false),
             (Role::Participant, false),
             (Role::Step, false),
         ] {
@@ -1648,5 +1769,45 @@ mod tests {
             "params": {"name": "find-docs"}}));
         assert_eq!(get_err["error"]["code"], -32603);
         assert_eq!(get_err["error"]["message"], "skills did not load in time");
+    }
+
+    #[test]
+    fn forge_is_advertised_to_chats_and_withheld_from_participants_and_steps() {
+        for (role, expected) in [
+            (Role::Chat, true),
+            (Role::Session, true),
+            (Role::Mission, true),
+            (Role::Worker, false),
+            (Role::Participant, false),
+            (Role::Step, false),
+        ] {
+            let listed =
+                server_as(role, |_| Ok(Value::Null))(json!({"id": 1, "method": "tools/list"}));
+            let tools = listed["result"]["tools"].as_array().unwrap();
+            let act_tool = tools.iter().find(|t| t["name"] == ACT).unwrap();
+            let actions = act_tool["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap();
+            assert_eq!(actions.contains(&json!("forge")), expected, "role {role:?}");
+            assert_eq!(
+                act_tool["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("`forge`"),
+                expected,
+                "description for {role:?}"
+            );
+        }
+        let participant = server_as(Role::Participant, |_| Ok(Value::Null));
+        let reply = json!({"action": "forge", "args": {"op": "reply", "mr": 1, "thread": "t1", "body": "ok"}});
+        assert_eq!(call(&participant, ACT, reply.clone())["isError"], true);
+
+        let chat = server_as(Role::Chat, |c| match c {
+            Call::Act(Act::Forge(f)) => Ok(json!(f)),
+            _ => Err("Expected forge".into()),
+        });
+        assert_eq!(call(&chat, ACT, reply)["isError"], false);
+        let extra = json!({"action": "forge", "args": {"op": "merge", "mr": 1, "delete_source_branch": true}});
+        assert_eq!(call(&chat, ACT, extra)["isError"], true);
     }
 }

@@ -39,6 +39,9 @@ type AwaitingRepo { repo: String!  path: String!  state: String!  error: String 
 type Repo {
   path: String!  name: String!  readOnly: Boolean!  branch: String  ahead: Int  behind: Int  status: Status
   mrs(state: MrState): [MergeRequest!]       # null: not loaded
+  mr(number: Int!): MergeRequest             # any state; null if out of scope
+  issue(number: Int!): Issue
+  pipelines(all: Boolean): [Pipeline!]       # current branch by default; all: true for every branch
   skills(query: String): [Skill!]            # null: not loaded; the ones that load, by precedence
   docs(query: String!): [DocSection!]        # null when docs are unavailable
   diff(base: String!, head: String!, path: String): String     # raw blobs: no textconv or filter
@@ -61,7 +64,23 @@ type Finding { id: ID!  severity: String!  file: String!  line: Int!  title: Str
                verdict: String }
 type Status { changed: Int!  staged: Int!  conflicted: Int!  files(limit: Int): [FileChange!]! }
 type FileChange { path: String!  kind: ChangeKind!  repo: String!  source: ReadSource!  revision: String }
-type MergeRequest { id: ID!  title: String!  state: MrState!  author: String!  url: String! }
+type MergeRequest {
+  id: ID!  title: String!  description: String!  state: MrState!  draft: Boolean!
+  author: String!  sourceBranch: String!  targetBranch: String!
+  mergeable: Boolean!  conflicts: Boolean!  blocking: String
+  approvals: Approvals!  labels: [String!]!  url: String!
+  threads: [MrThread!]  pipelines: [Pipeline!]
+  diff(path: String, offset: Int, limit: Int): MrDiff
+}
+type Approvals { by: [String!]!  required: Int }
+type MrThread { id: ID!  resolved: Boolean!  resolvable: Boolean!  path: String  line: Int  outdated: Boolean!  notes: [MrNote!]! }
+type MrNote { id: ID!  author: String!  body: String!  created: String! }
+type MrDiff { path: String  text: String!  nextOffset: Int  complete: Boolean!  repo: String!  base: String!  head: String! }
+type Issue { number: Int!  title: String!  body: String!  state: String!  author: String!  labels: [String!]!  url: String!  comments: [IssueComment!]! }
+type IssueComment { id: ID!  author: String!  body: String!  created: String! }
+type Pipeline { id: ID!  status: PipelineStatus!  ref: String!  sha: String!  url: String!  created: String!  jobs: [Job!] }
+type Job { id: ID!  name: String!  stage: String!  status: PipelineStatus!  duration: Int  log(tail: Int, page: Int): String } # failed jobs' tail (200 lines) by default, ANSI stripped; page is 1-based (200 lines)
+enum PipelineStatus { PENDING RUNNING SUCCESS FAILED CANCELED SKIPPED MANUAL }
 type Skill {
   name: String!  source: SkillSource!  plugin: String  description: String  path: String!
   body: String  files: [String!]  file(path: String!): String
