@@ -2,7 +2,7 @@
 
 Recipes for Detached's host tools; how to conduct a mission is in `{ playbook(name: "conductor") }`. A `graphql` block is a `detached_read` query; a `json` block is
 `detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are absolute; take them from the first recipe. `repo` may be omitted in single-repo
-chats for `proc`, `define`, `gate`, `watch`, `council` and `work`, and must be given when a session
+chats for `proc`, `define`, `gate`, `watch`, `council`, `forge` and `work`, and must be given when a session
 has multiple repos. An action your session lacks is refused by name.
 Auto or Full skips eligible action confirmations; Ask, Edits and Plan keep them. The owner approves
 the mission scope once, in every mode. Each recipe describes the action-specific confirmation.
@@ -47,6 +47,35 @@ Before attaching, search a main repository from `workspace.available` with the e
 { repo(path: "<repo path>") { mrs(state: OPENED) { id title author url } } }
 ```
 `null` with an error means the forge list did not load; retry later.
+
+### Answer an MR's review threads
+Read the MR's description, approvals, unresolved review threads, and (if needed) its paged diff:
+```graphql
+{ repo(path: "<repo path>") { mr(number: 1) { title description sourceBranch targetBranch draft mergeable conflicts approvals { by required } labels threads { id resolved path line notes { author body created } } } } }
+```
+After fixing the code, reply to a thread and mark it resolved:
+```json
+{"action": "forge", "args": {"op": "reply", "repo": "<repo path>", "mr": 1, "thread": "<thread id>", "body": "Fixed in the latest commit."}}
+```
+```json
+{"action": "forge", "args": {"op": "resolve", "repo": "<repo path>", "mr": 1, "thread": "<thread id>"}}
+```
+Other `forge` ops: `open_mr` (the branch must be pushed first), `comment` (`mr` or `issue`),
+`unresolve`, `approve` and `merge`. All confirm unless Auto or Full, except `approve` and `merge`
+which wait for the owner in every mode. Read a forge issue with `{ repo(path: "<repo path>") { issue(number: 1) { title body state labels comments { author body created } } } }`.
+
+### Fix a failed pipeline from its job log
+Read the current branch's pipelines (or `pipelines(all: true)`) with jobs and failed jobs' ANSI-stripped log tail:
+```graphql
+{ repo(path: "<repo path>") { pipelines { id status ref sha url created jobs { id name stage status duration log } } } }
+```
+By default `log` returns the last 200 lines of failed jobs and `null` for others; pass `log(tail: 500)` or `log(page: 1)` for more. After fixing or for a flake, retry the job (or `cancel_pipeline` / `run_pipeline`) and watch for completion:
+```json
+{"action": "forge", "args": {"op": "retry_job", "repo": "<repo path>", "job": 42}}
+```
+```json
+{"action": "watch", "args": {"repo": "<repo path>"}}
+```
 
 ### Find the doc for a module
 ```graphql
@@ -275,9 +304,9 @@ answers with an error: report your summary and leave finishing to the owner. Do 
 - A field still loading after 10 s is null with an error naming it; ask again later.
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
-- Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`; a named
+- Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`, `forge`; a named
   session's chat adds `assemble`, `work`, `loop`, `resume_loop`, `stop_loop`, `finish_session`; a mission conductor adds
-  `track`, `name`, `mission` and `finish`; a worker has no `define` or `council`; a plan step has `proc` and `report_step`
+  `track`, `name`, `mission` and `finish`; a worker has no `define`, `council` or `forge`; Council participants and untrusted roles never get `forge`; a plan step has `proc` and `report_step`
   alone, and no reads.
 - No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

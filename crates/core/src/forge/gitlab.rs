@@ -128,6 +128,9 @@ impl GitLab {
         let approved_by: Vec<String> = arr(&approvals["approved_by"])
             .map(|a| s(&a["user"]["username"]))
             .collect();
+        let has_conflicts =
+            v["has_conflicts"] == true || v["detailed_merge_status"].as_str() == Some("conflict");
+        let approvals_required = approvals["approvals_required"].as_u64().map(|n| n as u32);
         let blocking = match v["detailed_merge_status"].as_str() {
             Some("mergeable") => None,
             Some(d) => Some(d.replace('_', " ")),
@@ -153,10 +156,13 @@ impl GitLab {
             approved: approvals["user_has_approved"] == true
                 || approved_by.contains(&self.api.account.username),
             approved_by,
+            approvals_required,
+            has_conflicts,
             blocking,
             merge_methods: match project["squash_option"].as_str() {
                 Some("always") => vec![Squash],
                 Some("never") => vec![Merge],
+                Some("default_on") => vec![Squash, Merge],
                 _ => vec![Merge, Squash],
             },
             can_delete_source_branch,
@@ -215,6 +221,8 @@ impl GitLab {
                     reviewers: vec![],
                     approved: approved_by.contains(&self.api.account.username),
                     approved_by,
+                    approvals_required: None,
+                    has_conflicts: false,
                     blocking: None,
                     merge_methods: vec![],
                     can_delete_source_branch: false,
@@ -305,14 +313,30 @@ impl Forge for GitLab {
                 time: time(&n["created_at"]),
             })
             .collect();
+        let state = match s(&v["state"]).to_ascii_lowercase().as_str() {
+            "opened" | "open" => "open".into(),
+            other => other.into(),
+        };
         Ok(Issue {
             number: n,
             title: s(&v["title"]),
             description: s(&v["description"]),
+            state,
+            labels: arr(&v["labels"]).map(s).collect(),
             author: s(&v["author"]["username"]),
             web_url: s(&v["web_url"]),
             notes,
         })
+    }
+
+    fn comment_issue(&self, p: &Project, n: u64, body: &str) -> Result<()> {
+        self.api
+            .send(
+                "POST",
+                &format!("{}/issues/{n}/notes", pr(p)),
+                Some(json!({"body": body})),
+            )
+            .map(drop)
     }
 
     fn threads(&self, p: &Project, n: u64) -> Result<Vec<Thread>> {

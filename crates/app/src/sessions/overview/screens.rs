@@ -1921,6 +1921,8 @@ mod tests {
             reviewers: vec![],
             approved_by: vec![],
             approved: false,
+            approvals_required: None,
+            has_conflicts: false,
             blocking: None,
             merge_methods: vec![],
             can_delete_source_branch: false,

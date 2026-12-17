@@ -137,6 +137,47 @@ impl Forge {
     pub fn delay(&self, ms: u64) {
         lock(&self.state).delay = ms;
     }
+
+    /// Sets optional MR metadata (labels, conflicts, required approvals) without changing the seed.
+    pub fn set_mr_meta(
+        &self,
+        forge: Kind,
+        path: &str,
+        mr: u64,
+        labels: Vec<String>,
+        conflicts: bool,
+        approvals_required: Option<u32>,
+    ) {
+        let mut s = lock(&self.state);
+        let p = s
+            .projects
+            .iter()
+            .position(|p| p.forge == forge && p.path == path)
+            .expect("project exists");
+        let l = s.live.entry((p, mr)).or_default();
+        l.labels = labels;
+        l.conflicts = conflicts;
+        l.approvals_required = approvals_required;
+    }
+
+    /// Sets optional issue metadata (state, labels) without changing the seed.
+    pub fn set_issue_meta(
+        &self,
+        forge: Kind,
+        path: &str,
+        issue: u64,
+        state: Option<String>,
+        labels: Vec<String>,
+    ) {
+        let mut s = lock(&self.state);
+        let p = s
+            .projects
+            .iter()
+            .position(|p| p.forge == forge && p.path == path)
+            .expect("project exists");
+        s.issue_meta
+            .insert((p, issue), mrs::IssueMeta { state, labels });
+    }
 }
 
 impl Drop for Forge {
@@ -165,6 +206,8 @@ pub(crate) struct State {
     pub next: u64,
     /// By project index and MR number.
     pub live: BTreeMap<(usize, u64), mrs::Live>,
+    /// By project index and issue number.
+    pub issue_meta: BTreeMap<(usize, u64), mrs::IssueMeta>,
     pub jira: JiraSeed,
 }
 

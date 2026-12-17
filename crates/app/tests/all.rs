@@ -1,5 +1,6 @@
 mod common;
 
+mod agent_forge;
 mod agents;
 mod chat;
 mod cli;

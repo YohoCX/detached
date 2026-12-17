@@ -1,16 +1,30 @@
 //! What the forge views share: a repo's MRs, its branch's MR and its pipelines.
 
+use std::path::Path;
 use std::time::Duration;
 
+use detached_core::backend::{self, Answer as ReplyAnswer, Reply, Tool};
+use detached_core::forge as core_forge;
+use detached_core::host::{Act, ForgeAct, ForgeOp};
+use detached_core::state::AppState;
 use detached_core::types::{
-    ForgeHosts, MergeRequest, MrFilter, Pipeline, PipelineStatus, Project, Stage,
+    CreateMr, ForgeHosts, JobAction, MergeMethod, MergeRequest, MrAction, MrFilter, MrState, NewMr,
+    Pipeline, PipelineAction, PipelineStatus, Project, RunPipeline, Stage,
 };
-use gpui::{App, Entity};
+use futures::channel::oneshot;
+use gpui::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
+use crate::blocking;
 use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope};
+use crate::host::Identity;
+use crate::invalidate;
 use crate::resource::{self, On, Policy, Resource};
+use crate::session::Session;
 use crate::workspace::Workspace;
+
+pub const ACT_KIND: &str = "forge";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Listed {
@@ -213,6 +227,616 @@ pub fn setup_problem(h: &ForgeHosts) -> Option<String> {
             host.host
         )),
     }
+}
+
+enum Prepared {
+    OpenMr {
+        input: CreateMr,
+        source: NewMr,
+        card: Tool,
+    },
+    CommentMr {
+        mr: u64,
+        body: String,
+        card: Tool,
+    },
+    CommentIssue {
+        issue: u64,
+        body: String,
+        card: Tool,
+    },
+    Reply {
+        mr: u64,
+        reply_to: String,
+        body: String,
+        card: Tool,
+    },
+    Resolve {
+        mr: u64,
+        thread_id: String,
+        resolved: bool,
+        card: Tool,
+    },
+    RetryJob {
+        project: Project,
+        job: u64,
+        card: Tool,
+    },
+    CancelPipeline {
+        project: Project,
+        pipeline: u64,
+        card: Tool,
+    },
+    RunPipeline {
+        input: RunPipeline,
+        card: Tool,
+    },
+    Approve {
+        mr: u64,
+        head_sha: String,
+        card: Tool,
+    },
+    Merge {
+        mr: u64,
+        method: MergeMethod,
+        delete_source_branch: bool,
+        head_sha: String,
+        card: Tool,
+    },
+}
+
+impl Prepared {
+    fn card(&self) -> Tool {
+        match self {
+            Prepared::OpenMr { card, .. }
+            | Prepared::CommentMr { card, .. }
+            | Prepared::CommentIssue { card, .. }
+            | Prepared::Reply { card, .. }
+            | Prepared::Resolve { card, .. }
+            | Prepared::RetryJob { card, .. }
+            | Prepared::CancelPipeline { card, .. }
+            | Prepared::RunPipeline { card, .. }
+            | Prepared::Approve { card, .. }
+            | Prepared::Merge { card, .. } => card.clone(),
+        }
+    }
+
+    fn always_confirm(&self) -> bool {
+        matches!(self, Prepared::Approve { .. } | Prepared::Merge { .. })
+    }
+
+    fn invalidation(&self, repo: String) -> Option<On> {
+        match self {
+            Prepared::OpenMr { .. }
+            | Prepared::CommentMr { .. }
+            | Prepared::Reply { .. }
+            | Prepared::Resolve { .. }
+            | Prepared::Approve { .. }
+            | Prepared::Merge { .. } => Some(On::Mrs(repo)),
+            Prepared::RetryJob { .. }
+            | Prepared::CancelPipeline { .. }
+            | Prepared::RunPipeline { .. } => Some(On::Pipelines(repo)),
+            Prepared::CommentIssue { .. } => None,
+        }
+    }
+}
+
+fn forge_card(title: String, input: Value) -> Tool {
+    Tool {
+        id: backend::random(),
+        kind: Some(ACT_KIND.into()),
+        title: Some(title),
+        input: Some(input),
+        ..Default::default()
+    }
+}
+
+fn method_name(m: &MergeMethod) -> &'static str {
+    match m {
+        MergeMethod::Merge => "merge",
+        MergeMethod::Squash => "squash",
+        MergeMethod::Rebase => "rebase",
+    }
+}
+
+fn resolve_pipeline_project(
+    core: &AppState,
+    path: &Path,
+    pipeline: Option<u64>,
+    mr: Option<u64>,
+) -> std::result::Result<Project, String> {
+    if let Some(pid) = pipeline {
+        if let Some(n) = mr
+            && let Ok(list) = core_forge::mr_pipelines(core, path, n)
+            && let Some(p) = list.into_iter().find(|p| p.id == pid)
+        {
+            return Ok(p.project);
+        }
+        if let Ok(list) = core_forge::list_pipelines(core, path, true)
+            && let Some(p) = list.into_iter().find(|p| p.id == pid)
+        {
+            return Ok(p.project);
+        }
+    }
+    core_forge::pipeline_project(core, path).map_err(|e| e.to_string())
+}
+
+fn prepare_act(
+    core: &AppState,
+    repo_path: &str,
+    repo_name: &str,
+    act: &ForgeAct,
+) -> std::result::Result<Prepared, String> {
+    let path = Path::new(repo_path);
+    let need_mr = || {
+        act.mr
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("{} needs `mr`.", act.op.as_str()))
+    };
+    let need_body = || {
+        act.body
+            .as_deref()
+            .filter(|b| !b.trim().is_empty())
+            .map(String::from)
+            .ok_or_else(|| format!("{} needs a non-empty `body`.", act.op.as_str()))
+    };
+    let need_thread = || {
+        act.thread
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .ok_or_else(|| format!("{} needs `thread`.", act.op.as_str()))
+    };
+    match act.op {
+        ForgeOp::OpenMr => {
+            let title = act
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(String::from)
+                .ok_or_else(|| "open_mr needs `title`.".to_string())?;
+            core_forge::check_pushed(core, path).map_err(|e| e.to_string())?;
+            let info = core_forge::new_mr(core, path).map_err(|e| e.to_string())?;
+            let target = act
+                .target
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map_or_else(|| info.target_branch.clone(), String::from);
+            if info.source_project == info.target_project && info.source_branch == target {
+                return Err("Source and target branch are the same.".into());
+            }
+            let description = act.description.clone().unwrap_or_default();
+            let draft = act.draft.unwrap_or(false);
+            let mut fields = serde_json::Map::new();
+            fields.insert("op".into(), json!("open_mr"));
+            fields.insert("repo".into(), json!(repo_path));
+            fields.insert("title".into(), json!(title));
+            fields.insert(
+                "branches".into(),
+                json!(format!("{} → {target}", info.source_branch)),
+            );
+            if draft {
+                fields.insert("draft".into(), json!(true));
+            }
+            if !description.is_empty() {
+                fields.insert("description".into(), json!(description));
+            }
+            let card = forge_card(
+                format!("open merge request in {repo_name}"),
+                Value::Object(fields),
+            );
+            Ok(Prepared::OpenMr {
+                input: CreateMr {
+                    title,
+                    description,
+                    target_branch: target,
+                    draft,
+                },
+                source: info,
+                card,
+            })
+        }
+        ForgeOp::Comment => {
+            let body = need_body()?;
+            match (act.mr.filter(|&n| n > 0), act.issue.filter(|&n| n > 0)) {
+                (Some(mr), None) => {
+                    let card = forge_card(
+                        format!("comment on MR #{mr}"),
+                        json!({"op": "comment", "repo": repo_path, "mr": format!("#{mr}"), "body": body}),
+                    );
+                    Ok(Prepared::CommentMr { mr, body, card })
+                }
+                (None, Some(issue)) => {
+                    let card = forge_card(
+                        format!("comment on issue #{issue}"),
+                        json!({"op": "comment", "repo": repo_path, "issue": format!("#{issue}"), "body": body}),
+                    );
+                    Ok(Prepared::CommentIssue { issue, body, card })
+                }
+                _ => Err("comment needs either `mr` or `issue`, not both.".into()),
+            }
+        }
+        ForgeOp::Reply => {
+            let mr = need_mr()?;
+            let thread = need_thread()?;
+            let body = need_body()?;
+            let threads = core_forge::mr_threads(core, path, mr).map_err(|e| e.to_string())?;
+            let found = threads
+                .into_iter()
+                .find(|t| t.id == thread || t.reply_to == thread)
+                .ok_or_else(|| format!("Thread {thread} was not found on MR #{mr}."))?;
+            if !found.replyable || found.reply_to.is_empty() {
+                return Err(format!("Thread {} cannot be replied to.", found.id));
+            }
+            let card = forge_card(
+                format!("reply on MR #{mr}"),
+                json!({"op": "reply", "repo": repo_path, "mr": format!("#{mr}"), "thread": found.id, "body": body}),
+            );
+            Ok(Prepared::Reply {
+                mr,
+                reply_to: found.reply_to,
+                body,
+                card,
+            })
+        }
+        ForgeOp::Resolve | ForgeOp::Unresolve => {
+            let mr = need_mr()?;
+            let thread_id = need_thread()?;
+            let resolved = act.op == ForgeOp::Resolve;
+            let verb = if resolved { "resolve" } else { "unresolve" };
+            let card = forge_card(
+                format!("{verb} thread {thread_id} on MR #{mr}"),
+                json!({"op": act.op.as_str(), "repo": repo_path, "mr": format!("#{mr}"), "thread": thread_id}),
+            );
+            Ok(Prepared::Resolve {
+                mr,
+                thread_id,
+                resolved,
+                card,
+            })
+        }
+        ForgeOp::RetryJob => {
+            let job = act
+                .job
+                .filter(|&j| j > 0)
+                .ok_or_else(|| "retry_job needs `job`.".to_string())?;
+            let project = resolve_pipeline_project(core, path, act.pipeline, act.mr)?;
+            let title = match act.pipeline {
+                Some(p) => format!("retry job #{job} (pipeline #{p})"),
+                None => format!("retry job #{job}"),
+            };
+            let mut fields = serde_json::Map::new();
+            fields.insert("op".into(), json!("retry_job"));
+            fields.insert("repo".into(), json!(repo_path));
+            fields.insert("job".into(), json!(format!("#{job}")));
+            if let Some(p) = act.pipeline {
+                fields.insert("pipeline".into(), json!(format!("#{p}")));
+            }
+            Ok(Prepared::RetryJob {
+                project,
+                job,
+                card: forge_card(title, Value::Object(fields)),
+            })
+        }
+        ForgeOp::CancelPipeline => {
+            let pipeline = act
+                .pipeline
+                .filter(|&p| p > 0)
+                .ok_or_else(|| "cancel_pipeline needs `pipeline`.".to_string())?;
+            let project = resolve_pipeline_project(core, path, Some(pipeline), act.mr)?;
+            let card = forge_card(
+                format!("cancel pipeline #{pipeline}"),
+                json!({"op": "cancel_pipeline", "repo": repo_path, "pipeline": format!("#{pipeline}")}),
+            );
+            Ok(Prepared::CancelPipeline {
+                project,
+                pipeline,
+                card,
+            })
+        }
+        ForgeOp::RunPipeline => {
+            let project = core_forge::pipeline_project(core, path).map_err(|e| e.to_string())?;
+            let branch = match act.ref_.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(r) => r.to_string(),
+                None => detached_core::api::repo_status(core, repo_path)
+                    .map_err(|e| e.to_string())?
+                    .branch
+                    .ok_or_else(|| "HEAD is detached; pass `ref` to run_pipeline.".to_string())?,
+            };
+            let workflows =
+                core_forge::workflows(core, path, &project).map_err(|e| e.to_string())?;
+            let workflow = if workflows.is_empty() {
+                act.workflow.clone()
+            } else if let Some(want) = act.workflow.as_deref().filter(|w| !w.is_empty()) {
+                let picked = workflows
+                    .iter()
+                    .find(|w| w.id == want || w.name.eq_ignore_ascii_case(want))
+                    .map(|w| w.id.clone())
+                    .unwrap_or_else(|| want.to_string());
+                Some(picked)
+            } else if workflows.len() == 1 {
+                Some(workflows[0].id.clone())
+            } else {
+                let list = workflows
+                    .iter()
+                    .map(|w| format!("{} ({})", w.name, w.id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!("Specify `workflow`: {list}."));
+            };
+            let variables: Vec<(String, String)> = act
+                .variables
+                .as_ref()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            let mut fields = serde_json::Map::new();
+            fields.insert("op".into(), json!("run_pipeline"));
+            fields.insert("repo".into(), json!(repo_path));
+            fields.insert("ref".into(), json!(branch));
+            if let Some(wf) = &workflow {
+                fields.insert("workflow".into(), json!(wf));
+            }
+            if !variables.is_empty() {
+                fields.insert("variables".into(), json!(act.variables));
+            }
+            let card = forge_card(format!("run pipeline on {branch}"), Value::Object(fields));
+            Ok(Prepared::RunPipeline {
+                input: RunPipeline {
+                    project,
+                    branch,
+                    workflow,
+                    variables,
+                },
+                card,
+            })
+        }
+        ForgeOp::Approve => {
+            let mr = need_mr()?;
+            let m = core_forge::get_mr(core, path, mr).map_err(|e| e.to_string())?;
+            if m.state != MrState::Open {
+                return Err(format!("MR #{mr} is not open."));
+            }
+            let card = forge_card(
+                format!("approve MR #{mr}"),
+                json!({
+                    "op": "approve",
+                    "repo": repo_path,
+                    "mr": format!("#{mr}"),
+                    "title": m.title,
+                    "branches": format!("{} → {}", m.source_branch, m.target_branch),
+                    "head_sha": m.head_sha,
+                }),
+            );
+            Ok(Prepared::Approve {
+                mr,
+                head_sha: m.head_sha,
+                card,
+            })
+        }
+        ForgeOp::Merge => {
+            let mr = need_mr()?;
+            let m = core_forge::get_mr(core, path, mr).map_err(|e| e.to_string())?;
+            if m.state != MrState::Open {
+                return Err(format!("MR #{mr} is not open."));
+            }
+            if let Some(why) = &m.blocking {
+                return Err(format!("MR #{mr} cannot be merged: {why}."));
+            }
+            let method = m
+                .merge_methods
+                .first()
+                .cloned()
+                .unwrap_or(MergeMethod::Merge);
+            let delete_source_branch = m.can_delete_source_branch
+                && core_forge::delete_source_branch_on_merge(&core.get_settings());
+            let card = forge_card(
+                format!("merge MR #{mr}"),
+                json!({
+                    "op": "merge",
+                    "repo": repo_path,
+                    "mr": format!("#{mr}"),
+                    "title": m.title,
+                    "branches": format!("{} → {}", m.source_branch, m.target_branch),
+                    "method": method_name(&method),
+                    "delete_source_branch": delete_source_branch,
+                    "head_sha": m.head_sha,
+                }),
+            );
+            Ok(Prepared::Merge {
+                mr,
+                method,
+                delete_source_branch,
+                head_sha: m.head_sha,
+                card,
+            })
+        }
+    }
+}
+
+fn run_prepared(
+    core: &AppState,
+    repo_path: &str,
+    prep: Prepared,
+) -> std::result::Result<Value, String> {
+    let path = Path::new(repo_path);
+    match prep {
+        Prepared::OpenMr { input, source, .. } => {
+            core_forge::check_pushed(core, path).map_err(|e| e.to_string())?;
+            let mr = detached_core::api::create_mr_from(core, repo_path, &input, &source)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "id": mr.number,
+                "title": mr.title,
+                "url": mr.web_url,
+                "sourceBranch": mr.source_branch,
+                "targetBranch": mr.target_branch,
+                "draft": mr.draft,
+            }))
+        }
+        Prepared::CommentMr { mr, body, .. } => {
+            core_forge::mr_action(core, path, mr, &MrAction::Comment { body })
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "mr": mr}))
+        }
+        Prepared::CommentIssue { issue, body, .. } => {
+            core_forge::comment_issue(core, path, issue, &body).map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "issue": issue}))
+        }
+        Prepared::Reply {
+            mr, reply_to, body, ..
+        } => {
+            core_forge::mr_action(core, path, mr, &MrAction::Reply { reply_to, body })
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "mr": mr}))
+        }
+        Prepared::Resolve {
+            mr,
+            thread_id,
+            resolved,
+            ..
+        } => {
+            core_forge::mr_action(
+                core,
+                path,
+                mr,
+                &MrAction::Resolve {
+                    thread_id,
+                    resolved,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "mr": mr, "resolved": resolved}))
+        }
+        Prepared::RetryJob { project, job, .. } => {
+            core_forge::job_action(core, path, &project, job, JobAction::Retry)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "job": job}))
+        }
+        Prepared::CancelPipeline {
+            project, pipeline, ..
+        } => {
+            core_forge::pipeline_action(core, path, &project, pipeline, PipelineAction::Cancel)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "pipeline": pipeline}))
+        }
+        Prepared::RunPipeline { input, .. } => {
+            let p = core_forge::run_pipeline(core, path, &input).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "id": p.id,
+                "ref": p.ref_,
+                "sha": p.sha,
+                "url": p.web_url,
+            }))
+        }
+        Prepared::Approve { mr, head_sha, .. } => {
+            core_forge::mr_action(core, path, mr, &MrAction::Approve { head_sha })
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "mr": mr, "approved": true}))
+        }
+        Prepared::Merge {
+            mr,
+            method,
+            delete_source_branch,
+            head_sha,
+            ..
+        } => {
+            core_forge::mr_action(
+                core,
+                path,
+                mr,
+                &MrAction::Merge {
+                    method,
+                    delete_source_branch,
+                    auto_merge: false,
+                    head_sha,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "mr": mr,
+                "merged": true,
+                "deleteSourceBranch": delete_source_branch,
+            }))
+        }
+    }
+}
+
+pub(crate) fn act(
+    cx: &mut App,
+    who: &Identity,
+    me: Entity<Session>,
+    mut act: ForgeAct,
+) -> Task<std::result::Result<Value, String>> {
+    let (scope, defaults, at) = {
+        let s = me.read(cx);
+        (s.workspace().clone(), s.repos(cx), s.turn_at())
+    };
+    let Some(at) = at else {
+        return Task::ready(Err("The turn ended.".into()));
+    };
+    let resolved = match who.resolve_repo(&scope, Some(&defaults), act.repo.as_deref(), cx) {
+        Ok(r) if r.read_only => {
+            return Task::ready(Err(format!(
+                "{} is a read-only knowledge base repository.",
+                r.name
+            )));
+        }
+        Ok(r) => r,
+        Err(e) => return Task::ready(Err(e)),
+    };
+    let (repo_path, repo_name) = (resolved.path, resolved.name);
+    act.repo = Some(repo_path.clone());
+    let core = crate::core(cx).clone();
+    let (prep_path, prep_name, prep_act) = (repo_path.clone(), repo_name, act.clone());
+    let prepared = blocking::run(cx, move || {
+        prepare_act(&core, &prep_path, &prep_name, &prep_act)
+    });
+    cx.spawn(async move |cx| {
+        let prep = prepared.await?;
+        let card = prep.card();
+        let always_confirm = prep.always_confirm();
+        let on = prep.invalidation(repo_path.clone());
+        let (said, answer) = oneshot::channel();
+        let reply = Reply::new(move |a| _ = said.send(a));
+        cx.update(|cx| {
+            me.update(cx, |s, cx| {
+                if !s.same_turn(Some(at)) {
+                    return;
+                }
+                if always_confirm {
+                    s.ask_user(card, None, reply, cx);
+                } else {
+                    s.ask_action(card, None, reply, cx);
+                }
+            });
+        });
+        let answer = answer
+            .await
+            .map_err(|_| "The forge action request ended.".to_string())?;
+        match answer {
+            ReplyAnswer::Allow if cx.update(|cx| me.read(cx).same_turn(Some(at))) => {}
+            ReplyAnswer::Reject => return Err("Declined by the user.".into()),
+            _ => return Err("The turn ended before the forge action ran.".into()),
+        }
+        let core = cx.update(|cx| crate::core(cx).clone());
+        let exec_path = repo_path.clone();
+        let result = cx
+            .update(|cx| blocking::run(cx, move || run_prepared(&core, &exec_path, prep)))
+            .await;
+        if result.is_ok() {
+            cx.update(|cx| {
+                if let Some(on) = on {
+                    invalidate::publish(cx, &scope, [on].into());
+                }
+                me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+            });
+        }
+        result
+    })
 }
 
 #[cfg(test)]
@@ -672,6 +1296,128 @@ mod tests {
         assert_eq!(
             says(h(Some("a"), false, Some("up"))),
             "Remote up is not on a forge."
+        );
+    }
+
+    #[test]
+    fn open_mr_rechecks_branch_and_push_state_and_allows_fork_same_branch() {
+        let sb = Sandbox::new();
+        let forge = Forge::start().unwrap();
+        let repo = sb.path("repos/app");
+        std::fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q", "-b", "main"]);
+        sb.commit(&repo, "f", "x\n", "initial");
+        sb.git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("{}/group/app.git", forge.gitlab()),
+            ],
+        );
+        sb.git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "fork",
+                &format!("{}/fork/app.git", forge.gitlab()),
+            ],
+        );
+        sb.git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+        );
+        sb.git(
+            &repo,
+            &["switch", "-c", "feature", "--track", "origin/feature"],
+        );
+        forge.reset(Seed {
+            user: "tester".into(),
+            projects: vec![
+                Project {
+                    forge: Kind::Gitlab,
+                    path: "group/app".into(),
+                    default_branch: "main".into(),
+                    mrs: vec![],
+                    pipelines: vec![],
+                    issues: vec![],
+                    git: None,
+                },
+                Project {
+                    forge: Kind::Gitlab,
+                    path: "fork/app".into(),
+                    default_branch: "main".into(),
+                    mrs: vec![],
+                    pipelines: vec![],
+                    issues: vec![],
+                    git: None,
+                },
+            ],
+        });
+        api::save_account(
+            &sb.state,
+            AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                base_url: forge.gitlab(),
+                username: "tester".into(),
+                label: "GitLab".into(),
+                token: Some("gitlab-token".into()),
+            },
+        )
+        .unwrap();
+
+        let path = repo.display().to_string();
+        let open_act = |title: &str, target: Option<&str>| ForgeAct {
+            op: ForgeOp::OpenMr,
+            repo: None,
+            mr: None,
+            issue: None,
+            thread: None,
+            pipeline: None,
+            job: None,
+            title: Some(title.into()),
+            description: None,
+            target: target.map(String::from),
+            draft: None,
+            body: None,
+            ref_: None,
+            workflow: None,
+            variables: None,
+        };
+
+        // Unpushed commit added while waiting for confirmation is rejected on execute.
+        let prep = prepare_act(&sb.state, &path, "app", &open_act("Feat", None)).unwrap();
+        sb.commit(&repo, "g", "y\n", "unpushed");
+        let err = run_prepared(&sb.state, &path, prep).unwrap_err();
+        assert!(err.contains("unpushed"), "{err}");
+        assert!(forge.writes().is_empty());
+
+        // Switching to another pushed branch while waiting is rejected on execute.
+        sb.git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+        );
+        let prep = prepare_act(&sb.state, &path, "app", &open_act("Feat", None)).unwrap();
+        sb.git(&repo, &["update-ref", "refs/remotes/origin/other", "HEAD"]);
+        sb.git(&repo, &["switch", "-c", "other", "--track", "origin/other"]);
+        let err = run_prepared(&sb.state, &path, prep).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert!(forge.writes().is_empty());
+
+        // Fork MR with the same branch name as target (`fork/app:main` -> `group/app:main`) is allowed.
+        sb.git(&repo, &["update-ref", "refs/remotes/fork/main", "HEAD"]);
+        sb.git(&repo, &["switch", "-C", "main", "--track", "fork/main"]);
+        assert!(
+            prepare_act(
+                &sb.state,
+                &path,
+                "app",
+                &open_act("From fork", Some("main"))
+            )
+            .is_ok()
         );
     }
 }

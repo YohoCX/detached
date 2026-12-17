@@ -1628,3 +1628,274 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
         .collect();
     assert_eq!(keys, ["DET-101", "DET-102"]);
 }
+
+#[gpui::test]
+fn forge_reads_return_mr_threads_diff_issue_and_pipeline_job_logs(cx: &mut TestAppContext) {
+    use detached_core::types::MrAction;
+    use detached_forge_fake::{
+        Comment as FakeComment, Issue as FakeIssue, Job as FakeJob, Pipeline as FakePipeline,
+        Status as FakeStatus,
+    };
+
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let repo = sb.path("repos/app");
+    std::fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q", "-b", "main"]);
+    let base = sb.commit(&repo, "lib.rs", "fn a() {}\n", "initial");
+    sb.git(&repo, &["checkout", "-q", "-b", "feature"]);
+    let head = sb.commit(&repo, "lib.rs", "fn a() {}\nfn b() {}\n", "add b");
+    sb.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{}/group/app.git", forge.gitlab()),
+        ],
+    );
+    sb.git(&repo, &["update-ref", "refs/remotes/origin/feature", &head]);
+    sb.git(
+        &repo,
+        &["branch", "--set-upstream-to=origin/feature", "feature"],
+    );
+
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: ForgeKind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![Mr {
+                number: 1,
+                title: "Add b".into(),
+                description: "Adds helper b".into(),
+                author: "alice".into(),
+                state: MrState::Open,
+                draft: false,
+                source_branch: "feature".into(),
+                target_branch: "main".into(),
+                base_sha: base.clone(),
+                head_sha: head.clone(),
+                source: None,
+            }],
+            pipelines: vec![FakePipeline {
+                id: 50,
+                r#ref: "feature".into(),
+                sha: head.clone(),
+                status: FakeStatus::Failed,
+                jobs: vec![
+                    FakeJob {
+                        id: 51,
+                        name: "lint".into(),
+                        stage: "check".into(),
+                        status: FakeStatus::Success,
+                        log: "lint ok\n".into(),
+                    },
+                    FakeJob {
+                        id: 52,
+                        name: "test".into(),
+                        stage: "test".into(),
+                        status: FakeStatus::Failed,
+                        log: "\x1b[32mline1\x1b[0m\nline2\n\x1b[31mFAIL: assertion\x1b[0m\n".into(),
+                    },
+                ],
+                source: Some("push".into()),
+            }],
+            issues: vec![FakeIssue {
+                number: 9,
+                title: "Fix panic".into(),
+                description: "Repro steps".into(),
+                author: "carol".into(),
+                comments: vec![FakeComment {
+                    author: "dave".into(),
+                    body: "Confirmed".into(),
+                }],
+            }],
+            git: None,
+        }],
+    });
+    forge.set_mr_meta(
+        ForgeKind::Gitlab,
+        "group/app",
+        1,
+        vec!["urgent".into()],
+        false,
+        Some(2),
+    );
+    forge.set_issue_meta(
+        ForgeKind::Gitlab,
+        "group/app",
+        9,
+        Some("opened".into()),
+        vec!["bug".into()],
+    );
+    api::save_account(
+        &sb.state,
+        AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: forge.gitlab(),
+            username: "tester".into(),
+            label: "GitLab".into(),
+            token: Some("gitlab-token".into()),
+        },
+    )
+    .unwrap();
+    let path = repo.display().to_string();
+    api::mr_action(
+        &sb.state,
+        &path,
+        1,
+        &MrAction::LineComment {
+            body: "Rename b".into(),
+            path: "lib.rs".into(),
+            old_path: "lib.rs".into(),
+            old_line: None,
+            new_line: Some(2),
+            base_sha: base.clone(),
+            start_sha: base.clone(),
+            head_sha: head.clone(),
+        },
+    )
+    .unwrap();
+    api::mr_action(
+        &sb.state,
+        &path,
+        1,
+        &MrAction::Approve {
+            head_sha: head.clone(),
+        },
+    )
+    .unwrap();
+
+    let Sandbox { dir: _dir, state } = sb;
+    state
+        .add_folder(None, repo.parent().unwrap().display().to_string())
+        .unwrap();
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| Workspace::get(cx).current().is_some());
+    let path = cx.read(|cx| Workspace::get(cx).current().unwrap().to_string());
+    let who = Identity::of(Kind::Chat, &path);
+
+    let q = format!(
+        r#"{{ repo(path: {path:?}) {{
+            mr(number: 1) {{
+                id title description state draft sourceBranch targetBranch mergeable conflicts
+                approvals {{ by required }} labels
+                threads {{ id resolved path line notes {{ author body created }} }}
+                pipelines {{ id status ref sha url created
+                    jobs {{ id name stage status duration log }} }}
+                diff(limit: 40) {{ text nextOffset complete base head }}
+            }}
+            issue(number: 9) {{ number title body state labels comments {{ author body created }} }}
+            pipelines(all: true) {{ id status jobs {{ id name log(tail: 2) p: log(page: 1) }} }}
+        }} }}"#
+    );
+    let out = ask(cx, &who, &q);
+    assert!(out.get("errors").is_none(), "{out}");
+    let r = &out["data"]["repo"];
+    let mr = &r["mr"];
+    assert_eq!(mr["description"], "Adds helper b");
+    assert_eq!(mr["sourceBranch"], "feature");
+    assert_eq!(mr["targetBranch"], "main");
+    assert_eq!(mr["draft"], false);
+    assert_eq!(mr["mergeable"], true);
+    assert_eq!(mr["conflicts"], false);
+    assert_eq!(mr["approvals"], json!({"by": ["tester"], "required": 2}));
+    assert_eq!(mr["labels"], json!(["urgent"]));
+    let thread = &mr["threads"][0];
+    assert_eq!(thread["resolved"], false);
+    assert_eq!(thread["path"], "lib.rs");
+    assert_eq!(thread["line"], 2);
+    assert_eq!(thread["notes"][0]["body"], "Rename b");
+
+    let jobs = mr["pipelines"][0]["jobs"].as_array().unwrap();
+    let lint = jobs.iter().find(|j| j["name"] == "lint").unwrap();
+    let test = jobs.iter().find(|j| j["name"] == "test").unwrap();
+    assert_eq!(
+        lint["log"],
+        Value::Null,
+        "non-failed job log is null by default"
+    );
+    assert_eq!(
+        test["log"], "line1\nline2\nFAIL: assertion",
+        "failed job log strips ANSI"
+    );
+
+    let diff1 = &mr["diff"];
+    assert_eq!(diff1["complete"], false);
+    let next = diff1["nextOffset"].as_u64().unwrap();
+    let q2 = format!(
+        r#"{{ repo(path: {path:?}) {{ mr(number: 1) {{ diff(offset: {next}) {{ text nextOffset complete }} }} }} }}"#
+    );
+    let out2 = ask(cx, &who, &q2);
+    let diff2 = &out2["data"]["repo"]["mr"]["diff"];
+    assert_eq!(diff2["complete"], true);
+    let full = format!(
+        "{}{}",
+        diff1["text"].as_str().unwrap(),
+        diff2["text"].as_str().unwrap()
+    );
+    assert!(full.contains("+fn b() {}"), "{full}");
+
+    let issue = &r["issue"];
+    assert_eq!(issue["title"], "Fix panic");
+    assert_eq!(issue["body"], "Repro steps");
+    assert_eq!(issue["state"], "open");
+    assert_eq!(issue["labels"], json!(["bug"]));
+    assert_eq!(issue["comments"][0]["body"], "Confirmed");
+
+    let p_jobs = r["pipelines"][0]["jobs"].as_array().unwrap();
+    let test_p = p_jobs.iter().find(|j| j["name"] == "test").unwrap();
+    assert_eq!(test_p["log"], "line2\nFAIL: assertion");
+    assert_eq!(test_p["p"], "line1\nline2\nFAIL: assertion");
+
+    // Subject scoping: a participant for MR 2 cannot read MR 1.
+    let other = ask(
+        cx,
+        &Identity::subject(&path, Some(2)),
+        &format!(r#"{{ repo(path: {path:?}) {{ mr(number: 1) {{ id }} }} }}"#),
+    );
+    assert_eq!(other["data"]["repo"]["mr"], Value::Null);
+}
+
+#[test]
+fn only_trusted_chats_may_use_forge() {
+    use detached_core::host::{ForgeAct, ForgeOp};
+
+    let act = Act::Forge(Box::new(ForgeAct {
+        op: ForgeOp::Reply,
+        repo: Some("/r".into()),
+        mr: Some(1),
+        issue: None,
+        thread: Some("t1".into()),
+        pipeline: None,
+        job: None,
+        title: None,
+        description: None,
+        target: None,
+        draft: None,
+        body: Some("Fixed".into()),
+        ref_: None,
+        workflow: None,
+        variables: None,
+    }));
+    assert_eq!(Identity::of(Kind::Chat, "/r").may(&act), Ok(()));
+    let scope = Scope {
+        run: "r1".into(),
+        participant: "bugs".into(),
+        finding: None,
+    };
+    for who in [
+        Identity::of(Kind::Untrusted, "/r"),
+        Identity::of(Kind::Verifier, "/r"),
+        Identity::of(Kind::Draft, "/r"),
+        Identity::subject("/r", Some(1)),
+        Identity::participant("/r", scope, &["forge"]),
+        Identity::owner(),
+        Identity::fix(),
+    ] {
+        assert!(who.may(&act).is_err(), "{who:?}");
+    }
+}

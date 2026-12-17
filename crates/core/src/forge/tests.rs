@@ -1869,3 +1869,49 @@ fn issues_come_with_their_comments_and_without_gitlab_s_system_notes() {
         ("Please", "bob")
     );
 }
+
+#[test]
+fn strip_ansi_cleans_escapes_carriage_returns_and_gitlab_sections() {
+    let raw = "\x1b[0Ksection_start:1700000000:step\r\x1b[0K\x1b[32mStep\x1b[0m\n\
+               10%\r50%\r100% done\n\
+               \x1b]8;;https://ex.com\x1b\\link\x1b]8;;\x1b\\ \x1b[1;31mFAIL\x1b[0m\r\n\
+               \x1b[0Ksection_end:1700000001:step\r\x1b[0K\n";
+    assert_eq!(strip_ansi(raw), "Step\n100% done\nlink FAIL");
+}
+
+#[test]
+fn issue_comments_and_metadata_work_on_gitlab_and_github() {
+    let t = gitlab(vec![
+        get(
+            &format!("{GL}/issues/3"),
+            json!({"iid": 3, "title": "Bug", "description": "Details", "state": "opened",
+                "labels": ["bug", "p1"], "web_url": "u", "author": {"username": "ann"}}),
+        ),
+        get(&format!("{GL}/issues/3/notes"), json!([])),
+        route(&format!("POST {GL}/issues/3/notes"), 201, json!({"id": 7})),
+    ]);
+    let i = get_issue(&t.sb.state, &t.repo, 3).unwrap();
+    assert_eq!(i.state, "open");
+    assert_eq!(i.labels, ["bug", "p1"]);
+    comment_issue(&t.sb.state, &t.repo, 3, "Looking into it").unwrap();
+    assert_eq!(t.fake.writes()[0].2, json!({"body": "Looking into it"}));
+
+    let t = github(vec![
+        get(
+            &format!("{GH}/issues/4"),
+            json!({"number": 4, "title": "Crash", "body": "Boom", "state": "closed",
+                "labels": [{"name": "crash"}], "html_url": "u", "user": {"login": "bob"}}),
+        ),
+        get(&format!("{GH}/issues/4/comments"), json!([])),
+        route(
+            &format!("POST {GH}/issues/4/comments"),
+            201,
+            json!({"id": 8}),
+        ),
+    ]);
+    let i = get_issue(&t.sb.state, &t.repo, 4).unwrap();
+    assert_eq!(i.state, "closed");
+    assert_eq!(i.labels, ["crash"]);
+    comment_issue(&t.sb.state, &t.repo, 4, "Fixed").unwrap();
+    assert_eq!(t.fake.writes()[0].2, json!({"body": "Fixed"}));
+}

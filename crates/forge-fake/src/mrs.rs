@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::http::{Reply, Req, decode, paged};
-use crate::{Issue, Job, Kind, Mr, MrState, Pipeline, State, Status, ghe};
+use crate::{Comment, Issue, Job, Kind, Mr, MrState, Pipeline, State, Status, ghe};
 
 pub(crate) const T: &str = "2026-10-01T10:00:00Z";
 
@@ -18,6 +18,15 @@ pub(crate) struct Live {
     /// Resolved thread ids.
     pub resolved: Vec<String>,
     pub auto_merge: bool,
+    pub labels: Vec<String>,
+    pub conflicts: bool,
+    pub approvals_required: Option<u32>,
+}
+
+#[derive(Default)]
+pub(crate) struct IssueMeta {
+    pub state: Option<String>,
+    pub labels: Vec<String>,
 }
 
 /// A comment: its own thread (the note id) unless it replies or starts a review thread.
@@ -45,10 +54,22 @@ static SEEDED: Live = Live {
     notes: Vec::new(),
     resolved: Vec::new(),
     auto_merge: false,
+    labels: Vec::new(),
+    conflicts: false,
+    approvals_required: None,
+};
+
+static SEEDED_ISSUE: IssueMeta = IssueMeta {
+    state: None,
+    labels: Vec::new(),
 };
 
 fn live(s: &State, p: usize, n: u64) -> &Live {
     s.live.get(&(p, n)).unwrap_or(&SEEDED)
+}
+
+fn issue_meta(s: &State, p: usize, n: u64) -> &IssueMeta {
+    s.issue_meta.get(&(p, n)).unwrap_or(&SEEDED_ISSUE)
 }
 
 /// Routes outside the APIs (`/__append`, `/__blob`, a seeded repo's git files): no auth, not recorded.
@@ -312,13 +333,24 @@ pub(crate) fn gitlab(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Re
             comments(&issue(s, p, n)?, true),
             None,
         )),
+        ("POST", ["issues", n, "notes"]) => {
+            let (id, author, body) = add_issue_comment(s, p, n, req)?;
+            Some(Reply::json(
+                201,
+                json!({ "id": id, "body": body, "author": { "username": author }, "created_at": T, "system": false }),
+            ))
+        }
         ("GET", ["merge_requests", n, "approvals"]) => {
-            let by = &live(s, p, mr(s, p, n)?.number).approved_by;
+            let l = live(s, p, mr(s, p, n)?.number);
+            let by = &l.approved_by;
             let users: Vec<_> = by
                 .iter()
                 .map(|u| json!({ "user": { "username": u } }))
                 .collect();
-            let v = json!({ "approved": !by.is_empty(), "user_has_approved": by.contains(&s.user), "approved_by": users });
+            let mut v = json!({ "approved": !by.is_empty(), "user_has_approved": by.contains(&s.user), "approved_by": users });
+            if let Some(req_n) = l.approvals_required {
+                v["approvals_required"] = json!(req_n);
+            }
             Some(Reply::json(200, v))
         }
         ("POST", ["merge_requests", n, verb @ ("approve" | "unapprove")]) => {
@@ -590,6 +622,13 @@ pub(crate) fn ghe(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Reply
             let general = l.notes.iter().filter(|x| x.thread == x.id.to_string());
             let list = general.map(gh_comment).collect();
             Some(paged(&s.origin, req, list, None))
+        }
+        ("POST", ["issues", n, "comments"]) if mr(s, p, n).is_none() => {
+            let (id, author, body) = add_issue_comment(s, p, n, req)?;
+            Some(Reply::json(
+                201,
+                json!({ "id": id, "node_id": format!("IC_{id}"), "body": body, "user": { "login": author }, "created_at": T }),
+            ))
         }
         ("POST", ["issues", n, "comments"]) => {
             let id = note(s, p, n, None, req, None)?;
@@ -984,9 +1023,11 @@ fn gh_node(s: &State, p: usize, m: &Mr) -> Value {
 
 fn gl_mr(s: &State, p: usize, m: &Mr) -> Value {
     let open = m.state == MrState::Open;
-    let status = match (open, m.draft) {
-        (false, _) => "not_open",
-        (_, true) => "draft_status",
+    let l = live(s, p, m.number);
+    let status = match (open, m.draft, l.conflicts) {
+        (false, ..) => "not_open",
+        (_, true, _) => "draft_status",
+        (_, _, true) => "conflict",
         _ => "mergeable",
     };
     let title = match m.draft {
@@ -1001,8 +1042,8 @@ fn gl_mr(s: &State, p: usize, m: &Mr) -> Value {
         "work_in_progress": m.draft, "author": { "username": m.author },
         "source_branch": m.source_branch, "target_branch": m.target_branch,
         "source_project_id": fork(s, p, m).map(|i| i + 1), "target_project_id": p + 1, "sha": m.head_sha, "diff_refs": diff,
-        "labels": [], "reviewers": [], "detailed_merge_status": status,
-        "merge_when_pipeline_succeeds": live(s, p, m.number).auto_merge, "head_pipeline": pl,
+        "labels": l.labels, "reviewers": [], "has_conflicts": l.conflicts, "detailed_merge_status": status,
+        "merge_when_pipeline_succeeds": l.auto_merge, "head_pipeline": pl,
         "web_url": format!("{}/-/merge_requests/{}", web(s, p, "gitlab"), m.number),
         "created_at": T, "updated_at": T,
     })
@@ -1014,20 +1055,23 @@ fn gh_pr(s: &State, p: usize, m: &Mr) -> Value {
         m.state == MrState::Merged,
         ghe::repo(s, p),
     );
-    let mergeable = match (open, m.draft) {
-        (false, _) => "unknown",
-        (_, true) => "draft",
+    let l = live(s, p, m.number);
+    let mergeable = match (open, m.draft, l.conflicts) {
+        (false, ..) => "unknown",
+        (_, true, _) => "draft",
+        (_, _, true) => "dirty",
         _ => "clean",
     };
+    let labels: Vec<_> = l.labels.iter().map(|n| json!({ "name": n })).collect();
     json!({
         "id": (p as u64 + 1) * 1000 + m.number, "node_id": format!("PR_{}_{}", p + 1, m.number),
         "number": m.number, "title": m.title, "body": m.description, "state": gh_state(m),
         "merged": merged, "merged_at": merged.then_some(T), "draft": m.draft,
-        "user": { "login": m.author }, "labels": [], "requested_reviewers": [], "assignees": [],
+        "user": { "login": m.author }, "labels": labels, "requested_reviewers": [], "assignees": [],
         "head": { "ref": m.source_branch, "sha": m.head_sha, "repo": fork(s, p, m).map(|i| ghe::repo(s, i)) },
         "base": { "ref": m.target_branch, "sha": m.base_sha, "repo": repo },
-        "mergeable": open.then_some(true), "mergeable_state": mergeable,
-        "auto_merge": live(s, p, m.number).auto_merge.then(|| json!({ "merge_method": "merge" })),
+        "mergeable": open.then_some(!l.conflicts), "mergeable_state": mergeable,
+        "auto_merge": l.auto_merge.then(|| json!({ "merge_method": "merge" })),
         "html_url": format!("{}/pull/{}", web(s, p, "ghe"), m.number),
         "created_at": T, "updated_at": T,
     })
@@ -1050,17 +1094,39 @@ fn issue(s: &State, p: usize, n: &str) -> Option<Issue> {
     s.projects[p].issues.iter().find(|i| i.number == n).cloned()
 }
 
+fn add_issue_comment(
+    s: &mut State,
+    p: usize,
+    n: &str,
+    req: &Req,
+) -> Option<(usize, String, String)> {
+    let n: u64 = n.parse().ok()?;
+    let author = s.user.clone();
+    let body = req.body["body"].as_str().unwrap_or_default().to_string();
+    let issue = s.projects[p].issues.iter_mut().find(|i| i.number == n)?;
+    issue.comments.push(Comment {
+        author: author.clone(),
+        body: body.clone(),
+    });
+    Some((issue.comments.len(), author, body))
+}
+
 fn gh_issue(s: &State, p: usize, i: &Issue) -> Value {
+    let meta = issue_meta(s, p, i.number);
+    let labels: Vec<_> = meta.labels.iter().map(|n| json!({ "name": n })).collect();
     json!({
-        "number": i.number, "title": i.title, "body": i.description, "state": "open",
+        "number": i.number, "title": i.title, "body": i.description,
+        "state": meta.state.as_deref().unwrap_or("open"), "labels": labels,
         "user": { "login": i.author }, "created_at": T, "updated_at": T,
         "html_url": format!("{}/issues/{}", web(s, p, "ghe"), i.number),
     })
 }
 
 fn gl_issue(s: &State, p: usize, i: &Issue) -> Value {
+    let meta = issue_meta(s, p, i.number);
     json!({
-        "iid": i.number, "title": i.title, "description": i.description, "state": "opened",
+        "iid": i.number, "title": i.title, "description": i.description,
+        "state": meta.state.as_deref().unwrap_or("opened"), "labels": meta.labels,
         "author": { "username": i.author }, "created_at": T, "updated_at": T,
         "web_url": format!("{}/-/issues/{}", web(s, p, "gitlab"), i.number),
     })

@@ -108,7 +108,7 @@ impl Identity {
         match kind {
             Kind::Chat => Identity {
                 can: &[
-                    "proc", "define", "gate", "send", "watch", "council", "title",
+                    "proc", "define", "gate", "send", "watch", "council", "title", "forge",
                 ],
                 repo: (!repo.is_empty()).then(|| repo.into()),
                 ..Identity::owner()
@@ -205,6 +205,9 @@ impl Identity {
     pub fn may(&self, act: &Act) -> std::result::Result<(), String> {
         if matches!(act, Act::Council(_)) && self.subject.is_some() {
             return Err("A Council participant cannot start a Council.".into());
+        }
+        if matches!(act, Act::Forge(_)) && (self.subject.is_some() || self.council.is_some()) {
+            return Err("This session cannot use forge.".into());
         }
         if !self.can.contains(&act.name()) {
             return Err(format!("This session cannot {}.", act.name()));
@@ -468,6 +471,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
         gate_logs: who.subject.is_none(),
+        subject_mr: who.subject.as_ref().map(|s| s.mr),
     }
 }
 

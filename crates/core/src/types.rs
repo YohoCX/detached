@@ -529,6 +529,10 @@ pub struct MergeRequest {
     pub approved_by: Vec<String>,
     /// Approved by the account itself.
     pub approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals_required: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_conflicts: bool,
     /// Why it cannot be merged now; None when it can.
     pub blocking: Option<String>,
     pub merge_methods: Vec<MergeMethod>,
@@ -579,6 +583,10 @@ pub struct Issue {
     pub title: String,
     /// Markdown.
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
     pub author: String,
     pub web_url: String,
     pub notes: Vec<Note>,

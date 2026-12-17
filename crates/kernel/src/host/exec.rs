@@ -7,11 +7,15 @@ use std::sync::{Arc, LazyLock};
 use detached_core::council::tree;
 use detached_core::docs::{Doc, Docs, Kind as DocKind, Section};
 use detached_core::env::Env;
+use detached_core::forge;
 use detached_core::playbooks;
 use detached_core::processes::{Agents, gate};
 use detached_core::skills::{Skill, Source};
 use detached_core::state::AppState;
-use detached_core::types::{FileChange, MergeRequest, MrState, RepoInfo, RepoStatus};
+use detached_core::types::{
+    FileChange, Issue, MergeRequest, MrState, Pipeline, PipelineStatus, Project, Provider,
+    RepoInfo, RepoStatus, Thread,
+};
 use graphql_parser::Pos;
 use graphql_parser::query::{
     Definition, Document, OperationDefinition, Selection, SelectionSet, Value as Gql, parse_query,
@@ -26,6 +30,9 @@ const SDL: &str = include_str!("schema.graphql");
 const DEPTH: usize = 8;
 const SIZE: usize = 256 * 1024;
 const LOG_LINES: usize = 100;
+const JOB_LOG_LINES: usize = 200;
+const PAGE_BYTES: usize = 32 * 1024;
+const DIFF_MAX_BYTES: usize = 128 * 1024;
 
 static SCHEMA: LazyLock<schema::Document<'static, &'static str>> =
     LazyLock::new(|| parse_schema(SDL).expect("the SDL parses"));
@@ -45,6 +52,8 @@ pub struct Snap {
     pub env: Option<Env>,
     pub core: Option<Arc<AppState>>,
     pub gate_logs: bool,
+    /// When set, limits `Repo.mr(number)` to that MR alone (Some(None) hides all MRs).
+    pub subject_mr: Option<Option<u64>>,
     /// The asking session's messages, and the ids of the others in its group.
     pub inbox: Arc<Inbox>,
     pub group: Vec<String>,
@@ -127,6 +136,7 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
         needs: RefCell::default(),
         available: OnceCell::new(),
         mission: OnceCell::new(),
+        full_mrs: RefCell::default(),
         errors: RefCell::default(),
         read: RefCell::default(),
         size: Cell::new(r#"{"data":}"#.len()),
@@ -164,6 +174,7 @@ struct Ctx<'a> {
     needs: RefCell<Vec<Need>>,
     available: OnceCell<Result<Vec<RepoInfo>, String>>,
     mission: OnceCell<Result<Value, String>>,
+    full_mrs: RefCell<HashMap<(String, u64), MergeRequest>>,
     errors: RefCell<Vec<Value>>,
     read: RefCell<ReadOffsets>,
     shadowed: HashSet<Pos>,
@@ -178,7 +189,6 @@ enum Node<'a> {
     Repo(&'a RepoSnap),
     Status(&'a RepoStatus, &'a str),
     File(&'a FileChange, &'a RepoStatus, &'a str),
-    Mr(&'a MergeRequest),
     Session(&'a SessionSnap),
     Skill(&'a Skill),
     /// A doc's section, or the whole doc.
@@ -592,6 +602,9 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         )))
     }),
     ("Repo", "mrs", |c, n, a| c.mrs(n.repo(), word(a, "state"))),
+    ("Repo", "mr", |c, n, a| c.repo_mr(n.repo(), a)),
+    ("Repo", "issue", |c, n, a| c.repo_issue(n.repo(), a)),
+    ("Repo", "pipelines", |c, n, a| c.repo_pipelines(n.repo(), a)),
     ("Repo", "skills", |c, n, _| c.skills(n.repo())),
     ("Repo", "docs", |c, n, a| c.docs(n.repo(), text(a, "query"))),
     ("Repo", "processes", |c, n, _| c.processes(n.repo())),
@@ -656,14 +669,185 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         val(&status.head)
     }),
     ("MergeRequest", "id", |_, n, _| {
-        val(n.mr().number.to_string())
+        Ok(Out::Value(n.row()["id"].clone()))
     }),
-    ("MergeRequest", "title", |_, n, _| val(&n.mr().title)),
+    ("MergeRequest", "title", |_, n, _| {
+        Ok(Out::Value(n.row()["title"].clone()))
+    }),
+    ("MergeRequest", "description", |c, n, _| {
+        c.mr_field(n.row(), "description")
+    }),
     ("MergeRequest", "state", |_, n, _| {
-        val(mr_state(&n.mr().state))
+        Ok(Out::Value(n.row()["state"].clone()))
     }),
-    ("MergeRequest", "author", |_, n, _| val(&n.mr().author)),
-    ("MergeRequest", "url", |_, n, _| val(&n.mr().web_url)),
+    ("MergeRequest", "draft", |_, n, _| {
+        Ok(Out::Value(n.row()["draft"].clone()))
+    }),
+    ("MergeRequest", "author", |_, n, _| {
+        Ok(Out::Value(n.row()["author"].clone()))
+    }),
+    ("MergeRequest", "sourceBranch", |_, n, _| {
+        Ok(Out::Value(n.row()["sourceBranch"].clone()))
+    }),
+    ("MergeRequest", "targetBranch", |_, n, _| {
+        Ok(Out::Value(n.row()["targetBranch"].clone()))
+    }),
+    ("MergeRequest", "mergeable", |c, n, _| {
+        c.mr_field(n.row(), "mergeable")
+    }),
+    ("MergeRequest", "conflicts", |c, n, _| {
+        c.mr_field(n.row(), "conflicts")
+    }),
+    ("MergeRequest", "blocking", |c, n, _| {
+        c.mr_field(n.row(), "blocking")
+    }),
+    ("MergeRequest", "approvals", |c, n, _| {
+        Ok(Out::Row(c.mr_row_full(n.row())?["approvals"].clone()))
+    }),
+    ("MergeRequest", "labels", |c, n, _| {
+        c.mr_field(n.row(), "labels")
+    }),
+    ("MergeRequest", "url", |_, n, _| {
+        Ok(Out::Value(n.row()["url"].clone()))
+    }),
+    ("MergeRequest", "threads", |c, n, _| c.mr_threads(n.row())),
+    ("MergeRequest", "pipelines", |c, n, _| {
+        c.mr_pipelines(n.row())
+    }),
+    ("MergeRequest", "diff", |c, n, a| c.mr_diff(n.row(), a)),
+    ("Approvals", "by", |_, n, _| {
+        Ok(Out::Value(n.row()["by"].clone()))
+    }),
+    ("Approvals", "required", |_, n, _| {
+        Ok(Out::Value(n.row()["required"].clone()))
+    }),
+    ("MrThread", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("MrThread", "resolved", |_, n, _| {
+        Ok(Out::Value(n.row()["resolved"].clone()))
+    }),
+    ("MrThread", "resolvable", |_, n, _| {
+        Ok(Out::Value(n.row()["resolvable"].clone()))
+    }),
+    ("MrThread", "path", |_, n, _| {
+        Ok(Out::Value(n.row()["path"].clone()))
+    }),
+    ("MrThread", "line", |_, n, _| {
+        Ok(Out::Value(n.row()["line"].clone()))
+    }),
+    ("MrThread", "outdated", |_, n, _| {
+        Ok(Out::Value(n.row()["outdated"].clone()))
+    }),
+    ("MrThread", "notes", |_, n, _| {
+        Ok(Out::Rows(
+            n.row()["notes"].as_array().cloned().unwrap_or_default(),
+        ))
+    }),
+    ("MrNote", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("MrNote", "author", |_, n, _| {
+        Ok(Out::Value(n.row()["author"].clone()))
+    }),
+    ("MrNote", "body", |_, n, _| {
+        Ok(Out::Value(n.row()["body"].clone()))
+    }),
+    ("MrNote", "created", |_, n, _| {
+        Ok(Out::Value(n.row()["created"].clone()))
+    }),
+    ("MrDiff", "path", |_, n, _| {
+        Ok(Out::Value(n.row()["path"].clone()))
+    }),
+    ("MrDiff", "text", |_, n, _| {
+        Ok(Out::Value(n.row()["text"].clone()))
+    }),
+    ("MrDiff", "nextOffset", |_, n, _| {
+        Ok(Out::Value(n.row()["nextOffset"].clone()))
+    }),
+    ("MrDiff", "complete", |_, n, _| {
+        Ok(Out::Value(n.row()["complete"].clone()))
+    }),
+    ("MrDiff", "repo", |_, n, _| {
+        Ok(Out::Value(n.row()["repo"].clone()))
+    }),
+    ("MrDiff", "base", |_, n, _| {
+        Ok(Out::Value(n.row()["base"].clone()))
+    }),
+    ("MrDiff", "head", |_, n, _| {
+        Ok(Out::Value(n.row()["head"].clone()))
+    }),
+    ("Issue", "number", |_, n, _| {
+        Ok(Out::Value(n.row()["number"].clone()))
+    }),
+    ("Issue", "title", |_, n, _| {
+        Ok(Out::Value(n.row()["title"].clone()))
+    }),
+    ("Issue", "body", |_, n, _| {
+        Ok(Out::Value(n.row()["body"].clone()))
+    }),
+    ("Issue", "state", |_, n, _| {
+        Ok(Out::Value(n.row()["state"].clone()))
+    }),
+    ("Issue", "author", |_, n, _| {
+        Ok(Out::Value(n.row()["author"].clone()))
+    }),
+    ("Issue", "labels", |_, n, _| {
+        Ok(Out::Value(n.row()["labels"].clone()))
+    }),
+    ("Issue", "url", |_, n, _| {
+        Ok(Out::Value(n.row()["url"].clone()))
+    }),
+    ("Issue", "comments", |_, n, _| {
+        Ok(Out::Rows(
+            n.row()["comments"].as_array().cloned().unwrap_or_default(),
+        ))
+    }),
+    ("IssueComment", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("IssueComment", "author", |_, n, _| {
+        Ok(Out::Value(n.row()["author"].clone()))
+    }),
+    ("IssueComment", "body", |_, n, _| {
+        Ok(Out::Value(n.row()["body"].clone()))
+    }),
+    ("IssueComment", "created", |_, n, _| {
+        Ok(Out::Value(n.row()["created"].clone()))
+    }),
+    ("Pipeline", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("Pipeline", "status", |_, n, _| {
+        Ok(Out::Value(n.row()["status"].clone()))
+    }),
+    ("Pipeline", "ref", |_, n, _| {
+        Ok(Out::Value(n.row()["ref"].clone()))
+    }),
+    ("Pipeline", "sha", |_, n, _| {
+        Ok(Out::Value(n.row()["sha"].clone()))
+    }),
+    ("Pipeline", "url", |_, n, _| {
+        Ok(Out::Value(n.row()["url"].clone()))
+    }),
+    ("Pipeline", "created", |_, n, _| {
+        Ok(Out::Value(n.row()["created"].clone()))
+    }),
+    ("Pipeline", "jobs", |c, n, _| c.pipeline_jobs(n.row())),
+    ("Job", "id", |_, n, _| Ok(Out::Value(n.row()["id"].clone()))),
+    ("Job", "name", |_, n, _| {
+        Ok(Out::Value(n.row()["name"].clone()))
+    }),
+    ("Job", "stage", |_, n, _| {
+        Ok(Out::Value(n.row()["stage"].clone()))
+    }),
+    ("Job", "status", |_, n, _| {
+        Ok(Out::Value(n.row()["status"].clone()))
+    }),
+    ("Job", "duration", |_, n, _| {
+        Ok(Out::Value(n.row()["duration"].clone()))
+    }),
+    ("Job", "log", |c, n, a| c.job_log(n.row(), a)),
     ("Skill", "name", |_, n, _| val(&n.skill().name)),
     ("Skill", "source", |_, n, _| {
         val(match n.skill().source {
@@ -782,10 +966,6 @@ impl<'a> Node<'a> {
             unreachable!()
         };
         f
-    }
-    fn mr(self) -> &'a MergeRequest {
-        let Node::Mr(m) = self else { unreachable!() };
-        m
     }
     fn skill(self) -> &'a Skill {
         let Node::Skill(s) = self else { unreachable!() };
@@ -1056,7 +1236,192 @@ impl<'a> Ctx<'a> {
             .as_ref()
             .map_err(|e| format!("{}'s merge requests: {e}", r.info.name))?;
         let of = |m: &&MergeRequest| state.is_none_or(|s| mr_state(&m.state) == s);
-        Ok(Out::List(listed.iter().filter(of).map(Node::Mr).collect()))
+        Ok(Out::Rows(
+            listed
+                .iter()
+                .filter(of)
+                .map(|m| mr_row(&r.info.path, m, false))
+                .collect(),
+        ))
+    }
+
+    fn core(&self) -> Result<&AppState, String> {
+        self.snap
+            .core
+            .as_deref()
+            .ok_or_else(|| "Forge is unavailable.".into())
+    }
+
+    fn full_mr(&self, repo: &str, number: u64) -> Result<MergeRequest, String> {
+        let key = (repo.to_string(), number);
+        if let Some(cached) = self.full_mrs.borrow().get(&key) {
+            return Ok(cached.clone());
+        }
+        let mr = forge::get_mr(self.core()?, std::path::Path::new(repo), number)
+            .map_err(|e| e.to_string())?;
+        self.full_mrs.borrow_mut().insert(key, mr.clone());
+        Ok(mr)
+    }
+
+    fn mr_row_full(&self, row: &Value) -> Result<Value, String> {
+        if row["_full"] == true || self.snap.core.is_none() {
+            return Ok(row.clone());
+        }
+        let repo = row["_repo"].as_str().unwrap_or_default();
+        let number = row["_number"].as_u64().unwrap_or_default();
+        let mr = self.full_mr(repo, number)?;
+        Ok(mr_row(repo, &mr, true))
+    }
+
+    fn mr_field(&self, row: &Value, field: &str) -> Result<Out<'a>, String> {
+        Ok(Out::Value(self.mr_row_full(row)?[field].clone()))
+    }
+
+    fn repo_mr(&self, r: &'a RepoSnap, args: &Args<'_>) -> Result<Out<'a>, String> {
+        let number = positive_u64(args, "number", "Merge request number")?;
+        if self
+            .snap
+            .subject_mr
+            .is_some_and(|allowed| allowed != Some(number))
+        {
+            return Ok(Out::Value(Value::Null));
+        }
+        let mr = self.full_mr(&r.info.path, number)?;
+        Ok(Out::Row(mr_row(&r.info.path, &mr, true)))
+    }
+
+    fn repo_issue(&self, r: &'a RepoSnap, args: &Args<'_>) -> Result<Out<'a>, String> {
+        let number = positive_u64(args, "number", "Issue number")?;
+        let issue = forge::get_issue(self.core()?, std::path::Path::new(&r.info.path), number)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Row(issue_row(&issue)))
+    }
+
+    fn repo_pipelines(&self, r: &'a RepoSnap, args: &Args<'_>) -> Result<Out<'a>, String> {
+        let all = boolean(args, "all") == Some(true);
+        let list = forge::list_pipelines(self.core()?, std::path::Path::new(&r.info.path), all)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Rows(
+            list.iter().map(|p| pipeline_row(&r.info.path, p)).collect(),
+        ))
+    }
+
+    fn mr_threads(&self, row: &Value) -> Result<Out<'a>, String> {
+        let repo = row["_repo"].as_str().unwrap_or_default();
+        let number = row["_number"].as_u64().unwrap_or_default();
+        let threads = forge::mr_threads(self.core()?, std::path::Path::new(repo), number)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Rows(threads.iter().map(thread_row).collect()))
+    }
+
+    fn mr_pipelines(&self, row: &Value) -> Result<Out<'a>, String> {
+        let repo = row["_repo"].as_str().unwrap_or_default();
+        let number = row["_number"].as_u64().unwrap_or_default();
+        let list = forge::mr_pipelines(self.core()?, std::path::Path::new(repo), number)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Rows(
+            list.iter().map(|p| pipeline_row(repo, p)).collect(),
+        ))
+    }
+
+    fn mr_diff(&self, row: &Value, args: &Args<'_>) -> Result<Out<'a>, String> {
+        let repo = row["_repo"].as_str().unwrap_or_default();
+        let number = row["_number"].as_u64().unwrap_or_default();
+        let offset = usize::try_from(int(args, "offset").unwrap_or(0))
+            .map_err(|_| "The diff offset must be nonnegative.")?;
+        let limit =
+            int(args, "limit").map_or(PAGE_BYTES, |l| l.clamp(1, DIFF_MAX_BYTES as i64) as usize);
+        let path = text(args, "path");
+        let mr = self.full_mr(repo, number)?;
+        let base = match mr.provider {
+            Provider::Gitlab | Provider::GitlabSelfHosted => mr.base_sha.clone(),
+            _ => detached_core::api::merge_base(self.core()?, repo, &mr.base_sha, &mr.head_sha)
+                .unwrap_or_else(|_| mr.base_sha.clone()),
+        };
+        let full = tree::diff(
+            self.env()?,
+            std::path::Path::new(repo),
+            &base,
+            &mr.head_sha,
+            path.as_slice(),
+        )
+        .map_err(|e| e.to_string())?;
+        let (chunk, next_offset, complete) = slice_utf8(&full, offset, limit);
+        Ok(Out::Row(json!({
+            "path": path,
+            "text": chunk,
+            "nextOffset": next_offset,
+            "complete": complete,
+            "repo": repo,
+            "base": base,
+            "head": mr.head_sha,
+        })))
+    }
+
+    fn pipeline_jobs(&self, row: &Value) -> Result<Out<'a>, String> {
+        let repo = row["_repo"].as_str().unwrap_or_default();
+        let id = row["_id"].as_u64().unwrap_or_default();
+        let project: Project =
+            serde_json::from_value(row["_project"].clone()).map_err(|e| e.to_string())?;
+        let stages = forge::pipeline_jobs(self.core()?, std::path::Path::new(repo), &project, id)
+            .map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        for stage in stages {
+            for job in stage.jobs {
+                rows.push(json!({
+                    "id": job.id.to_string(),
+                    "name": job.name,
+                    "stage": stage.name,
+                    "status": pipeline_status(&job.status),
+                    "duration": job.duration,
+                    "_repo": repo,
+                    "_project": row["_project"],
+                    "_id": job.id,
+                }));
+            }
+        }
+        Ok(Out::Rows(rows))
+    }
+
+    fn job_log(&self, row: &Value, args: &Args<'_>) -> Result<Out<'a>, String> {
+        let tail = int(args, "tail");
+        let page = int(args, "page");
+        if tail.is_some() && page.is_some() {
+            return Err("Pass either tail or page, not both.".into());
+        }
+        if tail.is_some_and(|n| n <= 0) {
+            return Err("tail must be positive.".into());
+        }
+        if page.is_some_and(|p| p <= 0) {
+            return Err("page must be at least 1.".into());
+        }
+        if tail.is_none() && page.is_none() && row["status"].as_str() != Some("FAILED") {
+            return Ok(Out::Value(Value::Null));
+        }
+        let repo = row["_repo"].as_str().unwrap_or_default();
+        let id = row["_id"].as_u64().unwrap_or_default();
+        let project: Project =
+            serde_json::from_value(row["_project"].clone()).map_err(|e| e.to_string())?;
+        let chunk = forge::job_log(self.core()?, std::path::Path::new(repo), &project, id, 0)
+            .map_err(|e| e.to_string())?;
+        let clean = forge::strip_ansi(&chunk.text);
+        let text = if let Some(p) = page {
+            let start = ((p as usize) - 1).saturating_mul(JOB_LOG_LINES);
+            let joined = clean
+                .lines()
+                .skip(start)
+                .take(JOB_LOG_LINES)
+                .collect::<Vec<_>>()
+                .join("\n");
+            cap_head(&joined, PAGE_BYTES)
+        } else {
+            let want = tail.map_or(JOB_LOG_LINES, |n| n.min(5000) as usize);
+            let lines: Vec<&str> = clean.lines().collect();
+            let from = lines.len().saturating_sub(want);
+            let joined = lines[from..].join("\n");
+            cap_tail(&joined, PAGE_BYTES)
+        };
+        val(text)
     }
 
     fn skills(&self, r: &'a RepoSnap) -> Result<Out<'a>, String> {
@@ -1147,6 +1512,155 @@ fn mr_state(s: &MrState) -> &'static str {
         MrState::Merged => "MERGED",
         MrState::Closed => "CLOSED",
     }
+}
+
+fn pipeline_status(s: &PipelineStatus) -> &'static str {
+    match s {
+        PipelineStatus::Pending => "PENDING",
+        PipelineStatus::Running => "RUNNING",
+        PipelineStatus::Success => "SUCCESS",
+        PipelineStatus::Failed => "FAILED",
+        PipelineStatus::Canceled => "CANCELED",
+        PipelineStatus::Skipped => "SKIPPED",
+        PipelineStatus::Manual => "MANUAL",
+    }
+}
+
+fn mr_row(repo: &str, m: &MergeRequest, full: bool) -> Value {
+    json!({
+        "id": m.number.to_string(),
+        "title": m.title,
+        "description": m.description,
+        "state": mr_state(&m.state),
+        "draft": m.draft,
+        "author": m.author,
+        "sourceBranch": m.source_branch,
+        "targetBranch": m.target_branch,
+        "mergeable": m.state == MrState::Open && m.blocking.is_none() && !m.has_conflicts,
+        "conflicts": m.has_conflicts,
+        "blocking": m.blocking,
+        "approvals": {
+            "by": m.approved_by,
+            "required": m.approvals_required,
+        },
+        "labels": m.labels,
+        "url": m.web_url,
+        "_repo": repo,
+        "_number": m.number,
+        "_full": full,
+    })
+}
+
+fn thread_row(t: &Thread) -> Value {
+    let notes: Vec<Value> = t
+        .notes
+        .iter()
+        .map(|n| {
+            json!({
+                "id": n.id,
+                "author": n.author,
+                "body": n.body,
+                "created": n.time.to_string(),
+            })
+        })
+        .collect();
+    json!({
+        "id": t.id,
+        "resolved": t.resolved,
+        "resolvable": t.resolvable,
+        "path": t.position.as_ref().map(|p| p.path.as_str()),
+        "line": t.position.as_ref().map(|p| p.line),
+        "outdated": t.position.as_ref().is_some_and(|p| p.outdated),
+        "notes": notes,
+    })
+}
+
+fn issue_row(i: &Issue) -> Value {
+    let comments: Vec<Value> = i
+        .notes
+        .iter()
+        .map(|n| {
+            json!({
+                "id": n.id,
+                "author": n.author,
+                "body": n.body,
+                "created": n.time.to_string(),
+            })
+        })
+        .collect();
+    json!({
+        "number": i.number,
+        "title": i.title,
+        "body": i.description,
+        "state": i.state,
+        "author": i.author,
+        "labels": i.labels,
+        "url": i.web_url,
+        "comments": comments,
+    })
+}
+
+fn pipeline_row(repo: &str, p: &Pipeline) -> Value {
+    json!({
+        "id": p.id.to_string(),
+        "status": pipeline_status(&p.status),
+        "ref": p.ref_,
+        "sha": p.sha,
+        "url": p.web_url,
+        "created": p.created.to_string(),
+        "_repo": repo,
+        "_id": p.id,
+        "_project": p.project,
+    })
+}
+
+fn positive_u64(args: &Args<'_>, name: &str, label: &str) -> Result<u64, String> {
+    let n = int(args, name).unwrap_or_default();
+    if n <= 0 {
+        return Err(format!("{label} must be positive."));
+    }
+    Ok(n as u64)
+}
+
+fn slice_utf8(s: &str, offset: usize, limit: usize) -> (&str, Option<usize>, bool) {
+    if offset >= s.len() {
+        return ("", None, true);
+    }
+    let mut start = offset;
+    while start > 0 && !s.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (start + limit).min(s.len());
+    while end > start && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == start {
+        end = start + s[start..].chars().next().map_or(0, char::len_utf8);
+    }
+    let complete = end >= s.len();
+    (&s[start..end], (!complete).then_some(end), complete)
+}
+
+fn cap_head(s: &str, limit: usize) -> String {
+    if s.len() <= limit {
+        return s.to_string();
+    }
+    let mut end = limit;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+fn cap_tail(s: &str, limit: usize) -> String {
+    if s.len() <= limit {
+        return s.to_string();
+    }
+    let mut start = s.len() - limit;
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    s[start..].to_string()
 }
 
 fn arg<'v, 'q>(args: &'v Args<'q>, name: &str) -> Option<&'v Gql<'q, &'q str>> {
@@ -1618,6 +2132,7 @@ mod tests {
             needs: RefCell::default(),
             available: OnceCell::new(),
             mission: OnceCell::new(),
+            full_mrs: RefCell::default(),
             errors: RefCell::default(),
             read: RefCell::default(),
             size: Cell::default(),

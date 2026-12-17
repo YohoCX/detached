@@ -18,10 +18,10 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
 - `Identity::repos_in(scope, cx)` — the repos visible to `self` in `scope`, falling back to `workspace.repos_in(scope)`.
 - `Identity::owner()` — the workspace, no acts. `subject(repo, mr)` — that repo and MR alone; may
   `report_finding`, `report_verdict`, `done` (verifier and untrusted sessions).
-- `Identity::of(kind, repo)` — a chat may `proc`, `define`, `gate`, `send`, `watch`, `council`, `title`.
+- `Identity::of(kind, repo)` — a chat may `proc`, `define`, `gate`, `send`, `watch`, `council`, `title`, `forge`.
   `participant(repo, scope, can)` for Council seats; `fix()` (`proc`, `gate`, `send`, `watch`, `title`) for workers.
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless allowed; also checks a
-  verifier's finding and report payloads, and refuses `council` to any subject.
+  verifier's finding and report payloads, and refuses `council` and `forge` to any subject or Council participant.
 - `query(cx, who, query)` — `{data, errors?}`, or `Err` when the query is refused.
 - `workset::assembly::start` (crate) — the `assemble` act; an empty repo list returns the workspace's repos.
 
@@ -31,7 +31,9 @@ assembly and `gate`. The session's tools and `detached-cli q` share this path; `
    for `owner`, the chat's sole repo for single-repo agent chats, `null` in multi-repo chats), statuses as
    loaded, sessions, inbox, group and Councils (with `repo` and `councils(repo)` filter); no MRs, skills, docs or processes yet.
 2. `exec::run` on the pool parses, `check`s against the SDL, then `object` walks the selection
-   through `RESOLVERS` (including `jiraIssue(key)` and `jiraSearch(jql, limit)` via `detached_core::jira`). A field lacking data records a `Need` and is `null` with an error.
+   through `RESOLVERS` (including `jiraIssue(key)`, `jiraSearch(jql, limit)`, and forge reads
+   `Repo.mr(number)`, `Repo.issue(number)`, `Repo.pipelines(all)`, `MergeRequest.threads`/
+   `pipelines`/`diff`, `Pipeline.jobs`, and `Job.log(tail, page)` via `detached_core::forge`). A field lacking data records a `Need` and is `null` with an error.
 3. With needs, `hold` takes one `Interest` per distinct need (`forge::mrs` open or all,
    `skills::get`, `docs::get`, `proc::definitions`) and triggers `invalidate::status_in` once per
    repo for `Need::Status`, polling every `FRAME` until `ready` or 10 s.
@@ -89,9 +91,10 @@ mission playbooks ([playbooks](../../core/src/playbooks.md)).
   entire checkout and trust change.
 - Read scope binds the host tools only; provider file and shell access follow the chat's mode.
   `detached_act` refuses write/execution actions (`proc`, `define`, `gate`, `council`, `assemble`,
-  `work`, `loop`, `mission`) targeting read-only knowledge base repositories.
+  `work`, `loop`, `mission`, `forge`) targeting read-only knowledge base repositories.
   `ask_action` allows at once in Auto or Full mode
-  ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).
+  ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)); `forge` `approve` and `merge`
+  always wait via `ask_user` ([decision](../../../decisions/2026-12-17-agent-forge.md)).
   The [mission decision](../../../decisions/2026-12-09-conductor-scope.md) adds a separate
   owner approval for the brief and exact assignments.
 
