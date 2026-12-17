@@ -399,6 +399,7 @@ impl Render for FileView {
         let name = Workspace::get(cx)
             .name_of_in(self.scope.id(), &l.repo)
             .to_string();
+        let show_repo = l.rev.is_some() || !viewer::is_single_repo(self.scope.id(), &l.repo, cx);
         let repo = match &l.rev {
             Some(rev) => format!("{name} @ {rev}"),
             None => name,
@@ -427,7 +428,7 @@ impl Render for FileView {
             .flex_col()
             .size_full()
             .child(
-                viewer::header(&l.path, repo, read_only_note, cx)
+                viewer::header(&l.path, repo, show_repo, read_only_note, cx)
                     .children(
                         editable
                             .then(|| {

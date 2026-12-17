@@ -533,6 +533,10 @@ pub mod files {
     pub fn hidden_input_max() -> Pixels {
         super::scale(px(320.))
     }
+
+    pub fn changes_inline_min() -> Pixels {
+        super::scale(px(520.))
+    }
 }
 
 pub mod repos {

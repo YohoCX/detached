@@ -3,12 +3,12 @@
 use std::path::PathBuf;
 
 use detached_core::drafts::Draft;
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Div, Entity, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
 };
 
 use super::api::{DiffDoc, DiffOptions, DiffView, Side, show_diff};
@@ -17,6 +17,7 @@ use super::file::FileView;
 use crate::actions::{Group, Registration, register};
 use crate::dock::{DocKind, ViewPosition};
 use crate::util::{base_name, dir_name};
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
@@ -151,19 +152,38 @@ fn diff_shown(window: &mut Window, cx: &mut App) {
     show_diff(cx, doc, false);
 }
 
-/// The bold name, its folder and the repo, as files and diffs start their header.
+pub(super) fn is_single_repo(scope: &ScopeId, repo: &str, cx: &App) -> bool {
+    let w = Workspace::get(cx);
+    w.scope().id() == scope && matches!(w.session_repos(), [only] if only.path == repo)
+}
+
+/// Slim `repo / dir / name` header shared by file and diff viewers.
 pub(super) fn header(
     path: &str,
     repo: impl Into<SharedString>,
+    show_repo: bool,
     extra: Option<AnyElement>,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
     let t = theme(cx);
-    let muted = |id: &'static str, s: SharedString| {
-        let tip = s.clone();
+    let name: SharedString = base_name(path).to_string().into();
+    let dir: SharedString = dir_name(path).to_string().into();
+    let repo: SharedString = repo.into();
+    let full_tip: SharedString = if repo.is_empty() || std::path::Path::new(path).is_absolute() {
+        path.to_string().into()
+    } else {
+        format!("{repo} / {path}").into()
+    };
+    let tip = |text: SharedString| {
+        move |window: &mut Window, cx: &mut App| {
+            let t = text.clone();
+            Tooltip::element(move |_, _| t.clone().test_text(t.clone())).build(window, cx)
+        }
+    };
+    let sep = || div().flex_none().text_color(t.muted).child("/");
+    let muted = |id: &'static str, s: SharedString, hint: SharedString| {
         div()
             .id(id)
-            .test_support()
             .aria_label(s.clone())
             .min_w_0()
             .map(|mut d| {
@@ -173,13 +193,13 @@ pub(super) fn header(
             })
             .truncate()
             .text_color(t.muted)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(tip(hint))
+            .test_support()
             .child(s)
     };
-    let name: SharedString = base_name(path).to_string().into();
-    let name_tip = name.clone();
-    let dir: SharedString = dir_name(path).to_string().into();
-    let repo: SharedString = repo.into();
+    let show_repo = show_repo && !repo.is_empty();
+    let show_dir = !dir.is_empty();
+    let name_tip = full_tip.clone();
     ui::band(div(), cx)
         .id("viewer.header")
         .test_support()
@@ -188,8 +208,8 @@ pub(super) fn header(
         .min_w_0()
         .overflow_hidden()
         .items_center()
-        .gap(ui::space::MD)
-        .h(ui::theme::scale(px(44.)))
+        .gap(ui::space::SM)
+        .h(ui::theme::control::height() + ui::space::XS)
         .px(ui::space::LG)
         .child(
             div()
@@ -197,22 +217,28 @@ pub(super) fn header(
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(ui::space::MD)
+                .gap(ui::space::XS)
                 .overflow_hidden()
+                .text_size(text::small())
+                .when(show_repo, |d| {
+                    d.child(muted("viewer.repo", repo.clone(), repo.clone()))
+                        .child(sep())
+                })
+                .when(show_dir, |d| {
+                    d.child(muted("viewer.dir", dir, full_tip.clone()))
+                        .child(sep())
+                })
                 .child(
                     div()
                         .id("viewer.name")
-                        .test_support()
                         .aria_label(name.clone())
                         .min_w_0()
                         .truncate()
-                        .text_size(text::title())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(move |window, cx| Tooltip::new(name_tip.clone()).build(window, cx))
+                        .tooltip(tip(name_tip))
+                        .test_support()
                         .child(name),
                 )
-                .when(!dir.is_empty(), |d| d.child(muted("viewer.dir", dir)))
-                .when(!repo.is_empty(), |d| d.child(muted("viewer.repo", repo)))
                 .children(extra),
         )
 }

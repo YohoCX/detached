@@ -3,9 +3,10 @@
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, RenderOnce, Role, Stateful, StatefulInteractiveElement, Styled,
@@ -472,18 +473,28 @@ impl Code {
             return None;
         }
         let disk = state.external.as_ref()?;
-        let (title, detail, reload_label) = if disk.is_some() {
+        let (title, detail, keep_tip, reload_label, reload_tip) = if disk.is_some() {
             (
                 "File changed on disk",
                 "Reload replaces your unsaved draft with the latest disk version. Keep the draft to overwrite the file on your next Save.",
+                "Keep your unsaved draft and overwrite the file on your next Save",
                 "Reload from disk",
+                "Replace your unsaved draft with the latest version from disk",
             )
         } else {
             (
                 "File deleted on disk",
                 "Discard your unsaved draft to accept the deletion. Keep the draft to recreate the file on your next Save.",
+                "Keep your unsaved draft and recreate the file on your next Save",
                 "Discard draft",
+                "Discard your unsaved draft and accept the deletion",
             )
+        };
+        let tip = |text: &'static str| {
+            move |window: &mut Window, cx: &mut App| {
+                let tip = gpui_kit::SharedString::from(text);
+                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+            }
         };
         let t = theme(cx);
         let bar = div()
@@ -491,27 +502,52 @@ impl Code {
             .test_support()
             .aria_label(title)
             .flex()
-            .flex_col()
+            .flex_wrap()
             .flex_none()
-            .gap(ui::space::XS)
-            .px(ui::space::XL)
-            .py(ui::space::SM)
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap(ui::space::SM)
+            .min_h(ui::theme::control::height() + ui::space::XS)
+            .px(ui::space::LG)
+            .py(ui::space::XXS)
             .bg(t.card)
+            .border_b_1()
+            .border_color(t.line)
             .child(
                 div()
+                    .id("code.changed.title")
                     .flex()
+                    .flex_grow(1.)
+                    .min_w_0()
                     .items_center()
                     .gap(ui::space::SM)
+                    .tooltip(tip(detail))
                     .child(ui::signal_dot(ui::Signal::Wait, cx))
-                    .child(title),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui::text::small())
+                            .child(title),
+                    ),
             );
         if state.reload_requested {
-            return Some(bar.child("Reading the disk version…"));
+            return Some(
+                bar.child(
+                    div()
+                        .flex_none()
+                        .text_size(ui::text::small())
+                        .text_color(t.muted)
+                        .child("Reading the disk version…"),
+                ),
+            );
         }
         let keep = ui::primary_button("code.keep", "Keep draft", cx)
-            .test_support()
             .role(Role::Button)
             .aria_label("Keep draft")
+            .tooltip(tip(keep_tip))
+            .test_support()
             .on_hint_click(window.listener_for(code, |c, _, window, cx| {
                 if let Some(disk) = c.external.take() {
                     c.disk = disk;
@@ -522,24 +558,32 @@ impl Code {
                 }
             }));
         let compare = disk.as_ref().map(|_| {
-            let label = if state.compare.is_some() {
-                "Hide diff"
+            let (label, compare_tip) = if state.compare.is_some() {
+                (
+                    "Hide diff",
+                    "Hide the Disk ↔ Draft diff and return to your draft",
+                )
             } else {
-                "Compare"
+                (
+                    "Compare",
+                    "Compare disk version with your unsaved draft (Disk ↔ Draft)",
+                )
             };
             ui::button("code.compare", label, cx)
-                .test_support()
                 .role(Role::Button)
                 .aria_label(label)
+                .tooltip(tip(compare_tip))
+                .test_support()
                 .on_hint_click(window.listener_for(code, |c, _, window, cx| {
                     c.toggle_compare(window, cx);
                 }))
         });
         let resource = resource.clone();
         let reload = ui::button("code.reload", reload_label, cx)
-            .test_support()
             .role(Role::Button)
             .aria_label(reload_label)
+            .tooltip(tip(reload_tip))
+            .test_support()
             .on_hint_click(window.listener_for(code, move |c, _, window, cx| {
                 if c.external.is_some() {
                     c.reload_requested = true;
@@ -553,15 +597,11 @@ impl Code {
         Some(
             bar.child(
                 div()
-                    .text_size(ui::text::small())
-                    .text_color(t.muted)
-                    .child(detail),
-            )
-            .child(
-                div()
                     .flex()
                     .flex_wrap()
-                    .gap(ui::space::SM)
+                    .min_w_0()
+                    .items_center()
+                    .gap(ui::space::XS)
                     .child(keep)
                     .children(compare)
                     .child(reload),
@@ -625,17 +665,6 @@ impl Render for Code {
                 .flex()
                 .flex_col()
                 .size_full()
-                .child(
-                    div()
-                        .flex_none()
-                        .px(ui::space::XL)
-                        .py(ui::space::XS)
-                        .border_b_1()
-                        .border_color(t.line)
-                        .text_size(ui::text::small())
-                        .text_color(t.muted)
-                        .child("Disk ↔ Draft"),
-                )
                 .child(div().flex_1().min_h_0().child(body))
                 .into_any_element();
         }

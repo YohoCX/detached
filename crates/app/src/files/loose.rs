@@ -257,7 +257,7 @@ impl Render for Loose {
             .flex_col()
             .size_full()
             .child(
-                viewer::header(&shown, "Outside the workspace", None, cx)
+                viewer::header(&shown, "Outside the workspace", true, None, cx)
                     .children(Code::save_button(&self.code, resource, window, cx))
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();

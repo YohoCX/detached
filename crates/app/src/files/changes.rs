@@ -5,13 +5,13 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use detached_core::types::{CompareBase, FileChange};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy,
     SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, px, uniform_list,
+    Window, div, prelude::FluentBuilder, uniform_list,
 };
 
 use super::api::{DiffDoc, Location, Side, show_companion_diff};
@@ -55,6 +55,7 @@ pub struct Changes {
     scroll: UniformListScrollHandle,
     base: Entity<Suggest>,
     repo_scope: RepoScope,
+    narrow: bool,
     /// Group titles collapsed.
     collapsed: HashSet<String>,
     /// In Compare, the current repo and its base.
@@ -116,6 +117,7 @@ impl Changes {
             scroll: UniformListScrollHandle::new(),
             base,
             repo_scope: RepoScope::Follow,
+            narrow: false,
             collapsed: HashSet::new(),
             key: None,
             compare: None,
@@ -195,15 +197,19 @@ impl Changes {
     }
 
     fn rows(&self, cx: &App) -> Vec<Row> {
-        let groups = match (&self.key, self.is_all(cx), self.picked_repo(cx)) {
-            (Some((_, repo, _)), _, _) => self.done(cx).map_or(vec![], |(info, changes)| {
-                let items = changes
+        if let Some((_, repo, _)) = &self.key {
+            return self.done(cx).map_or(vec![], |(_, changes)| {
+                changes
                     .iter()
-                    .map(|c| (repo.clone(), c.clone()))
-                    .collect::<Vec<_>>();
-                vec![(format!("Changes since {}", info.base), items)]
-            }),
-            (None, true, _) => {
+                    .map(|c| Row::File {
+                        repo: repo.clone(),
+                        change: c.clone(),
+                    })
+                    .collect()
+            });
+        }
+        let groups = match (self.is_all(cx), self.picked_repo(cx)) {
+            (true, _) => {
                 let items = Workspace::get(cx)
                     .session_repos()
                     .iter()
@@ -218,7 +224,7 @@ impl Changes {
                     .collect();
                 group_changes(items)
             }
-            (None, false, Some(path)) => Repo::get(cx, &path)
+            (false, Some(path)) => Repo::get(cx, &path)
                 .and_then(Repo::status)
                 .map(|s| {
                     group_changes(
@@ -229,7 +235,7 @@ impl Changes {
                     )
                 })
                 .unwrap_or_default(),
-            (None, false, None) => vec![],
+            (false, None) => vec![],
         };
         let groups = groups.into_iter().filter(|g| !g.1.is_empty());
         groups
@@ -512,7 +518,7 @@ impl Changes {
                     cx.notify();
                 });
             };
-            ui::segmented_tips("changes.mode", &options, self.key.is_some(), set, cx)
+            ui::segmented_tips("changes.mode", &options, self.key.is_some(), set, cx).flex_none()
         });
         let refresh = cx.listener(|this, _: &ClickEvent, _, cx| {
             if let Some((compare, _)) = &this.compare {
@@ -531,66 +537,107 @@ impl Changes {
                 }
             }
         });
-        ui::band(div(), cx)
+        let inline_base = self.key.is_some() && !self.narrow;
+        let bar = div()
+            .id("changes.bar")
+            .test_support()
             .flex()
             .flex_none()
+            .min_w_0()
             .items_center()
-            .gap(space::XS)
-            .h(theme::scale(px(44.)))
+            .gap(space::SM)
+            .h(theme::control::height() + space::XS)
             .px(space::LG)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(text::title())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Changes"),
-            )
             .children(picker)
             .children(mode)
+            .when(inline_base, |d| d.children(self.base_controls(cx)))
+            .when(!inline_base, |d| d.child(div().flex_1()))
             .child(
                 ui::icon_button("changes.refresh", Icon::Refresh, cx)
                     .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
                     .on_hint_click(refresh)
                     .test_support(),
-            )
+            );
+        ui::band(div(), cx)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .min_w_0()
+            .child(bar)
+            .when(self.key.is_some() && self.narrow, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .min_w_0()
+                        .items_center()
+                        .gap(space::SM)
+                        .h(theme::control::height() + space::XS)
+                        .px(space::LG)
+                        .children(self.base_controls(cx)),
+                )
+            })
     }
 
-    fn base_row(&self, cx: &App) -> impl IntoElement + use<> {
+    fn base_controls(&self, cx: &App) -> Vec<gpui_kit::AnyElement> {
         let t = theme(cx);
-        let ab = self.done(cx).map(|(info, _)| {
-            let ab: SharedString = format!("↑{} ↓{}", info.ahead, info.behind).into();
-            let tip: SharedString =
-                format!("Commits on this branch / on {} since they split", info.base).into();
+        let mut items = vec![
             div()
-                .id("changes.ab")
-                .test_support()
-                .aria_label(ab.clone())
                 .flex_none()
-                .whitespace_nowrap()
+                .text_size(text::small())
                 .text_color(t.muted)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(ab)
-        });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::SM)
-            .px(space::LG)
-            .pb(space::MD)
-            .text_size(text::small())
-            .child(div().text_color(t.muted).child("with"))
-            .child(
+                .child("with")
+                .into_any_element(),
+            div()
+                .id("changes.base")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .child(self.base.clone())
+                .into_any_element(),
+        ];
+        if let Some((info, files)) = self.done(cx) {
+            let ab: SharedString = format!("↑{} ↓{}", info.ahead, info.behind).into();
+            let ab_tip: SharedString =
+                format!("Commits on this branch / on {} since they split", info.base).into();
+            items.push(
                 div()
-                    .id("changes.base")
+                    .id("changes.ab")
                     .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.base.clone()),
-            )
-            .children(ab)
+                    .aria_label(ab.clone())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .tooltip(move |window, cx| Tooltip::new(ab_tip.clone()).build(window, cx))
+                    .child(ab)
+                    .into_any_element(),
+            );
+            if !files.is_empty() {
+                let n = files.len();
+                let count: SharedString =
+                    format!("{n} {}", if n == 1 { "file" } else { "files" }).into();
+                let count_tip: SharedString = format!("Changes since {}", info.base).into();
+                items.push(
+                    div()
+                        .id("changes.count")
+                        .aria_label(count.clone())
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .tooltip(move |window, cx| {
+                            let tip = count_tip.clone();
+                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                .build(window, cx)
+                        })
+                        .test_support()
+                        .child(count)
+                        .into_any_element(),
+                );
+            }
+        }
+        items
     }
 
     fn group_row(
@@ -633,7 +680,7 @@ impl Changes {
             .hover(|s| s.text_color(t.fg))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(toggle)
-            .child(if open { Icon::Down } else { Icon::Chevron }.size(px(12.)))
+            .child(if open { Icon::Down } else { Icon::Chevron }.size(theme::control::SMALL_ICON))
             .child(
                 div()
                     .id(("changes.group.title", i))
@@ -780,6 +827,8 @@ impl Render for Changes {
                 .on_key_down(cx.listener(Self::key_down))
                 .child(list)
         });
+        let this = cx.weak_entity();
+        let narrow = self.narrow;
         div()
             .id("changes")
             .key_context(CONTEXT)
@@ -787,8 +836,18 @@ impl Render for Changes {
             .flex_col()
             .size_full()
             .pb(space::SM)
+            .on_prepaint(move |bounds, window, cx| {
+                let next = bounds.size.width < theme::files::changes_inline_min();
+                if next != narrow {
+                    window.defer(cx, move |_, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.narrow = next;
+                            cx.notify();
+                        });
+                    });
+                }
+            })
             .child(self.header(window, cx))
-            .when(self.key.is_some(), |d| d.child(self.base_row(cx)))
             .children(note)
             .children(body)
     }

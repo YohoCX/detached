@@ -450,7 +450,7 @@ impl DiffView {
         };
         let seg = self.side_by_side.is_none().then(|| {
             let this = cx.weak_entity();
-            let options = [(true, "Side-by-side"), (false, "Unified")];
+            let options = [(true, "Split"), (false, "Unified")];
             ui::segmented(
                 "diff.mode",
                 &options,
@@ -511,7 +511,8 @@ impl DiffView {
             .tooltip(move |window, cx| Tooltip::new(pill_tip.clone()).build(window, cx))
             .child(pill)
             .into_any_element();
-        viewer::header(&d.path, repo, Some(pill), cx).when(
+        let show_repo = !viewer::is_single_repo(self.scope.id(), &d.repo, cx);
+        viewer::header(&d.path, repo, show_repo, Some(pill), cx).when(
             matches!(self.body, Body::Diff | Body::Loading),
             |h| {
                 h.child(
@@ -519,7 +520,7 @@ impl DiffView {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(ui::space::MD)
+                        .gap(ui::space::SM)
                         .child(
                             ui::metric(count.clone(), ui::theme::files::diff_count_min(), cx)
                                 .id("diff.count")
