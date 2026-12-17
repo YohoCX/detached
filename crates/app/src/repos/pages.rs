@@ -10,8 +10,8 @@ use gpui_kit::component::input::{Enter, InputState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    AnyElement, AnyView, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, WindowId, div,
     prelude::FluentBuilder, px,
 };
@@ -22,8 +22,8 @@ use kernel::calls::{JiraEdit, Machine, Scope, ScopeId, SettingsEdit, SettingsPag
 use kernel::settings::Settings as Snapshot;
 use kernel::workspace::Workspace;
 use ui::page::{
-    Opt, Pick, Tone, button, card, danger, error, item, item_actions, labeled, layout, muted, path,
-    primary, select, tag,
+    Opt, Pick, Tone, button, card, danger, empty_section, error, item, item_actions, labeled,
+    layout, muted, path, primary, select, tag,
 };
 use ui::{self, radius, text, theme, theme::mono};
 
@@ -1185,7 +1185,7 @@ impl Model {
             )
     }
 
-    fn repo_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn repo_view(&self, repo: &str, cx: &mut Context<Self>) -> AnyElement {
         let name = Workspace::get(cx).name_of_in(self.scope.id(), repo);
         let rows = self.data.hosts.iter().zip(&self.picks.hosts).enumerate();
         let rows: Vec<_> = rows
@@ -1193,22 +1193,28 @@ impl Model {
             .collect();
         let none = "No https remotes; git uses your own credentials (ssh agent, keychain).";
         let title = format!("Account for {name}");
-        match rows.is_empty() {
-            true => card(Some(&title), None, [item(muted(none, cx), None, cx)], cx),
-            false => card(Some(&title), None, rows, cx),
+        if rows.is_empty() {
+            empty_section("settings.repo", &title, none, None, cx).into_any_element()
+        } else {
+            card(Some(&title), None, rows, cx)
+                .id("settings.repo")
+                .test_support()
+                .into_any_element()
         }
-        .id("settings.repo")
-        .test_support()
     }
 
-    fn mrs_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn mrs_view(&self, repo: &str, cx: &mut Context<Self>) -> AnyElement {
         let name = Workspace::get(cx).name_of_in(self.scope.id(), repo);
         let title = format!("Merge requests for {name}");
         let (Some(f), Some((remote, picks))) = (&self.data.forge, &self.picks.forge) else {
-            let none = item(muted("No remote is on GitLab or GitHub.", cx), None, cx);
-            return card(Some(&title), None, [none], cx)
-                .id("settings.mrs")
-                .test_support();
+            return empty_section(
+                "settings.mrs",
+                &title,
+                "No remote is on GitLab or GitHub.",
+                None,
+                cx,
+            )
+            .into_any_element();
         };
         let remote = item("Remote", Some("Where merge requests are read".into()), cx).child(
             div()
@@ -1220,6 +1226,7 @@ impl Model {
         card(Some(&title), None, std::iter::once(remote).chain(rows), cx)
             .id("settings.mrs")
             .test_support()
+            .into_any_element()
     }
 
     fn git_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

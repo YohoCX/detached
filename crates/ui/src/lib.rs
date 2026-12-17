@@ -672,7 +672,13 @@ fn hover_slot_inner(
     group()
         .relative()
         .child(
-            group()
+            div()
+                .flex()
+                .flex_initial()
+                .min_w_0()
+                .max_w_full()
+                .items_center()
+                .gap(space::XS)
                 .when(action_focused, |s| s.invisible())
                 .group_hover(HOVER, |s| s.invisible())
                 .child(marks),
@@ -709,6 +715,7 @@ pub fn dot(color: Hsla) -> Div {
 
 /// A small filled label, such as MERGING.
 pub fn badge(label: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
+    let label = label.into();
     div()
         .flex_none()
         .px(space::XS)
@@ -717,7 +724,7 @@ pub fn badge(label: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
         .text_color(theme(cx).accent_fg)
         .text_size(text::letter())
         .font_weight(FontWeight::SEMIBOLD)
-        .child(label.into())
+        .child(label.clone().test_text(label))
 }
 
 /// A list row, tinted when hovered or selected; the list sets its height.
@@ -921,6 +928,82 @@ mod tests {
         let [row, marks, act] = look(cx);
         assert!(act.visible() && !marks.visible());
         assert_eq!(act.bounds().right(), row.bounds().right());
+    }
+
+    #[gpui_kit::test]
+    fn hover_slot_respects_relative_max_width_without_clipping_actions(cx: &mut TestAppContext) {
+        struct WideRow;
+
+        impl Render for WideRow {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let long = div()
+                    .min_w_0()
+                    .truncate()
+                    .child("feature/a-very-long-branch-name-that-should-truncate-at-forty-percent");
+                let marks = div()
+                    .id("marks")
+                    .test_support()
+                    .flex()
+                    .min_w_0()
+                    .max_w_full()
+                    .child(long);
+                let act = hover_button("act", "X", "Act", cx)
+                    .test_support()
+                    .w(px(60.));
+                let row = div()
+                    .id("row")
+                    .test_support()
+                    .group(HOVER)
+                    .flex()
+                    .items_center()
+                    .w(px(400.))
+                    .h(px(24.))
+                    .child(
+                        div()
+                            .id("name")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .child("repo"),
+                    )
+                    .child(
+                        hover_slot(marks, act, black())
+                            .flex_initial()
+                            .min_w_0()
+                            .max_w(relative(0.4)),
+                    );
+                div().p(px(40.)).child(row)
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (window, _) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| WideRow)))
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let (row, name, marks) = cx.update(|w, cx| {
+            w.render_frame(cx);
+            (
+                w.find("row").bounds(),
+                w.find("name").bounds(),
+                w.find("marks").bounds(),
+            )
+        });
+        assert!(
+            marks.size.width <= row.size.width * 0.4 + px(1.),
+            "{marks:?} vs {row:?}"
+        );
+        assert!(
+            name.size.width >= row.size.width * 0.55,
+            "{name:?} vs {row:?}"
+        );
+        cx.update(|w, cx| w.hover("row", cx));
+        let act = cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find("act")
+        });
+        assert!(act.visible());
+        assert_eq!(act.bounds().size.width, px(60.));
     }
 
     #[gpui_kit::test]

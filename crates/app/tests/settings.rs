@@ -1395,3 +1395,72 @@ fn project_settings_normalizes_worktrees_to_their_main_repo(cx: &mut TestAppCont
     });
     assert!(cx.find("project.changed.overview").is_some());
 }
+
+#[gpui_kit::test]
+fn empty_repository_settings_collapse_and_hidden_rows_drop_repeated_subtitle(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app(cx);
+    cx.update(|_, cx| settings::open(cx, "workspace"));
+    wait_until(cx, |cx| cx.find("settings.removed").is_some());
+
+    let removed = cx.find("settings.removed").unwrap();
+    let knowledge = cx.find("settings.knowledge").unwrap();
+    assert!(
+        removed.bounds().size.height < px(44.),
+        "empty Removed repositories must collapse to one muted line: {:?}",
+        removed.bounds()
+    );
+    assert!(
+        knowledge.bounds().size.height < px(44.),
+        "empty Knowledge base must collapse to one muted line: {:?}",
+        knowledge.bounds()
+    );
+    assert!(
+        removed
+            .description()
+            .is_some_and(|d| d.contains("Restore lists one again")),
+        "collapsed Removed repositories keeps explanation in tooltip"
+    );
+    assert!(
+        knowledge
+            .description()
+            .is_some_and(|d| d.contains("nothing writes to them")),
+        "collapsed Knowledge base keeps explanation in tooltip"
+    );
+    for (id, expected) in [
+        ("settings.removed", "Restore lists one again"),
+        ("settings.knowledge", "nothing writes to them"),
+    ] {
+        cx.update(|w, cx| w.hover(id, cx));
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx);
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let visible: Vec<_> = texts(w)
+                .into_iter()
+                .filter(|t| t.visible())
+                .map(|t| t.text().to_string())
+                .collect();
+            assert!(
+                visible.iter().any(|t| t.contains(expected)),
+                "hovering {id} must show {expected:?} in tooltip; got {visible:?}"
+            );
+        });
+    }
+
+    cx.update(|_, cx| settings::open(cx, "files"));
+    wait_until(cx, |cx| cx.find("files.hidden.input").is_some());
+    for pat in [".claude", "*.log"] {
+        cx.click("files.hidden.input");
+        cx.input(pat);
+        cx.click("files.hidden.add");
+    }
+    wait_until(cx, |cx| cx.find("files.hidden.remove.1").is_some());
+    let row = cx.find("files.hidden.row.0").unwrap().bounds();
+    assert!(
+        row.size.height <= px(46.),
+        "hidden entry row stays single-line without repeated subtitle: {row:?}"
+    );
+}

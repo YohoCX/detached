@@ -15,7 +15,7 @@ use kernel::sharing::{SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
 
 use ui::key_hints::HintClick;
-use ui::page::{Tone, button, card, item, layout, muted, path, state, tag, toggle};
+use ui::page::{Tone, button, card, empty_section, item, layout, muted, path, state, tag, toggle};
 use ui::{self, Icon, space, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -157,7 +157,7 @@ impl Render for Page {
         let kb_entries = settings
             .map(|s| knowledge::paths(s, &ws_id))
             .unwrap_or_default();
-        let mut kb_rows: Vec<_> = kb_entries
+        let kb_rows: Vec<_> = kb_entries
             .into_iter()
             .enumerate()
             .map(|(i, entry)| {
@@ -184,38 +184,32 @@ impl Render for Page {
                     .into_any_element()
             })
             .collect();
-        if kb_rows.is_empty() {
-            kb_rows.push(
-                item(
-                    muted(
-                        "No read-only knowledge base repositories in this workspace.",
-                        cx,
-                    ),
-                    None,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        page = page.child(
-            card(
-                Some("Knowledge base"),
-                Some(
-                    "Agents read knowledge base repositories for context; nothing writes to them."
-                        .into(),
-                ),
-                kb_rows,
+        let kb_about =
+            "Agents read knowledge base repositories for context; nothing writes to them.";
+        let kb = if kb_rows.is_empty() {
+            empty_section(
+                "settings.knowledge",
+                "Knowledge base",
+                "No read-only knowledge base repositories in this workspace.",
+                Some(kb_about),
                 cx,
             )
-            .id("settings.knowledge")
-            .test_support()
             .relative()
-            .child(ui::anchor("settings.knowledge")),
-        );
+            .child(ui::anchor("settings.knowledge"))
+            .into_any_element()
+        } else {
+            card(Some("Knowledge base"), Some(kb_about.into()), kb_rows, cx)
+                .id("settings.knowledge")
+                .test_support()
+                .relative()
+                .child(ui::anchor("settings.knowledge"))
+                .into_any_element()
+        };
+        page = page.child(kb);
 
         // Removed repositories
         let several = workspaces.len() > 1;
-        let mut removed_rows: Vec<_> = workspaces
+        let removed_rows: Vec<_> = workspaces
             .iter()
             .flat_map(|ws| {
                 ws.excluded_repos
@@ -241,19 +235,28 @@ impl Render for Page {
                     .into_any_element()
             })
             .collect();
-        if removed_rows.is_empty() {
-            removed_rows.push(item(muted("None.", cx), None, cx).into_any_element());
-        }
-        page = page.child(
+        let removed_about = "Taken off the sidebar; Restore lists one again.";
+        let removed = if removed_rows.is_empty() {
+            empty_section(
+                "settings.removed",
+                "Removed repositories",
+                "None.",
+                Some(removed_about),
+                cx,
+            )
+            .into_any_element()
+        } else {
             card(
                 Some("Removed repositories"),
-                Some("Taken off the sidebar; Restore lists one again.".into()),
+                Some(removed_about.into()),
                 removed_rows,
                 cx,
             )
             .id("settings.removed")
-            .test_support(),
-        );
+            .test_support()
+            .into_any_element()
+        };
+        page = page.child(removed);
 
         // Workspace defaults: council trust & session chat defaults
         let council: Council = settings

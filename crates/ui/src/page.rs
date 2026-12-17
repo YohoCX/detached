@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::Theme as Kit;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -127,6 +127,45 @@ pub fn labeled(
 
 pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_color(theme(cx).muted).child(text.into())
+}
+
+/// An empty section collapsed to one line, with an optional tooltip for its explanation.
+pub fn empty_section(
+    id: &'static str,
+    title: &str,
+    note: &str,
+    tip: Option<&'static str>,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(format!("{title} · {note}"))
+        .when_some(tip, |d, tip| {
+            let tip = SharedString::from(tip);
+            d.aria_description(tip.clone()).tooltip(move |window, cx| {
+                let tip = tip.clone();
+                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+            })
+        })
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap(space::SM)
+        .px(space::XXS)
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.fg)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child(note.to_string()),
+        )
 }
 
 /// `text` in `color`, its `backticked` spans in mono.

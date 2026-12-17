@@ -7,15 +7,15 @@ use std::rc::Rc;
 use detached_core::api;
 use detached_core::settings;
 use detached_core::types::{InProgress, RepoInfo};
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString, Stateful,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
-    prelude::FluentBuilder, px, uniform_list,
+    prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use super::branches::{self, Intent};
@@ -35,9 +35,6 @@ use ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
 
 const COLLAPSED: &str = "sidebar.collapsed";
 const KNOWLEDGE_GROUP: &str = "__knowledge__";
-
-/// Every row's height: the list lays them out as uniform.
-const ROW: Pixels = px(28.);
 
 const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
     "Finder"
@@ -495,10 +492,15 @@ impl Sidebar {
         let st = status.and_then(|s| s.as_ref().ok());
         let selected = Workspace::get(cx).current() == Some(path.as_str());
         let name = folder_name(&path).to_string();
-        let tip: SharedString = match st.and_then(|s| s.last_commit.as_ref()) {
-            Some(c) => format!("{path}\n{}", c.subject).into(),
-            None => path.clone().into(),
-        };
+        let mut tip = path.clone();
+        if r.repo.read_only {
+            tip.push_str("\nRead-only knowledge base");
+        }
+        if let Some(c) = st.and_then(|s| s.last_commit.as_ref()) {
+            tip.push('\n');
+            tip.push_str(&c.subject);
+        }
+        let tip: SharedString = tip.into();
 
         let open = !self.collapsed.contains(&path);
         let toggle = (r.worktrees > 0).then(|| {
@@ -544,7 +546,7 @@ impl Sidebar {
                     (Some(o), _) => (o.text.clone(), t.muted),
                     _ => (branch, t.muted),
                 };
-                let label = div().min_w_0().max_w(px(96.)).truncate().text_color(color);
+                let label = div().min_w_0().truncate().text_color(color);
                 Some(label.child(text).into_any_element())
             }
             None => None,
@@ -557,6 +559,7 @@ impl Sidebar {
             .aria_label(said.clone())
             .flex()
             .min_w_0()
+            .max_w_full()
             .items_center()
             .gap(ui::space::SM)
             .text_size(text::small())
@@ -613,17 +616,24 @@ impl Sidebar {
             .aria_label(folder_name(&path).to_string())
             .aria_description(tip.clone())
             .aria_selected(selected)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                let tip = tip.clone();
+                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+            })
             .on_hint_click(move |_, _, cx| select_repo(&select, cx))
             .on_context_menu(move |_| repo_menu(scope.clone(), &path, solo, read_only))
             .child(lead)
             .child(name)
-            .children(read_only.then(|| ui::badge("Read only", t.muted, cx)))
             .children(
                 st.and_then(|s| s.in_progress.clone())
                     .map(|p| ui::badge(badge_text(p), t.warning, cx)),
             )
-            .child(ui::hover_slot(marks, actions, ground(selected, cx)))
+            .child(
+                ui::hover_slot(marks, actions, ground(selected, cx))
+                    .flex_initial()
+                    .min_w_0()
+                    .max_w(relative(ui::theme::repos::STATUS_MAX_FRAC)),
+            )
     }
 }
 
@@ -637,11 +647,13 @@ impl Render for Sidebar {
         };
         let t = theme(cx);
         let toolbar = ui::band(div(), cx)
+            .id("sidebar.toolbar")
+            .test_support()
             .flex()
             .flex_none()
             .items_center()
             .gap(ui::space::XS)
-            .h(ui::theme::scale(px(44.)))
+            .h(ui::theme::repos::toolbar())
             .px(ui::space::LG)
             .child(
                 div()
@@ -722,7 +734,7 @@ fn line(ix: usize, depth: usize) -> ObservedElement<Stateful<Div>> {
         .flex()
         .items_center()
         .gap(ui::space::XS)
-        .h(ui::theme::scale(ROW))
+        .h(ui::theme::repos::row())
         .mx(ui::space::SM)
         .pr(ui::space::MD)
         .rounded(radius::WIDGET);

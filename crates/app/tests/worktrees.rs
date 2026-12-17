@@ -368,3 +368,34 @@ fn worktrees_repo_picker_switches_to_other_repo_and_creates_worktree(cx: &mut Te
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn absent_worktree_recipe_folds_into_caption_under_branch_input(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "main");
+    });
+    let main = cx.sb.path("repos/main").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(main), cx));
+    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    wait_until(cx, |cx| {
+        cx.find("worktrees.branch").is_some() && cx.find("worktrees.recipe").is_some()
+    });
+
+    let branch = cx.find("worktrees.branch").unwrap().bounds();
+    let recipe = cx.find("worktrees.recipe").unwrap();
+    assert!(
+        recipe.label().is_some_and(|l| l.starts_with("No ")),
+        "{:?}",
+        recipe.label()
+    );
+    assert!(
+        recipe.bounds().top() >= branch.bottom() - gpui_kit::px(1.),
+        "absent recipe caption sits under branch input: {:?} vs {branch:?}",
+        recipe.bounds()
+    );
+    assert!(
+        recipe.bounds().size.height < gpui_kit::px(32.),
+        "absent recipe caption stays compact: {:?}",
+        recipe.bounds()
+    );
+}
