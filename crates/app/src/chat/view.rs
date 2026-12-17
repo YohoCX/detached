@@ -218,6 +218,7 @@ pub struct ChatView {
     menu: Option<usize>,
     /// Measured width of the composer card; decides which bar controls fit inline.
     bar_width: Pixels,
+    panel_width: Pixels,
     panel_height: Pixels,
     transcript_height: Pixels,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
@@ -415,6 +416,7 @@ impl ChatView {
             provider_focus: cx.focus_handle(),
             menu: None,
             bar_width: px(0.),
+            panel_width: Pixels::ZERO,
             panel_height: Pixels::ZERO,
             transcript_height: Pixels::ZERO,
             list,
@@ -493,12 +495,10 @@ impl ChatView {
         let chat = self.session.read(cx);
         let s = chat.current().map(|s| s.read(cx));
         let opened = s.filter(|s| s.version.is_some());
+        let models = s.map_or(&[][..], |s| &s.models);
         let model = (opened.map_or(chat.model.as_deref(), |s| s.option("model")))
             .filter(|m| *m != "default")
-            .map(|m| {
-                s.and_then(|s| model_name(m, &s.models))
-                    .map_or_else(|| friendly_model_id(m), String::from)
-            });
+            .map(|m| model_label(m, models));
         let label = match model {
             Some(m) => format!("{} · {m}", chat.provider.name),
             None => chat.provider.name.to_string(),
@@ -1118,9 +1118,7 @@ impl ChatView {
         let current = opened.map_or(chat.model.as_deref(), |s| s.option("model"));
         let model = current
             .filter(|m| *m != "default")
-            .map_or("Default".into(), |m| {
-                model_name(m, models).map_or_else(|| friendly_model_id(m), String::from)
-            });
+            .map_or("Default".into(), |m| model_label(m, models));
         let chosen = Model::find(models, current.unwrap_or("default"));
         let add_models = |menu: DrawnMenu| {
             models.iter().fold(menu, |menu, m| {
@@ -1809,7 +1807,11 @@ impl ChatView {
                 .is_some_and(|s| matches!(s.read(cx).items.get(*i), Some(Item::Thought(_))))
         });
         let feed: Vec<_> = chat.feed(cx).collect();
-        let tool = |it: &Item| matches!(it, Item::Tool(t) if t.status.as_deref() != Some("denied"));
+        let foldable = |at: At, it: &Item| match it {
+            Item::Tool(t) => t.status.as_deref() != Some("denied"),
+            Item::Thought(_) => !is_streaming_thought(chat, at, cx),
+            _ => false,
+        };
         let cut = chat.cleared(&feed, cx);
         let open = cut.is_some() && self.earlier == cut;
         let mut divider = cut.is_some();
@@ -1838,15 +1840,22 @@ impl ChatView {
                 push(from, Row::Changes(from));
                 continue;
             }
-            match feed[i..].iter().take_while(|(_, it)| tool(it)).count() {
-                0 | 1 => {
-                    push(i, Row::Item(i));
-                    i += 1;
-                }
-                n => {
-                    push(i, Row::Group(i, n));
-                    i += n;
-                }
+            let run = feed[i..]
+                .iter()
+                .enumerate()
+                .take_while(|&(off, (at, it))| {
+                    (off == 0 || Some(i + off) != cut) && foldable(*at, it)
+                })
+                .count();
+            let has_tool = feed[i..i + run]
+                .iter()
+                .any(|(_, it)| matches!(it, Item::Tool(_)));
+            if run >= 2 && has_tool {
+                push(i, Row::Group(i, run));
+                i += run;
+            } else {
+                push(i, Row::Item(i));
+                i += 1;
             }
         }
         if chat.is_mirror() {
@@ -1894,18 +1903,23 @@ impl ChatView {
             ))
         };
         let muted = theme(cx).muted;
-        let gap = |i: usize, cx: &App| {
+        let gap = |i: usize, cx: &App| -> Pixels {
             let chat = self.session.read(cx);
             let peek = |j: usize| {
                 let &at = feed.get(j)?;
                 chat.sessions.get(at.0)?.read(cx).items.get(at.1)
             };
             match (i.checked_sub(1).and_then(peek), peek(i)) {
-                (None, _) => 0.,
-                (_, Some(Item::User(_)) | None) => 24.,
-                (Some(Item::Tool(_)), Some(Item::Tool(_)))
-                | (_, Some(Item::End { .. } | Item::PastTurn(_) | Item::Changes { .. })) => 8.,
-                _ => 16.,
+                (None, _) => Pixels::ZERO,
+                (_, Some(Item::User(_)) | None) => space::LG,
+                (
+                    Some(Item::Tool(_) | Item::Thought(_)),
+                    Some(Item::Tool(_) | Item::Thought(_)),
+                )
+                | (_, Some(Item::End { .. } | Item::PastTurn(_) | Item::Changes { .. })) => {
+                    space::XS
+                }
+                _ => space::MD,
             }
         };
         let (i, el) = match row {
@@ -1919,7 +1933,7 @@ impl ChatView {
                 let Some((at, item)) = item_of(i, cx) else {
                     return div().into_any_element();
                 };
-                let el = self.item(i, (at, &item), pane_h, window, cx);
+                let el = self.item(i, (at, &item), false, pane_h, window, cx);
                 let (session, index) = at;
                 let chat = self.session.read(cx);
                 let state = chat
@@ -1976,7 +1990,7 @@ impl ChatView {
                 if let Some((at, item @ Item::End { .. })) =
                     item_of(i, cx).filter(|(at, _)| at.0 == session)
                 {
-                    row = row.child(self.item(i, (at, &item), pane_h, window, cx));
+                    row = row.child(self.item(i, (at, &item), false, pane_h, window, cx));
                     separator = true;
                 }
                 let mut details = Vec::new();
@@ -1992,13 +2006,13 @@ impl ChatView {
                 let el = div()
                     .flex()
                     .flex_col()
-                    .gap(size::GAP)
+                    .gap(space::XS)
                     .child(row)
                     .children(details);
                 (from, el.into_any_element())
             }
         };
-        let el = div().flex().flex_col().pt(px(gap(i, cx))).child(el);
+        let el = div().flex().flex_col().pt(gap(i, cx)).child(el);
         match i >= self.seen {
             true => ui::appear(("chat.in", i), el, 4., ui::motion::BASE).into_any_element(),
             false => el.into_any_element(),
@@ -2037,7 +2051,7 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// Tool calls in a row: one line saying what ran, open while one runs or when one failed.
+    /// Interleaved tools and thoughts: collapsed once done, open while running or failed.
     fn group(
         &self,
         entries: &[(usize, (At, Item))],
@@ -2045,21 +2059,33 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(&(first, (_, Item::Tool(ref tool)))) = entries.first() else {
+        let Some(&(first, _)) = entries.first() else {
             return div().into_any_element();
         };
-        let n = entries.len();
+        let Some(key) = entries.iter().find_map(|(_, (_, item))| match item {
+            Item::Tool(tool) => Some(tool.id.clone()),
+            _ => None,
+        }) else {
+            return div().into_any_element();
+        };
         let t = theme(cx);
-        let key = tool.id.clone();
         let mut status = ToolState::Done;
         let mut counts: Vec<(String, usize)> = vec![];
+        let mut actions = 0usize;
+        let mut thoughts = 0usize;
         for &(_, (at, ref item)) in entries {
-            let Item::Tool(tool) = item else { continue };
-            status = status.max(self.tool_state(at, tool, cx));
-            let name = kind(tool);
-            match counts.iter_mut().find(|(n, _)| *n == name) {
-                Some((_, c)) => *c += 1,
-                None => counts.push((name, 1)),
+            match item {
+                Item::Tool(tool) => {
+                    actions += 1;
+                    status = status.max(self.tool_state(at, tool, cx));
+                    let name = kind(tool);
+                    match counts.iter_mut().find(|(n, _)| *n == name) {
+                        Some((_, c)) => *c += 1,
+                        None => counts.push((name, 1)),
+                    }
+                }
+                Item::Thought(_) => thoughts += 1,
+                _ => {}
             }
         }
         let open = self.toggled.contains(&key) != (status >= ToolState::Failed);
@@ -2071,7 +2097,12 @@ impl ChatView {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let summary = format!("{n} actions · {names}");
+        let action_word = if actions == 1 { "action" } else { "actions" };
+        let summary = match thoughts {
+            0 => format!("{actions} {action_word} · {names}"),
+            1 => format!("{actions} {action_word} · {names} · 1 thought"),
+            n => format!("{actions} {action_word} · {names} · {n} thoughts"),
+        };
         let header = ui::pressable(("chat.group", first))
             .test_support()
             .role(Role::Button)
@@ -2107,14 +2138,14 @@ impl ChatView {
         let lines = open.then(|| {
             let children: Vec<_> = entries
                 .iter()
-                .map(|&(i, (at, ref item))| self.item(i, (at, item), pane_h, window, cx))
+                .map(|&(i, (at, ref item))| self.item(i, (at, item), true, pane_h, window, cx))
                 .collect();
             div()
                 .flex()
                 .flex_col()
                 .gap(space::XXS)
-                .ml(space::LG)
-                .pl(space::MD)
+                .ml(space::MD)
+                .pl(space::SM)
                 .border_l_1()
                 .border_color(t.line)
                 .children(children)
@@ -2173,6 +2204,7 @@ impl ChatView {
         &self,
         i: usize,
         (at, item): (At, &Item),
+        grouped: bool,
         pane_h: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2193,7 +2225,7 @@ impl ChatView {
                 .overflow_hidden()
                 .h(size::status())
                 .gap(space::SM)
-                .px(space::MD)
+                .when(!grouped, |d| d.px(space::MD))
                 .rounded(radius::WIDGET)
                 .text_size(text::small())
                 .text_color(t.muted)
@@ -2297,11 +2329,7 @@ impl ChatView {
             }
             Item::Thought(text) => {
                 let chat = self.session.read(cx);
-                let s = chat.sessions[at.0].read(cx);
-                let streaming = at.0 + 1 == chat.sessions.len()
-                    && at.1 + 1 == s.items.len()
-                    && at.1 >= s.history
-                    && s.state == State::Running;
+                let streaming = is_streaming_thought(chat, at, cx);
                 let thought_key = (session, at.1);
                 let expanded = self.expanded_thoughts.contains(&thought_key);
                 let preview = first_line(text.trim().to_owned());
@@ -2315,7 +2343,7 @@ impl ChatView {
                     .overflow_hidden()
                     .h(size::status())
                     .gap(space::SM)
-                    .px(space::MD)
+                    .when(!grouped, |d| d.px(space::MD))
                     .rounded(radius::WIDGET)
                     .text_size(text::small())
                     .text_color(t.muted)
@@ -2364,8 +2392,8 @@ impl ChatView {
                             .id(("chat.thought.body", i))
                             .test_support()
                             .aria_label(SharedString::from(body.clone()))
-                            .ml(space::LG)
-                            .pl(space::MD)
+                            .ml(space::MD)
+                            .pl(space::SM)
                             .border_l_1()
                             .border_color(t.line)
                             .text_size(text::small())
@@ -2424,20 +2452,6 @@ impl ChatView {
                         .child(div().text_color(t.success).child(format!("+{add}")))
                         .child(div().text_color(t.error).child(format!("−{del}")))
                 });
-                let open = file.clone().map(|loc| {
-                    ui::quiet_button(("chat.tool.open", i), "Open", cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Open")
-                        .flex_none()
-                        .h(theme::scale(px(20.)))
-                        .px(space::SM)
-                        .text_size(text::label())
-                        .on_hint_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            kernel::nav::open(cx, loc.clone());
-                        })
-                });
                 let row_focus = file.as_ref().map(|loc| {
                     let focus = keyed_focus(
                         format!("chat.tool.focus.{session:?}.{}", at.1),
@@ -2453,7 +2467,25 @@ impl ChatView {
                     }
                     focus
                 });
+                let row_focused = row_focus.as_ref().is_some_and(|f| f.is_focused(window));
+                let open = file.clone().map(|loc| {
+                    ui::quiet_button(("chat.tool.open", i), "Open", cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Open")
+                        .flex_none()
+                        .h(theme::scale(px(20.)))
+                        .px(space::SM)
+                        .text_size(text::label())
+                        .when(!row_focused, |b| b.invisible())
+                        .group_hover(ui::HOVER, |s| s.visible())
+                        .on_hint_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            kernel::nav::open(cx, loc.clone());
+                        })
+                });
                 let mut head = line(label, status.icon(cx), name, shown_detail)
+                    .group(ui::HOVER)
                     .children(stats)
                     .when_some(row_focus.clone(), |d, focus| {
                         d.relative()
@@ -2779,7 +2811,7 @@ impl ChatView {
         resolve_file(&repos, &chat.repo, raw, allow_relative)
     }
 
-    /// How the turn went and how long it took, and a button that copies its answer.
+    /// Compact turn footer with full metadata in its tooltip and a hover copy button.
     #[allow(clippy::too_many_arguments)]
     fn end(
         &self,
@@ -2792,7 +2824,8 @@ impl ChatView {
         cx: &App,
     ) -> AnyElement {
         let t = theme(cx);
-        let s = self.session.read(cx).sessions[at.0].read(cx);
+        let chat = self.session.read(cx);
+        let s = chat.sessions[at.0].read(cx);
         let items = &s.items[..at.1];
         let from = items
             .iter()
@@ -2806,33 +2839,98 @@ impl ChatView {
             })
             .collect::<Vec<_>>()
             .join("\n\n");
-        let mut details = vec![];
-        if let Some(model) = &config.model {
-            details.push(
-                model_name(model, &s.models).map_or_else(|| friendly_model_id(model), String::from),
-            );
+        let cur = chat.current().map(|s| s.read(cx));
+        let opened = cur.filter(|s| s.version.is_some());
+        let active_models = match cur.map(|s| &s.models[..]) {
+            Some(m) if !m.is_empty() => m,
+            _ => &s.models[..],
+        };
+        let labels = |c: &TurnConfig, m: &[Model]| {
+            turn_labels(c, if m.is_empty() { active_models } else { m })
+        };
+        let (turn_model, turn_effort) = labels(config, &s.models);
+        let prev = items
+            .iter()
+            .rev()
+            .find_map(|it| match it {
+                Item::End { config, .. } | Item::PastTurn(config) => {
+                    Some(labels(config, &s.models))
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                chat.sessions[..at.0].iter().rev().find_map(|prev_s| {
+                    let prev_s = prev_s.read(cx);
+                    prev_s.items.iter().rev().find_map(|it| match it {
+                        Item::End { config, .. } | Item::PastTurn(config) => {
+                            Some(labels(config, &prev_s.models))
+                        }
+                        _ => None,
+                    })
+                })
+            });
+        let active_model = opened
+            .map_or(chat.model.as_deref(), |s| s.option("model"))
+            .filter(|m| *m != "default")
+            .map(|m| model_label(m, active_models));
+        let active_effort = opened
+            .map_or(chat.effort.as_deref(), |s| {
+                s.option("effort").filter(|e| !e.is_empty())
+            })
+            .map(effort_label);
+        let show =
+            |turn: &Option<String>, prev: Option<&Option<String>>, active: &Option<String>| {
+                turn.is_some()
+                    && match prev {
+                        Some(prev) => turn != prev,
+                        None => active.is_some() && turn != active,
+                    }
+            };
+        let mut full = vec![];
+        let mut compact = vec![];
+        if let Some(model) = &turn_model {
+            full.push(model.clone());
+            if show(&turn_model, prev.as_ref().map(|(m, _)| m), &active_model) {
+                compact.push(model.clone());
+            }
         }
-        if let Some(effort) = &config.effort {
-            details.push(effort_label(effort));
+        if let Some(effort) = &turn_effort {
+            full.push(effort.clone());
+            if show(&turn_effort, prev.as_ref().map(|(_, e)| e), &active_effort) {
+                compact.push(effort.clone());
+            }
         }
         if let Some(ms) = ms {
-            details.push(match ok {
-                true => format!("Done in {}", seconds(ms)),
-                false => format!("Stopped after {}", seconds(ms)),
+            let dur = seconds(ms);
+            full.push(match ok {
+                true => format!("Done in {dur}"),
+                false => format!("Stopped after {dur}"),
             });
+            if !ok {
+                compact.push("Stopped".into());
+            }
+            compact.push(dur);
         }
         if let Some(total) = record
             .filter(|r| r.metrics.tokens.is_some())
             .map(|r| r.metrics.total_tokens())
             .filter(|&n| n > 0)
         {
-            details.push(format!("{} tokens", tokens(total)));
+            let count = tokens(total);
+            full.push(format!("{count} tokens"));
+            compact.push(count);
         }
-        let label = SharedString::from(details.join(" · "));
-        let tip = label.clone();
+        let tip = SharedString::from(full.join(" · "));
+        let label = if compact.is_empty() {
+            tip.clone()
+        } else {
+            SharedString::from(compact.join(" · "))
+        };
         let copy = (!answer.is_empty()).then(|| {
             ui::titled(
-                ui::icon_button(("chat.copy", i), Icon::Copy.size(control::SMALL_ICON), cx),
+                ui::icon_button(("chat.copy", i), Icon::Copy.size(control::SMALL_ICON), cx)
+                    .h(size::status())
+                    .min_w(size::status()),
                 "Copy the answer",
             )
             .test_support()
@@ -2842,15 +2940,16 @@ impl ChatView {
                 cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()))
             })
         });
+        let label_tip = tip.clone();
         div()
             .id(("chat.item", i))
             .test_support()
-            .aria_label(label.clone())
+            .aria_label(tip.clone())
             .group(ui::HOVER)
             .flex()
             .min_w_0()
             .max_w_full()
-            .min_h(size::control())
+            .min_h(size::status())
             .items_center()
             .gap(space::XS)
             .text_size(text::small())
@@ -2858,9 +2957,12 @@ impl ChatView {
             .child(
                 div()
                     .id(("chat.end.label", i))
+                    .test_support()
+                    .aria_label(label.clone())
+                    .aria_description(tip)
                     .min_w_0()
                     .truncate()
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| Tooltip::new(label_tip.clone()).build(window, cx))
                     .child(label),
             )
             .children(copy)
@@ -3918,7 +4020,7 @@ impl ChatView {
                         .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
                         .aria_label(path_tip.clone())
                         .tooltip(move |window, cx| Tooltip::new(path_tip.clone()).build(window, cx))
-                        .h(theme::scale(px(24.)))
+                        .h(size::status())
                         .gap(space::SM)
                         .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                             if !w.default_prevented() {
@@ -4082,7 +4184,7 @@ impl ChatView {
             .flex_initial()
             .min_w_0()
             .overflow_hidden()
-            .h(size::control()),
+            .h(size::status()),
             format!("{title} — Edits anyone made in this folder during the turn show here too."),
         )
         .aria_label(SharedString::from(title.clone()))
@@ -4119,7 +4221,7 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
-                .gap(size::GAP)
+                .gap(space::XXS)
                 .text_size(text::small())
                 .text_color(t.muted)
                 .when(expanded, |b| b.children(expanded_rows))
@@ -4526,8 +4628,22 @@ impl ChatView {
     }
 }
 
-fn model_name<'a>(id: &str, models: &'a [Model]) -> Option<&'a str> {
-    Model::find(models, id).map(|m| m.label.as_str())
+fn is_streaming_thought(chat: &Chat, at: At, cx: &App) -> bool {
+    let s = chat.sessions[at.0].read(cx);
+    at.0 + 1 == chat.sessions.len()
+        && at.1 + 1 == s.items.len()
+        && at.1 >= s.history
+        && s.state == State::Running
+}
+
+fn turn_labels(config: &TurnConfig, models: &[Model]) -> (Option<String>, Option<String>) {
+    let model = config.model.as_deref().map(|m| model_label(m, models));
+    let effort = config.effort.as_deref().map(effort_label);
+    (model, effort)
+}
+
+fn model_label(id: &str, models: &[Model]) -> String {
+    Model::find(models, id).map_or_else(|| friendly_model_id(id), |m| m.label.clone())
 }
 
 fn friendly_model_id(id: &str) -> String {
@@ -5364,6 +5480,16 @@ impl Render for ChatView {
         } else {
             Pixels::ZERO
         };
+        let panel_w = if self.panel_width > Pixels::ZERO {
+            self.panel_width
+        } else {
+            window.viewport_size().width
+        };
+        let inset = if panel_w < size::CONVERSATION {
+            space::LG
+        } else {
+            size::INSET
+        };
         let me = self.me.clone();
         let rows = list(self.list.clone(), move |ix, window, cx| {
             let row = transcript.rows.get(ix).cloned();
@@ -5376,7 +5502,7 @@ impl Render for ChatView {
                 .w_full()
                 .flex()
                 .justify_center()
-                .px(size::INSET)
+                .px(inset)
                 .child(
                     div()
                         .w_full()
@@ -5416,7 +5542,7 @@ impl Render for ChatView {
                 .bottom(space::MD)
                 .left_0()
                 .right_0()
-                .px(size::INSET)
+                .px(inset)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -5454,28 +5580,27 @@ impl Render for ChatView {
             .pb(size::GAP)
             .child(measure_transcript)
             .map(|d| match empty {
-                Some(empty) => d
-                    .px(size::INSET)
-                    .overflow_y_scroll()
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex_none()
-                            .w_full()
-                            .max_w(size::CONVERSATION)
-                            .min_w_0()
-                            .child(empty),
-                    ),
+                Some(empty) => d.px(inset).overflow_y_scroll().child(div().flex_1()).child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .max_w(size::CONVERSATION)
+                        .min_w_0()
+                        .child(empty),
+                ),
                 None => d.child(rows.size_full()),
             })
             .children(overlays);
         let me_panel = self.me.clone();
         let measure_panel = canvas(
             move |bounds, _, cx| {
-                let h = bounds.size.height;
+                let (w, h) = (bounds.size.width, bounds.size.height);
                 me_panel
                     .update(cx, |this, cx| {
-                        if (this.panel_height - h).abs() > px(0.5) {
+                        if (this.panel_width - w).abs() > px(0.5)
+                            || (this.panel_height - h).abs() > px(0.5)
+                        {
+                            this.panel_width = w;
                             this.panel_height = h;
                             cx.notify();
                         }
@@ -5576,7 +5701,7 @@ impl Render for ChatView {
             .min_h_0()
             .max_h(relative(0.88))
             .overflow_hidden()
-            .px(size::INSET)
+            .px(inset)
             .pt(size::PAD)
             .pb(ui::GAP)
             .child(

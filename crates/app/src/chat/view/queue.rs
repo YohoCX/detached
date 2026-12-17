@@ -146,7 +146,7 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
-                .gap(size::GAP)
+                .gap(space::XS)
                 .when(steering, |queue| {
                     queue.child(
                         div()
@@ -157,7 +157,16 @@ impl ChatView {
                             .child("Sending to the active turn…"),
                     )
                 })
-                .children(chips)
+                .when(!chips.is_empty(), |queue| {
+                    queue.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .min_w_0()
+                            .gap(space::XS)
+                            .children(chips),
+                    )
+                })
                 .children(self.queue_edit.as_ref().map(|edit| {
                     let files = edit
                         .original
@@ -169,6 +178,7 @@ impl ChatView {
                     div()
                         .id("chat.queue.editor")
                         .test_support()
+                        .aria_label("Edit queued message")
                         .flex()
                         .flex_col()
                         .min_w_0()
@@ -176,7 +186,6 @@ impl ChatView {
                         .p(space::SM)
                         .rounded(radius::ITEM)
                         .bg(t.card_inset)
-                        .child("Edit queued message")
                         .child(Textarea::new(&edit.input))
                         .when(!files.is_empty(), |d| {
                             let joined = files.join(", ");

@@ -450,7 +450,9 @@ impl ChatView {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .min_h(ui::theme::control::height())
+                    .when(!actions.is_empty(), |d| {
+                        d.min_h(ui::theme::control::height())
+                    })
                     .gap(space::SM)
                     .child(status.label(i, cx))
                     .children(actions),
