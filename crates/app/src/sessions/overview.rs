@@ -627,22 +627,7 @@ impl Overview {
                             )),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .min_w_0()
-                    .max_w_full()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(chips)
-                    .child(
-                        ui::quiet_button("room.chatOnly", "Chat only", cx)
-                            .test_support()
-                            .h(segment::height())
-                            .on_hint_click(|_, w, cx| shell::enter_chat_only(w, cx)),
-                    ),
-            );
+            .child(chips);
 
         let mission_el = board::mission_block(&session_name, mission, cx);
         let conductor_el = board::conductor_summary(

@@ -1384,6 +1384,7 @@ fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &m
     wait_for_item(cx, "said hello");
     idle(cx);
     let first = id(cx, 0);
+    cx.click("sessions.fold");
     cx.update(|w, cx| w.hover("sessions.row.main", cx));
     cx.click("sessions.newChat.main");
     settle(cx);
@@ -1453,6 +1454,7 @@ fn the_chats_plus_offers_the_current_repo_then_each_folder_above_it(cx: &mut Tes
 #[gpui_kit::test]
 fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
+    cx.click("sessions.fold");
     let index = cx.sb.state.data_dir.join("sessions.json");
     let read = |f: &Path| std::fs::read_to_string(f).unwrap_or_default();
     say(cx, "hello");
@@ -3227,7 +3229,7 @@ fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
             .write(&sb.state, Kind::Playbooks, "work.md", &files)
             .unwrap();
     });
-    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    cx.click(SharedString::from(format!("rail.session.{session}")));
     new_chat(cx);
     let q = format!(r#"query {{ playbook(name: "work", repo: {repo:?}) }}"#);
     say(cx, &q);
@@ -3249,6 +3251,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
             .unwrap()
             .id;
     });
+    cx.click("sessions.fold");
     let row = SharedString::from(format!("sessions.row.{session}"));
     cx.click(row.clone());
     new_chat(cx);
@@ -3385,6 +3388,7 @@ fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestA
             files.push(past(sb, &sb.solo(), id, title, age));
         }
     });
+    app.click("sessions.fold");
     let earlier = "sessions.earlier.main";
     wait_until(app, |cx| {
         label(cx, earlier).as_deref() == Some("Chat history (3)")
@@ -4560,6 +4564,7 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
             .unwrap();
     });
     cx.simulate_resize(size(px(1400.), px(900.)));
+    cx.click("sessions.fold");
     say(cx, "plan; read README.md; say ok");
     wait_for_item(cx, "ok");
     idle(cx);
@@ -7638,7 +7643,7 @@ fn single_repo_chat_and_removed_session_repo_mark_sibling_attachments_outside(
     );
 
     // Named session chat before turn 1: dropping `web` stops stale `checkouts` from matching it.
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.click(SharedString::from(format!("rail.session.{session_id}")));
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "agent.chat"));
     wait_until(app, |cx| cx.find("chat.composer").is_some());
     let web_wt = app.workspace(|w, _| {
@@ -8250,7 +8255,7 @@ fn workers_action_hides_in_main_moves_to_more_when_empty_and_checkout_hides_when
     cx.press("escape");
 
     // Named session with 0 workers: no inline Workers button, reachable via chat.more; checkout row hidden.
-    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    cx.click(SharedString::from(format!("rail.session.{session}")));
     new_chat(cx);
     assert!(cx.find("chat.workers.open").is_none());
     assert!(cx.find("chat.checkout").is_none());

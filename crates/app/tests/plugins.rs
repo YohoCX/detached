@@ -160,6 +160,7 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
                 .is_some_and(|e| e.disabled() == Some(true))
     });
     assert_eq!(actual_rows(), json!([{"name": first, "owner": "operator"}]));
+    app.click("sessions.fold");
     app.click("rail.plugins.manage");
     wait_until(app, |app| {
         app.find("plugins.disable.local-postgres").is_some()
@@ -473,6 +474,7 @@ tui = ["definitely-missing-tui-bin"]
 
     // Focus a `web`-picked view while `current` remains `api`, then launch the plugin tab.
     open_tab(app, "bottom.Log");
+    app.click("sessions.fold");
     wait_until(app, |cx| cx.find("log.repo").is_some());
     app.click("log.repo");
     let web_item = (0usize..4)

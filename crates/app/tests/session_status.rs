@@ -422,6 +422,10 @@ fn narrow_rail_session_rows_and_keyboard_focus_keep_fixed_height(cx: &mut TestAp
     let row1 = SharedString::from(format!("sessions.row.{s1}"));
     let badge1 = SharedString::from(format!("sessions.row.{s1}.state"));
     app.click(row1.clone());
+    if app.find("sessions").is_none() {
+        app.click("sessions.fold");
+        wait_until(&mut app, |cx| cx.find("sessions").is_some());
+    }
     app.update(|_, cx| chat::ask(s1_path.clone(), "hi".into(), cx));
     wait_until(&mut app, |cx| cx.find(badge1.clone()).is_some());
 

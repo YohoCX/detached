@@ -9,7 +9,7 @@ pub(crate) use overview::{open_review, open_workers_for_chat};
 
 use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::{App, IntoElement, Window};
+use gpui_kit::{App, IntoElement, Styled, Window};
 
 use crate::actions::{self, Group, Registration};
 use crate::dock;
@@ -326,7 +326,7 @@ pub(crate) fn shared_branch(set: &Workset) -> Option<&str> {
         .then_some(branch)
 }
 
-pub(crate) fn more(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+pub(crate) fn more_menu(cx: &App) -> ui::DrawnMenu {
     let w = Workspace::get(cx);
     let main = w.session_id() == MAIN;
     let mut menu = ui::DrawnMenu::default();
@@ -364,10 +364,21 @@ pub(crate) fn more(window: &mut Window, cx: &mut App) -> impl IntoElement + use<
             finish::open(Some(id.clone()), window, cx);
         });
     }
-    menu.item("Session archive", open_archive).button(
+    menu.item("Session archive", open_archive)
+}
+
+pub(crate) fn more_button(
+    menu: ui::DrawnMenu,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    menu.button(
         "session.actions",
         ui::titled(
-            ui::icon_button("session.more", Icon::More, cx),
+            ui::icon_button("session.more", Icon::More, cx)
+                .h(ui::theme::segment::height())
+                .min_w(ui::theme::segment::height())
+                .px(ui::space::XS),
             "Session actions",
         )
         .test_support(),

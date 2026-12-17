@@ -34,6 +34,7 @@ fn session_row_actions_create_a_chat_in_their_own_session(cx: &mut TestAppContex
     let row = SharedString::from(format!("sessions.row.{session}"));
     let new_chat = SharedString::from(format!("sessions.newChat.{session}"));
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     let top = app.find(row.clone()).unwrap().bounds().top();
     app.click("sessions.expand.main");
     assert_eq!(
@@ -169,6 +170,7 @@ fn multiple_sessions_stay_expanded_and_persist_in_sidebar_open(cx: &mut TestAppC
     assert_eq!(expanded(app, "main"), Some(false));
 
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     assert_eq!(expanded(app, "main"), Some(true));
     assert_eq!(expanded(app, &session), Some(true));
     let saved = app.update(|_, cx| ui_state::get::<Vec<String>>(&key, cx));
@@ -188,6 +190,7 @@ fn the_tree_keeps_its_expansion_and_search_reopens_a_closed_chat_in_its_owner(
     let parent = SharedString::from(format!("sessions.row.{session}"));
     let toggle = SharedString::from(format!("sessions.expand.{session}"));
     app.click(parent.clone());
+    app.click("sessions.fold");
     let (scope, repo) = app.workspace(|w, _| {
         (
             w.scope().id().clone(),
@@ -253,6 +256,7 @@ fn overview_shows_the_latest_chat_message_and_opens_the_chat(cx: &mut TestAppCon
         .unwrap();
     });
     cx.click(SharedString::from(format!("sessions.row.{session}")));
+    cx.click("sessions.fold");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::new_chat(repo.clone(), cx));
     wait_until(cx, |cx| cx.find("chat.composer").is_some());
@@ -319,6 +323,7 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     let cx = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::new_chat(repo, cx));
+    cx.click("sessions.fold");
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     cx.click("room.details.toggle");
     let empty = cx.find("overview.chats.empty").unwrap();
@@ -483,6 +488,7 @@ fn history_rechecks_an_open_chat_before_confirming_delete(cx: &mut TestAppContex
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     app.click(SharedString::from(format!("sessions.row.{session}")));
+    app.click("sessions.fold");
     let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
     app.update(|_, cx| chat::ask(repo.clone(), "history target".into(), cx));
     wait_until(app, |app| {
@@ -537,6 +543,7 @@ fn the_owner_and_the_agent_retitle_a_chat(cx: &mut TestAppContext) {
     let mut session = String::new();
     let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     app.click(SharedString::from(format!("sessions.row.{session}")));
+    app.click("sessions.fold");
     let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
     app.update(|_, cx| chat::ask(repo.clone(), "first message".into(), cx));
     let chat = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
@@ -595,6 +602,7 @@ fn overview_and_chats_limit_long_multibyte_snippets(cx: &mut TestAppContext) {
         .unwrap();
     });
     cx.click(SharedString::from(format!("sessions.row.{session}")));
+    cx.click("sessions.fold");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let head = format!("{}界", "a".repeat(255));
     let title = format!("{head}{} last-token", "界".repeat(4096));
@@ -625,6 +633,7 @@ fn resumed_chats_skip_replay_and_show_the_queued_prompt(cx: &mut TestAppContext)
         std::fs::write(sb.path("claude/fake.json"), r#"{"init_wait":"hold"}"#).unwrap();
     });
     cx.click(SharedString::from(format!("sessions.row.{session}")));
+    cx.click("sessions.fold");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| {
         chat::new_chat(repo.clone(), cx);
@@ -684,6 +693,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
         session = adopted(sb).id;
     });
     cx.click(SharedString::from(format!("sessions.row.{session}")));
+    cx.click("sessions.fold");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let scope = cx.workspace(|w, _| w.scope().id().clone());
     let row = |n| SharedString::from(format!("sessions.chat.{session}.{repo}.{n}"));
@@ -857,6 +867,7 @@ fn chats_dismiss_the_finished_new_session_page(cx: &mut TestAppContext) {
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let row = SharedString::from(format!("sessions.chat.main.{repo}.0"));
     cx.update(|_, cx| chat::ask(repo, "hi".into(), cx));
+    cx.click("sessions.fold");
     cx.click("sessions.expand.main");
     wait_until(cx, |cx| cx.find(row.clone()).is_some());
     for name in ["From Chats action", "From sidebar"] {
@@ -929,6 +940,7 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
     let main_row = SharedString::from(format!("sessions.chat.main.{main}.0"));
     let topic_row = SharedString::from(format!("sessions.chat.{session}.{checkout}.0"));
     cx.click("sessions.row.main");
+    cx.click("sessions.fold");
     assert!(cx.find("session.overview").unwrap().visible());
     assert_eq!(cx.find("doc.chat").unwrap().checked(), Some(false));
     assert!(cx.find(topic_row.clone()).is_none());
@@ -1016,6 +1028,7 @@ fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestA
         write(&sb.state.config_dir, [("ui.json", layout.to_string())]);
     });
     cx.click("sessions.row.main");
+    cx.click("sessions.fold");
     let row = SharedString::from(format!("sessions.chat.main.{main}.0"));
     wait_until(cx, |cx| {
         cx.find(row.clone())
@@ -1424,7 +1437,7 @@ fn chats_plus_menu_lists_all_session_repos_and_routes_worktree_through_chooser(
     app.press("escape");
 
     // Named session: `+` lists all session repos even when current is `api_wt`.
-    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    app.click(SharedString::from(format!("rail.session.{session_id}")));
     app.workspace(|w, cx| w.set_current(Some(api_wt.clone()), cx));
     app.update(|w, cx| dock::open("chats", w, cx));
     app.click("chats.new");

@@ -5582,11 +5582,16 @@ impl Render for ChatView {
         let empty = (!has_rows).then(|| self.empty(cx));
         let working = self.working_overlay(cx);
         let working_clearance = working.is_some();
+        let clearance = if working_clearance {
+            size::status() + space::MD
+        } else {
+            Pixels::ZERO
+        };
         let list_h = self.list.viewport_bounds().size.height;
         let ask_pane_h = if list_h > Pixels::ZERO {
-            list_h
+            (list_h - clearance).max(Pixels::ZERO)
         } else if self.transcript_height > Pixels::ZERO {
-            (self.transcript_height - size::PAD - size::GAP).max(Pixels::ZERO)
+            (self.transcript_height - size::PAD - size::GAP - clearance).max(Pixels::ZERO)
         } else {
             Pixels::ZERO
         };

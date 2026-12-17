@@ -1240,26 +1240,37 @@ fn close(pane: bool, w: &mut Window, cx: &mut App) {
     confirm_close(a, ids, pane.then_some(*node), w, cx);
 }
 
-pub(super) fn menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let menu = [
+pub(super) fn menu_items(menu: DrawnMenu, node: NodeId, cx: &App) -> DrawnMenu {
+    [
         ("Split right", "pane.splitRight"),
         ("Split down", "pane.splitDown"),
         ("Maximize or restore", "pane.maximize"),
         ("Close pane", "pane.close"),
     ]
     .into_iter()
-    .fold(DrawnMenu::default(), |menu, (title, id)| {
+    .fold(menu, |menu, (title, id)| {
         menu.item(crate::keymap::tip(title, id, cx), move |w, cx| {
             click(node, w, cx);
             actions::dispatch(w, cx, id);
         })
-    });
+    })
+}
+
+pub(super) fn menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let trigger = ui::titled(
-        ui::icon_button("pane.menu", ui::Icon::PanelRight, cx),
+        ui::icon_button("pane.menu", ui::Icon::PanelRight, cx)
+            .h(theme::segment::height())
+            .min_w(theme::segment::height())
+            .px(ui::space::XS),
         "Pane actions",
     )
     .test_support();
-    menu.button(("pane.menu", node.as_u64() as usize), trigger, w, cx)
+    menu_items(DrawnMenu::default(), node, cx).button(
+        ("pane.menu", node.as_u64() as usize),
+        trigger,
+        w,
+        cx,
+    )
 }
 
 type OpenCheckout = fn(String, &mut Window, &mut App);
@@ -1405,8 +1416,14 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
         click(node, w, cx);
         actions::dispatch(w, cx, "mr.create");
     });
-    let trigger =
-        ui::titled(ui::icon_button("pane.new", ui::Icon::Plus, cx), "New tab").test_support();
+    let trigger = ui::titled(
+        ui::icon_button("pane.new", ui::Icon::Plus, cx)
+            .h(theme::segment::height())
+            .min_w(theme::segment::height())
+            .px(ui::space::XS),
+        "New tab",
+    )
+    .test_support();
     menu.button(("pane.new", node.as_u64() as usize), trigger, w, cx)
 }
 

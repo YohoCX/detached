@@ -30,7 +30,12 @@ fn archive_uses_the_live_center_and_keeps_the_shell(cx: &mut TestAppContext) {
         assert!(center.find("sessions.archive.page").visible());
         assert!(center.find("archive.tab").checked() == Some(true));
         assert!(w.find("sessions.archive").selected() == Some(true));
-        for id in ["sessions", "session.explorer", "sync.pull", "rail.settings"] {
+        for id in [
+            "shell.rail",
+            "session.explorer",
+            "sync.pull",
+            "rail.settings",
+        ] {
             assert!(w.find(id).visible(), "{id}");
         }
         for id in [
@@ -254,7 +259,6 @@ fn the_explorer_fold_tooltip_shows_the_configured_chord(cx: &mut TestAppContext)
         std::fs::write(sb.state.config_dir.join("keymap.json"), keymap).unwrap();
     });
     cx.click("sessions.row.main");
-    cx.press("secondary-2");
     assert_fold_tip(cx, "explorer.fold", "Hide files", "panel.project");
     cx.click("explorer.fold");
     assert_fold_tip(cx, "explorer.fold", "Show files", "panel.project");
@@ -306,43 +310,43 @@ fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppCont
     let label = |cx: &mut VisualTestContext, id: &'static str| {
         cx.find(id).and_then(|e| e.label().map(String::from))
     };
-    let initial = cx
-        .find("status.bar")
-        .expect("status bar stays reserved when empty")
-        .bounds();
-    assert_eq!(initial.size.height, px(24.));
-    cx.activity(|s, cx| s.say("Boom", true, cx));
-    assert_eq!(label(cx, "status.events").as_deref(), Some("Events: 1 new"));
-    let archive = cx.find("sessions.archive").unwrap().bounds();
-    let status = cx.find("status.bar").unwrap().bounds();
-    assert_eq!(status, initial, "message does not shift layout");
     assert!(
-        archive.right() <= status.left(),
-        "status stays in the workspace"
+        cx.find("status.bar").is_none(),
+        "empty status bar collapses"
     );
+    let initial_page = cx.find("overview.page").unwrap().bounds();
+    cx.activity(|s, cx| s.say("Boom", true, cx));
+    assert!(cx.find("status.events").is_none());
+    assert!(
+        label(cx, "title.rightRail").is_some_and(|l| l.contains("1 unread")),
+        "unread indicator moves onto title.rightRail"
+    );
+    let center = cx.find("shell.center").unwrap().bounds();
+    let status = cx.find("status.bar").unwrap().bounds();
+    assert_eq!(
+        cx.find("overview.page").unwrap().bounds(),
+        initial_page,
+        "floating status pill does not shift layout"
+    );
+    assert!(status.left() >= center.left() && status.right() <= center.right());
+    assert!(status.top() >= center.top() && status.bottom() <= center.bottom());
     cx.executor().advance_clock(Duration::from_secs(11));
     settle(cx);
-    assert!(cx.find("status.message").is_none(), "gone from the bar");
+    assert!(cx.find("status.message").is_none(), "gone from the pill");
+    assert!(cx.find("status.bar").is_none(), "pill collapses when empty");
 
-    cx.click("status.events");
+    open_tab(cx, "bottom.Events");
     assert_eq!(on(cx, "bottom.Events"), Some(true));
     let row = cx
         .find(("events.row", 0usize))
         .and_then(|e| e.label().map(String::from));
     assert_eq!(row.as_deref(), Some("Boom"), "kept in Events");
-    assert_eq!(
-        label(cx, "status.events").as_deref(),
-        Some("Events"),
+    assert!(
+        label(cx, "title.rightRail").is_some_and(|l| !l.contains("unread")),
         "read"
     );
     cx.click("events.clear");
-    assert!(cx.find("status.events").is_none());
-    let after = cx
-        .find("status.bar")
-        .expect("clearing events keeps the reserved status bar")
-        .bounds();
-    assert_eq!(after.origin.y, initial.origin.y);
-    assert_eq!(after.size.height, px(24.));
+    assert!(cx.find("status.bar").is_none());
 }
 
 #[gpui_kit::test]
@@ -447,7 +451,7 @@ fn checkout_hover_actions_are_reachable_by_keyboard_without_hover(cx: &mut TestA
         })
     });
 
-    app.click("sessions.row.main");
+    app.click("rail.session.main");
     choose(app, "overview.switch", "Switch branch");
     wait_until(app, |app| app.find("branches.picker.filter").is_some());
     assert_eq!(
@@ -704,25 +708,16 @@ fn events_clear_only_the_filtered_level_and_keep_unread_neighbors(cx: &mut TestA
         a.record(Level::Error, "error 1", cx);
         a.record(Level::Warn, "warning 2", cx);
     });
-    assert_eq!(
-        label(app, "status.events").as_deref(),
-        Some("Events: 2 new")
-    );
+    assert!(label(app, "title.rightRail").is_some_and(|l| l.contains("2 unread")));
     open_tab(app, "bottom.Events");
     assert_eq!(event_rows(app), ["warning 2", "warning 1"]);
-    assert_eq!(
-        label(app, "status.events").as_deref(),
-        Some("Events: 1 new")
-    );
+    assert!(label(app, "title.rightRail").is_some_and(|l| l.contains("1 unread")));
     app.activity(|a, cx| {
         a.record(Level::Error, "error 2", cx);
         a.record(Level::Warn, "warning 3", cx);
     });
     assert_eq!(event_rows(app), ["warning 3", "warning 2", "warning 1"]);
-    assert_eq!(
-        label(app, "status.events").as_deref(),
-        Some("Events: 2 new")
-    );
+    assert!(label(app, "title.rightRail").is_some_and(|l| l.contains("2 unread")));
     app.click("events.clear");
     assert_eq!(
         label(app, ("menu.item", 0usize)).as_deref(),
@@ -748,14 +743,11 @@ fn events_clear_only_the_filtered_level_and_keep_unread_neighbors(cx: &mut TestA
     cx.simulate_prompt_answer("Cancel");
     settle(app);
     assert_eq!(app.find("events.clear").unwrap().focused(), Some(true));
-    assert_eq!(
-        label(app, "status.events").as_deref(),
-        Some("Events: 2 new")
-    );
+    assert!(label(app, "title.rightRail").is_some_and(|l| l.contains("2 unread")));
 
     filter_events(app, 0);
     assert_eq!(event_rows(app), ["error 2", "error 1"]);
-    assert_eq!(label(app, "status.events").as_deref(), Some("Events"));
+    assert!(label(app, "title.rightRail").is_some_and(|l| !l.contains("unread")));
     filter_events(app, 1);
     app.click("events.clear");
     assert_eq!(
@@ -764,7 +756,7 @@ fn events_clear_only_the_filtered_level_and_keep_unread_neighbors(cx: &mut TestA
     );
     app.click(("menu.item", 0usize));
     assert!(app.find("events.filter").is_none());
-    assert!(app.find("status.events").is_none());
+    assert!(label(app, "title.rightRail").is_some_and(|l| !l.contains("unread")));
     assert!(painted(app, empty).is_some());
 
     app.activity(|a, cx| a.record(Level::Warn, "another warning", cx));
@@ -775,7 +767,7 @@ fn events_clear_only_the_filtered_level_and_keep_unread_neighbors(cx: &mut TestA
     cx.simulate_prompt_answer("Clear all");
     settle(app);
     assert!(painted(app, empty).is_some());
-    assert!(app.find("status.events").is_none());
+    assert!(label(app, "title.rightRail").is_some_and(|l| !l.contains("unread")));
 }
 
 #[gpui_kit::test]
@@ -818,10 +810,7 @@ fn events_confirm_clear_all_from_the_keyboard_and_keep_later_arrivals(cx: &mut T
     cx.simulate_prompt_answer("Clear all");
     settle(app);
     assert_eq!(event_rows(app), ["same warning"]);
-    assert_eq!(
-        label(app, "status.events").as_deref(),
-        Some("Events: 1 new")
-    );
+    assert!(label(app, "title.rightRail").is_some_and(|l| l.contains("1 unread")));
     filter_events(app, 0);
     assert_eq!(event_rows(app), ["new error", "same warning"]);
 }
@@ -890,16 +879,20 @@ fn title_bar_left_rail_footer_and_status_bar_stay_bounded_at_narrow_130_percent(
     assert!(app.find(("op.cancel", 101usize)).is_some());
     assert!(app.find(("op.cancel", 102usize)).is_none());
 
+    let center_b = app.find("shell.center").unwrap().bounds();
     let bar_b = app.find("status.bar").unwrap().bounds();
-    let ev1 = app.find("status.events").unwrap().bounds();
-    assert!(ev1.right() <= bar_b.right() + px(1.));
+    assert!(bar_b.right() <= center_b.right() + px(1.));
+    assert!(bar_b.left() >= center_b.left() - px(1.));
+    let rr1 = app.find("title.rightRail").unwrap();
+    assert!(rr1.label().is_some_and(|l| l.contains("1 unread")));
     app.activity(|a, cx| {
         for i in 0..11 {
             a.record(Level::Warn, format!("warning {i}"), cx);
         }
     });
     settle(app);
-    let ev12 = app.find("status.events").unwrap().bounds();
-    assert_eq!(ev12.size.width, ev1.size.width);
-    assert!(ev12.right() <= bar_b.right() + px(1.));
+    let rr12 = app.find("title.rightRail").unwrap();
+    assert!(rr12.label().is_some_and(|l| l.contains("12 unread")));
+    assert_eq!(rr12.bounds().size.width, rr1.bounds().size.width);
+    assert!(app.find("title.newMission").unwrap().bounds().right() <= px(900.));
 }

@@ -252,6 +252,7 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
             .unwrap_or_default()
     };
     app.click(session_row.clone());
+    app.click("sessions.fold");
     wait_until(app, |app| {
         status(app)
             .lines()
@@ -439,6 +440,7 @@ fn an_empty_mission_opens_its_first_chat_and_restores_the_active_chat(cx: &mut T
     let row = SharedString::from(format!("sessions.row.{id}"));
     app.click(row.clone());
     wait_until(app, |app| app.find("chat.composer").is_some());
+    app.click("sessions.fold");
     let first = app.workspace(|w, _| w.shown().cloned().unwrap());
     app.click("chat.composer");
     app.input("Keep the first chat as a draft");
@@ -486,8 +488,11 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     );
     assert!(app.find("doc.session-overview").is_none());
     assert!(app.find("sessions.provision").is_none());
-    assert!(app.find("sessions").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_none());
     assert!(app.find("session.explorer").is_none());
+    app.click("sessions.fold");
+    assert!(app.find("sessions").is_some_and(|e| e.visible()));
     let row = SharedString::from(format!("sessions.row.{id}"));
     assert!(app.find("rail.chats").is_none());
     assert_eq!(app.find(row.clone()).unwrap().selected(), Some(true));
@@ -584,6 +589,9 @@ fn the_new_session_page_has_one_rail_selection_and_its_own_breadcrumb(cx: &mut T
 
     app.click("sessions.new");
     assert_eq!(label(app, "title.session").as_deref(), Some("New session"));
+    if app.find("sessions").is_none() {
+        app.click("sessions.fold");
+    }
     let selected = |app: &mut VisualTestContext, id| app.find(id).unwrap().selected();
     assert!(app.find("rail.chats").is_none());
     assert_eq!(selected(app, "sessions.row.main"), Some(false));
@@ -637,19 +645,31 @@ fn the_rail_form_is_the_owners_choice_and_collapses_at_narrow_width(cx: &mut Tes
     app.press("enter");
     assert!(app.find("overview.page").is_none());
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
-    assert!(app.find("sessions").is_some());
-    assert!(app.find("rail.plugins").is_none());
-    assert!(app.find("rail.plugins.manage").is_none());
-    assert!(app.find("shell.rail").is_none());
-    assert!(app.find("shell.right").is_none());
-    assert!(label(app, "title.session").is_some_and(|l| l.starts_with("Renewal 1 repo · base ")));
-
-    app.press("secondary-2");
     assert!(app.find("sessions").is_none());
     assert_eq!(
         app.find("shell.rail").unwrap().bounds().size.width,
         rail::WIDTH
     );
+    assert!(app.find("shell.right").is_none());
+    assert_eq!(
+        label(app, "title.session").as_deref(),
+        Some("Renewal 1 repo")
+    );
+    app.update(|w, cx| w.hover("title.session", cx));
+    settle(app);
+    app.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    settle(app);
+    assert!(
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            gpui_kit::base::test_support::texts(w)
+                .into_iter()
+                .any(|t| t.visible() && t.text().contains("base "))
+        }),
+        "base SHA moves into title.session hover tooltip"
+    );
+
     let slim = app.find(SharedString::from(format!("rail.session.{id}")));
     assert_eq!(slim.and_then(|e| e.selected()), Some(true));
     app.click("rail.session.main");
@@ -659,8 +679,17 @@ fn the_rail_form_is_the_owners_choice_and_collapses_at_narrow_width(cx: &mut Tes
         Some(true)
     );
 
+    app.press("secondary-2");
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("rail.plugins").is_none());
+    assert!(app.find("rail.plugins.manage").is_none());
+    assert!(app.find("shell.rail").is_none());
+
     app.click("rail.overview");
     assert!(app.find("overview.page").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("shell.rail").is_none());
+    app.press("secondary-2");
     assert!(app.find("sessions").is_none());
     assert!(app.find("shell.rail").is_some());
     app.press("secondary-2");
@@ -986,7 +1015,7 @@ fn right_rail_hidden_and_hotkey_ignored_in_review_chat_only_and_new_session(
     wait_until(app, |cx| cx.find("title.rightRail").is_none());
     app.press("secondary-alt-b");
     assert!(app.find("shell.right").is_none());
-    app.click("sessions.row.main");
+    app.click("rail.session.main");
     assert!(app.find("shell.right").is_none());
 }
 
@@ -1020,7 +1049,6 @@ fn slim_rail_scrolls_many_sessions_with_pinned_footer_and_repos_entry(cx: &mut T
     app.click("rail.repos");
     wait_until(app, |cx| cx.find("tab.repos").is_some());
 
-    app.click("sessions.fold");
     assert!(app.find("shell.rail").is_some());
     assert!(app.find("rail.sessions").is_some());
     let rail = app.find("shell.rail").unwrap().bounds();
@@ -1098,7 +1126,8 @@ fn overview_header_waiting_and_completed_cards_stay_bounded_at_narrow_130_percen
         label(cx, "title.needs").as_deref() == Some("Needs you · 1")
     });
     let needs_one = app.find("title.needs").unwrap().bounds();
-    assert_eq!(needs_one.size.width, needs_zero.size.width);
+    assert!(needs_zero.size.width < needs_one.size.width);
+    assert!(app.find("title.newMission").unwrap().bounds().right() <= px(900.));
 
     app.click("rail.overview");
     wait_until(app, |cx| cx.find(("needs.deny", 0usize)).is_some());
@@ -1233,7 +1262,8 @@ fn docs_and_archive_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestA
                 .map(|s| s.id.clone())
         });
         id.is_some_and(|id| {
-            cx.find(SharedString::from(format!("sessions.row.{id}")))
+            cx.find(SharedString::from(format!("rail.session.{id}")))
+                .or_else(|| cx.find(SharedString::from(format!("sessions.row.{id}"))))
                 .is_some_and(|row| row.selected() == Some(true))
         })
     });
@@ -1283,6 +1313,7 @@ fn idle_session_rows_are_one_line_and_active_ones_expand_to_two(cx: &mut TestApp
     );
 
     app.click(busy_row.clone());
+    app.click("sessions.fold");
     app.update(|_, cx| chat::ask(busy_path.clone(), "wait busy-gate; say done".into(), cx));
     wait_until(app, |app| app.find(busy_sub.clone()).is_some());
     let busy_bounds = app.find(busy_row.clone()).unwrap().bounds();
