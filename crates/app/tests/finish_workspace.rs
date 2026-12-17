@@ -621,6 +621,7 @@ fn session_with_deleted_worktree_shows_plain_state_and_archive_session_archives_
         "sessions.row.{}",
         set.id
     )));
+    app.click("sessions.fold");
     std::fs::remove_dir_all(&wt).unwrap();
     app.update(|_, cx| kernel::invalidate::rescan(cx));
     wait_until(&mut app, |app| {

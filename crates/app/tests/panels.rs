@@ -62,10 +62,10 @@ fn the_live_center_card_has_a_gap_on_all_sides(cx: &mut TestAppContext) {
         assert_eq!(center.right(), viewport.width - space::MD);
         assert_eq!(center.bottom(), viewport.height - space::MD);
         assert!(w.find("session.more").bounds().top() < center.top() + px(16.));
-        assert_eq!(
-            w.find("status.bar").bounds().bottom(),
-            center.bottom() - px(1.)
-        );
+        let status = w.find("status.bar").bounds();
+        assert!(status.bottom() < center.bottom());
+        assert!(status.right() < center.right());
+        assert!(status.left() > center.left());
         let scale = w.scale_factor();
         for mode in [theme::Mode::Light, theme::Mode::Dark] {
             theme::set_mode(mode, w, cx);
@@ -92,6 +92,7 @@ fn the_live_center_card_has_a_gap_on_all_sides(cx: &mut TestAppContext) {
 fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut TestAppContext) {
     let mut app = open_wide(cx);
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     drag(&mut app, "grip.session.list", 60.);
     assert_eq!(width(&mut app, "sessions"), px(280.));
     assert_eq!(width(&mut app, "session.explorer"), px(288.));
@@ -137,6 +138,7 @@ fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut Test
 fn the_sessions_grip_sits_in_the_gap_and_drags_past_the_old_limit(cx: &mut TestAppContext) {
     let app = &mut open_wide(cx);
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     let grip = app.find("grip.session.list").unwrap().bounds();
     let sessions = app.find("sessions").unwrap().bounds();
     assert_eq!(grip.center().x, sessions.right() + space::MD / 2.);
@@ -154,7 +156,6 @@ fn the_sessions_grip_sits_in_the_gap_and_drags_past_the_old_limit(cx: &mut TestA
 fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.click("sessions.row.main");
-    app.click("sessions.fold");
     let bounds = |app: &mut VisualTestContext, id: &'static str| app.find(id).unwrap().bounds();
 
     let rail_b = bounds(app, "shell.rail");
@@ -215,6 +216,7 @@ fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppCont
 fn a_wider_explorer_folds_to_make_room_for_existing_splits(cx: &mut TestAppContext) {
     let app = &mut open_wide(cx);
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     app.simulate_resize(size(px(1184.), px(900.)));
     split_right(app);
     assert_eq!(pane_count(app), 2);
@@ -276,7 +278,6 @@ fn an_explorer_drag_can_continue_after_it_joins_the_rail(cx: &mut TestAppContext
     let app = &mut open_wide(cx);
     app.click("sessions.row.main");
     app.simulate_resize(size(px(1100.), px(900.)));
-    app.click("sessions.fold");
     split_right(app);
     assert_eq!(pane_count(app), 2);
 
@@ -305,6 +306,7 @@ fn new_session_can_use_the_space_of_the_hidden_explorer(cx: &mut TestAppContext)
     split_right(app);
     assert_eq!(pane_count(app), 2);
     new_session_form(app);
+    app.click("sessions.fold");
     wait_until(app, |app| app.find("sessions.provisional").is_some());
     assert!(app.find("session.explorer").is_none());
     assert!(app.find("sessions").is_some());
@@ -318,7 +320,6 @@ fn new_session_can_use_the_space_of_the_hidden_explorer(cx: &mut TestAppContext)
 fn a_new_split_can_use_the_full_width_freed_by_folding_the_explorer(cx: &mut TestAppContext) {
     let app = &mut open_wide(cx);
     app.click("sessions.row.main");
-    app.click("sessions.fold");
     app.simulate_resize(size(px(1220.), px(900.)));
     drag(app, "grip.session.explorer", 32.);
     split_right(app);
@@ -351,7 +352,6 @@ fn a_new_split_can_use_the_explorer_width_when_sessions_is_folded(cx: &mut TestA
 fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.click("sessions.row.main");
-    app.click("sessions.fold");
     let row = |app: &mut VisualTestContext, id| app.find(id).unwrap().bounds().center().y;
     let modes = row(app, "tree.files");
     for id in ["tree.changes", "tree.find", "explorer.fold"] {
@@ -715,4 +715,45 @@ fn right_rail_loads_ci_failure_for_non_current_repo_without_session_room(cx: &mu
         Some(github)
     );
     assert!(app.update(|_, cx| kernel::forge::loaded_pipelines(cx, &gitlab).is_some()));
+}
+
+#[gpui_kit::test]
+fn left_sidebar_persists_independently_for_overview_and_session(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("shell.rail").is_none());
+
+    // Entering a session defaults to the 44px slim rail while keeping Explorer open.
+    app.click("sessions.row.main");
+    assert!(app.find("sessions").is_none());
+    assert_eq!(width(app, "shell.rail"), rail::WIDTH);
+    assert!(app.find("session.explorer").is_some());
+
+    // Expanding sessions in Session persists separately from Overview.
+    app.click("sessions.fold");
+    assert!(app.find("sessions").is_some());
+    assert_eq!(
+        app.update(|_, cx| ui_state::get::<bool>("shell.left.session", cx)),
+        Some(true)
+    );
+    assert_eq!(
+        app.update(|_, cx| ui_state::get::<bool>("shell.left", cx)),
+        None
+    );
+
+    // Folding in Overview leaves Session's expanded preference intact.
+    app.click("rail.overview");
+    assert!(app.find("sessions").is_some());
+    app.click("sessions.fold");
+    assert!(app.find("shell.rail").is_some());
+    assert_eq!(
+        app.update(|_, cx| ui_state::get::<bool>("shell.left", cx)),
+        Some(false)
+    );
+
+    app.click("rail.session.main");
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("shell.rail").is_none());
 }

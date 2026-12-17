@@ -385,13 +385,15 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
 
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
     assert!(app.find("session.room").is_some_and(|e| e.visible()));
-    assert!(app.find("sessions").is_some());
-    app.press("secondary-2");
     assert!(app.find("sessions").is_none());
     assert_eq!(
         app.find("shell.rail").unwrap().bounds().size.width,
         rail::WIDTH
     );
+    app.press("secondary-2");
+    assert!(app.find("sessions").is_some());
+    app.press("secondary-2");
+    assert!(app.find("sessions").is_none());
     assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
     assert!(
         app.find("doc.session-overview")
@@ -655,6 +657,41 @@ fn room_screens_open_by_chords_leader_and_count_chips_and_switch_without_back(
             .and_then(|e| e.description().map(String::from))
             .is_some_and(|d| d.contains('6'))
     );
+    // Without inline chord badges, all 5 room chips fit on one row at a narrow width where inline
+    // chords would wrap, while hover tooltips still carry the chord.
+    app.simulate_resize(size(px(500.), px(900.)));
+    let chip_y = app.find("room.chip.changes").unwrap().bounds().center().y;
+    for chip in [
+        "room.chip.preview",
+        "room.chip.council",
+        "room.chip.ci",
+        "room.chip.processes",
+    ] {
+        assert_eq!(
+            app.find(chip).unwrap().bounds().center().y,
+            chip_y,
+            "{chip}"
+        );
+    }
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let changes_chord = app.update(|_, cx| detached_app::keymap::chord_for("panel.changes", cx));
+    assert!(!changes_chord.is_empty());
+    app.update(|w, cx| w.hover("room.chip.changes", cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    assert!(
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            gpui_kit::base::test_support::texts(w).into_iter().any(|t| {
+                t.visible()
+                    && t.path().contains(&"tooltip-popup".into())
+                    && t.text().contains("2 changed")
+                    && t.text().contains(&changes_chord)
+            })
+        }),
+        "room.chip.changes tooltip carries the chord"
+    );
 
     // Each count chip opens its corresponding screen.
     for (chip, screen_id) in [
@@ -907,9 +944,9 @@ fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns
 
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
     assert!(app.find("title.chatOnly").is_some_and(|e| e.visible()));
-    assert!(app.find("room.chatOnly").is_some_and(|e| e.visible()));
+    assert!(app.find("room.chatOnly").is_none());
 
-    app.click("room.chatOnly");
+    app.click("title.chatOnly");
     assert!(app.find("chat.only").is_some_and(|e| e.visible()));
     assert!(app.find("chat.composer").is_some_and(|e| e.visible()));
     assert!(app.find("shell.rail").is_none());
@@ -945,7 +982,7 @@ fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns
 
     app.click("title.sessionRoom");
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
-    assert!(app.find("sessions").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
     assert!(app.find("chat.only").is_none());
 
     app.press("secondary-shift-m");
@@ -953,7 +990,7 @@ fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns
     assert!(app.find("shell.rail").is_none());
     app.press("secondary-shift-m");
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
-    assert!(app.find("sessions").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
     assert!(app.find("chat.only").is_none());
 }
 
@@ -1080,6 +1117,7 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
             .is_some_and(|description| description.lines().any(|line| line == summary))
     };
     app.click(row.clone());
+    app.click("sessions.fold");
     assert!(app.find("tasks.progress").is_none());
     app.click("tasks.add");
     app.input("Write the parser");
@@ -1273,6 +1311,9 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
                 .any(|c| matches!(c.kind, CardKind::Planned(AssignmentKind::Loop { .. })))
         );
     });
+    if app.find("sessions").is_none() {
+        app.click("sessions.fold");
+    }
     app.click(SharedString::from(format!("sessions.expand.{session}")));
     assert!(
         app.find(SharedString::from(format!(

@@ -1042,7 +1042,12 @@ fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps
         node.unwrap()
     });
     let pane = cx.find(("pane.body", pane_id)).unwrap().bounds();
-    let rail = cx.find("sessions").unwrap().bounds().center();
+    let rail = cx
+        .find("shell.rail")
+        .or_else(|| cx.find("sessions"))
+        .unwrap()
+        .bounds()
+        .center();
     let tab_bounds = cx.find(tab.clone()).unwrap().bounds();
     let from = point(tab_bounds.left() + px(4.), tab_bounds.center().y);
     cx.update(|w, cx| w.drag(from, rail, cx));
@@ -1166,16 +1171,16 @@ fn narrow_tab_strip_keeps_close_and_more_visible_and_active_or_dirty_keeps_width
         cx.find(tab_a.clone()).is_some() && cx.find(tab_b.clone()).is_some()
     });
 
-    // Switching active tab must not widen it, and dirtying it must not shift siblings.
+    // Inactive clean tabs reclaim close-button width; active tabs keep inline close, and dirtying
+    // the active tab does not widen it or shift siblings.
     let inactive_a = cx.find(tab_a.clone()).unwrap().bounds();
-    let initial_b = cx.find(tab_b.clone()).unwrap().bounds();
     cx.click(tab_a.clone());
     settle(cx);
     let active_a = cx.find(tab_a.clone()).unwrap().bounds();
-    assert_eq!(active_a.size.width, inactive_a.size.width);
-    assert_eq!(
-        cx.find(tab_b.clone()).unwrap().bounds().left(),
-        initial_b.left()
+    let initial_b = cx.find(tab_b.clone()).unwrap().bounds();
+    assert!(
+        inactive_a.size.width < active_a.size.width,
+        "inactive clean tab reclaims close-button width"
     );
 
     cx.update(|_, cx| {
@@ -1232,6 +1237,61 @@ fn narrow_tab_strip_keeps_close_and_more_visible_and_active_or_dirty_keeps_width
 }
 
 #[gpui_kit::test]
+fn tab_strip_is_compact_and_merges_pane_menu_into_session_more_when_single_pane(
+    cx: &mut TestAppContext,
+) {
+    use ui::theme::{control, segment};
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "only");
+        sb.commit(&r, "a.txt", "alpha\n", "a");
+    });
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(700.)));
+    let root = cx.sb.root().join("repos/only");
+    cx.workspace(|w, cx| {
+        let scope = w.scope().id().clone();
+        let session = w.session_id().to_owned();
+        w.show_in_scope(scope, session, file(&root, "a.txt"), true, cx);
+    });
+    settle(cx);
+    wait_until(cx, |cx| cx.find("doc.file.a.txt").is_some());
+
+    assert_eq!(
+        cx.find("doc.file.a.txt").unwrap().bounds().size.height,
+        segment::height()
+    );
+    assert_eq!(
+        cx.find("session.more").unwrap().bounds().size.height,
+        segment::height()
+    );
+    assert!(
+        cx.find("pane.menu").is_none(),
+        "single pane merges pane.menu into session.more"
+    );
+    assert_eq!(
+        cx.find("doc.file.a.txt").unwrap().bounds().top()
+            - cx.find("shell.center").unwrap().bounds().top(),
+        (control::height() - segment::height()) / 2. + px(1.),
+    );
+
+    cx.click("session.more");
+    let split = (0usize..16)
+        .find(|&i| {
+            cx.find(("menu.item", i))
+                .and_then(|item| item.label().map(String::from))
+                .is_some_and(|l| l.starts_with("Split right"))
+        })
+        .expect("merged session.more includes Split right");
+    cx.click(("menu.item", split));
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("pane.menu").len() == 2
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn shift_f10_opens_context_menu_on_focused_tab(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let r = repo(sb, "only");
@@ -1252,7 +1312,7 @@ fn shift_f10_opens_context_menu_on_focused_tab(cx: &mut TestAppContext) {
     });
 
     // Move focus out of the code editor (where Tab inserts a tab), then Tab onto `doc.file.a.txt`.
-    cx.click("sessions.row.main");
+    cx.click("rail.session.main");
     let mut visited = Vec::new();
     while cx.find("doc.file.a.txt").unwrap().focused() != Some(true) {
         let focus = cx.update(|w, cx| w.focused(cx));

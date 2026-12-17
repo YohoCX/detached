@@ -44,6 +44,7 @@ fn checkout(sb: &Sandbox, name: &str) -> PathBuf {
 
 fn in_list(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.find(SharedString::from(format!("sessions.row.{id}")))
+        .or_else(|| cx.find(SharedString::from(format!("rail.session.{id}"))))
         .is_some_and(|e| e.selected() == Some(true))
 }
 
@@ -375,6 +376,7 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     assert_eq!(named.label(), Some("Renewal"));
     assert!(main.bounds().top() < named.bounds().top());
     cx.click("sessions.row.main");
+    cx.click("sessions.fold");
     assert!(in_list(cx, sessions::MAIN));
     wait_until(cx, |cx| root(cx, 1).as_deref() == Some("web"));
     assert_eq!(root(cx, 0).as_deref(), Some("api"));
@@ -1100,6 +1102,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     });
     let ws = workspace(&app.sb);
     new_session_form(&mut app);
+    app.click("sessions.fold");
     assert!(app.find("sessions.provision").is_some());
     assert_eq!(
         app.find("sessions.row.main").unwrap().selected(),
@@ -1825,6 +1828,7 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
     });
     assert_eq!(repos.len(), 11);
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     for path in &repos {
         let row = SharedString::from(format!("sessions.member.{path}"));
         assert!(app.find(row).is_none(), "the explorer lists {path}");
@@ -1896,6 +1900,7 @@ fn session_rails_restore_each_sessions_active_tab(cx: &mut TestAppContext) {
         });
     };
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     let main = show_file(app, "repos/api", "api-main.txt");
     assert_active(app, sessions::MAIN, &main, "doc.file.api-main.txt");
 
@@ -1964,7 +1969,7 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
     });
     app.workspace(|w, cx| w.show_tab(doc.clone(), true, cx));
     wait_until(&mut app, |cx| cx.find("doc.file.api-topic.txt").is_some());
-    app.click("sessions.row.main");
+    app.click("rail.session.main");
     assert!(app.find("doc.file.api-topic.txt").is_none());
     app.workspace(|w, cx| w.show_in_session(ws, named.clone(), doc.clone(), cx));
     wait_until(&mut app, |cx| {
@@ -2095,6 +2100,7 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     let api_tab = SharedString::from(format!("sessions.row.{}", api.id));
     let web_tab = SharedString::from(format!("sessions.row.{}", web.id));
     app.click(api_tab);
+    app.click("sessions.fold");
     wait_until(app, |app| in_list(app, &api.id));
     app.update(|_, cx| {
         detached_app::chat::ask(repo.clone(), "wait overview-allow; ask".into(), cx)

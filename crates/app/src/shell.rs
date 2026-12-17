@@ -14,8 +14,9 @@ use std::collections::{HashMap, HashSet};
 use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use detached_core::types::Pipeline;
-use gpui_kit::base::{Root, TestSupportExt};
+use gpui_kit::base::{Root, TestSupportExt, TestTextExt};
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
     Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
@@ -23,7 +24,7 @@ use gpui_kit::{
     WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::FluentBuilder, px,
     relative, size,
 };
-use kernel::activity::Activity;
+use kernel::activity::{Activity, Level};
 use kernel::calls::ScopeId;
 use kernel::council::{self as kernel_council, Rounds, fixes, live};
 use kernel::doc::Doc;
@@ -344,18 +345,19 @@ impl Side {
 
     fn key_for(self, width: Pixels, view: ShellView) -> &'static str {
         let narrow = width < rail::NARROW;
-        let overview = self == Self::Right && view == ShellView::Overview;
-        match (self, view, overview, narrow) {
-            (Self::Sessions, _, _, false) => "shell.left",
-            (Self::Sessions, _, _, true) => "shell.left.narrow",
-            (Self::Explorer, ShellView::ChatOnly, _, false) => "shell.chatOnly.explorer",
-            (Self::Explorer, ShellView::ChatOnly, _, true) => "shell.chatOnly.explorer.narrow",
-            (Self::Explorer, _, _, false) => "session.explorer.open",
-            (Self::Explorer, _, _, true) => "session.explorer.open.narrow",
-            (Self::Right, _, true, false) => "shell.right.open",
-            (Self::Right, _, true, true) => "shell.right.open.narrow",
-            (Self::Right, _, false, false) => "shell.right.session",
-            (Self::Right, _, false, true) => "shell.right.session.narrow",
+        match (self, view, narrow) {
+            (Self::Sessions, ShellView::Session, false) => "shell.left.session",
+            (Self::Sessions, ShellView::Session, true) => "shell.left.session.narrow",
+            (Self::Sessions, _, false) => "shell.left",
+            (Self::Sessions, _, true) => "shell.left.narrow",
+            (Self::Explorer, ShellView::ChatOnly, false) => "shell.chatOnly.explorer",
+            (Self::Explorer, ShellView::ChatOnly, true) => "shell.chatOnly.explorer.narrow",
+            (Self::Explorer, _, false) => "session.explorer.open",
+            (Self::Explorer, _, true) => "session.explorer.open.narrow",
+            (Self::Right, ShellView::Overview, false) => "shell.right.open",
+            (Self::Right, ShellView::Overview, true) => "shell.right.open.narrow",
+            (Self::Right, _, false) => "shell.right.session",
+            (Self::Right, _, true) => "shell.right.session.narrow",
         }
     }
 }
@@ -700,6 +702,7 @@ impl Shell {
     fn set_view(&mut self, view: ShellView, cx: &mut Context<Self>) {
         self.view = view;
         cx.set_global(ActiveShellView(view));
+        self.status.update(cx, |_, cx| cx.notify());
     }
 
     fn default_focus(&self) -> &FocusHandle {
@@ -1114,7 +1117,8 @@ impl Shell {
                 .or_else(|| ui_state::get(side.key_for(width, self.view), cx))
                 .unwrap_or(default)
         };
-        let prefers_left = !chat_only && open_side(Side::Sessions, wide);
+        let prefers_left =
+            !chat_only && open_side(Side::Sessions, wide && self.view != ShellView::Session);
         let prefers_explorer = !overview
             && !review
             && !provision
@@ -1158,44 +1162,43 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
 
-        let jump_chord = keymap::chord_for_in("waiting.show", window, cx);
-        let needs_label = if waiting_count > 0 {
-            format!("Needs you · {waiting_count}")
-        } else {
-            "Needs you".into()
-        };
-        let needs = ui::pressable("title.needs")
-            .test_support()
-            .role(Role::Button)
-            .aria_label(needs_label)
-            .h(segment::height())
-            .px(space::MD)
-            .gap(space::SM)
-            .rounded(radius::ITEM)
-            .text_size(text::small())
-            .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .text_color(if waiting_count > 0 { t.fg } else { t.muted })
-            .hover(|s| s.bg(t.hover).text_color(t.fg))
-            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
-            .child("Needs you")
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .gap(space::XS)
-                    .min_w(rail::needs_count())
-                    .when(waiting_count > 0, |d| {
-                        d.child(ui::signal_dot(Signal::Wait, cx)).child(
-                            ui::metric(waiting_count.to_string(), px(0.), cx)
-                                .text_size(text::label())
-                                .text_color(t.fg),
-                        )
-                    }),
+        let needs = if waiting_count == 0 {
+            ui::titled_action(
+                ui::icon_button("title.needs", Icon::Bell.size(rail::ICON), cx)
+                    .h(segment::height())
+                    .min_w(segment::height()),
+                "Needs you",
+                "waiting.show",
             )
-            .when(!jump_chord.is_empty(), |b| b.child(ui::kbd(jump_chord, cx)));
+            .test_support()
+            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
+        } else {
+            let jump_chord = keymap::chord_for_in("waiting.show", window, cx);
+            ui::titled_action(
+                ui::pressable("title.needs")
+                    .h(segment::height())
+                    .px(space::MD)
+                    .gap(space::SM)
+                    .rounded(radius::ITEM)
+                    .text_size(text::small())
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .text_color(t.fg)
+                    .hover(|s| s.bg(t.hover).text_color(t.fg))
+                    .child("Needs you")
+                    .child(ui::signal_dot(Signal::Wait, cx))
+                    .child(
+                        ui::metric(waiting_count.to_string(), px(0.), cx)
+                            .text_size(text::label())
+                            .text_color(t.fg),
+                    )
+                    .when(!jump_chord.is_empty(), |b| b.child(ui::kbd(jump_chord, cx))),
+                format!("Needs you · {waiting_count}"),
+                "waiting.show",
+            )
+            .test_support()
+            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
+        };
 
         if self.view == ShellView::ChatOnly {
             let workspace = Workspace::get(cx);
@@ -1344,15 +1347,30 @@ impl Shell {
         });
 
         let right_rail_btn = right_rail_allowed(self.view, cx).then(|| {
+            let a = Activity::global(cx).read(cx);
+            let unread = a.unread;
+            let unread_errors =
+                unread > 0 && a.log.iter().any(|e| e.unread && e.level == Level::Error);
             let tip = if right_open {
                 "Hide right rail"
             } else {
                 "Show right rail"
             };
-            let aria = if live_turns > 0 {
-                format!("{tip} · {live_turns} live")
+            let mut aria = String::from(tip);
+            if live_turns > 0 {
+                aria += &format!(" · {live_turns} live");
+            }
+            if unread > 0 {
+                aria += &format!(" · {unread} unread");
+            }
+            let dot = if unread_errors {
+                Some(Signal::Fail)
+            } else if unread > 0 {
+                Some(Signal::Wait)
+            } else if live_turns > 0 {
+                Some(Signal::Pulse)
             } else {
-                tip.into()
+                None
             };
             ui::titled_action(
                 ui::icon_button("title.rightRail", Icon::PanelRight.size(rail::ICON), cx),
@@ -1367,13 +1385,13 @@ impl Shell {
                     .text_color(t.fg)
                     .shadow(vec![ui::marker(cx)])
             })
-            .when(live_turns > 0, |b| {
+            .when_some(dot, |b, signal| {
                 b.child(
                     div()
                         .absolute()
                         .top(space::XS)
                         .right(space::XS)
-                        .child(ui::signal_dot(Signal::Pulse, cx)),
+                        .child(ui::signal_dot(signal, cx)),
                 )
             })
             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.rightRail"))
@@ -1464,8 +1482,8 @@ impl Shell {
 fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
     let t = theme(cx);
     let w = Workspace::get(cx);
-    let (name, detail) = if let Some((name, _)) = sessions::provision::new_page(cx) {
-        (name, String::new())
+    let (name, detail, tip) = if let Some((name, _)) = sessions::provision::new_page(cx) {
+        (name, String::new(), None)
     } else {
         let tab = w
             .shown()
@@ -1478,29 +1496,42 @@ fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
             (
                 tab.unwrap_or_else(|| w.session_name().into()),
                 "No repos attached".into(),
+                None,
             )
         } else {
             let set = w.sessions().iter().find(|s| s.id == w.session_id());
             let n = w.session_repos().len();
-            let d = if n == 0 && set.is_some_and(detached_core::sessions::Workset::worktrees_gone) {
+            let gone = n == 0 && set.is_some_and(detached_core::sessions::Workset::worktrees_gone);
+            let detail = if gone {
                 "Worktree removed".into()
             } else {
-                let mut d = format!("{n} {}", if n == 1 { "repo" } else { "repos" });
+                format!("{n} {}", if n == 1 { "repo" } else { "repos" })
+            };
+            let base = (!gone).then(|| {
                 let bases: HashSet<&str> = set
                     .iter()
                     .flat_map(|s| &s.members)
                     .map(|m| m.base_sha.as_str())
                     .collect();
-                if let [base] = bases.into_iter().collect::<Vec<_>>()[..] {
-                    d += &format!(" · base {}", &base[..base.len().min(7)]);
+                match bases.into_iter().collect::<Vec<_>>()[..] {
+                    [base] => Some(base[..base.len().min(7)].to_owned()),
+                    _ => None,
                 }
-                d
-            };
-            let mut name = w.session_name().to_owned();
-            if let Some(tab) = tab {
-                name += &format!(" / {tab}");
-            }
-            (name, d)
+            });
+            let base = base.flatten();
+            let name = w.session_name().to_owned();
+            let tip = (tab.is_some() || base.is_some()).then(|| {
+                let mut parts = vec![match &tab {
+                    Some(tab) => format!("{name} / {tab}"),
+                    None => name.clone(),
+                }];
+                parts.push(detail.clone());
+                if let Some(sha) = base {
+                    parts.push(format!("base {sha}"));
+                }
+                SharedString::from(parts.join(" · "))
+            });
+            (name, detail, tip)
         }
     };
     let label = if detail.is_empty() {
@@ -1512,6 +1543,12 @@ fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
         .id("title.session")
         .test_support()
         .aria_label(SharedString::from(label))
+        .when_some(tip, |d, tip| {
+            d.tooltip(move |window, cx| {
+                let tip = tip.clone();
+                Tooltip::element(move |_, _| tip.clone().test_text(tip.clone())).build(window, cx)
+            })
+        })
         .flex()
         .min_w_0()
         .items_center()
@@ -1874,6 +1911,7 @@ impl Render for Shell {
                         div()
                             .id("shell.center")
                             .test_support()
+                            .relative()
                             .flex()
                             .flex_col()
                             .flex_1()

@@ -1,5 +1,4 @@
-//! The status bar: the message, then at the right the running ops, an offered update, what Events
-//! holds.
+//! The status bar: the message, then at the right the running ops and an offered update.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
@@ -11,9 +10,9 @@ use gpui_kit::{
 
 use detached_core::update::Install;
 
-use crate::dock;
 use crate::settings;
-use kernel::activity::{Activity, Level};
+use crate::shell::{self, ShellView};
+use kernel::activity::Activity;
 use kernel::calls::WriteOutcome;
 use kernel::doc::Doc;
 use kernel::update::{State, Update};
@@ -45,6 +44,15 @@ impl Render for StatusBar {
         let w = Workspace::get(cx);
         let activity = Activity::global(cx);
         let a = activity.read(cx);
+        let focused = match w.shown().filter(|_| {
+            shell::active_view(cx) == Some(ShellView::Session)
+                && crate::sessions::provision::page(cx).is_none()
+        }) {
+            Some(Doc::File(loc)) => Some(format!("{}/{}", w.name_of(&loc.repo), loc.path)),
+            Some(Doc::Diff(diff)) => Some(format!("{}/{}", w.name_of(&diff.repo), diff.path)),
+            _ => None,
+        };
+        let has_path = focused.is_some();
         let message = a.message.as_ref().map(|m| {
             let version = a.message_version();
             let full = m.text.clone();
@@ -99,11 +107,15 @@ impl Render for StatusBar {
                 .items_center()
                 .gap(space::XS)
                 .min_w_0()
-                .max_w(relative(0.5))
+                .when(has_path, |d| d.max_w(relative(0.5)))
                 .child(content)
                 .child(
                     ui::titled(
-                        ui::icon_button("status.dismiss_message", Icon::Close.size(px(10.)), cx),
+                        ui::icon_button("status.dismiss_message", Icon::Close.size(px(10.)), cx)
+                            .flex_none()
+                            .h(theme::council::status_button())
+                            .min_w(theme::council::status_button())
+                            .px(space::XXS),
                         "Dismiss status message",
                     )
                     .test_support()
@@ -115,14 +127,6 @@ impl Render for StatusBar {
                 );
             ui::appear(m.text.clone(), message, 3., ui::motion::BASE)
         });
-        let focused = match w
-            .shown()
-            .filter(|_| crate::sessions::provision::page(cx).is_none())
-        {
-            Some(Doc::File(loc)) => Some(format!("{}/{}", w.name_of(&loc.repo), loc.path)),
-            Some(Doc::Diff(diff)) => Some(format!("{}/{}", w.name_of(&diff.repo), diff.path)),
-            _ => None,
-        };
         let scope = w.scope();
         let (boot, active) = if scope.id().is_local() {
             (None, a.ops.as_slice())
@@ -225,70 +229,79 @@ impl Render for StatusBar {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .child(label)
         });
-        let events = (!a.log.is_empty()).then(|| {
-            let unread = a.unread;
-            let errors = unread > 0 && a.log.iter().any(|e| e.unread && e.level == Level::Error);
-            let tip = match unread {
-                0 => "Events".to_string(),
-                n => format!("Events: {n} new"),
-            };
-            ui::pressable("status.events")
-                .test_support()
-                .aria_label(SharedString::from(tip.clone()))
-                .gap(space::XS)
-                .px(space::SM)
-                .h(theme::scale(px(20.)))
-                .rounded(radius::ICON_BUTTON)
-                .hover(|s| s.bg(t.hover))
-                .text_color(match (unread, errors) {
-                    (0, _) => t.muted,
-                    (_, true) => t.error,
-                    _ => t.warning,
-                })
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_hint_click(|_, window, cx| dock::open("events", window, cx))
-                .child(Icon::Bell.size(theme::control::SMALL_ICON))
-                .when(unread > 0, |d| {
-                    d.child(
-                        ui::metric(unread.to_string(), theme::status::unread_min(), cx)
-                            .text_right(),
-                    )
-                })
-        });
         let councils = crate::council::live::status(cx);
         let update = update(cx);
         let has_message = message.is_some();
-        div()
+        let has_transient =
+            has_message || !councils.is_empty() || primary_op.is_some() || update.is_some();
+        if let Some(label) = focused {
+            return div()
+                .id("status.bar")
+                .test_support()
+                .flex()
+                .flex_none()
+                .min_w_0()
+                .overflow_hidden()
+                .h(theme::segment::height())
+                .items_center()
+                .gap(space::LG)
+                .px(space::MD)
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child(
+                    div()
+                        .id("status.path")
+                        .test_support()
+                        .truncate()
+                        .min_w_0()
+                        .when(has_message, |d| d.max_w(relative(0.45)))
+                        .font_family(theme::mono(cx))
+                        .text_size(text::label())
+                        .child(label),
+                )
+                .children(message)
+                .child(div().flex_1())
+                .children(councils)
+                .children(primary_op)
+                .children(extra_ops)
+                .children(update)
+                .child(ui::anchor("status.bar"))
+                .into_any_element();
+        }
+        if !has_transient {
+            // Keep a 1px bottom-edge tour anchor without reserving vertical layout height.
+            return div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(1.))
+                .child(ui::anchor("status.bar"))
+                .into_any_element();
+        }
+        ui::glass(div(), cx)
             .id("status.bar")
             .test_support()
+            .occlude()
+            .absolute()
+            .bottom(space::SM)
+            .right(space::SM)
+            .max_w(relative(0.95))
             .flex()
-            .flex_none()
             .min_w_0()
             .overflow_hidden()
-            .h(theme::scale(px(24.)))
+            .h(theme::segment::height())
             .items_center()
-            .gap(space::LG)
+            .gap(space::MD)
             .px(space::MD)
+            .rounded(radius::PILL)
             .text_size(text::small())
             .text_color(t.muted)
-            .children(focused.map(|label| {
-                div()
-                    .id("status.path")
-                    .test_support()
-                    .truncate()
-                    .min_w_0()
-                    .when(has_message, |d| d.max_w(relative(0.45)))
-                    .font_family(theme::mono(cx))
-                    .text_size(text::label())
-                    .child(label)
-            }))
             .children(message)
-            .child(div().flex_1())
             .children(councils)
             .children(primary_op)
             .children(extra_ops)
             .children(update)
-            .children(events)
             .child(ui::anchor("status.bar"))
             .into_any_element()
     }

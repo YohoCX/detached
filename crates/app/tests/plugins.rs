@@ -467,6 +467,7 @@ tui = ["definitely-missing-tui-bin"]
 
     // Focus a `web`-picked view while `current` remains `api`, then launch the plugin tab.
     open_tab(app, "bottom.Log");
+    app.click("sessions.fold");
     wait_until(app, |cx| cx.find("log.repo").is_some());
     app.click("log.repo");
     let web_item = (0usize..4)

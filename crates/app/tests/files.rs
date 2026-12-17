@@ -315,8 +315,36 @@ fn the_status_path_goes_when_the_new_session_page_opens(cx: &mut TestAppContext)
     show(cx, doc, false);
     wait_until(cx, |cx| cx.find("status.path").is_some());
     new_session_form(cx);
-    assert!(cx.find("sessions.provisional").is_some());
+    assert!(cx.find("sessions.provision").is_some());
     assert!(cx.find("status.path").is_none());
+}
+
+#[gpui_kit::test]
+fn the_status_path_and_bar_collapse_outside_session_view(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let doc = readme(cx);
+    show(cx, doc.clone(), false);
+    wait_until(cx, |cx| cx.find("status.path").is_some());
+    assert!(cx.find("status.bar").is_some());
+
+    cx.click("rail.overview");
+    assert!(cx.find("overview.page").is_some());
+    assert!(cx.find("status.path").is_none());
+    assert!(cx.find("status.bar").is_none());
+
+    show(cx, doc.clone(), false);
+    assert!(cx.find("status.path").is_some());
+    assert!(cx.find("status.bar").is_some());
+
+    cx.click("title.chatOnly");
+    assert!(cx.find("chat.only").is_some());
+    assert!(cx.find("status.path").is_none());
+    assert!(cx.find("status.bar").is_none());
+
+    show(cx, doc, false);
+    assert!(cx.find("chat.only").is_none());
+    assert!(cx.find("status.path").is_some());
+    assert!(cx.find("status.bar").is_some());
 }
 
 #[gpui_kit::test]
@@ -1340,6 +1368,7 @@ fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut 
     let server = host.read(|cx| cx.to_async());
     let mut client = open_app(cx);
     open_changes(&mut client);
+    client.click("sessions.fold");
     assert_eq!(
         label(&mut client, "changes.empty").as_deref(),
         Some("No repository")

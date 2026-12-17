@@ -42,7 +42,7 @@ impl Skin {
 #[derive(Default)]
 struct Fit {
     room: RefCell<HashMap<NodeId, Pixels>>,
-    tabs: RefCell<HashMap<(PanelId, SharedString, bool), Pixels>>,
+    tabs: RefCell<HashMap<(PanelId, SharedString, bool, bool), Pixels>>,
     drop: Cell<Option<(NodeId, Option<gpui_kit::base::Placement>)>>,
 }
 
@@ -91,7 +91,7 @@ fn fit(widths: &[f32], active: Option<usize>, room: f32, more: f32) -> Vec<usize
 /// A tab's width before it was first painted.
 fn estimate(
     title: &str,
-    closable: bool,
+    inline_close: bool,
     unsaved: bool,
     has_icon: bool,
     has_badge: bool,
@@ -106,8 +106,8 @@ fn estimate(
         .text_system()
         .shape_line(title, text::small(), &[run], None);
     text.width.min(TAB_TITLE).as_f32()
-        + if closable { 34. } else { 20. }
-        + if !closable && unsaved { 10. } else { 0. }
+        + if inline_close { 34. } else { 20. }
+        + if !inline_close && unsaved { 10. } else { 0. }
         + if has_icon { 18. } else { 0. }
         + if has_badge { 16. } else { 0. }
 }
@@ -327,12 +327,18 @@ impl TabGroupRenderer for Group {
         let widths: Vec<f32> = shown
             .clone()
             .map(|ix| {
-                let key = (ids[ix], labels[ix].title.clone(), labels[ix].unsaved);
+                let inline_close = can_close[ix] && (active == ix || labels[ix].unsaved);
+                let key = (
+                    ids[ix],
+                    labels[ix].title.clone(),
+                    inline_close,
+                    labels[ix].unsaved,
+                );
                 match self.1.tabs.borrow().get(&key) {
                     Some(w) => w.as_f32(),
                     None => estimate(
                         &labels[ix].title,
-                        can_close[ix],
+                        inline_close,
                         labels[ix].unsaved,
                         has_icon[ix],
                         badges[ix].is_some(),
@@ -344,7 +350,7 @@ impl TabGroupRenderer for Group {
             .collect();
         let at = (active < count).then_some(active);
         let room = self.1.room.borrow().get(&node).copied();
-        let more_w = (ui::theme::control::height() + space::XS).as_f32();
+        let more_w = (ui::theme::segment::height() + space::XS).as_f32();
         let kept: Vec<usize> = match room {
             Some(room) => fit(&widths, at, room.as_f32(), more_w),
             None => (0..shown.len()).collect(),
@@ -374,6 +380,7 @@ impl TabGroupRenderer for Group {
                 };
                 let closed = Rc::new(closed);
                 let (title, kept) = (l.title.clone(), l.doc.clone());
+                let inline_close = closable && (on || l.unsaved);
                 let trailing = closable.then(|| {
                     let closed = closed.clone();
                     let icon = div()
@@ -384,17 +391,13 @@ impl TabGroupRenderer for Group {
                             d.invisible().group_hover("tab", |s| s.visible())
                         })
                         .child(Icon::Close.size(px(10.)));
-                    ui::icon_button("tab.close", icon, cx)
+                    let btn = ui::icon_button("tab.close", icon, cx)
                         .test_support()
                         .relative()
                         .size(px(16.))
                         .min_w(px(16.))
                         .px_0()
-                        .when(!on && !l.unsaved, |b| {
-                            b.tab_stop(false)
-                                .invisible()
-                                .group_hover("tab", |s| s.visible())
-                        })
+                        .when(!inline_close, |b| b.tab_stop(false))
                         .when(l.unsaved, |b| {
                             b.child(
                                 div()
@@ -413,12 +416,31 @@ impl TabGroupRenderer for Group {
                         .on_hint_click(move |_, window, cx| {
                             cx.stop_propagation();
                             closed(window, cx)
-                        })
+                        });
+                    if inline_close {
+                        btn.into_any_element()
+                    } else {
+                        // Overlay on hover so inactive clean tabs do not reserve empty close width.
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(space::XS)
+                            .flex()
+                            .items_center()
+                            .pl(space::XXS)
+                            .bg(t.tab_unfocused)
+                            .rounded(radius::KBD)
+                            .invisible()
+                            .group_hover("tab", |s| s.visible())
+                            .child(btn)
+                            .into_any_element()
+                    }
                 });
                 let fit = self.1.clone();
                 let drag_fit = fit.clone();
                 let drag_title = title.clone();
-                let cache_key = (id, title.clone(), l.unsaved);
+                let cache_key = (id, title.clone(), inline_close, l.unsaved);
                 let ring = t.selected_ring;
                 let others: Vec<_> = ids
                     .iter()
@@ -493,12 +515,12 @@ impl TabGroupRenderer for Group {
                     .items_center()
                     .gap(space::XS)
                     .pl(ui::theme::segment::PAD)
-                    .pr(if closable {
+                    .pr(if inline_close {
                         space::XS
                     } else {
                         ui::theme::segment::PAD
                     })
-                    .h(ui::theme::control::height())
+                    .h(ui::theme::segment::height())
                     .rounded(radius::KBD)
                     .text_size(text::small())
                     .when(preview, |d| d.italic())
@@ -657,7 +679,10 @@ impl TabGroupRenderer for Group {
             });
             let n = hidden.len();
             let trigger = ui::titled(
-                ui::icon_button("tabs.more", Icon::More, cx),
+                ui::icon_button("tabs.more", Icon::More, cx)
+                    .h(ui::theme::segment::height())
+                    .min_w(ui::theme::segment::height())
+                    .px(space::XS),
                 format!("{n} more tab{}", if n == 1 { "" } else { "s" }),
             )
             .test_support();
@@ -677,7 +702,7 @@ impl TabGroupRenderer for Group {
                     .id("tabs.end")
                     .flex_1()
                     .min_w_0()
-                    .h(theme::scale(px(24.)))
+                    .h(ui::theme::segment::height())
                     .on_drop(move |drag: &panes::Drag, w, cx| {
                         panes::drop_tab(drag, node, Some(count), None, w, cx)
                     }),
@@ -691,6 +716,10 @@ impl TabGroupRenderer for Group {
             .child(area)
             .children(more.map(|m| m.flex_none()))
             .on_prepaint(move |b, window, _| measured(&fit.room, node, b.size.width, window));
+        let (sole_pane, first_pane) = self.0.upgrade().map_or((true, true), |a| {
+            let area = a.read(cx);
+            (panes::count(area) <= 1, panes::is_first(area, node))
+        });
         div()
             .id(("tabs", node.as_u64() as usize))
             .flex()
@@ -698,7 +727,7 @@ impl TabGroupRenderer for Group {
             .items_center()
             .gap(space::XS)
             .overflow_hidden()
-            .h(theme::scale(px(32.)))
+            .h(ui::theme::control::height())
             .px(space::MD)
             .drag_over::<DragDoc>({
                 let hover = t.hover;
@@ -723,13 +752,16 @@ impl TabGroupRenderer for Group {
                 )
             })
             .child(panes::new_menu(node, window, cx))
-            .child(panes::menu(node, window, cx))
-            .when(
-                self.0
-                    .upgrade()
-                    .is_some_and(|a| panes::is_first(a.read(cx), node)),
-                |d| d.child(crate::sessions::more(window, cx)),
-            )
+            .when(!sole_pane, |d| d.child(panes::menu(node, window, cx)))
+            .when(first_pane, |d| {
+                let menu = crate::sessions::more_menu(cx);
+                let menu = if sole_pane {
+                    panes::menu_items(menu.separator(), node, cx)
+                } else {
+                    menu
+                };
+                d.child(crate::sessions::more_button(menu, window, cx))
+            })
             .into_any_element()
     }
 

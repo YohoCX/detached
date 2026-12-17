@@ -1833,7 +1833,7 @@ pub(crate) fn toggle_processes(window: &mut Window, cx: &mut App) {
     );
 }
 
-/// Renders one of the four room-header count chips that open a room screen and show its chord.
+/// Renders a room-header count chip whose tooltip carries its chord.
 pub(super) fn count_chip(
     id: &'static str,
     action: &'static str,
@@ -1842,8 +1842,7 @@ pub(super) fn count_chip(
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
-    let chord = crate::keymap::chord_for(action, cx);
-    let desc = chord.clone();
+    let desc = crate::keymap::chord_for(action, cx);
     ui::titled_action(
         ui::quiet_button(id, "", cx)
             .h(room_size::chip())
@@ -1857,8 +1856,7 @@ pub(super) fn count_chip(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.fg)
                     .child(label.clone()),
-            )
-            .when(!chord.is_empty(), |d| d.child(ui::kbd(chord, cx))),
+            ),
         label,
         action,
     )

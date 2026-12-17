@@ -153,7 +153,7 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     cx.press("secondary-2");
     assert_eq!(
         cx.find("sessions.fold").unwrap().label(),
-        Some("Show sessions")
+        Some("Hide sessions")
     );
     cx.input("draft");
     cx.update(|w, cx| {
@@ -183,7 +183,7 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     cx.press("secondary-2");
     assert_eq!(
         cx.find("sessions.fold").unwrap().label(),
-        Some("Hide sessions")
+        Some("Show sessions")
     );
     assert!(focused(cx));
     cx.press("secondary-t");
