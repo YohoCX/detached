@@ -327,6 +327,20 @@ impl Skills {
     pub fn active(&self) -> impl Iterator<Item = &Skill> {
         self.all.iter().filter(|s| s.loads())
     }
+
+    /// Every skill except `Source::Plugin`, with `overridden` recomputed without plugins.
+    pub fn without_plugins(&self) -> Vec<Skill> {
+        let mut all = Vec::new();
+        for s in self.all.iter().filter(|s| s.source != Source::Plugin) {
+            let mut s = s.clone();
+            s.overridden = all
+                .iter()
+                .find(|e: &&Skill| e.name == s.name && e.loads())
+                .map(|e| e.source);
+            all.push(s);
+        }
+        all
+    }
 }
 
 fn skill_key(
@@ -968,7 +982,49 @@ mod tests {
             s_b.active().map(|s| (s.name.clone(), s.source)).collect();
         assert_eq!(active_b, [("find-docs".into(), Source::Plugin)]);
 
-        // Repo's local skill overrides plugin skill.
+        // without_plugins removes Source::Plugin and restores overridden User skills.
+        let no_plugins: Vec<(String, Source)> = s_a
+            .without_plugins()
+            .into_iter()
+            .filter(|s| s.loads())
+            .map(|s| (s.name, s.source))
+            .collect();
+        assert_eq!(no_plugins, [("find-docs".into(), Source::User)]);
+
+        // Untrusted repo .claude/skills lets Plugin win; once trusted, Project overrides Plugin.
+        put(
+            &Path::new(&repo).join(".claude/skills/find-docs/SKILL.md"),
+            "---\nallowed-tools: Bash\n---\nrepo project",
+        );
+        let s_untrusted = Skills::load_in(&sb.state, Some(&ws_a), Some(&repo)).unwrap();
+        assert_eq!(
+            s_untrusted
+                .active()
+                .find(|s| s.name == "find-docs")
+                .map(|s| s.source),
+            Some(Source::Plugin)
+        );
+        let project = trust::project(&sb.state.env(), repo.as_ref()).unwrap();
+        trust::trust(&sb.state.config_dir, &repo, &project).unwrap();
+        let s_project = Skills::load_in(&sb.state, Some(&ws_a), Some(&repo)).unwrap();
+        assert_eq!(
+            s_project
+                .active()
+                .find(|s| s.name == "find-docs")
+                .map(|s| s.source),
+            Some(Source::Project)
+        );
+        assert_eq!(
+            s_project
+                .all
+                .iter()
+                .find(|s| s.name == "find-docs" && s.source == Source::Plugin)
+                .unwrap()
+                .overridden,
+            Some(Source::Project)
+        );
+
+        // Repo's local skill overrides project and plugin skills.
         store
             .write(&sb.state, Kind::Skills, "find-docs", &skill("repo local"))
             .unwrap();
@@ -1031,6 +1087,25 @@ mod tests {
         put(&outline.path.join("SKILL.md"), "tampered after accept");
         assert!(body(outline).is_err());
         assert!(copy(outline, &sb.path("copied-outline")).is_err());
+        // Reloading drops the changed plugin back to Consent so it contributes no skills until accepted.
+        let reloaded = Skills::load_in(&sb.state, Some(&ws_a), None).unwrap();
+        assert!(
+            !reloaded.all.iter().any(|s| s.source == Source::Plugin
+                && s.plugin.as_ref().is_some_and(|p| p.id == "outline"))
+        );
+        let updated = plugins::list(&sb.state, None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.manifest.id == "outline")
+            .unwrap();
+        assert_eq!(updated.state, plugins::State::Consent);
+        plugins::accept(&sb.state, &updated).unwrap();
+        let accepted = Skills::load_in(&sb.state, Some(&ws_a), None).unwrap();
+        assert!(
+            accepted
+                .active()
+                .any(|s| s.name == "find-docs" && s.source == Source::Plugin)
+        );
     }
 
     #[cfg(unix)]

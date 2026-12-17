@@ -983,20 +983,68 @@ fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppC
     plugins::set_on(&f.core, &p, true).unwrap();
     plugins::accept(&f.core, &p).unwrap();
 
-    let commands = |cx: &mut TestAppContext| {
-        let s = open(&f, Kind::Chat, cx);
-        let names: Vec<String> = s.read_with(cx, |s, _| {
+    let commands = |s: &Entity<Session>, cx: &mut TestAppContext| -> Vec<String> {
+        s.read_with(cx, |s, _| {
             s.commands
                 .as_ref()
                 .unwrap()
                 .iter()
                 .map(|c| c.name.clone())
                 .collect()
-        });
-        s.update(cx, |s, cx| s.end(cx));
-        names
+        })
     };
-    assert_eq!(commands(cx), ["review", "detached:find-docs"]);
+
+    let chat = open(&f, Kind::Chat, cx);
+    let args = argv(&chat, cx);
+    let plugin_dir = Path::new(flag(&args, "--plugin-dir").expect("session plugin dir"));
+    assert!(plugin_dir.join("skills/find-docs/SKILL.md").is_file());
+    assert!(!plugin_dir.join("plugin.toml").exists());
+    assert!(
+        !args
+            .windows(2)
+            .any(|w| w[0] == "--add-dir" && w[1].contains("outline")),
+        "plugin folder must not be passed with --add-dir: {args:?}"
+    );
+    assert_eq!(commands(&chat, cx), ["review", "detached:find-docs"]);
+    chat.update(cx, |s, cx| s.end(cx));
+
+    // Verifier, Untrusted, Draft and Council participants never receive plugin skills.
+    for (kind, want) in [
+        (Kind::Verifier, vec!["review", "find-docs"]),
+        (Kind::Untrusted, vec!["review", "detached:find-docs"]),
+        (Kind::Draft, vec!["review", "detached:find-docs"]),
+    ] {
+        let s = open(&f, kind, cx);
+        let args = argv(&s, cx);
+        if let Some(dir) = flag(&args, "--plugin-dir") {
+            let copied = std::fs::read_to_string(Path::new(dir).join("skills/find-docs/SKILL.md"))
+                .unwrap_or_default();
+            assert!(
+                !copied.contains("Search Outline"),
+                "{kind:?} got plugin skill"
+            );
+        }
+        assert_eq!(commands(&s, cx), want, "{kind:?}");
+        s.update(cx, |s, cx| s.end(cx));
+    }
+
+    let council_seat = Seat {
+        who: Identity::participant(
+            &f.repo,
+            crate::host::Scope {
+                run: "r1".into(),
+                participant: "p1".into(),
+                finding: None,
+            },
+            &["report_finding", "done"],
+        ),
+        accept: Some(f.repo.clone()),
+    };
+    let council =
+        cx.update(|cx| Session::open_as(f.spec(Kind::Chat), None, Some(council_seat), cx));
+    wait_until(cx, |cx| council.read(cx).state == State::Idle);
+    assert_eq!(commands(&council, cx), ["review", "find-docs"]);
+    council.update(cx, |s, cx| s.end(cx));
 
     // Disabling the plugin skill removes it from Claude and lets the user skill load instead.
     let key = Skills::load(&f.core, Some(&f.repo))
@@ -1011,5 +1059,7 @@ fn plugin_skills_load_natively_in_claude_and_respect_overrides(cx: &mut TestAppC
             c.disabled.insert(key);
         })
         .unwrap();
-    assert_eq!(commands(cx), ["review", "find-docs"]);
+    let after = open(&f, Kind::Chat, cx);
+    assert_eq!(commands(&after, cx), ["review", "find-docs"]);
+    after.update(cx, |s, cx| s.end(cx));
 }

@@ -27,7 +27,8 @@ Used by session start, the agent host tools and Settings › Skills.
   not overridden.
 - `Skills::load(core, repo)` / `Skills::load_in(core, workspace, repo)` return `Skills { folders, all }`;
   `workspace` adds workspace-scoped plugins, `repo: None` omits repo folders. `active()` yields the
-  skills that load.
+  skills that load; `without_plugins()` drops `Source::Plugin` and recomputes `overridden` for
+  restricted roles (`Verifier`, `Untrusted`, `Draft`, Council participants).
 - `body(skill)`, `files(skill)`, `read_file(skill, path)` (bounded to `MAX_FILE_BYTES`, 64 KiB,
   hash-verified), `find(skills, query, name)` for `detached_read` and MCP prompts.
 - `copy(skill, to)` writes a skill's files under `to`, built aside and renamed whole.
@@ -59,6 +60,8 @@ Used by session start, the agent host tools and Settings › Skills.
 - `copy` checks the hash only for store items, refusing one changed since it was accepted; the
   plugin then leaves that skill out without an error.
 - `description` is a line scan, not YAML: it strips quotes, nothing more.
+- Session start and `detached-host` (`detached_read` and MCP prompts) exclude `Source::Plugin` for
+  `Kind::Verifier`, `Kind::Untrusted`, `Kind::Draft` and Council participants.
 - Session start ignores a load error and starts with no skills.
 
 ## Tests

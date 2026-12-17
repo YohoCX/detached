@@ -569,8 +569,7 @@ fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
     let dir = root.join(name);
     let entry = entry(state, scope, name);
     let (manifest, hash, state) = match load(&dir) {
-        Ok((m, hash, skills)) => {
-            let consent = m.commands().next().is_some() || skills;
+        Ok((m, hash, consent)) => {
             let state = match entry.on {
                 false => State::Off,
                 true if consent && entry.hash.as_ref() != Some(&hash) => State::Consent,
@@ -624,21 +623,26 @@ fn change(
     settings.change_block(BLOCK, apply).map(drop)
 }
 
-/// The folder's manifest, hash and whether it brings skills; refused if its folder is not named by its id.
+/// The folder's manifest, hash and whether it needs consent; refused if its folder is not named by its id.
 fn load(dir: &Path) -> Result<(Manifest, String, bool)> {
     let (files, links) = store::read_capped(dir, MAX)?;
     let m = manifest(&files, &links)?;
     if dir.file_name() != Some(m.id.as_ref()) {
         return Err(other(format!("Its folder is not named {}", m.id)));
     }
-    Ok((m, store::hash(&files, &links), has_skills(&files, &links)))
+    let consent = needs_consent(&m, &files, &links);
+    Ok((m, store::hash(&files, &links), consent))
 }
 
-fn has_skills(files: &Files, links: &Links) -> bool {
-    files
-        .keys()
-        .chain(links.keys())
-        .any(|path| matches!(path.components().next(), Some(Component::Normal(s)) if s == "skills"))
+fn needs_consent(m: &Manifest, files: &Files, links: &Links) -> bool {
+    m.commands().next().is_some()
+        || files.keys().chain(links.keys()).any(|path| {
+            matches!(
+                path.components().next(),
+                Some(Component::Normal(s))
+                    if s.eq_ignore_ascii_case("skills") || s.eq_ignore_ascii_case("playbooks")
+            )
+        })
 }
 
 fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
@@ -1507,10 +1511,26 @@ mod tests {
         let listed = find(&sb, None, &Scope::Global, "docs-only");
         assert_eq!(listed.state, State::Consent);
         accept(&sb.state, &listed).unwrap();
+        let accepted = find(&sb, None, &Scope::Global, "docs-only");
+        assert_eq!(accepted.state, State::On);
+
+        put(&accepted.dir.join("skills/find-docs/SKILL.md"), "Changed.");
         assert_eq!(
             find(&sb, None, &Scope::Global, "docs-only").state,
-            State::On
+            State::Consent
         );
+
+        for (id, rel) in [
+            ("playbooks-only", "playbooks/ship.md"),
+            ("caps-skills", "Skills/find-docs/SKILL.md"),
+            ("caps-playbooks", "Playbooks/ship.md"),
+        ] {
+            let dir = folder(&sb, id, "");
+            put(&dir.join(rel), "Content.");
+            let p = install(&sb.state, &dir, &Scope::Global).unwrap();
+            set_on(&sb.state, &p, true).unwrap();
+            assert_eq!(find(&sb, None, &Scope::Global, id).state, State::Consent);
+        }
 
         let fixture_src = fixture(&sb, "local-postgres");
         assert!(fixture_src.join("skills/local-postgres/SKILL.md").is_file());

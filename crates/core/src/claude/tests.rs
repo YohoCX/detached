@@ -782,6 +782,88 @@ fn a_distro_gets_the_user_s_skills_through_the_plugin_unless_its_cli_reads_their
 }
 
 #[test]
+fn plugin_skill_copies_into_session_plugin_dir_for_chat_only_without_add_dir() {
+    let run = boot();
+    let plugin_root = run.sb.path("plugins/outline");
+    let skill_dir = plugin_root.join("skills/find-docs");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(plugin_root.join("plugin.toml"), "detached = 1\n").unwrap();
+    std::fs::write(skill_dir.join("SKILL.md"), "Search Outline.").unwrap();
+    let mut spec = chat(&run);
+    spec.skills = vec![Skill {
+        name: "find-docs".into(),
+        source: Source::Plugin,
+        repo: None,
+        plugin: Some(crate::skills::PluginSource {
+            id: "outline".into(),
+            name: "Outline".into(),
+        }),
+        path: skill_dir,
+        description: Some("Search Outline".into()),
+        hash: None,
+        trusted: true,
+        disabled: false,
+        error: None,
+        overridden: None,
+    }];
+    let env = env(&run.sb.state, &spec);
+    let (pass, off) = skills(&spec, &env);
+    assert_eq!(pass.len(), 1);
+    let dir = plugin(&run.sb.state, "sess-1", &pass).unwrap().unwrap();
+    assert!(dir.path().join("skills/find-docs/SKILL.md").is_file());
+    assert!(!dir.path().join("plugin.toml").exists());
+    let args = flags(&spec, "sess-1", false, off).unwrap();
+    assert!(!args.iter().any(|a| a == "--add-dir"));
+
+    for kind in [Kind::Verifier, Kind::Untrusted, Kind::Draft] {
+        let mut restricted = spec.clone();
+        restricted.kind = kind;
+        let (pass, _) = skills(&restricted, &env);
+        assert!(pass.is_empty(), "{kind:?} should not receive plugin skills");
+    }
+
+    let user_skill = run.sb.path("claude-config/skills/find-docs");
+    let agents_skill = run.sb.path("agents/skills/find-docs");
+    let mut verifier = spec.clone();
+    verifier.kind = Kind::Verifier;
+    verifier.skills.push(Skill {
+        name: "find-docs".into(),
+        source: Source::User,
+        repo: None,
+        plugin: None,
+        path: user_skill.clone(),
+        description: None,
+        hash: None,
+        trusted: true,
+        disabled: false,
+        error: None,
+        overridden: Some(Source::Plugin),
+    });
+    verifier.skills.push(Skill {
+        name: "find-docs".into(),
+        source: Source::Agents,
+        repo: None,
+        plugin: None,
+        path: agents_skill,
+        description: None,
+        hash: None,
+        trusted: true,
+        disabled: false,
+        error: None,
+        overridden: Some(Source::Plugin),
+    });
+    let (pass, off) = skills(&verifier, &env);
+    assert!(pass.is_empty());
+    assert!(off.is_empty());
+
+    verifier.skills[1].disabled = true;
+    let (pass, off) = skills(&verifier, &env);
+    assert_eq!(off.into_iter().collect::<Vec<_>>(), vec!["find-docs"]);
+    assert_eq!(pass.len(), 1);
+    assert_eq!(pass[0].source, Source::Agents);
+}
+
+#[test]
 fn a_claude_that_cannot_talk_says_it_is_not_supported_and_names_the_terminal_and_the_floor() {
     let run = boot();
     let bin = tempfile::tempdir().unwrap();

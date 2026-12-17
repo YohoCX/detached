@@ -1770,3 +1770,123 @@ fn session_skills_scope_to_single_repo_chat_and_preserve_source_precedence_acros
         json!([{"name": "deploy", "source": "LOCAL", "body": "b local deploy"}])
     );
 }
+
+#[gpui::test]
+fn plugin_skills_reach_chat_mission_and_worker_only_not_restricted_roles_or_council(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::plugins;
+    let (dir, _forge, a, _) = boot(cx);
+    let claude = dir.path().join("claude");
+    std::fs::create_dir_all(claude.join("skills/shared")).unwrap();
+    std::fs::write(claude.join("skills/shared/SKILL.md"), "user shared").unwrap();
+    let core = cx.read(|cx| crate::core(cx).clone());
+
+    let src = dir.path().join("outline");
+    std::fs::create_dir_all(src.join("skills/plugin-only")).unwrap();
+    std::fs::create_dir_all(src.join("skills/shared")).unwrap();
+    std::fs::write(
+        src.join("plugin.toml"),
+        "detached = 1\nid = \"outline\"\nname = \"Outline\"\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("skills/plugin-only/SKILL.md"), "plugin only").unwrap();
+    std::fs::write(src.join("skills/shared/SKILL.md"), "plugin shared").unwrap();
+    let p = plugins::install(&core, &src, &plugins::Scope::Global).unwrap();
+    plugins::set_on(&core, &p, true).unwrap();
+    plugins::accept(&core, &p).unwrap();
+
+    let run_prompts = |cx: &mut TestAppContext, who: &Identity| {
+        let list_data = ask(cx, who, "{ skills { name description } }");
+        let get_plugin = ask(
+            cx,
+            who,
+            r#"{ skills(name: "plugin-only") { name description body } }"#,
+        );
+        let mcp = detached_core::host::server(move |call| match call {
+            detached_core::host::Call::Read(q) if q.contains("name:") => Ok(get_plugin.clone()),
+            detached_core::host::Call::Read(_) => Ok(list_data.clone()),
+            _ => Err("unexpected".into()),
+        });
+        let list = mcp(json!({"jsonrpc": "2.0", "id": 1, "method": "prompts/list"}));
+        let get = mcp(json!({"jsonrpc": "2.0", "id": 2, "method": "prompts/get",
+            "params": {"name": "plugin-only"}}));
+        (list, get)
+    };
+
+    let mission = Identity {
+        can: &["mission", "assemble"],
+        repos: Some(vec![]),
+        ..Identity::owner()
+    };
+    for (label, who) in [
+        ("chat", Identity::of(Kind::Chat, &a)),
+        ("mission", mission),
+        ("worker", Identity::fix()),
+    ] {
+        let out = ask(cx, &who, "{ skills { name source plugin } }");
+        assert!(out.get("errors").is_none(), "{label}: {out}");
+        assert_eq!(
+            out["data"]["skills"],
+            json!([
+                {"name": "plugin-only", "source": "PLUGIN", "plugin": "Outline"},
+                {"name": "shared", "source": "PLUGIN", "plugin": "Outline"},
+            ]),
+            "{label}"
+        );
+        let (list, get) = run_prompts(cx, &who);
+        assert_eq!(
+            list["result"]["prompts"],
+            json!([{"name": "plugin-only"}, {"name": "shared"}]),
+            "{label}"
+        );
+        assert_eq!(
+            get["result"]["messages"][0]["content"]["text"], "plugin only",
+            "{label}"
+        );
+    }
+
+    let council = Identity::participant(
+        &a,
+        Scope {
+            run: "r1".into(),
+            participant: "p1".into(),
+            finding: None,
+        },
+        &["report_finding", "done"],
+    );
+    let repo_q = format!(
+        r#"{{ repo(path: {}) {{ skills {{ name source }} }} }}"#,
+        json!(a)
+    );
+    for (label, who, has_repo) in [
+        ("verifier", Identity::of(Kind::Verifier, &a), true),
+        ("untrusted", Identity::of(Kind::Untrusted, &a), true),
+        ("draft", Identity::of(Kind::Draft, &a), false),
+        ("council", council, true),
+    ] {
+        let out = ask(cx, &who, "{ skills { name source plugin } }");
+        assert!(out.get("errors").is_none(), "{label}: {out}");
+        assert_eq!(
+            out["data"]["skills"],
+            json!([{"name": "shared", "source": "USER", "plugin": null}]),
+            "{label}"
+        );
+        if has_repo {
+            let repo_out = ask(cx, &who, &repo_q);
+            assert!(repo_out.get("errors").is_none(), "{label}: {repo_out}");
+            assert_eq!(
+                repo_out["data"]["repo"]["skills"],
+                json!([{"name": "shared", "source": "USER"}]),
+                "{label}"
+            );
+        }
+        let (list, get) = run_prompts(cx, &who);
+        assert_eq!(
+            list["result"]["prompts"],
+            json!([{"name": "shared"}]),
+            "{label}"
+        );
+        assert_eq!(get["error"]["code"], -32602, "{label}");
+    }
+}

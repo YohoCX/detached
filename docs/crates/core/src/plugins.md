@@ -46,7 +46,7 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 
 ## Gotchas
 - Consent covers the copied files only; programs found on PATH can change on their own.
-- A plugin with no commands and no `skills/` (themes only) is `On` without consent.
+- A plugin with no commands, `skills/` or `playbooks/` (themes only) is `On` without consent.
 - A program is a bare name resolved on PATH's absolute entries, or a file inside the plugin folder;
   never a placeholder. Commands get the login environment with every `DETACHED_*` removed.
 - A substituted value at the start of an argument may not look like an option unless a literal

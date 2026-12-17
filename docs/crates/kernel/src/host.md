@@ -13,8 +13,9 @@ The host tools behind an agent: who asks (`Identity`), `detached_read` queries o
 assembly and `gate`. The session's tools and `detached-cli q` share this path; `core::host` wraps it for MCP.
 
 ## Public API
-- `Identity { subject, can, council, session, workset, repos, repo }` — the caller's subject, allowed acts,
-  Council corner (`Scope`), session id (inbox, group), named session, repo scope and chat repo.
+- `Identity { subject, can, council, session, workset, repos, repo, plugin_skills }` — the caller's subject,
+  allowed acts, Council corner (`Scope`), session id (inbox, group), named session, repo scope, chat repo
+  and plugin-skill gate (`allows_plugin_skills()` requires `plugin_skills` and neither subject nor council).
 - `Identity::repos_in(scope, cx)` — the repos visible to `self` in `scope`, falling back to `workspace.repos_in(scope)`.
 - `Identity::owner()` — the workspace, no acts. `subject(repo, mr)` — that repo and MR alone; may
   `report_finding`, `report_verdict`, `done` (verifier and untrusted sessions).
