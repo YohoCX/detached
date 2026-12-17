@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use detached_core::error::Error;
 use detached_core::plugins::{Plugin, Row, State, Tab};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, PromptLevel, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, PromptLevel, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
@@ -21,7 +21,7 @@ use crate::actions::{self, Registration};
 use crate::dock::DocKind;
 use crate::terminal;
 use ui::key_hints::HintClick;
-use ui::{self, page, space, text, theme};
+use ui::{self, Icon, page, space, text, theme};
 
 pub(super) struct Docs;
 
@@ -821,12 +821,12 @@ impl gpui_kit::Render for View {
             |copy| format!("Copy selected row: {copy}"),
         );
         let copy_button = ui::titled(
-            ui::quiet_button("plugin.row.copy", "Copy selected row", cx),
+            ui::icon_button("plugin.row.copy", Icon::Copy.size(theme::control::ICON), cx),
             copy_tip,
         )
         .when(!copy_enabled, |b| b.opacity(0.5))
         .when_some(selected_label, |b, copy| {
-            b.tab_index(0).on_hint_click(move |_, _, cx| {
+            b.on_hint_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
             })
         });
@@ -846,12 +846,15 @@ impl gpui_kit::Render for View {
                 .truncate()
                 .child(text.replace(['\r', '\n'], " "))
         };
+        let t = theme(cx);
         let heading = div()
             .flex()
             .gap(space::MD)
             .px(space::SM)
+            .text_size(text::label())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.muted)
             .children(columns.iter().map(|(_, title)| cell(title.clone())));
-        let t = theme(cx);
         let color = t.selected;
         let hover = t.hover;
         let rows_list = div()
@@ -869,7 +872,7 @@ impl gpui_kit::Render for View {
                 let enter_value = row.clone();
                 let label = row_label(row, columns);
                 let selected = self.selected.as_ref() == Some(row);
-                let tip = label.clone();
+                let tip = SharedString::from(label.clone());
                 ui::pressable(SharedString::from(format!("plugin.row.{i}")))
                     .test_support()
                     .role(Role::ListItem)
@@ -877,11 +880,16 @@ impl gpui_kit::Render for View {
                     .aria_selected(selected)
                     .tab_index(0)
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        let tip = tip.clone();
+                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                            tip.clone().test_text(tip.clone())
+                        })
+                        .build(window, cx)
                     })
                     .w_full()
                     .gap(space::MD)
-                    .p(space::SM)
+                    .px(space::SM)
+                    .py(space::XS)
                     .when(selected, |d| d.bg(color))
                     .focus_visible(|d| d.bg(hover))
                     .hover(|d| d.bg(hover))

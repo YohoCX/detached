@@ -994,3 +994,114 @@ fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppCon
             && label(cx, "mr.title").as_deref() == Some("DET-101 Fix login timeout")
     });
 }
+
+#[gpui_kit::test]
+fn jira_list_rows_are_two_lines_resizable_and_hide_empty_pager_and_description(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::base::test_support::texts;
+    use gpui_kit::{point, px};
+    use std::time::Duration;
+
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    seed.issues[1].description_wiki.clear();
+    seed.issues[1].description_adf = serde_json::json!({
+        "version": 1,
+        "type": "doc",
+        "content": []
+    });
+    forge.seed_jira(seed.clone());
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "app");
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: cloud_url.clone(),
+                email: "dev@example.com".into(),
+                label: "Work Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    wait_until(cx, |cx| {
+        cx.find(("jira.row", 1usize)).is_some()
+            && label(cx, "jira.detail.key").as_deref() == Some("DET-101")
+    });
+
+    // Issue rows are compact 2-line rows and carry moved metadata in the hover tooltip.
+    let row0 = cx.find(("jira.row", 0usize)).unwrap().bounds();
+    assert!(
+        row0.size.height < px(56.),
+        "Jira issue row should stay 2 lines: {row0:?}"
+    );
+    cx.update(|w, cx| w.hover(("jira.row", 0usize), cx));
+    settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let visible: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_string())
+            .collect();
+        assert!(
+            visible.iter().any(|t| t.contains("Bug · High · Jane Dev")),
+            "row tooltip must carry moved metadata; got {visible:?}"
+        );
+    });
+
+    // Single-page results hide the pagination bar.
+    assert!(cx.find("jira.pager").is_none());
+    assert!(cx.find("jira.prevPage").is_none());
+    assert!(cx.find("jira.nextPage").is_none());
+
+    // Non-empty descriptions render; empty descriptions omit the description box.
+    assert!(cx.find("jira.detail.description").is_some());
+    cx.click(("jira.row", 1usize));
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.key").as_deref() == Some("DET-102")
+    });
+    assert!(cx.find("jira.detail.description").is_none());
+
+    // The list column resizes via its grip and saves the new width.
+    let before = cx.find("jira.list").unwrap().bounds().size.width;
+    let grip = cx.find("grip.jira.list").unwrap().bounds().center();
+    cx.update(|w, cx| w.drag(grip, point(grip.x + px(80.), grip.y), cx));
+    settle(cx);
+    let after = cx.find("jira.list").unwrap().bounds().size.width;
+    assert!(
+        after > before + px(40.),
+        "dragging grip.jira.list should widen list: {before:?} -> {after:?}"
+    );
+    assert!(
+        cx.read(|cx| kernel::ui_state::get::<f32>("size.jira.list", cx))
+            .is_some_and(|w| w > f32::from(before) + 40.)
+    );
+
+    // Multi-page results show the pager with Next and then Prev.
+    let template = seed.issues[0].clone();
+    for n in 200..255 {
+        let mut issue = template.clone();
+        issue.key = format!("DET-{n}");
+        issue.summary = format!("Paged issue {n}");
+        issue.comments.clear();
+        seed.issues.push(issue);
+    }
+    forge.seed_jira(seed);
+    cx.click("jira.refresh");
+    wait_until(cx, |cx| {
+        cx.find("jira.pager").is_some() && cx.find("jira.nextPage").is_some()
+    });
+    cx.click("jira.nextPage");
+    wait_until(cx, |cx| cx.find("jira.prevPage").is_some());
+}

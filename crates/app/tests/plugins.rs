@@ -2209,3 +2209,142 @@ source = ["pg-dev", "env", "--values"]
         envs.get("PLUGIN_OPT_QUERY")
     );
 }
+
+#[gpui_kit::test]
+fn empty_plugin_sections_collapse_and_tab_uses_dense_rows_and_copy_icon(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::texts;
+    use gpui_kit::px;
+    use std::time::Duration;
+
+    let mut app = open_app_with(cx, fixture);
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.section.global").is_some()
+            && cx.find("plugins.section.workspace").is_some()
+    });
+
+    // Empty Global and Workspace sections collapse to single-line headers with inline Add buttons.
+    for (section_id, add_id, git_id, dev_id) in [
+        (
+            "plugins.section.global",
+            "plugins.add.global",
+            "plugins.addGit.global",
+            "plugins.add_dev.global",
+        ),
+        (
+            "plugins.section.workspace",
+            "plugins.add.workspace",
+            "plugins.addGit.workspace",
+            "plugins.add_dev.workspace",
+        ),
+    ] {
+        let sec = app.find(section_id).unwrap().bounds();
+        assert!(
+            sec.size.height < px(44.),
+            "empty {section_id} should collapse to one line: {sec:?}"
+        );
+        for btn_id in [add_id, git_id, dev_id] {
+            let btn = app.find(btn_id).unwrap().bounds();
+            assert!(
+                btn.top() >= sec.top() - px(1.) && btn.bottom() <= sec.bottom() + px(1.),
+                "{btn_id} should sit inside {section_id} header: {btn:?} vs {sec:?}"
+            );
+        }
+    }
+    app.update(|w, cx| w.hover("plugins.add.global", cx));
+    settle(&app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(&app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let visible: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_string())
+            .collect();
+        assert!(
+            visible
+                .iter()
+                .any(|t| t.contains("Add a plugin from a folder")),
+            "Add button tooltip should explain action; got {visible:?}"
+        );
+    });
+
+    // Install a plugin: the Add button stays in the section header above the installed row.
+    let plugin = app.sb.path("local-postgres");
+    app.click("plugins.add.global");
+    wait_until(&mut app, |_| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
+    wait_until(&mut app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.disable.local-postgres").is_some()
+            && cx.find("plugins.review.local-postgres").is_none()
+    });
+    let add_bounds = app.find("plugins.add.global").unwrap().bounds();
+    let disable_bounds = app.find("plugins.disable.local-postgres").unwrap().bounds();
+    assert!(
+        add_bounds.bottom() <= disable_bounds.top(),
+        "Add button should stay in the section header above plugin rows: {add_bounds:?} vs {disable_bounds:?}"
+    );
+    app.update(|_, cx| detached_app::settings::close(cx));
+
+    // Open the table tab: copy is a compact icon with tooltip and rows are dense.
+    wait_until(&mut app, |cx| {
+        cx.find("rail.plugin.local-postgres.databases").is_some()
+    });
+    app.click("rail.plugin.local-postgres.databases");
+    wait_until(&mut app, |cx| cx.find("plugin.row.0").is_some());
+
+    let copy = app.find("plugin.row.copy").unwrap().bounds();
+    assert!(
+        copy.size.width <= px(40.),
+        "plugin.row.copy should be a compact icon button: {copy:?}"
+    );
+    let row0 = app.find("plugin.row.0").unwrap().bounds();
+    assert!(
+        row0.size.height <= px(30.),
+        "plugin table row should be dense: {row0:?}"
+    );
+
+    // Hovering a row shows its full label in the tooltip.
+    app.update(|w, cx| w.hover("plugin.row.0", cx));
+    settle(&app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(&app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let visible: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_string())
+            .collect();
+        assert!(
+            visible
+                .iter()
+                .any(|t| t.contains("Database first · Owner first")),
+            "row tooltip must carry full row label; got {visible:?}"
+        );
+    });
+
+    // Selecting row 0 updates the copy icon tooltip to include the row text.
+    app.click("plugin.row.0");
+    app.update(|w, cx| w.hover("plugin.row.copy", cx));
+    settle(&app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(&app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        let visible: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_string())
+            .collect();
+        assert!(
+            visible
+                .iter()
+                .any(|t| t.contains("Copy selected row: Database first · Owner first")),
+            "copy icon tooltip should describe selected row; got {visible:?}"
+        );
+    });
+}
