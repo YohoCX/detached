@@ -51,6 +51,7 @@ pub enum Icon {
     Terminal,
     Chart,
     Book,
+    Conductor,
 }
 
 macro_rules! svg16 {
@@ -132,6 +133,9 @@ impl Icon {
             Icon::Book => svg16!(
                 "M2.5 3.5h4a2 2 0 0 1 1.5 1 2 2 0 0 1 1.5-1h4v9h-4a2 2 0 0 0-1.5 1 2 2 0 0 0-1.5-1h-4zM8 4.5v9"
             ),
+            Icon::Conductor => {
+                svg16!("M8 2 9.7 6.3 14 8 9.7 9.7 8 14 6.3 9.7 2 8 6.3 6.3z")
+            }
         }
     }
 

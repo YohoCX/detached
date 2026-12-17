@@ -719,26 +719,26 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     send(cx, 0, "hi");
     wait_state(cx, 0, chat::State::Done);
     status(cx, "Done");
+    let row_id = SharedString::from(format!("sessions.row.{session}"));
     let title = SharedString::from(format!("sessions.row.{session}.title"));
     let rename = SharedString::from(format!("sessions.rename.{session}"));
     cx.update(|w, cx| {
+        let row_bounds = w.find(row_id.clone()).bounds();
         let name = w.find(title.clone()).bounds();
+        let badge_b = w.find(badge.clone()).bounds();
         assert!(
-            w.find(badge.clone()).bounds().top() >= name.bottom(),
-            "counters sit below the name"
+            row_bounds.size.height <= ui::theme::rail::row() + gpui_kit::px(2.),
+            "idle session row stays one line: {row_bounds:?}"
         );
         assert!(
-            name.right() > w.find(rename.clone()).bounds().left(),
-            "the name spans the top row"
-        );
-        assert!(
-            w.find(rename.clone()).bounds().top() >= name.bottom(),
-            "hover buttons do not cover the session title"
+            (badge_b.center().y - name.center().y).abs() <= gpui_kit::px(2.),
+            "badge sits on the same line as the title: {badge_b:?} vs {name:?}"
         );
         w.hover("sessions.new", cx);
         assert!(!w.find(rename.clone()).visible());
-        w.hover(SharedString::from(format!("sessions.row.{session}")), cx);
+        w.hover(row_id.clone(), cx);
         assert!(w.find(rename.clone()).visible());
+        assert_eq!(w.find(row_id).bounds().size.height, row_bounds.size.height);
     });
     cx.update(|w, cx| w.hover("sessions.new", cx));
     let mut visited = Vec::new();

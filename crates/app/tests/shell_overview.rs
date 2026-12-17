@@ -59,12 +59,24 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
             .contains("Data from 35 min ago")
     );
     assert!(app.find("rail.limit.codex.Week").is_none());
+    assert!(app.find("rail.limit.claude.Week.age").is_none());
+    assert!(app.find("rail.meter.fill").is_some_and(|e| e.visible()));
     for mode in [ui::theme::Mode::Light, ui::theme::Mode::Dark] {
         app.update(|w, cx| ui::theme::set_mode(mode, w, cx));
-        let age = app.find("rail.limit.claude.Week.age").unwrap();
-        assert_eq!(age.label(), Some("Data from 35 min ago"));
-        assert!(age.visible());
+        let limit = app.find("rail.limit.claude.Week").unwrap();
+        assert!(limit.visible());
+        assert!(
+            limit.bounds().size.height <= rail::meta_row() + px(1.),
+            "quota summary stays one line: {:?}",
+            limit.bounds()
+        );
+        let tip = limit.description().unwrap();
+        assert!(tip.contains("Data from 35 min ago"), "{tip}");
+        assert!(tip.contains("Resets in"), "{tip}");
     }
+    app.click("rail.limit.claude.Week");
+    assert!(app.find("settings").is_some_and(|e| e.visible()));
+    app.press("escape");
     app.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
 }
 
@@ -94,21 +106,29 @@ fn the_rail_shows_antigravity_limits_after_agents_scan(cx: &mut TestAppContext) 
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| detached_app::settings::open(cx, "agents"));
     wait_until(app, |app| {
-        label(app, "rail.limit.antigravity.5h").is_some()
-            && label(app, "rail.limit.antigravity.Week").is_some()
-            && label(app, "rail.limit.antigravity.Claude and GPT models").is_some()
+        label(app, "rail.limit.antigravity.Week").is_some()
     });
-    assert_eq!(
-        label(app, "rail.limit.antigravity.5h").as_deref(),
-        Some("Antigravity · 5-hour 69% left")
-    );
     assert_eq!(
         label(app, "rail.limit.antigravity.Week").as_deref(),
         Some("Antigravity · Week 53% left")
     );
-    assert_eq!(
-        label(app, "rail.limit.antigravity.Claude and GPT models").as_deref(),
-        Some("Antigravity · Claude and GPT models 75% left")
+    assert!(app.find("rail.limit.antigravity.5h").is_none());
+    assert!(
+        app.find("rail.limit.antigravity.Claude and GPT models")
+            .is_none()
+    );
+    let summary = app.find("rail.limit.antigravity.Week").unwrap();
+    assert!(
+        summary.bounds().size.height <= rail::meta_row() + px(1.),
+        "quota summary stays one line: {:?}",
+        summary.bounds()
+    );
+    let tip = summary.description().unwrap();
+    assert!(tip.contains("Antigravity · 5-hour, 69% left"), "{tip}");
+    assert!(tip.contains("Antigravity · Week, 53% left"), "{tip}");
+    assert!(
+        tip.contains("Antigravity · Claude and GPT models, 75% left"),
+        "{tip}"
     );
     assert!(app.find("rail.limit.codex.Week").is_none());
 }
@@ -315,8 +335,6 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
         "rail.overview",
         "rail.review",
         "sessions.row.main",
-        "rail.plugins",
-        "rail.plugins.manage",
         "rail.quota",
         "sessions.archive",
         "rail.settings",
@@ -333,6 +351,8 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     ] {
         assert!(app.find(id).is_some_and(|e| e.visible()), "missing {id}");
     }
+    assert!(app.find("rail.plugins").is_none());
+    assert!(app.find("rail.plugins.manage").is_none());
     assert!(app.find("shell.rail").is_none());
     assert!(app.find("session.explorer").is_none());
     assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
@@ -351,13 +371,43 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
         label(app, "overview.working.0").as_deref(),
         Some("Checkout")
     );
+    for id in [
+        SharedString::from("sessions.row.main"),
+        SharedString::from(format!("sessions.row.{ready_id}")),
+        SharedString::from(format!("sessions.row.{working_id}")),
+    ] {
+        let row = app.find(id.clone()).unwrap();
+        assert!(
+            row.bounds().size.height <= rail::row() + px(2.),
+            "{id} should stay one line when idle: {:?}",
+            row.bounds()
+        );
+    }
     assert!(
-        app.find(SharedString::from(format!("sessions.row.{ready_id}")))
-            .is_some()
+        app.find(SharedString::from(format!(
+            "sessions.row.{ready_id}.subLeft"
+        )))
+        .is_none()
     );
+    let ready_tip = app
+        .find(SharedString::from(format!("sessions.row.{ready_id}")))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
     assert!(
-        app.find(SharedString::from(format!("sessions.row.{working_id}")))
-            .is_some()
+        ready_tip.contains("renewal · 1 repo · Ready for review"),
+        "{ready_tip}"
+    );
+    let working_tip = app
+        .find(SharedString::from(format!("sessions.row.{working_id}")))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        working_tip.contains("checkout · 1 repo · ●1"),
+        "{working_tip}"
     );
 
     let left = app.find("sessions").unwrap().bounds();
@@ -375,11 +425,6 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     );
     app.press("escape");
     assert!(app.find("palette").is_none());
-
-    app.click("rail.plugins.manage");
-    assert!(app.find("settings").is_some_and(|e| e.visible()));
-    app.press("escape");
-    assert!(app.find("settings").is_none());
 }
 
 #[gpui_kit::test]
@@ -449,9 +494,14 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
         unreachable!()
     };
     let child = SharedString::from(format!("sessions.chat.{id}.{repo}.{n}"));
+    let conductor_icon = SharedString::from(format!("{child}.conductor"));
     assert!(app.find(child.clone()).is_none());
     app.click(SharedString::from(format!("sessions.expand.{id}")));
-    assert!(app.find(child).is_some_and(|e| e.visible()));
+    let chat_el = app.find(child).unwrap();
+    assert!(chat_el.visible());
+    assert!(!chat_el.label().unwrap().starts_with("Conductor · "));
+    assert!(chat_el.description().unwrap().starts_with("Conductor · "));
+    assert!(app.find(conductor_icon).is_some_and(|e| e.visible()));
     app.click("title.chatOnly");
     assert!(app.find("chat.only").is_some());
     app.click("title.chatTab");
@@ -586,6 +636,8 @@ fn the_rail_form_is_the_owners_choice_and_collapses_at_narrow_width(cx: &mut Tes
     assert!(app.find("overview.page").is_none());
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
     assert!(app.find("sessions").is_some());
+    assert!(app.find("rail.plugins").is_none());
+    assert!(app.find("rail.plugins.manage").is_none());
     assert!(app.find("shell.rail").is_none());
     assert!(app.find("shell.right").is_none());
     assert!(label(app, "title.session").is_some_and(|l| l.starts_with("Renewal 1 repo · base ")));
@@ -1170,4 +1222,54 @@ fn docs_and_archive_screens_open_on_leader_move_act_and_open_tabs(cx: &mut TestA
     app.press("shift-enter");
     assert!(app.find("archive.screen").is_none());
     wait_until(app, |cx| cx.find("sessions.archive.page").is_some());
+}
+
+#[gpui_kit::test]
+fn idle_session_rows_are_one_line_and_active_ones_expand_to_two(cx: &mut TestAppContext) {
+    let mut idle_id = String::new();
+    let mut busy_id = String::new();
+    let mut busy_path = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let clean = worktree(sb, "api", "idle-branch");
+        let active = worktree(sb, "web", "active-branch");
+        busy_path = active.display().to_string();
+        idle_id = sessions::adopt(&sb.state, &ws, "Idle", &[clean.display().to_string()])
+            .unwrap()
+            .id;
+        busy_id = sessions::adopt(&sb.state, &ws, "Active", &[busy_path.clone()])
+            .unwrap()
+            .id;
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let idle_row = SharedString::from(format!("sessions.row.{idle_id}"));
+    let idle_sub = SharedString::from(format!("sessions.row.{idle_id}.subLeft"));
+    let busy_row = SharedString::from(format!("sessions.row.{busy_id}"));
+    let busy_sub = SharedString::from(format!("sessions.row.{busy_id}.subLeft"));
+
+    wait_until(app, |app| {
+        app.find(idle_row.clone())
+            .and_then(|e| e.description().map(str::to_owned))
+            .is_some_and(|d| d.contains("idle-branch · 1 repo · clean"))
+    });
+    assert!(app.find(idle_sub).is_none());
+    let idle_bounds = app.find(idle_row).unwrap().bounds();
+    assert!(
+        idle_bounds.size.height <= rail::row() + px(2.),
+        "idle session must be one line: {idle_bounds:?}"
+    );
+
+    app.click(busy_row.clone());
+    app.update(|_, cx| chat::ask(busy_path.clone(), "wait busy-gate; say done".into(), cx));
+    wait_until(app, |app| app.find(busy_sub.clone()).is_some());
+    let busy_bounds = app.find(busy_row.clone()).unwrap().bounds();
+    assert!(
+        busy_bounds.size.height > rail::row() + px(4.),
+        "active session expands to two lines: {busy_bounds:?}"
+    );
+
+    std::fs::write(app.sb.path("claude/busy-gate"), "").unwrap();
+    wait_until(app, |app| app.find(busy_sub.clone()).is_none());
+    assert!(app.find(busy_row).unwrap().bounds().size.height <= rail::row() + px(2.));
 }

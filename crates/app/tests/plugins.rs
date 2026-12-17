@@ -96,6 +96,8 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
     wait_until(app, |cx| {
         cx.find("rail.plugin.local-postgres.databases").is_some()
     });
+    assert!(app.find("rail.plugins").is_some_and(|e| e.visible()));
+    assert!(app.find("rail.plugins.manage").is_some_and(|e| e.visible()));
     app.click("rail.plugin.local-postgres.databases");
     let cwd = app.sb.path("repos/api").display().to_string();
     assert!(
@@ -158,7 +160,7 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
                 .is_some_and(|e| e.disabled() == Some(true))
     });
     assert_eq!(actual_rows(), json!([{"name": first, "owner": "operator"}]));
-    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    app.click("rail.plugins.manage");
     wait_until(app, |app| {
         app.find("plugins.disable.local-postgres").is_some()
     });
@@ -167,6 +169,8 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
         cx.has_pending_prompt() || app.find("plugins.enable.local-postgres").is_some()
     });
     assert!(!cx.has_pending_prompt());
+    app.update(|_, cx| detached_app::settings::close(cx));
+    wait_until(app, |app| app.find("rail.plugins").is_none());
 }
 
 #[gpui_kit::test]
@@ -331,6 +335,8 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     wait_until(app, |cx| {
         cx.find("rail.plugin.local-postgres.databases").is_some()
     });
+    assert!(app.find("rail.plugins").is_some_and(|e| e.visible()));
+    assert!(app.find("rail.plugins.manage").is_some_and(|e| e.visible()));
     app.click("rail.plugin.local-postgres.databases");
     wait_until(app, |cx| {
         cx.find("plugin.row.0")
