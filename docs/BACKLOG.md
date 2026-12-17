@@ -22,3 +22,18 @@ Features after milestone 1, newest first.
 | External CLI history, model metadata and remote delete | `crates/acp/src/history.rs` lists only Detached-owned chats (no `agy conversations list`), leaves `Past.model` empty, and `agy acp` has no `session/delete` (`DeletePolicy::KeepExternal`). |
 | Detached skills store forwarding | Pass Local/Shared store skills (`spec.skills`) to Antigravity sessions, matching the gap shared with Codex. |
 | Untrusted Council isolation and default verifier/Fixes | Isolate untrusted Antigravity Council participants (separate home/`--settings` sandbox) and allow Antigravity as an automatic cross-provider verifier and Fixer. |
+
+## Plugin system v2
+
+Gaps between the v2 design and the 0.9.4 implementation ([decision](decisions/2026-12-17-plugins-v2.md)).
+
+| Item | Notes |
+| --- | --- |
+| `[[secrets]]` for trackers, hooks, tabs, actions, schedules, and worktrees | `plugins.rs` injects `[[secrets]]` into `[mcp]` and `[docs]` daemons only; `[tracker]` (`docs/plugins/linear`) and `[[hooks]]` (`docs/plugins/slack-ci`) still read tokens from the login environment. |
+| Shared `[tracker]` + `[mcp]` daemon and crash backoff | `[tracker]` currently requires its own `run` and uses `plugins::rpc::Pool` without sharing `[mcp]`'s process, crash backoff, or ring-log stderr wiring. |
+| Remaining `detached-cli plugin` templates and test modes | `plugin new` supports `mcp` and `table` only (`hook`, `skills`, `tracker` skipped); `plugin test` tests `[mcp]` only (`--hook` errors, no `--tracker-smoke`). |
+| `min_app` in `plugin.toml` | `min_app` is checked on catalog entries in `plugins/plugins.json`, not in `plugin.toml` manifests (which reject unknown keys). |
+| Richer consent review details | The Settings › Plugins review prompt lists commands, `[mcp.binary]` URLs, and hooks, but does not yet list requested `[[secrets]]` names or enumerate `skills/` and `playbooks/` files. |
+| `inbox` stdout output on `[[actions]]` | `[[hooks]]` routes both `notice` and `inbox` stdout JSON; `[[actions]]` and `[[schedules]]` parse `notice` only. |
+| Optional `[ci]` external provider & Outline `find-docs` skill | Phase 3 read-only `[ci]` fallback and a bundled `skills/find-docs/SKILL.md` in `docs/plugins/outline/` are not shipped yet. |
+| Signed catalog public key | `CATALOG_KEY` in `crates/core/src/plugins/catalog.rs` is empty and `plugins/plugins.json` is at serial `0` until the owner signs the catalog (`make plugins-sign` / `PLUGINS_SIGNING_KEY`). |

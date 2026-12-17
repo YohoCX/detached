@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-07
+checked: 2026-12-17
 covers:
   - crates/app/src/plugins
   - crates/kernel/src/plugins.rs
@@ -9,25 +9,38 @@ covers:
 
 ## Purpose
 
-Settings › Plugins installs folder plugins. The rail and action palette open their table and TUI
-tabs with the session's checkout as the command folder.
+Settings › Plugins installs and manages folder, Git URL, signed catalog, and ephemeral dev-mode
+plugins, their secrets, settings, tests, and logs. The rail and command palette open table, TUI,
+log, and external-doc tabs and run global actions.
 
 ## Public API
 
-- `plugins::register(cx)` registers the `plugin` document kind and the Settings page.
-- `register_tabs(plugins, cx)` registers `plugin.<id>.<tab>` and global `plugin.<id>.<action>` actions for enabled, unshadowed installs.
+- `plugins::register(cx)` registers the `plugin` and `external-doc` document kinds and the Plugins
+  Settings page.
+- `register_tabs(plugins, cx)` registers `plugin.<id>.<tab>` and global `plugin.<id>.<action>`
+  actions for enabled, unshadowed installs.
 - `kernel::plugins::list(cx, scope)` is the shared install listing of a machine and workspace;
-  `rows(cx, scope, tab, poll)` a table's rows (with optional `Policy::poll`); `init(cx)` runs
-  in-process `[[schedules]]` for enabled plugins and stops plugin MCP servers on quit.
-- `Scope::edit_plugin`, `preview_plugin_action`, `run_plugin_action`,
-  `preview_global_plugin_action`, `run_global_plugin_action` and `open_plugin_tui` run on the
-  captured scope's machine.
+  `rows(cx, scope, tab, poll)` loads a table's rows (with optional `Policy::poll`); `log(cx, …)`
+  loads the plugin's ring log; `init(cx)` runs in-process `[[schedules]]` for enabled plugins,
+  watches dev-mode folders for reload, and stops plugin daemons on quit.
+- `Scope::edit_plugin` (`Add`, `AddGit`, `AddDev`, `Update`, `UpdateGit`, `InstallCatalog`,
+  `UpdateCatalog`, `Enable`, `Remove`, `Approve`, `SetSetting`), `check_plugin_update`,
+  `test_plugin_mcp`, `preview_plugin_action`, `run_plugin_action`, `preview_global_plugin_action`,
+  `run_global_plugin_action`, and `open_plugin_tui` run on the captured scope's machine.
 - `terminal::session::start_plugin` starts a local TUI on a kernel PTY.
+- `log_tab::view` renders a following read-only view of a plugin's redacted ring log; `ext_doc::Docs`
+  renders `[docs]` provider pages as read-only Markdown tabs with a chat prompt-chip attach action.
 
 ## Flow
 
-1. In Settings › Plugins pick Global or the workspace; a host workspace takes an absolute host
-   path. The user reviews the argv and allows the plugin to run code as their account.
+1. In Settings › Plugins pick Global or the workspace; install from a folder (**Add a plugin…**;
+   a host workspace takes an absolute host path), a pinned Git ref (**Add from Git…** with manual
+   **Check for update** diffing commands, secrets, hooks, MCP, and skills), the signed catalog
+   (**Browse catalog**), or link a local folder in memory (**Add dev plugin…** / `detached-cli
+   plugin dev <dir>`, badged `DEV`, reloaded on save). The review prompt lists commands,
+   `[mcp.binary]` URLs, and `[[hooks]]` (or skills/playbooks when command-free) before consent.
+   Cards also expose masked **Secrets**, `[[settings]]` controls, **Test** (live MCP `tools/list`),
+   and **Logs** (opens the following ring-log tab).
 2. A tab's folder is the bound repo, else the workspace's first folder, else (locally) home.
 3. A table reads rows from its source and reloads on Refresh, after an action, or on its
    `poll_secs` interval while the tab is visible. Optional `detail` docks a right-hand
@@ -56,8 +69,10 @@ tabs with the session's checkout as the command folder.
 ## Tests
 
 - `crates/app/tests/plugins.rs`: confirmed table action, table markdown detail pane, Open in browser
-  and visibility-gated polling, TUI input and disable, worktree chat provisioning, a host install
-  read, action and TUI.
+  and visibility-gated polling, TUI input and disable, worktree chat provisioning, host install
+  read/action/TUI, secrets & MCP Test, global palette actions, Add from Git + update, hooks & logs
+  tab, dev-mode badge, signed catalog browse/install/update, external docs palette + chat chip,
+  chat composer plugin toggle, and plugin settings persistence.
 - `crates/kernel/src/plugins.rs`: listing refresh with workspace shadowing, host argv recheck and
   PTY stop on disable, non-overlapping schedules with notices, workspace scope/cwd tracking, and
   quit shutdown waiting for running children.

@@ -7,14 +7,22 @@ covers:
 # core::host
 
 ## Purpose
-The host's tools as an MCP server: `detached_read` and `detached_act`. It turns one JSON-RPC
-message into its response and hands each parsed tool call to a callback; transport, scope and the
-answers belong to the caller. The kernel builds one per session (`crates/kernel/src/session.rs`).
+The host's tools as an MCP server: `detached_read`, `detached_act`, plugin MCP tools
+(`<prefix>__<tool>`), and the `detached_tool` broker. It turns one JSON-RPC message into its
+response and hands each parsed `detached_read`/`detached_act` call to a callback (and plugin tool
+calls to `PluginHost`); transport, scope and the answers belong to the caller. The kernel builds
+one per session (`crates/kernel/src/session.rs`).
 `core::claude` serves it to the CLI as an SDK MCP server over its control channel; direct Codex and
 ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret path per session.
 
 ## Public API
-- `READ`, `ACT` — the tool names; `Call` — `Read(query)` or `Act(Act)`.
+- `READ`, `ACT`, `TOOL` (`"detached_tool"`), `DIRECT_TOOL_BUDGET` (`12`) — the host tool names and
+  direct plugin-tool cap; `Call` — `Read(query)` or `Act(Act)` (plugin MCP calls go through
+  `PluginHost::call`).
+- `PluginTool` — metadata for a plugin MCP tool: `{ plugin, prefix, exposure, tool: plugins::mcp::ToolInfo }`
+  (`ToolInfo` carries `name`, `description`, `input_schema`, `read_only`, `always_confirm`).
+- `PluginHost` — trait (`list`, `list_cached`, `call(prefix, tool, arguments)`) bridging enabled
+  plugin MCP servers into `detached-host`.
 - `Act` — every action, serde-tagged `{"action": "<snake_case>", "args": {...}}`: the Council reports
   (`report_*`, `done`), `proc`, `define`, `gate`, `send`, `watch`, `council`, `assemble`, `work`,
   `loop`, `resume_loop`, `stop_loop`, `report_step`, `track`, `name`, `mission`, `finish`, `finish_session`, `title`, `tracker`, `jira`, `forge`. `Act::name()` is what `Identity::may` checks.
@@ -29,21 +37,29 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
   `Mission` (the session's own chat) adds `track`, `name`, `mission`, `finish` and the conductor's guidance and playbooks; `Worker` omits `define`, `council`, `assemble`, `tracker`, `jira` and `forge`.
 - `Role::Step` — a plan step's worker: `detached_act` alone, with `proc` and `report_step`.
 - `Role::Participant` — a Council participant or untrusted role: `detached_read` and report actions alone (never `tracker`, `jira` or `forge`).
-- `server(answer)` = `server_as(Role::Chat, answer)` → `backend::Tools`; `answer(Call)` returns
-  the result or an error string the agent sees.
+- `server(answer)` = `server_as(Role::Chat, answer)` → `backend::Tools`; `server_with(role,
+  plugins, answer)` takes `Option<Arc<dyn PluginHost>>` as its second parameter to add dynamic
+  plugin MCP tools and `detached_tool` (for all roles except `Role::Participant`); `answer(Call)`
+  returns the result or an error string the agent sees.
 - `http::Route::new(tools, breach)` — a private loopback URL; dropping it revokes the path,
   `breached()` says whether a second client took it.
 
 ## Flow
 1. `initialize` echoes the client's `protocolVersion`, declares `tools` (and `prompts` for
    non-step roles), names `detached-host`.
-2. `tools/list` returns the role's tools with hand-written schemas and descriptions; `detached_read`
-   instructs agents to check skills for the task at hand.
+2. `tools/list` returns the role's tools with hand-written schemas and descriptions (`detached_read`
+   instructs agents to check skills for the task at hand), plus up to `DIRECT_TOOL_BUDGET` (12)
+   `Exposure::Direct` plugin MCP tools as `<prefix>__<tool>` and `detached_tool` whenever overflow
+   or `Exposure::Search` tools exist.
 3. `prompts/list` and `prompts/get` (non-step roles) expose active skills by dispatching
    `Call::Read` queries against `skills` / `skills(name:)` so all providers see them over the
    existing MCP channel.
 4. `tools/call`: `detached_read` takes `arguments.query` as a string; `detached_act` deserializes
-   `arguments` into `Act`; any other name is an error.
+   `arguments` into `Act` (`WorkAct` on `work` and `sessions::plan_loop::Plan` on `loop` carry
+   optional `plugins: [ids]`);
+   `detached_tool` handles `{op: "search", query, plugin?}` (top 8 cached definitions, no spawn)
+   and `{op: "call", tool, arguments}` (same dispatch/confirmation path as direct plugin tools);
+   direct `<prefix>__<tool>` names dispatch to the plugin's MCP server; any other name is an error.
 5. A step server refuses everything but `proc` and `report_step` before `answer` runs.
 6. `answer`'s string result goes back as is, other JSON serialized; any `Err` (parse or
    `answer`'s) becomes the text with `isError: true`.
@@ -76,7 +92,10 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
   `define_lists_its_schema_and_refuses_unknown_fields`, `track_and_name_are_advertised_to_missions_alone`,
   `the_cookbook_s_actions_exist_with_their_required_args`,
   `only_the_step_worker_lists_the_typed_step_report`, `a_council_act_names_its_subject`,
-  `an_outcome_argues_all_six_answers`, `a_rank_without_a_reason_is_refused`.
+  `an_outcome_argues_all_six_answers`, `a_rank_without_a_reason_is_refused`,
+  `broker_enforces_direct_budget_searches_cached_and_dispatches_calls`,
+  `work_and_loop_accept_optional_plugins`,
+  `step_role_exposes_scoped_plugin_tools_and_keeps_step_restrictions`.
 - Transport: `the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv`
   (`crates/core/src/claude/tests.rs`); HTTP by `crates/acp/src/tests.rs`'s
   `the_host_tools_answer_the_client_that_initialized_first_and_no_other`.

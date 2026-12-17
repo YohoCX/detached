@@ -1,0 +1,350 @@
+# Detached Plugins — Author Guide & Manifest Reference
+
+A plugin is a folder containing `plugin.toml` plus any scripts, themes, `skills/`, or `playbooks/`
+it ships. Detached copies installed folders into its config/data directory (8 MB cap), checks the
+folder hash before every spawn, and never executes plugins committed inside a git repository.
+
+See [Plugin system v2](../decisions/2026-12-17-plugins-v2.md) for the design decisions.
+
+## Folder layout
+
+```text
+my-plugin/
+  plugin.toml                  # required manifest
+  server.py                    # optional scripts referenced via {plugin_dir}/server.py
+  themes/custom.json           # optional themes listed in `themes = [...]`
+  skills/<name>/SKILL.md       # optional agent skills (no manifest key; YAML name == folder)
+  playbooks/<name>.md          # optional mission playbooks (<plugin-id>:<name>, max 64 KiB)
+```
+
+- **Consent**: Any plugin with commands, `skills/`, or `playbooks/` requires one folder-hash
+  consent in **Settings › Plugins** ("this plugin runs code as you"). Pure `themes` plugins run
+  without consent. Any file edit or update revokes consent and stops running daemons/schedules.
+- **Scopes**: Global installs live in `config/plugins/<id>`, workspace installs in
+  `data/workspaces/<ws>/plugins/<id>` and shadow global installs of the same `id`.
+- **Programs & placeholders**: `argv[0]` is a bare program name resolved on absolute `PATH`
+  entries, a relative file inside the plugin folder (`.exe` on Windows), or `"{binary}"` in
+  `[mcp] run` when `[mcp.binary.<target>]` is defined. `{plugin_dir}` expands in `argv[1..]`.
+  Substituted placeholders at the start of an arg cannot begin with `-` (or `/` on Windows) unless
+  preceded by a literal `--`.
+- **Environment**: Commands receive the login environment with all `DETACHED_*` variables stripped
+  and only absolute `PATH` entries, plus `PLUGIN_OPT_<UPPER_KEY>` for every `[[settings]]` entry
+  (and `TERM`/`COLORTERM` for TUI tabs). Encrypted `[[secrets]]` are currently injected into
+  `[mcp]` and `[docs]` daemons only, and redacted in the plugin's 256 KB ring log.
+
+## Authoring workflow (`detached-cli`)
+
+```sh
+detached-cli plugin new my-plugin --template mcp     # or --template table
+detached-cli plugin check ./my-plugin                # validate manifest, paths, skills, pins
+detached-cli plugin test ./my-plugin --env API_TOKEN=dev --call echo '{"text":"hi"}'
+detached-cli plugin dev ./my-plugin                  # link in memory into a running Detached
+```
+
+- **Dev mode** (**Add dev plugin…** or `detached-cli plugin dev <dir>`) links a local folder in
+  memory only (badged `DEV`, local machine only, not persisted across restarts), reloads on save
+  via `core::watch`, and restarts running daemons.
+- **Test & Logs**: Each card on **Settings › Plugins** has **Test** (verifies `[mcp]` and refreshes
+  cached `tools/list`) and **Logs** (opens the redacted ring log in a following read-only tab).
+
+---
+
+## Manifest reference (`plugin.toml`)
+
+All tables use strict parsing (`deny_unknown_fields`). `skills/` and `playbooks/` are discovered by
+folder layout and have no manifest keys.
+
+### Top-level keys
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `detached` | `u32` | *required* | `1` or `2`. `2` is required for `[mcp]`, `[docs]`, `[[secrets]]`, `[[hooks]]`. `detached = 2` |
+| `id` | `string` | *required* | `[a-z0-9-]`, 1–40 chars; must match installed folder name. `id = "outline"` |
+| `name` | `string` | *required* | Display name (non-empty). `name = "Outline"` |
+| `description` | `string` | `""` | Short summary. `description = "Search Outline docs."` |
+| `version` | `string` | `""` | Version string (semver for catalog updates). `version = "0.1.0"` |
+| `themes` | `string[]` | `[]` | Relative paths inside plugin folder (global installs add to Appearance). `themes = ["themes/ink.json"]` |
+| `tabs` | `Tab[]` | `[]` | `[[tabs]]` table or PTY TUI tabs. |
+| `actions` | `GlobalAction[]` | `[]` | `[[actions]]` global command-palette commands. |
+| `schedules` | `Schedule[]` | `[]` | `[[schedules]]` in-process periodic commands. |
+| `worktree` | `Worktree` | none | `[worktree]` managed worktree provisioner. |
+| `tracker` | `Tracker` | none | `[tracker]` JSON-RPC 2.0 issue-tracker provider. |
+| `mcp` | `Mcp` | none | `[mcp]` stdio MCP server (`detached = 2`). |
+| `docs` | `Docs` | none | `[docs]` external docs JSON-RPC provider (`detached = 2`). |
+| `secrets` | `Secret[]` | `[]` | `[[secrets]]` encrypted credentials (`detached = 2`). |
+| `hooks` | `Hook[]` | `[]` | `[[hooks]]` lifecycle event hooks (`detached = 2`). |
+| `settings` | `Setting[]` | `[]` | `[[settings]]` editable options (`PLUGIN_OPT_<KEY>`). |
+
+### `[[tabs]]` and `[[tabs.actions]]`
+
+Registers command palette action `plugin.<plugin-id>.<tab-id>`. Exactly one of `source` or `tui` is
+required; TUI tabs cannot set `columns`, `actions`, `detail`, `url`, or `poll_secs`.
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `id` | `string` | *required* | `[a-z0-9-]`, 1–40 chars; unique across `tabs` and global `actions`. `id = "dbs"` |
+| `title` | `string` | *required* | Tab label. `title = "Databases"` |
+| `source` | `string[]` | none | Command argv printing a JSON array of objects (max 8 MB). `source = ["python3", "{plugin_dir}/list.py"]` |
+| `columns` | `[string, string][]` | `[]` | `[field_key, header_label]` pairs. `columns = [["name", "Name"], ["status", "Status"]]` |
+| `detail` | `string` | none | Row field rendered as Markdown in a right-hand pane (non-empty). `detail = "notes"` |
+| `url` | `string` | none | Row field with an `http(s)` URL; adds **Open in browser** (`plugin.<id>.<tab>.open-in-browser`) and Enter. `url = "web_url"` |
+| `poll_secs` | `u64` | none | Visibility-gated refresh interval (`>= 10`). `poll_secs = 30` |
+| `tui` | `string[]` | none | Interactive PTY command argv. `tui = ["psql"]` |
+| `actions` | `TabAction[]` | `[]` | `[[tabs.actions]]` row actions (table tabs only). |
+
+`[[tabs.actions]]`:
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `id` | `string` | *required* | `[a-z0-9-]`, 1–40 chars, unique in tab. `id = "drop"` |
+| `title` | `string` | *required* | Action label. `title = "Drop"` |
+| `run` | `string[]` | *required* | Non-empty argv; `{plugin_dir}` and `{<row_key>}` substituted in `run[1..]`. `run = ["pg-dev", "drop", "--", "{name}"]` |
+| `confirm` | `string` | none | Confirmation message template (supports `{<row_key>}`). `confirm = "Drop {name}?"` |
+
+### `[[actions]]` (global command palette)
+
+Registers `plugin.<plugin-id>.<action-id>` in the Plugins palette group (bindable in `keymap.json`,
+no default chord).
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `id` | `string` | *required* | `[a-z0-9-]`, 1–40 chars; unique across `actions` and `tabs`. `id = "copy-sha"` |
+| `title` | `string` | *required* | Palette label. `title = "Copy HEAD SHA"` |
+| `run` | `string[]` | *required* | Non-empty argv; `{repo}`, `{branch}`, `{head}`, `{plugin_dir}` substituted in `run[1..]`. `run = ["python3", "{plugin_dir}/sha.py", "--", "{head}"]` |
+| `confirm` | `string` | none | Confirmation message template (same placeholders). `confirm = "Tag {branch}?"` |
+| `output` | `"status" \| "notice" \| "clipboard"` | `"status"` | Destination for plain stdout. Stdout `{"notice": {...}}` always shows a notice. `output = "clipboard"` |
+
+### `[[schedules]]`
+
+In-process non-overlapping periodic commands (run while Detached or `--host-service` is open).
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `id` | `string` | *required* | `[a-z0-9-]`, 1–40 chars, unique. `id = "check-health"` |
+| `every_secs` | `u64` | *required* | Interval in seconds (`>= 60`). `every_secs = 300` |
+| `run` | `string[]` | *required* | Non-empty argv (`{plugin_dir}` expanded in `run[1..]`). Stdout may print `{"notice": {...}}`. `run = ["python3", "{plugin_dir}/health.py"]` |
+
+### `[worktree]`
+
+Managed worktree provisioner (a repo's own accepted `worktree.toml` takes precedence).
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `install` | `string[]` | *required* | Provisioning argv. With `profile`, stdout must be a JSON object of string env overrides. `install = ["pg-dev", "up"]` |
+| `teardown` | `string[]` | *required* | Cleanup argv; failure keeps the checkout even with force. `teardown = ["pg-dev", "down"]` |
+| `profile` | `string` | none | Valid env profile name receiving `install`'s JSON overrides. `profile = "dev"` |
+| `base` | `string` | none | Default base ref. `base = "origin/main"` |
+| `copies` | `string[]` | `[]` | Ignored files copied into the new worktree. `copies = [".env.local"]` |
+| `removes` | `string` | none | Cleanup description shown to the user. `removes = "Drops the worktree database."` |
+
+### `[mcp]` and `[mcp.binary.<target>]` (`detached = 2`)
+
+Runs one lazy stdio MCP server per `(scope, id)` with `cwd = plugin_dir` and caches `tools/list` on
+disk by folder hash.
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `run` | `string[]` | *required* | Non-empty argv (`{plugin_dir}` in `run[1..]`). `uvx` must pin `pkg==x.y.z` (no `*`); `npx` must pin `pkg@x.y.z`. `run[0]` may be `"{binary}"` if `[mcp.binary.<target>]` is set. `run = ["uvx", "mcp-outline==1.11.0"]` |
+| `prefix` | `string` | plugin `id` | `[a-z0-9-]`, 1–16 chars. Exposed `<prefix>__<tool>` must be `<= 36` chars. `prefix = "ol"` |
+| `tools` | `string[]` | all tools | Allowlist of upstream tool names (each checked against the 36-char cap). `tools = ["search_documents", "read_document"]` |
+| `always_confirm` | `string[]` | `[]` | Tool names that prompt in every mode (overrides `readOnlyHint`). `always_confirm = ["delete_document"]` |
+| `exposure` | `"direct" \| "search"` | `"direct"` | `"direct"` uses the 12-tool direct budget before overflowing to `detached_tool`; `"search"` puts all tools behind `detached_tool`. Known bug: `detached-cli plugin check` currently rejects `mcp.exposure` as an unknown key (see [TECHDEBT.md](../TECHDEBT.md)). `exposure = "search"` |
+| `binary.<target>` | table | `{}` | Prebuilt binary per target (`macos-aarch64`, `macos-x86_64`, `linux-x86_64`, `linux-x86_64-gnu`, `windows-x86_64`), cached in `data/plugin-bins/<sha256>/`. |
+
+`[mcp.binary.<target>]`:
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `url` | `string` | *required* | Non-empty download URL. `url = "https://example.com/tool-macos-aarch64"` |
+| `sha256` | `string` | *required* | 64-character hex SHA-256 verified on download and before every spawn. `sha256 = "0123...abcd"` |
+| `size` | `u64` | *required* | Exact byte size (`> 0`). `size = 1048576` |
+
+### `[docs]` (`detached = 2`)
+
+External docs provider (`docs/search`, `docs/get` over line-delimited JSON-RPC 2.0 stdio).
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `run` | `string[]` | share `[mcp]` | Optional argv (`{plugin_dir}` in `run[1..]`, same `uvx`/`npx` pinning). Omit (or match `[mcp] run`) to share the `[mcp]` daemon; required when `[mcp]` is absent. `run = ["python3", "{plugin_dir}/docs_provider.py"]` |
+
+### `[tracker]`
+
+Issue tracker provider (`tracker/*` over line-delimited JSON-RPC 2.0 stdio). Prefix precedence:
+workspace plugin > global plugin > built-in Jira.
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `run` | `string[]` | *required* | Non-empty argv (`{plugin_dir}` in `run[1..]`). `run = ["python3", "{plugin_dir}/linear_tracker.py"]` |
+
+### `[[secrets]]` (`detached = 2`)
+
+Stored encrypted under `plugin:global:<id>` / `plugin:ws:<ws>:<id>`, edited as masked fields on
+**Settings › Plugins**, deleted on remove, and redacted in logs. Currently injected into `[mcp]`
+and `[docs]` daemons.
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `name` | `string` | *required* | Valid env var name, unique, cannot start with `DETACHED_`. `name = "OUTLINE_API_KEY"` |
+| `title` | `string` | `""` | Field label. `title = "API key"` |
+| `description` | `string` | `""` | Helper text. `description = "Read-only key from Settings."` |
+| `required` | `bool` | `false` | Refuses start when unset and no `default`. `required = true` |
+| `default` | `string` | none | Fallback value when unset (no NUL bytes). `default = "https://app.getoutline.com/api"` |
+
+### `[[hooks]]` (`detached = 2`)
+
+Runs on kernel state transitions (desktop and headless modes) with typed event JSON on `stdin`
+(30 s timeout).
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `id` | `string` | *required* | `[a-z0-9-]`, 1–40 chars, unique. `id = "red-ci"` |
+| `on` | `string[]` | *required* | Non-empty list from: `session.started`, `session.waiting`, `session.finished`, `mr.opened`, `mr.merged`, `pipeline.failed`, `issue.transitioned`, `branch.created`, `council.finished`. `on = ["pipeline.failed"]` |
+| `branches` | `string[]` | `[]` | Optional `*`/`?` globs matched against the event's branch (empty matches all). `branches = ["main", "release/*"]` |
+| `run` | `string[]` | *required* | Non-empty argv (`{plugin_dir}` in `run[1..]`). `run = ["python3", "{plugin_dir}/notify.py"]` |
+
+### `[[settings]]`
+
+Rendered on **Settings › Plugins**, persisted under the `plugins` settings block, and passed to
+every command/server of the plugin as `PLUGIN_OPT_<UPPER_KEY>`.
+
+| Key | Type | Default | Notes / example |
+| :--- | :--- | :--- | :--- |
+| `key` | `string` | *required* | `[a-z][a-z0-9_]{0,39}`, unique. `key = "default_query"` |
+| `title` | `string` | *required* | Non-empty label. `title = "Default filter"` |
+| `kind` | `"string" \| "bool" \| "enum"` | *required* | Input type. `kind = "enum"` |
+| `options` | `string[]` | `[]` | Non-empty unique choices for `enum`; forbidden for `string` and `bool`. `options = ["open", "all"]` |
+| `default` | `string \| bool` | `""` / `false` / `options[0]` | Must match `kind` (and be in `options` for `enum`). `default = "open"` |
+
+---
+
+## Wire contracts
+
+- **Notice & inbox stdout**:
+  - `[[actions]]` and `[[schedules]]` accept `{"notice": {"level": "info|warn|error", "title": "...", "body": "...", "url": "https://..."}}`.
+  - `[[hooks]]` accepts `{"notice": {...}, "inbox": {"session": "<id>|current", "text": "..."}}`.
+- **`[docs]` JSON-RPC 2.0**:
+  - `docs/search` `{query, limit}` → `{"hits": [{"id", "title", "collection?", "url?", "snippet?", "updated?"}]}`
+  - `docs/get` `{id}` → `{"id", "title", "collection?", "url?", "markdown", "updated?"}`
+- **`[tracker]` JSON-RPC 2.0** (Markdown on the wire; `statusCategory`: `"todo" | "inProgress" | "done" | "unknown"`):
+  - `tracker/verify` `{}` → `{"ok": true, "user": "..."}`
+  - `tracker/projects` `{}` → `{"projects": [{"key", "name", "issueTypes": [...]}]}`
+  - `tracker/search` `{query, cursor, limit}` → `{"issues": [...], "nextCursor": null}`
+  - `tracker/issue` `{key}` → `{"issue": {...}, "transitions": [...]}`
+  - `tracker/boards` `{project}` → `{"boards": [{"id", "name", "kind": "kanban|scrum", "project"}]}`
+  - `tracker/board` `{board}` → `{"sprint": null, "columns": [{"name", "statuses", "min", "max"}], "issues": [...]}`
+  - `tracker/transition` `{key, to}` → `{"key", "status", "statusCategory"}`
+  - `tracker/comment` `{key, body}` → `{"id", "key"}`
+  - `tracker/assign` `{key, to: "me"|"none"}` → `{"key", "assignee"}`
+  - `tracker/create` `{project, issueType, summary, description}` → `{"key", "status", "webUrl"}`
+
+---
+
+## Minimal plugin example
+
+A zero-command skills/playbooks plugin (add `skills/<name>/SKILL.md` or `playbooks/<name>.md`
+beside `plugin.toml`), or swap in `themes = ["themes/ink.json"]` for a consent-free theme plugin:
+
+```toml
+detached    = 2
+id          = "team-conventions"
+name        = "Team Conventions"
+description = "Shared review skills and incident playbook."
+version     = "0.1.0"
+```
+
+## Full v2 plugin example
+
+Every section below is valid against `crates/core/src/plugins.rs` and `detached-cli plugin check`
+(place the referenced scripts and theme file in the same folder):
+
+```toml
+detached    = 2
+id          = "acme-ops"
+name        = "Acme Ops"
+description = "MCP tools, external docs, tracker, table tab, actions, hooks, and schedules."
+version     = "0.1.0"
+themes      = ["themes/acme.json"]
+
+[[secrets]]
+name        = "ACME_API_KEY"
+title       = "API key"
+description = "Token injected into the MCP and docs servers."
+required    = true
+
+[[secrets]]
+name     = "ACME_API_URL"
+title    = "API URL"
+required = false
+default  = "https://api.acme.example"
+
+[[settings]]
+key     = "region"
+title   = "Region"
+kind    = "enum"
+options = ["us", "eu"]
+default = "us"
+
+[[settings]]
+key     = "include_archived"
+title   = "Include archived"
+kind    = "bool"
+default = false
+
+[mcp]
+run            = ["python3", "{plugin_dir}/mcp_server.py"]
+prefix         = "acme"
+tools          = ["search_incidents", "ack_incident"]
+always_confirm = ["ack_incident"]
+
+[docs]
+run = ["python3", "{plugin_dir}/docs_provider.py"]
+
+[tracker]
+run = ["python3", "{plugin_dir}/tracker.py"]
+
+[[tabs]]
+id        = "incidents"
+title     = "Incidents"
+source    = ["python3", "{plugin_dir}/incidents.py"]
+columns   = [["id", "ID"], ["title", "Title"], ["state", "State"]]
+detail    = "summary_md"
+url       = "web_url"
+poll_secs = 30
+
+[[tabs.actions]]
+id      = "ack"
+title   = "Acknowledge"
+run     = ["python3", "{plugin_dir}/ack.py", "--", "{id}"]
+confirm = "Acknowledge incident {id}?"
+
+[[actions]]
+id      = "copy-branch"
+title   = "Copy branch"
+run     = ["python3", "{plugin_dir}/echo_branch.py", "--", "{branch}"]
+output  = "clipboard"
+
+[[hooks]]
+id       = "red-ci"
+on       = ["pipeline.failed"]
+branches = ["main", "release/*"]
+run      = ["python3", "{plugin_dir}/on_ci.py"]
+
+[[schedules]]
+id         = "heartbeat"
+every_secs = 300
+run        = ["python3", "{plugin_dir}/heartbeat.py"]
+
+[worktree]
+install  = ["python3", "{plugin_dir}/wt_up.py"]
+teardown = ["python3", "{plugin_dir}/wt_down.py"]
+profile  = "dev"
+copies   = [".env.local"]
+removes  = "Tears down the worktree's dev resources."
+```
+
+## Example plugins in this repository
+
+- [outline/](outline/README.md) — `[mcp]` (`uvx mcp-outline==1.11.0`), `[docs]` (`docs_provider.py`), and `[[secrets]]`.
+- [linear/](linear/README.md) — `[tracker]` GraphQL provider for Linear (`linear_tracker.py`).
+- [slack-ci/](slack-ci/README.md) — `[[hooks]]` posting failed `main`/`release/*` pipelines to Slack (`notify.py`).
+- [team-conventions/](team-conventions/plugin.toml) — zero-process `skills/` and `playbooks/` bundle.

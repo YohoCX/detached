@@ -2,9 +2,11 @@
 checked: 2026-12-17
 covers:
   - crates/core/src/plugins.rs
+  - crates/core/src/plugins/git.rs
   - crates/core/src/plugins/log.rs
   - crates/core/src/plugins/catalog.rs
   - crates/core/src/plugins/mcp.rs
+  - crates/core/src/plugins/rpc.rs
   - crates/core/src/plugins/check.rs
   - crates/core/src/ext_docs.rs
   - crates/core/src/git/worktree.rs
@@ -18,11 +20,17 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 
 ## Public API
 - `Manifest` — `plugin.toml`: `detached = 1 | 2`, `id`, `name`, optional `tabs`, `actions`,
-  `schedules`, `worktree`, `themes`, `settings` (`[[settings]]`: `key`, `title`,
+  `schedules`, `worktree`, `tracker`, `themes`, `settings` (`[[settings]]`: `key`, `title`,
   `kind = "string" | "bool" | "enum"`, `options`, `default`); `detached = 2` also adds `[mcp]`
   (`run`, optional `prefix` ≤ 16, `tools`, `always_confirm`, `exposure = "direct" | "search"`,
   `binary.<target>` with `url`, `sha256`, `size`), `[docs]` (optional `run` sharing `[mcp]` when
-  omitted or matching), `[[secrets]]` (with optional `default`), and `[[hooks]]`.
+  omitted or matching), `[[secrets]]` (with optional `default`), and `[[hooks]]` (`HOOK_EVENTS`).
+- `plugins::git` (re-exported on `plugins`) — `install_git`, `fetch_git`, `check_git_update`,
+  `fetch_git_update`, `update_git`, `GitSource`, `GitUpdate`, `ManifestDiff`, `SectionDiff`:
+  shallow-fetches a tag, branch, or full SHA (optional `subdir`) with git hooks and submodules off,
+  diffs commands/secrets/hooks/mcp/skills on update check, and re-enters consent on update.
+- `plugins::rpc` (crate) — line-delimited JSON-RPC 2.0 stdio daemon pool keyed by `(Scope, id)`
+  for `[tracker]` plugins (see [core::tracker](tracker.md)).
 - `plugins::log` — per-`(scope, id)` 256 KB ring log under `cache_dir/plugins` recording MCP/docs
   stderr, command runs (argv, exit, duration), hook runs, dev reloads and errors with plugin secret
   values redacted.
@@ -39,8 +47,8 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - `plugins::check` — headless authoring tools used by `detached-cli` without a window or config dir:
   - `scaffold(parent, id, template)` (`detached-cli plugin new <id> --template <mcp|table>`): writes
     a ready plugin folder (`plugin.toml`, stdlib-only Python script with `{plugin_dir}`, `README.md`).
-    Only templates whose manifest sections exist on this branch (`mcp`, `table`) are enabled; `hook`,
-    `skills` and `tracker` are skipped with a note in CLI help.
+    Currently supports `mcp` and `table` templates only; `hook`, `skills` and `tracker` still return
+    a not-yet-available error.
   - `check(dir)` (`detached-cli plugin check [dir]`): strictly validates `plugin.toml` (unknown keys,
     `detached` version, `id`, paths and `{plugin_dir}` targets, pinned `uvx`/`npx`, 36-char tool-name
     cap) and `skills/<name>/SKILL.md` front matter when present; prints every problem with its key and
@@ -48,7 +56,7 @@ resolves the commands their tabs and worktree recipes run. The UI side is
   - `test_plugin(dir, opts, cancel)` (`detached-cli plugin test [dir] [--env K=V] [--call <tool> '<json>'] [--hook <event>]`):
     runs the `[mcp]` server in a cleaned `DETACHED_*`-free env with secret defaults and `--env`
     overrides, validates `initialize` and `tools/list` (or one `tools/call`), prints latency and
-    redacted stderr (`--hook` reports that `[[hooks]]` is not on this branch yet).
+    redacted stderr (`--hook` is not implemented yet and still returns a not-yet-available error).
 - `list(state, ws)` — global installs plus the workspace's (including in-memory `dev` links), with
   `State` (`Off`, `On`, `Consent`, `Broken`), `shadowed`, `dev`, and saved `settings`;
   `active(state, ws, id)` — the unshadowed install of an id.
@@ -61,10 +69,11 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - `setting_env(state, scope, manifest)` — `PLUGIN_OPT_<UPPER_KEY>` pairs for a plugin's declared settings.
 - `provider(state, ws)` — the worktree provider; `Plugin::provider()` / `Provider::load(state)`
   record and reload the one a session used.
-- `spec`, `with_spec`, `execute(…, confirmed, cancel)` — resolve and spawn a `Cmd` after the
-  consent check; `run(spec, cancel)` collects output; `rows`/`rows_for` parse a tab's source;
-  `resolve_context` reads git branch/head for global actions; `parse_notice` reads optional
-  `{"notice": …}` JSON from stdout.
+- `spec`, `with_spec`, `execute(…, confirmed, cancel)`, `execute_hook(…, stdin, timeout, cancel)` —
+  resolve and spawn a `Cmd` after the consent check; `run(spec, cancel)` collects output;
+  `rows`/`rows_for` parse a tab's source; `resolve_context` reads git branch/head for global
+  actions; `parse_notice` reads optional `{"notice": …}` JSON from stdout; `log_hook_run`,
+  `append_log`, `read_log` write/read the ring log.
 
 ## Flow
 1. A global install lives in `config/plugins/<id>`, a workspace one in
@@ -117,6 +126,16 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - `crates/core/src/plugins.rs`: manifest parsing (including v2 `detail`/`url`/`poll_secs` and
   `[[schedules]]` validation/consent), `parse_notice`, install/update/remove, scopes and shadowing,
   consent (`a_command_runs_only_while_its_files_are_the_accepted_ones`), argv filling, PATH and env.
+- `crates/core/src/plugins/git.rs`: `install_from_tag_records_source_and_updates_to_newer_tag_needing_consent`,
+  `install_at_sha_branch_and_subdir_and_refuse_missing_ref`,
+  `manifest_diff_reports_commands_secrets_hooks_mcp_and_skills`,
+  `install_git_enforces_size_cap_and_disables_hooks_and_submodules`.
+- `crates/core/src/plugins/catalog.rs`: `catalog_verifies_signature_and_rejects_tampering_and_rollback`,
+  `archive_sha256_is_checked_and_install_update_require_consent`.
+- `crates/core/src/plugins/log.rs`: `ring_caps_at_256kb_and_keeps_newest_complete_lines`,
+  `log_lines_redact_plugin_secrets_per_scope`.
+- `crates/core/src/ext_docs.rs`: `standalone_docs_provider_searches_gets_injects_secrets_and_skips_mcp_init`,
+  `docs_without_run_shares_mcp_process_and_separate_run_uses_its_own`.
 - `crates/core/src/plugins/check.rs`: `scaffold`, `check` (valid and broken manifests, unknown keys,
   paths, skill front matter, pinned `uvx`/`npx`, tool-name cap), and `test_plugin` against `fake_mcp`.
 - `crates/app/tests/cli.rs`: `detached-cli plugin new`, `plugin check`, and `plugin test` end-to-end.

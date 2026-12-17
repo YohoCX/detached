@@ -4,7 +4,7 @@ Example Detached v2 event-hook plugin that posts failed `main` and `release/*` p
 
 ## Configuration
 
-`notify.py` reads `SLACK_WEBHOOK_URL` from the process environment (your login shell environment). Plugin-scoped `[[secrets]]` are not yet available in `plugin.toml` on this build; once `[[secrets]]` lands, `SLACK_WEBHOOK_URL` can move there instead of the environment.
+`notify.py` reads `SLACK_WEBHOOK_URL` from the process environment (your login shell environment). Detached currently injects `[[secrets]]` into `[mcp]` and `[docs]` daemons only, so hook commands read tokens from the login environment.
 
 ## Install
 

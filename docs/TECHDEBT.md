@@ -4,6 +4,7 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 
 | Issue | Where | Notes |
 | --- | --- | --- |
+| `detached-cli plugin check` rejects `[mcp] exposure` as an unknown key | `crates/core/src/plugins/check.rs` `check_unknown_keys` | `Manifest`'s `Mcp` struct accepts `exposure = "direct" \| "search"`, but `check_unknown_keys`'s `MCP` allowlist omits `"exposure"`. |
 | A report that sat unread until the owner typed: cause not proven | `kernel::inbox`, `Session::wake`, `session::work` `Live::finish` | 18 of 87 wakes in the owner's transcripts fired only after his next message. 0.8.9 closed the paths found ([decision](decisions/2026-12-11-wakes.md)); a worker that stays `busy()` after its turn and two sessions sharing a conversation id were read, not reproduced. The session list showing one chat twice (ENDED and IDLE) was not looked at. |
 | A conductor whose chat ended on a trust change is not reopened for a report | `Session::wake`, `End::Trust` | The chat notes that messages wait; the owner's next message reopens it. Reopen it by itself once the settings are trusted or their key is unchanged. |
 | A turn the CLI starts by itself lists no changes | `Session::self_started` | It takes no start snapshots, so its edits show in the next prompted turn's diff. Claude only; Codex and ACP turns are always app-started. |
