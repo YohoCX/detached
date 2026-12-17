@@ -815,7 +815,7 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
         .test_support()
         .flex()
         .flex_col()
-        .gap(GAP)
+        .gap(space::SM)
         .child(
             div()
                 .flex()
@@ -928,98 +928,72 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
         let activity = recorded
             .map(|r| r.activity.clone())
             .filter(|a| !a.is_empty());
+        let detail = activity.clone().or_else(|| match (raised, tokens) {
+            (0, 0) => None,
+            (0, n) => Some(self::tokens(n)),
+            (r, 0) => Some(format!("{r} found")),
+            (r, n) => Some(format!("{r} found · {}", self::tokens(n))),
+        });
+        let tip = SharedString::from(match &activity {
+            Some(a) => format!("{label}\n{a}"),
+            None => label.clone(),
+        });
         let (council, name) = (council.clone(), l.name.clone());
         div()
             .id(("council.participant.live", i))
             .test_support()
-            .aria_label(label.clone())
+            .aria_label(label)
+            .aria_description(tip.clone())
             .flex()
-            .flex_col()
+            .flex_none()
+            .h(theme::room::row())
             .min_w_0()
             .overflow_hidden()
-            .p(GAP)
+            .whitespace_nowrap()
+            .items_center()
+            .gap(space::SM)
+            .px(space::MD)
             .bg(t.header_bg)
             .rounded(theme::radius::ITEM)
-            .tooltip({
-                let tip = SharedString::from(label);
-                move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
-            })
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(ui::dot(color))
             .child(
                 div()
-                    .flex()
+                    .max_w(theme::control::repo_chip_max())
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .gap(space::SM)
-                    .items_center()
-                    .child(ui::dot(color))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(theme::council::participant_name_min())
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(l.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::small())
-                            .text_color(color)
-                            .child(state),
-                    ),
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(l.name.clone().test_text(l.name.clone())),
             )
             .child(
                 div()
-                    .flex_none()
-                    .h(theme::council::participant_line())
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::small())
+                    .text_color(color)
+                    .child(state.clone().test_text(state)),
+            )
+            .child(
+                div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child({
-                        let base = match raised {
-                            0 => format!("{} tokens", self::tokens(tokens)),
-                            n => format!("{n} found · {} tokens", self::tokens(tokens)),
-                        };
-                        match actual {
-                            Some(model) => format!("{base} · {model}"),
-                            None => base,
-                        }
-                    }),
+                    .children(detail.map(|d| d.clone().test_text(d))),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .w_full()
-                    .min_w_0()
-                    .h(theme::council::participant_line())
-                    .items_center()
-                    .gap(space::SM)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .children(activity),
-                    )
-                    .when(l.status == Status::Degraded, |d| {
-                        d.child(
-                            ui::button(("council.retry", i), "Retry", cx)
-                                .test_support()
-                                .h(theme::council::participant_line())
-                                .px(space::SM)
-                                .on_hint_click(move |_, _, cx| {
-                                    act(&council, CouncilAction::Retry(name.clone()), cx)
-                                }),
-                        )
-                    }),
-            )
+            .when(l.status == Status::Degraded, |d| {
+                d.child(
+                    ui::button(("council.retry", i), "Retry", cx)
+                        .test_support()
+                        .flex_none()
+                        .h(theme::council::participant_line())
+                        .px(space::SM)
+                        .on_hint_click(move |_, _, cx| {
+                            act(&council, CouncilAction::Retry(name.clone()), cx)
+                        }),
+                )
+            })
     });
     let list = div()
         .id("council.participants")
@@ -1027,7 +1001,7 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
         .size_full()
         .flex()
         .flex_col()
-        .gap(GAP)
+        .gap(space::XS)
         .overflow_y_scroll()
         .when(p.offline.is_some(), |d| {
             d.child(
@@ -1052,9 +1026,13 @@ pub(super) fn record_actions<V: 'static>(
     edit: Option<(&Scope, WeakEntity<V>)>,
     set_confirm: fn(&mut V, Option<String>),
     cx: &App,
-) -> AnyElement {
+) -> Option<AnyElement> {
+    let interrupted = edit.is_some() && state.ended.is_none() && !live && state.started.is_some();
+    if state.kept.is_empty() && !interrupted {
+        return None;
+    }
     let t = theme(cx);
-    let mut out = div().flex().flex_col().gap(GAP);
+    let mut out = div().flex().flex_col().gap(space::SM);
     let subject = state.started.as_ref().map(|s| s.subject.clone());
     for (i, (who, branch, dirty)) in state.kept.iter().enumerate() {
         let label = format!(
@@ -1160,7 +1138,7 @@ pub(super) fn record_actions<V: 'static>(
                 ),
         );
     }
-    out.into_any_element()
+    Some(out.into_any_element())
 }
 
 /// One line per live run in the status bar, with Cancel; a click opens the run.

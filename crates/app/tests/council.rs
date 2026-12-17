@@ -3073,3 +3073,387 @@ fn council_screen_opens_on_leader_u_moves_drills_and_opens_tab(cx: &mut TestAppC
     assert!(cx.find("council.screen").is_none());
     wait_until(cx, |cx| cx.find("council.list").is_some());
 }
+
+fn description(app: &mut VisualTestContext, id: impl Into<ElementId>) -> String {
+    app.find(id)
+        .and_then(|e| e.description().map(String::from))
+        .unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn healthy_participants_fold_into_reported_tooltip_while_degraded_stay_inline(
+    cx: &mut TestAppContext,
+) {
+    let write_round = |repo: &Path, task: &str, round: &str, agents: serde_json::Value| {
+        let dir = repo.join(".revmux/tasks").join(task).join(round);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({ "profile": "default", "agents": agents }).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("findings.json"),
+            serde_json::json!({
+                "sources": {},
+                "findings": [{
+                    "id": "f1", "title": "Sample finding", "body": "Body",
+                    "file": "a.txt", "line": 1, "severity": "major"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "reviewed");
+        write_round(
+            &r,
+            "healthy",
+            "01-ok",
+            serde_json::json!([
+                {
+                    "name": "bugs", "requested_model": "opus",
+                    "actual_model": "claude-opus-9", "degraded": false
+                },
+                {
+                    "name": "security", "requested_model": "sonnet",
+                    "actual_model": "claude-sonnet-4", "degraded": false
+                }
+            ]),
+        );
+        write_round(
+            &r,
+            "mixed",
+            "01-mixed",
+            serde_json::json!([
+                {
+                    "name": "bugs", "requested_model": "opus",
+                    "actual_model": "claude-opus-9", "degraded": false
+                },
+                {
+                    "name": "security", "requested_model": "sonnet",
+                    "actual_model": "claude-sonnet-4", "degraded": true, "cause": "timed out"
+                }
+            ]),
+        );
+    });
+
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "healthy", "01-ok");
+    wait_until(&mut app, |cx| cx.find("council.reported").is_some());
+    assert!(app.find(("council.participant", 0usize)).is_none());
+    assert_eq!(
+        label(&mut app, "council.reported").as_deref(),
+        Some("2/2 reported")
+    );
+    let tip = description(&mut app, "council.reported");
+    assert!(
+        tip.contains("bugs · done · claude-opus-9 (actual; requested opus)"),
+        "{tip}"
+    );
+    assert!(tip.contains("security · done · claude-sonnet-4"), "{tip}");
+
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "mixed", "01-mixed");
+    wait_until(&mut app, |cx| {
+        cx.find(("council.participant", 0usize)).is_some()
+    });
+    assert!(app.find(("council.participant", 1usize)).is_none());
+    let degraded = label(&mut app, ("council.participant", 0usize)).unwrap();
+    assert!(
+        degraded.contains("security · degraded") && degraded.contains("timed out"),
+        "{degraded}"
+    );
+    assert_eq!(
+        label(&mut app, "council.reported").as_deref(),
+        Some("1/2 reported")
+    );
+    let tip = description(&mut app, "council.reported");
+    assert!(
+        tip.contains("bugs · done") && tip.contains("security · degraded"),
+        "{tip}"
+    );
+}
+
+#[gpui_kit::test]
+fn finding_rows_are_one_line_hide_clean_unverified_and_keep_details_on_hover(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
+    use detached_core::council::run;
+    use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
+    use std::collections::BTreeMap;
+
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "reviewed");
+        sb.commit(&r, "a.txt", "one\n", "init");
+        let head = sb.git(&r, &["rev-parse", "HEAD"]);
+        let dir = run::dir(&sb.state, &r, "dense-rows", "01-review").unwrap();
+        let rec = Record::create(&dir).unwrap();
+        let now = detached_core::council::record::now();
+        rec.append(
+            now,
+            &Event::RunStarted(Box::new(Started {
+                subject: Subject {
+                    repo: r.display().to_string(),
+                    branch: "main".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: head.clone(),
+                    head_sha: head,
+                    of: Default::default(),
+                },
+                mode: "review".into(),
+                trusted: true,
+                seats: vec![],
+                prompts: BTreeMap::new(),
+                cli: None,
+                schema: 1,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+                session: None,
+            })),
+        )
+        .unwrap();
+        rec.append(
+            now + 1,
+            &Event::Finding {
+                participant: "bugs".into(),
+                id: "u1".into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: "Unverified open bug".into(),
+                    body: "Body 1".into(),
+                    fix: None,
+                    file: "crates/deep/path/watch.rs".into(),
+                    line: 42,
+                    end_line: None,
+                    quote: "one".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 2,
+            &Event::Finding {
+                participant: "bugs".into(),
+                id: "v1".into(),
+                finding: HostFinding {
+                    severity: Severity::Major,
+                    class: Class::Correctness,
+                    title: "Confirmed bug".into(),
+                    body: "Body 2".into(),
+                    fix: None,
+                    file: "crates/deep/path/session_room.rs".into(),
+                    line: 9,
+                    end_line: None,
+                    quote: "one".into(),
+                    lenses: vec!["bugs".into()],
+                },
+                unverified: None,
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 3,
+            &Event::Verdict {
+                participant: "verify".into(),
+                model: "sonnet".into(),
+                verdict: Verdict {
+                    finding: "v1".into(),
+                    verdict: Judged::Confirmed,
+                    quote: "one".into(),
+                    body: None,
+                    same_as: None,
+                },
+                earlier: vec![],
+            },
+        )
+        .unwrap();
+        rec.append(
+            now + 4,
+            &Event::RunEnded(End::Done {
+                gate: Some(Gate::Block),
+            }),
+        )
+        .unwrap();
+    });
+
+    open_tab(&mut app, "tab.council");
+    open_round(&mut app, "dense-rows", "01-review");
+    wait_until(&mut app, |cx| {
+        cx.find("council.finding.u1").is_some() && cx.find("council.finding.v1").is_some()
+    });
+
+    let u1 = app.find("council.finding.u1").unwrap();
+    let v1 = app.find("council.finding.v1").unwrap();
+    assert!(u1.bounds().size.height <= ui::theme::room::row() + px(1.));
+    assert!(v1.bounds().size.height <= ui::theme::room::row() + px(1.));
+    assert_eq!(u1.label(), Some("major · unverified · Unverified open bug"));
+    assert!(app.find("council.mark.u1").is_none());
+    assert_eq!(
+        label(&mut app, "council.mark.v1").as_deref(),
+        Some("confirmed · open")
+    );
+    let title_w = app.update(|w, _| {
+        w.within("council.finding.v1")
+            .find("title")
+            .bounds()
+            .size
+            .width
+    });
+    assert!(
+        title_w >= ui::theme::control::repo_chip_max(),
+        "{title_w:?}"
+    );
+    let loc = app.find("council.location.u1").unwrap();
+    assert_eq!(loc.label(), Some("crates/deep/path/watch.rs:42"));
+    assert!((loc.bounds().center().y - u1.bounds().center().y).abs() <= px(2.));
+    let tip = description(&mut app, "council.finding.u1");
+    assert!(tip.contains("Unverified open bug"), "{tip}");
+    assert!(tip.contains("crates/deep/path/watch.rs:42"), "{tip}");
+    assert!(tip.contains("major · unverified · open"), "{tip}");
+}
+
+#[gpui_kit::test]
+fn live_participants_render_as_one_line_rows_hiding_empty_tokens_with_tooltip_details(
+    cx: &mut TestAppContext,
+) {
+    use kernel::council::live::{self, Phase, Status};
+    use serde_json::json;
+
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "reviewed");
+        sb.git(&r, &["switch", "-qc", "feat"]);
+        sb.commit(&r, "a.txt", "let x = 1\n", "feat");
+        mark_trusted(sb, &r);
+        let finding = json!({"action": "report_finding", "args": {"severity": "major",
+            "class": "correctness", "title": "x is one", "body": "It is one.", "file": "a.txt",
+            "line": 1, "quote": "let x = 1", "lenses": ["bugs"]}});
+        let verdict = json!({"action": "report_verdict", "args": {"finding": "f1-1",
+            "verdict": "confirmed", "quote": "let x = 1"}});
+        live_mode(
+            sb,
+            &format!("act {finding};act {DONE}"),
+            &format!("act {verdict};act {DONE}"),
+        );
+    });
+
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    app.click("council.form.start");
+    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+
+    let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.phase = Phase::Running;
+            c.live[0].status = Status::Running;
+            c.state.participants[0].actual = Some("claude-opus-9".into());
+            c.state.participants[0].activity.clear();
+            c.state.participants[0].raised = 0;
+            c.state.participants[0].tokens = 0;
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+
+    let row_texts = |app: &mut VisualTestContext| {
+        let id = ElementId::from(("council.participant.live", 0usize));
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .into_iter()
+                .filter(|t| t.visible() && t.path().contains(&id))
+                .map(|t| t.text().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let row = app.find(("council.participant.live", 0usize)).unwrap();
+    assert!(row.bounds().size.height <= ui::theme::room::row() + px(1.));
+    let idle = row_texts(&mut app);
+    assert!(idle.iter().any(|t| t == "running"), "{idle:?}");
+    assert!(
+        !idle.iter().any(|t| t.contains("0 tokens") || t == "0"),
+        "{idle:?}"
+    );
+    let tip = description(&mut app, ("council.participant.live", 0usize));
+    assert!(
+        tip.contains("claude-opus-9 (requested opus)")
+            && tip.contains("0 found")
+            && tip.contains("attempt 1"),
+        "{tip}"
+    );
+
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.state.participants[0].activity = "Reading watch.rs".into();
+            c.state.participants[0].tokens = 4_200;
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    let active = app.find(("council.participant.live", 0usize)).unwrap();
+    assert!(active.bounds().size.height <= ui::theme::room::row() + px(1.));
+    let active_texts = row_texts(&mut app);
+    assert!(
+        active_texts.iter().any(|t| t.contains("Reading watch.rs")),
+        "{active_texts:?}"
+    );
+    let tip = description(&mut app, ("council.participant.live", 0usize));
+    assert!(
+        tip.contains("4.2 K") && tip.contains("Reading watch.rs"),
+        "{tip}"
+    );
+}
+
+#[gpui_kit::test]
+fn stats_rows_are_dense_clickable_rows_without_details_buttons(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        let repo = repo(sb, "reviewed");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/council");
+        for task in fs::read_dir(&source).unwrap() {
+            for run in fs::read_dir(task.unwrap().path()).unwrap() {
+                let run = run.unwrap().path();
+                let rel = run.strip_prefix(&source).unwrap();
+                let dest = repo.join(".git/detached/council").join(rel);
+                fs::create_dir_all(&dest).unwrap();
+                fs::copy(run.join("events.jsonl"), dest.join("events.jsonl")).unwrap();
+            }
+        }
+    });
+    open_tab(&mut app, "tab.council");
+    wait_until(&mut app, |cx| cx.find("council.task.feat").is_some());
+    app.click("council.list.stats");
+    wait_until(&mut app, |cx| cx.find("council.stats.role.bugs").is_some());
+
+    let row = app.find("council.stats.role.bugs").unwrap().bounds();
+    let toggle = app
+        .find("council.stats.role.bugs.details")
+        .unwrap()
+        .bounds();
+    assert!(row.size.height <= ui::theme::room::row() + px(6.));
+    assert!((toggle.size.width - row.size.width).abs() <= px(1.));
+    assert_eq!(
+        label(&mut app, "council.stats.role.bugs.details").as_deref(),
+        Some("Show details for bugs")
+    );
+
+    app.click("council.stats.role.bugs.details");
+    assert!(app.find(("council.stats.metric", 0usize)).is_some());
+    app.click("council.stats.role.bugs.details");
+    assert!(app.find(("council.stats.metric", 0usize)).is_none());
+}

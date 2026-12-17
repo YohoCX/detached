@@ -1,10 +1,11 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use super::*;
 use crate::files::{Links, markdown_options_in};
 use detached_core::council::record::{Disposition, End, Gate, Of, State};
 use detached_core::council::track::{self, Fate, Track};
-use detached_core::council::{Finding, Run};
+use detached_core::council::{Finding, Participant, Run};
 use gpui_kit::component::input::{Enter, Escape, InputState};
 use gpui_kit::{AnyElement, ClipboardItem, FocusHandle, KeyDownEvent, component::tooltip::Tooltip};
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
@@ -90,6 +91,41 @@ enum FindingsFilter {
     All,
     Open,
     Verified,
+}
+
+fn participant_label(p: &Participant) -> String {
+    format!(
+        "{} · {} · {}{}{}",
+        p.name,
+        if p.degraded { "degraded" } else { "done" },
+        if p.actual_model.is_empty() {
+            "model unavailable"
+        } else {
+            &p.actual_model
+        },
+        if p.actual_model != p.requested_model && !p.requested_model.is_empty() {
+            format!(" (actual; requested {})", p.requested_model)
+        } else {
+            String::new()
+        },
+        if p.cause.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", p.cause)
+        }
+    )
+}
+
+fn short_location(file: &str, line: u32) -> String {
+    let name = Path::new(file)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file);
+    if line > 0 {
+        format!("{name}:{line}")
+    } else {
+        name.to_string()
+    }
 }
 
 pub(super) struct RunView {
@@ -587,8 +623,35 @@ impl RunView {
                 Some(fate) => format!("{verdict} · {}", fate.text()),
                 None => verdict.to_string(),
             };
-            let small = |b: gpui_kit::Stateful<gpui_kit::Div>| {
-                b.h(theme::scale(px(20.))).px(space::MD).test_support()
+            let show_mark = verdict != "unverified" || !matches!(fate, None | Some(Fate::Open));
+            let short_mark = match &fate {
+                Some(Fate::Fixed) => "fixed",
+                Some(Fate::FixReady) => "fix ready",
+                Some(Fate::Dismissed(_)) => "dismissed",
+                Some(Fate::Deferred) => "deferred",
+                None | Some(Fate::Open) => verdict,
+            };
+            let full_loc = if f.file.is_empty() {
+                String::new()
+            } else if f.line > 0 {
+                format!("{}:{}", f.file, f.line)
+            } else {
+                f.file.clone()
+            };
+            let tip = SharedString::from(if full_loc.is_empty() {
+                format!("{}\n{} · {said}", f.title, f.severity)
+            } else {
+                format!("{}\n{full_loc} · {} · {said}", f.title, f.severity)
+            });
+            let small = |id: SharedString, icon: ui::Icon, title: &'static str| {
+                ui::titled(
+                    ui::icon_button(id, icon.size(theme::control::SMALL_ICON), cx)
+                        .h(theme::council::status_button())
+                        .min_w(theme::council::status_button())
+                        .px(space::XXS),
+                    title,
+                )
+                .test_support()
             };
             let mut actions = div().flex().gap(space::XS);
             let row_trigger = self
@@ -598,7 +661,7 @@ impl RunView {
             if !f.file.is_empty() {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.open.{}", f.id));
-                actions = actions.child(small(ui::button(id, "Open", cx)).on_hint_click(
+                actions = actions.child(small(id, ui::Icon::File, "Open").on_hint_click(
                     cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();
                         v.select(&finding, cx);
@@ -610,7 +673,7 @@ impl RunView {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.fix.{}", f.id));
                 actions = actions.child(
-                    small(ui::button(id, "Fix…", cx))
+                    small(id, ui::Icon::Edit, "Fix…")
                         .when_some(row_trigger, |b, trigger| b.track_focus(trigger))
                         .on_hint_click(cx.listener(move |v, _, window, cx| {
                             cx.stop_propagation();
@@ -622,7 +685,7 @@ impl RunView {
             if !self.read_only && matches!(fate, Some(Fate::Open | Fate::FixReady)) {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.dismiss.{}", f.id));
-                actions = actions.child(small(ui::button(id, "Dismiss…", cx)).on_hint_click(
+                actions = actions.child(small(id, ui::Icon::Close, "Dismiss…").on_hint_click(
                     cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();
                         v.select(&finding, cx);
@@ -635,8 +698,42 @@ impl RunView {
             } else {
                 t.panel_bg.blend(t.hover)
             };
+            let marks = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .min_h(theme::council::status_button())
+                .max_w(theme::control::repo_chip_max())
+                .overflow_hidden()
+                .gap(space::XS)
+                .text_size(text::small())
+                .text_color(t.muted)
+                .when(!f.file.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("council.location.{}", f.id)))
+                            .test_support()
+                            .aria_label(full_loc)
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme::mono(cx))
+                            .child(short_location(&f.file, f.line)),
+                    )
+                })
+                .when(show_mark, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("council.mark.{}", f.id)))
+                            .test_support()
+                            .aria_label(said.clone())
+                            .flex_none()
+                            .max_w(theme::rail::SUB_RIGHT_NARROW_MAX)
+                            .min_w_0()
+                            .truncate()
+                            .child(short_mark.to_string()),
+                    )
+                });
             let finding = f.clone();
-            let title = f.title.clone();
             ui::row(
                 SharedString::from(format!("council.finding.{}", f.id)),
                 on,
@@ -645,75 +742,37 @@ impl RunView {
             .test_support()
             .aria_selected(on)
             .aria_label(format!("{} · {verdict} · {}", f.severity, f.title))
+            .aria_description(tip.clone())
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .group(ui::HOVER)
-            .min_w_0()
             .w_full()
             .flex_none()
-            .overflow_hidden()
-            .flex_col()
-            .items_start()
-            .gap(space::XXS)
-            .px(GAP)
-            .py(space::SM)
+            .h(theme::room::row())
+            .gap(space::SM)
+            .px(space::MD)
+            .py(space::XS)
             .when(
                 matches!(fate, Some(Fate::Dismissed(_) | Fate::Deferred)),
                 |r| r.opacity(0.55),
             )
+            .child(ui::dot(severity(&f.severity, cx)))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .w_full()
+                    .id("title")
+                    .test_support()
+                    .flex_1()
                     .min_w_0()
-                    .gap(space::MD)
-                    .child(ui::badge(f.severity.clone(), severity(&f.severity, cx), cx))
-                    .child(
-                        div()
-                            .id("title")
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(title.clone()).build(window, cx)
-                            })
-                            .child(f.title.clone()),
-                    ),
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(f.title.clone()),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .w_full()
-                    .min_w_0()
-                    .h(theme::scale(px(20.)))
-                    .gap(space::SM)
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("council.location.{}", f.id)))
-                            .test_support()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme::mono(cx))
-                            .child(format!("{}:{}", f.file, f.line)),
-                    )
-                    .when(running, |d| d.child(ui::spinner(t.accent)))
-                    .child(div().flex_1())
-                    .child(ui::hover_slot_pinned(
-                        div()
-                            .id(SharedString::from(format!("council.mark.{}", f.id)))
-                            .test_support()
-                            .aria_label(said.clone())
-                            .max_w(px(180.))
-                            .truncate()
-                            .child(said),
-                        actions,
-                        ground,
-                        row_trigger.is_some_and(|trigger| trigger.is_focused(window)),
-                    )),
-            )
+            .when(running, |d| d.child(ui::spinner(t.accent)))
+            .child(ui::hover_slot_pinned(
+                marks,
+                actions,
+                ground,
+                row_trigger.is_some_and(|trigger| trigger.is_focused(window)),
+            ))
             .on_hint_click(cx.listener(move |v, _, window, cx| {
                 window.focus(&v.findings_focus, cx);
                 v.select(&finding, cx);
@@ -725,19 +784,26 @@ impl RunView {
             .filter(|f| self.matches_filter(f, cx))
             .collect();
         let view = cx.entity().downgrade();
-        let filter_bar = div().flex_none().px(GAP).pb(space::SM).child(ui::segmented(
-            "council.findings.filter",
-            &[
-                (FindingsFilter::All, "All"),
-                (FindingsFilter::Open, "Open"),
-                (FindingsFilter::Verified, "Verified"),
-            ],
-            self.filter,
-            move |filter, window, cx| {
-                let _ = view.update(cx, |v, cx| v.set_filter(filter, window, cx));
-            },
-            cx,
-        ));
+        let filter_bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .px(space::SM)
+            .pb(space::XS)
+            .child(ui::segmented(
+                "council.findings.filter",
+                &[
+                    (FindingsFilter::All, "All"),
+                    (FindingsFilter::Open, "Open"),
+                    (FindingsFilter::Verified, "Verified"),
+                ],
+                self.filter,
+                move |filter, window, cx| {
+                    let _ = view.update(cx, |v, cx| v.set_filter(filter, window, cx));
+                },
+                cx,
+            ));
+        let mut first_group = true;
         let list = div()
             .flex()
             .flex_col()
@@ -750,20 +816,27 @@ impl RunView {
                     .test_support()
                     .flex_1()
                     .min_h_0()
-                    .pr(GAP)
+                    .pr(space::SM)
                     .overflow_y_scroll()
                     .children(["critical", "major", "minor"].into_iter().map(|s| {
+                        let has = filtered.iter().any(|f| f.severity == s);
+                        let top = if has && first_group {
+                            first_group = false;
+                            space::XS
+                        } else {
+                            space::SM
+                        };
                         div()
                             .flex()
                             .flex_col()
                             .min_w_0()
                             .overflow_hidden()
-                            .when(filtered.iter().any(|f| f.severity == s), |d| {
+                            .when(has, |d| {
                                 d.child(
                                     div()
-                                        .px(GAP)
-                                        .pt(GAP)
-                                        .pb(space::XS)
+                                        .px(space::MD)
+                                        .pt(top)
+                                        .pb(space::XXS)
                                         .text_size(text::label())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme(cx).muted)
@@ -783,8 +856,8 @@ impl RunView {
                             div()
                                 .id("council.findings.empty")
                                 .test_support()
-                                .px(GAP)
-                                .py(space::MD)
+                                .px(space::MD)
+                                .py(space::SM)
                                 .text_size(text::small())
                                 .text_color(t.muted)
                                 .child("No matching findings"),
@@ -1079,11 +1152,18 @@ impl RunView {
             (!run.profile.is_empty()).then(|| run.profile.clone()),
             duration,
             Some(format!("{} tokens", super::live::tokens(tokens))),
-            (all > 0).then(|| format!("{reported}/{all} reported")),
         ]
         .into_iter()
         .flatten()
         .collect();
+        let reported_text = SharedString::from(format!("{reported}/{all} reported"));
+        let reported_tip = SharedString::from(
+            run.participants
+                .iter()
+                .map(participant_label)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         let chip = |id: &'static str, b: &str| {
             let text = SharedString::from(b.to_string());
             let tip = text.clone();
@@ -1126,7 +1206,7 @@ impl RunView {
             .gap(space::XXS)
             .min_h(theme::council::header_min())
             .px(space::LG)
-            .py(space::MD)
+            .py(space::SM)
             .min_w_0()
             .overflow_hidden()
             .child(
@@ -1191,11 +1271,27 @@ impl RunView {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
+                    .gap(space::XS)
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child(facts.join(" · ")),
+                    .child(div().min_w_0().truncate().child(facts.join(" · ")))
+                    .when(all > 0, |d| {
+                        let tip = reported_tip.clone();
+                        d.child(div().flex_none().child("·")).child(
+                            div()
+                                .id("council.reported")
+                                .test_support()
+                                .flex_none()
+                                .aria_label(reported_text.clone())
+                                .aria_description(reported_tip)
+                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                .child(reported_text),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -1228,7 +1324,7 @@ impl Render for RunView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .gap(GAP);
+            .gap(space::SM);
         if let Some(run) = run {
             let has_findings = !run.findings.is_empty() || !run.set_aside.is_empty();
             let outcome =
@@ -1241,6 +1337,14 @@ impl Render for RunView {
                 self.select(f, cx);
             }
             band = Some(self.band(&run, record.as_ref(), cx));
+            let troubled: Vec<_> = if self.live.is_none() {
+                run.participants
+                    .iter()
+                    .filter(|p| p.degraded || !p.cause.is_empty())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             content = content
                 .when_some(error, |d, e| {
                     d.child(
@@ -1261,6 +1365,7 @@ impl Render for RunView {
                             .flex_none()
                             .min_w_0()
                             .truncate()
+                            .text_size(text::small())
                             .text_color(theme(cx).muted)
                             .child(c),
                     )
@@ -1268,9 +1373,9 @@ impl Render for RunView {
                 .when_some(self.live.as_ref(), |d, (p, ..)| {
                     d.child(super::live::header(p, cx))
                 })
-                .when_some(record, |d, state| {
+                .children(record.and_then(|state| {
                     let edit = (!self.read_only).then(|| (&self.scope, cx.weak_entity()));
-                    d.child(super::live::record_actions(
+                    super::live::record_actions(
                         [&self.repo, &self.task, &self.round],
                         &state,
                         self.live.is_some(),
@@ -1278,9 +1383,9 @@ impl Render for RunView {
                         edit,
                         |v: &mut RunView, c| v.confirm = c,
                         cx,
-                    ))
-                })
-                .when(self.live.is_none(), |d| {
+                    )
+                }))
+                .when(!troubled.is_empty(), |d| {
                     d.child(
                         div()
                             .flex()
@@ -1289,29 +1394,8 @@ impl Render for RunView {
                             .overflow_hidden()
                             .flex_wrap()
                             .gap(space::SM)
-                            .children(run.participants.iter().enumerate().map(|(i, p)| {
-                                let label = format!(
-                                    "{} · {} · {}{}{}",
-                                    p.name,
-                                    if p.degraded { "degraded" } else { "done" },
-                                    if p.actual_model.is_empty() {
-                                        "model unavailable"
-                                    } else {
-                                        &p.actual_model
-                                    },
-                                    if p.actual_model != p.requested_model
-                                        && !p.requested_model.is_empty()
-                                    {
-                                        format!(" (actual; requested {})", p.requested_model)
-                                    } else {
-                                        String::new()
-                                    },
-                                    if p.cause.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" · {}", p.cause)
-                                    }
-                                );
+                            .children(troubled.into_iter().enumerate().map(|(i, p)| {
+                                let label = participant_label(p);
                                 let t = theme(cx);
                                 let tip = SharedString::from(label.clone());
                                 div()
@@ -1321,7 +1405,7 @@ impl Render for RunView {
                                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                                     .min_w_0()
                                     .max_w_full()
-                                    .h(theme::scale(px(26.)))
+                                    .h(theme::segment::height())
                                     .px(space::MD)
                                     .flex()
                                     .items_center()
@@ -1404,8 +1488,8 @@ impl Render for RunView {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .gap(GAP)
-                    .p(GAP)
+                    .gap(space::MD)
+                    .p(space::SM)
                     .min_w_0()
                     .overflow_hidden()
                     .when_some(self.live.as_ref(), |d, (p, ..)| {

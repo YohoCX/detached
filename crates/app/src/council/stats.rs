@@ -80,12 +80,14 @@ impl StatsView {
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .gap(space::XS)
                 .child(
                     div()
-                        .text_size(text::small())
+                        .px(space::SM)
+                        .pb(space::XS)
+                        .text_size(text::label())
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.muted)
-                        .child(title),
+                        .child(title.to_uppercase()),
                 )
                 .children(rows.map(|((_, key), r)| {
                     let summary = format!(
@@ -142,17 +144,44 @@ impl StatsView {
                         .flex()
                         .flex_col()
                         .min_w_0()
-                        .gap(space::XS)
-                        .p(space::SM)
-                        .rounded(theme::radius::ITEM)
-                        .bg(t.header_bg)
+                        .border_b_1()
+                        .border_color(t.line)
                         .child(
                             div()
+                                .id(button_id)
+                                .test_support()
+                                .role(Role::Button)
+                                .track_focus(&focus)
+                                .border_1()
+                                .border_color(gpui_kit::transparent_black())
+                                .focus_visible(|s| s.border_color(t.selected_ring))
+                                .aria_description(description)
+                                .aria_label(format!(
+                                    "{} details for {key}",
+                                    if expanded { "Hide" } else { "Show" }
+                                ))
+                                .aria_expanded(expanded)
+                                .cursor_pointer()
                                 .flex()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .items_center()
                                 .gap(space::SM)
+                                .px(space::SM)
+                                .py(space::XS)
+                                .rounded(theme::radius::ITEM)
+                                .hover(|s| s.bg(t.hover))
+                                .when(expanded, |d| d.bg(t.hover))
+                                .on_hint_click(cx.listener(move |v, _, _, cx| {
+                                    v.expanded = (!expanded).then(|| selection.clone());
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(t.muted)
+                                        .child(ui::tree::chevron(expanded)),
+                                )
                                 .child(
                                     div()
                                         .id(key_id)
@@ -173,60 +202,46 @@ impl StatsView {
                                         .text_size(text::small())
                                         .text_color(t.muted)
                                         .child(summary),
-                                )
-                                .child(
-                                    ui::button(
-                                        button_id,
-                                        if expanded { "Hide details" } else { "Details" },
-                                        cx,
-                                    )
-                                    .min_w(theme::council::stats_toggle_min())
-                                    .justify_center()
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .track_focus(&focus)
-                                    .focus_visible(|s| s.border_color(t.selected_ring))
-                                    .aria_description(description)
-                                    .aria_label(format!(
-                                        "{} details for {key}",
-                                        if expanded { "Hide" } else { "Show" }
-                                    ))
-                                    .aria_expanded(expanded)
-                                    .on_hint_click(
-                                        cx.listener(move |v, _, _, cx| {
-                                            v.expanded = (!expanded).then(|| selection.clone());
-                                            cx.notify();
-                                        }),
-                                    ),
                                 ),
                         )
                         .when(expanded, |d| {
                             d.child(
                                 div()
                                     .flex()
-                                    .flex_wrap()
-                                    .gap(space::SM)
-                                    .text_size(text::small())
-                                    .children(metrics.into_iter().enumerate().map(
-                                        |(i, metric)| {
+                                    .flex_col()
+                                    .gap(space::XS)
+                                    .pl(space::XXL)
+                                    .pr(space::SM)
+                                    .pb(space::SM)
+                                    .pt(space::XXS)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(space::SM)
+                                            .text_size(text::small())
+                                            .text_color(t.muted)
+                                            .children(metrics.into_iter().enumerate().map(
+                                                |(i, metric)| {
+                                                    div()
+                                                        .id(("council.stats.metric", i))
+                                                        .test_support()
+                                                        .aria_label(metric.clone())
+                                                        .child(metric)
+                                                },
+                                            )),
+                                    )
+                                    .when_some(reason, |d, reason| {
+                                        d.child(
                                             div()
-                                                .id(("council.stats.metric", i))
+                                                .id("council.stats.reason")
                                                 .test_support()
-                                                .aria_label(metric.clone())
-                                                .child(metric)
-                                        },
-                                    )),
+                                                .aria_label(reason.clone())
+                                                .text_size(text::small())
+                                                .child(reason),
+                                        )
+                                    }),
                             )
-                            .when_some(reason, |d, reason| {
-                                d.child(
-                                    div()
-                                        .id("council.stats.reason")
-                                        .test_support()
-                                        .aria_label(reason.clone())
-                                        .text_size(text::small())
-                                        .child(reason),
-                                )
-                            })
                         })
                 })),
         )
@@ -256,7 +271,7 @@ impl Render for StatsView {
             .test_support()
             .flex()
             .flex_col()
-            .gap(GAP)
+            .gap(space::MD)
             .size_full()
             .min_w_0()
             .p(GAP)
@@ -337,7 +352,7 @@ impl Render for StatsView {
         )
         .child(
             div()
-                .pt(GAP)
+                .pt(space::XS)
                 .text_size(text::heading())
                 .child("Dispositions"),
         )
