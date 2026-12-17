@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use detached_core::backend::Question;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
+    AnyElement, AnyView, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::calls::Machine;
@@ -16,8 +17,8 @@ use super::data::{self, MissionCard};
 use super::rails::section_label;
 use crate::{actions, chat, keymap, sessions, util, waiting};
 use ui::key_hints::HintClick;
-use ui::theme::{control, mono, rail, segment};
-use ui::{self, Icon, Signal, space, text, theme};
+use ui::theme::{control, mono, segment};
+use ui::{self, Icon, Signal, radius, space, text, theme};
 
 #[derive(Default)]
 pub(super) struct OverviewState {
@@ -43,17 +44,51 @@ pub(super) fn render(
     let heading = Workspace::get(cx)
         .name(cx)
         .map_or_else(|| "Overview".into(), |name| format!("Overview · {name}"));
-    let summary = format!(
-        "{} waiting for you · {} ready for review · {} {} running",
-        waiting.len() + attention.len(),
-        ready.len(),
-        live_turns_count,
-        if live_turns_count == 1 {
-            "turn"
-        } else {
-            "turns"
-        },
-    );
+    let mut parts = Vec::new();
+    let waiting_count = waiting.len() + attention.len();
+    if waiting_count > 0 {
+        parts.push(format!("{waiting_count} waiting for you"));
+    }
+    if !ready.is_empty() {
+        parts.push(format!("{} ready for review", ready.len()));
+    }
+    if live_turns_count > 0 {
+        parts.push(format!(
+            "{live_turns_count} {} running",
+            if live_turns_count == 1 {
+                "turn"
+            } else {
+                "turns"
+            },
+        ));
+    }
+    let summary = (!parts.is_empty()).then(|| parts.join(" · "));
+
+    let switch_chord = keymap::chord_for("session.switch", cx);
+    let dispatch = ui::pressable("overview.dispatch")
+        .test_support()
+        .relative()
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label("Jump to session or tab")
+        .aria_description(switch_chord.clone())
+        .h(segment::height())
+        .px(space::MD)
+        .gap(space::SM)
+        .rounded(radius::ITEM)
+        .bg(t.card)
+        .text_size(text::small())
+        .text_color(t.muted)
+        .hover(|s| s.bg(t.card_hover).text_color(t.fg))
+        .focus_visible(|s| s.shadow(vec![ui::marker(cx)]))
+        .tooltip(tip("Find a session, chat, tab, or !123…"))
+        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.switch"))
+        .child(Icon::Search.size(control::ICON))
+        .child("Jump…")
+        .when(!switch_chord.is_empty(), |b| {
+            b.child(ui::kbd(switch_chord, cx))
+        })
+        .child(ui::anchor("overview.dispatch"));
 
     let head = div()
         .flex()
@@ -64,36 +99,38 @@ pub(super) fn render(
         .child(
             div()
                 .flex()
-                .flex_col()
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .gap(space::XXS)
+                .items_center()
+                .gap(space::MD)
                 .child(
                     div()
                         .id("overview.heading")
                         .test_support()
                         .aria_label(heading.clone())
-                        .w_full()
                         .min_w_0()
                         .truncate()
                         .text_size(text::page())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
+                        .tooltip(tip(heading.clone()))
                         .child(heading),
                 )
-                .child(
-                    div()
-                        .id("overview.summary")
-                        .test_support()
-                        .aria_label(summary.clone())
-                        .w_full()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(summary),
-                ),
+                .when_some(summary, |row, summary| {
+                    row.child(
+                        div()
+                            .id("overview.summary")
+                            .test_support()
+                            .aria_label(summary.clone())
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .tooltip(tip(summary.clone()))
+                            .child(summary),
+                    )
+                }),
         )
         .child(
             div()
@@ -117,16 +154,7 @@ pub(super) fn render(
                             .on_hint_click(|_, w, cx| sessions::finish::history(w, cx)),
                     )
                 })
-                .child(
-                    ui::quiet_button("overview.jump", "Needs you", cx)
-                        .test_support()
-                        .h(segment::height())
-                        .gap(space::SM)
-                        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
-                        .when(!jump_chord.is_empty(), |b| {
-                            b.child(ui::kbd(jump_chord.clone(), cx))
-                        }),
-                ),
+                .child(dispatch),
         );
 
     let show_machine = waiting::has_remote(cx);
@@ -392,52 +420,9 @@ pub(super) fn render(
             )
     });
 
-    let switch_chord = keymap::chord_for("session.switch", cx);
-    let dispatch = div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom(space::XL)
-        .flex()
-        .justify_center()
-        .px(space::XL)
-        .child(
-            ui::glass(ui::pressable("overview.dispatch"), cx)
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Jump to session or tab")
-                .aria_description(switch_chord.clone())
-                .w(rail::DISPATCH)
-                .max_w_full()
-                .px(space::LG)
-                .py(space::MD)
-                .gap(space::MD)
-                .hover(|s| s.border_color(t.selected_ring))
-                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.switch"))
-                .child(
-                    div()
-                        .text_color(t.muted)
-                        .child(Icon::Search.size(control::ICON)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text::body())
-                        .text_color(t.muted)
-                        .child("Find a session, chat, tab, or !123…"),
-                )
-                .when(!switch_chord.is_empty(), |b| {
-                    b.child(ui::kbd(switch_chord, cx))
-                })
-                .child(ui::anchor("overview.dispatch")),
-        );
-
     div()
         .id("overview.page")
         .test_support()
-        .relative()
         .flex()
         .flex_col()
         .flex_1()
@@ -452,8 +437,7 @@ pub(super) fn render(
                 .min_h_0()
                 .overflow_y_scroll()
                 .px(space::XXL)
-                .pt(space::XL)
-                .pb(space::PAGE * 2.5)
+                .py(space::XL)
                 .gap(space::XL)
                 .child(head)
                 .children(needs_section)
@@ -462,7 +446,6 @@ pub(super) fn render(
                 .children(working_section)
                 .children(empty_missions),
         )
-        .child(dispatch)
         .into_any_element()
 }
 
@@ -645,8 +628,8 @@ fn waiting_card(
         .overflow_hidden()
         .items_start()
         .gap(space::LG)
-        .px(space::XL)
-        .py(space::LG)
+        .px(space::LG)
+        .py(space::MD)
         .on_hint_click(move |_, w, cx| super::popups::ask_sheet::open(Some(key.clone()), w, cx))
         .child(
             div()
@@ -875,6 +858,7 @@ fn mission_card(
     let t = theme(cx);
     let id = card.session_id.clone();
     let detail = card.merge_summary.as_deref().unwrap_or(&card.foot_left);
+    let show_pill = !(card.pill_signal == Signal::Neutral && card.pill_label == "No activity");
     ui::card_button(SharedString::from(format!("overview.{group}.{i}")), cx)
         .test_support()
         .role(Role::Button)
@@ -883,9 +867,9 @@ fn mission_card(
         .aria_selected(focused)
         .flex_col()
         .items_stretch()
-        .gap(space::SM)
-        .px(space::XL)
-        .py(space::LG)
+        .gap(space::XS)
+        .px(space::LG)
+        .py(space::MD)
         .when(focused, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .on_hint_click(move |_, w, cx| super::popups::open_mission_peek(id.clone(), w, cx))
         .child(
@@ -904,12 +888,18 @@ fn mission_card(
                         .text_color(t.fg)
                         .child(card.title.clone()),
                 )
-                .child(ui::signal_pill(
-                    "overview.pill",
-                    card.pill_signal,
-                    card.pill_label.clone(),
-                    cx,
-                )),
+                .when(show_pill, |d| {
+                    d.child(
+                        ui::signal_pill(
+                            "overview.pill",
+                            card.pill_signal,
+                            card.pill_label.clone(),
+                            cx,
+                        )
+                        .test_support()
+                        .aria_label(card.pill_label.clone()),
+                    )
+                }),
         )
         .child(
             div()
@@ -938,4 +928,12 @@ fn mission_card(
                 }),
         )
         .into_any_element()
+}
+
+fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |w, cx| {
+        let text = text.clone();
+        Tooltip::element(move |_, _| text.clone().test_text(text.clone())).build(w, cx)
+    }
 }

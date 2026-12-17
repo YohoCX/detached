@@ -1,10 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::common::*;
 use detached_core::sessions;
 use detached_core::store::{Kind as ItemKind, RepoStore, Scope};
 use detached_forge_fake::{Kind, Project, Seed};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ClipboardItem, ElementId, TestAppContext, VisualTestContext, px, size};
 
@@ -78,10 +80,12 @@ fn assert_availability(app: &mut VisualTestContext, available: usize) -> String 
         label(app, "review.availability").is_some_and(|s| s.starts_with(&count))
     });
     let summary = label(app, "review.availability").unwrap();
-    assert_eq!(
-        label(app, ("review.availability", 0usize)),
-        Some(summary.clone())
-    );
+    if app.find("review.queue").is_some() {
+        assert_eq!(
+            label(app, ("review.availability", 0usize)),
+            Some(summary.clone())
+        );
+    }
     if available == 0 {
         assert!(app.find("review.merge").is_none());
         assert!(app.find("review.merge.hint").is_none());
@@ -961,28 +965,44 @@ fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut
         sb.state.change_text_size(|_| 130).unwrap();
         let (_, api) = member(sb, "very-long-backend-service-repository", true);
         let (_, web) = member(sb, "very-long-frontend-dashboard-repository", true);
+        let (_, extra) = member(sb, "extra-service-repository", true);
         adopt_as(
             sb,
             "Very long review session title that must truncate inside the queue card",
             &[&api, &web],
         );
+        adopt_as(sb, "Second review session", &[&extra]);
     });
-    app.simulate_resize(size(px(1600.), px(900.)));
+    app.simulate_resize(size(px(1800.), px(900.)));
     app.click("rail.review");
+    let target = "Very long review session title that must truncate inside the queue card";
+    wait_until(app, |app| {
+        (0..2usize).any(|i| label(app, ("review.session", i)).as_deref() == Some(target))
+    });
+    let target_ix = (0..2usize)
+        .find(|&i| label(app, ("review.session", i)).as_deref() == Some(target))
+        .unwrap();
+    app.click(("review.session", target_ix));
     wait_until(app, |app| {
         app.find("review.merge").is_some()
-            && app.find(("review.availability", 0usize)).is_some()
+            && app.find(("review.availability", target_ix)).is_some()
             && app.find("review.diff").is_some()
     });
     assert!(app.find("review.toggleDetails").is_none());
 
-    // Queue card clips inside queue and reserves merge_summary height across None <-> Some.
+    // Queue card clips inside queue and keeps stable 2-line height across None <-> Some.
     let queue_b = app.find("review.queue").unwrap().bounds();
-    let card_loaded = app.find(("review.session", 0usize)).unwrap().bounds();
+    let card_loaded = app.find(("review.session", target_ix)).unwrap().bounds();
     assert!(card_loaded.right() <= queue_b.right() + px(1.));
     let card_unloaded = app.update(|w, cx| {
         let ws = kernel::workspace::Workspace::get(cx);
-        let (scope, set) = (ws.scope().clone(), ws.sessions()[0].clone());
+        let scope = ws.scope().clone();
+        let set = ws
+            .sessions()
+            .iter()
+            .find(|s| s.name == target)
+            .unwrap()
+            .clone();
         let preview = kernel::workset::acceptance::preview(cx, scope, &set);
         let saved = preview.update(cx, |p, cx| {
             let v = p.value.take();
@@ -990,8 +1010,8 @@ fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut
             v
         });
         w.render_frame(cx);
-        assert!(w.try_find(("review.availability", 0usize)).is_none());
-        let card = w.find(("review.session", 0usize)).bounds();
+        assert!(w.try_find(("review.availability", target_ix)).is_none());
+        let card = w.find(("review.session", target_ix)).bounds();
         preview.update(cx, |p, cx| {
             p.value = saved;
             cx.notify();
@@ -1023,7 +1043,13 @@ fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut
         w.render_frame(cx);
         let diff_top = w.find("review.diff").bounds().origin.y;
         let ws = kernel::workspace::Workspace::get(cx);
-        let (scope, set) = (ws.scope().clone(), ws.sessions()[0].clone());
+        let scope = ws.scope().clone();
+        let set = ws
+            .sessions()
+            .iter()
+            .find(|s| s.name == target)
+            .unwrap()
+            .clone();
         let preview = kernel::workset::acceptance::preview(cx, scope, &set);
         preview.update(cx, |p, cx| p.refresh(cx));
         assert!(preview.read(cx).loading());
@@ -1056,7 +1082,7 @@ fn review_layout_stays_stable_with_long_names_narrow_width_and_130_text(cx: &mut
     assert!(result_b.size.height < px(36.));
 
     // One-step shrink narrower than queue width still flips narrow instead of collapsing detail to 0px.
-    app.simulate_resize(size(px(1600.), px(900.)));
+    app.simulate_resize(size(px(1800.), px(900.)));
     wait_until(app, |app| app.find("review.toggleDetails").is_none());
     app.simulate_resize(size(px(340.), px(800.)));
     wait_until(app, |app| app.find("review.toggleDetails").is_some());
@@ -1082,12 +1108,11 @@ fn review_actions_and_confirmation_stay_reachable_at_720x480_with_large_text(
     });
     app.click("rail.review");
     wait_until(app, |app| app.find("review.merge").is_some());
-    // Expand the multi-repo table while wide, then shrink to 720x480 with text +3.
-    app.simulate_resize(size(px(900.), px(700.)));
+    // Single-session review hides the queue, so narrow mode triggers at 720x480 with large text.
+    compact_large_text(app);
     wait_until(app, |app| app.find("review.toggleDetails").is_some());
     app.click("review.toggleDetails");
     wait_until(app, |app| app.find("review.table").is_some());
-    compact_large_text(app);
     assert_reachable(app, "review.rework");
     assert_reachable(app, "review.merge");
 
@@ -1095,4 +1120,97 @@ fn review_actions_and_confirmation_stay_reachable_at_720x480_with_large_text(
     wait_until(app, |app| app.find("review.confirmation").is_some());
     assert_reachable(app, "review.cancel");
     assert_reachable(app, "review.confirm");
+}
+
+#[gpui_kit::test]
+fn review_hides_single_session_queue_and_compacts_multi_session_rows_with_tooltip(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (_, api) = member(sb, "api", true);
+        adopt_as(sb, "Solo", &[&api]);
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    wait_until(app, |app| app.find("review.merge").is_some());
+    assert!(app.find("review.queue").is_none());
+    assert!(app.find("review.hint.review.rework").is_some());
+    assert!(app.find("review.hint.review.next").is_none());
+    assert!(app.find("review.hint.review.skip").is_none());
+    assert_eq!(
+        label(app, ("review.status", 0usize)).as_deref(),
+        Some("Ready for review")
+    );
+    let page = app.find("review.page").unwrap().bounds();
+    let detail = app.find("review.detail").unwrap().bounds();
+    assert!(detail.left() <= page.left() + ui::space::MD + px(1.));
+
+    let app = &mut open_app_with(cx, |sb| {
+        let (repo, api_a) = member(sb, "api", false);
+        sb.commit(&api_a, "shared_module_state.rs", "a\n", "alpha");
+        let api_b = sb.path("api-worktree-b");
+        sb.git(
+            &repo,
+            &["worktree", "add", "-qb", "topic-b", api_b.to_str().unwrap()],
+        );
+        sb.commit(&api_b, "shared_module_state.rs", "b\n", "beta");
+        adopt_as(sb, "Alpha", &[&api_a]);
+        adopt_as(sb, "Beta", &[&api_b]);
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    wait_until(app, |app| {
+        app.find("review.queue").is_some()
+            && app.find(("review.availability", 0usize)).is_some()
+            && app.find(("review.overlap", 0usize)).is_some()
+    });
+    assert!(app.find("review.hint.review.next").is_some());
+    assert!(app.find("review.hint.review.skip").is_some());
+    assert_eq!(
+        label(app, "review.queue.header").as_deref(),
+        Some("Queue · 1 of 2")
+    );
+    let header = app.find("review.queue.header").unwrap().bounds();
+    assert!(
+        header.size.height <= px(25.),
+        "queue header should stay compact: {:?}",
+        header.size.height
+    );
+    let row = app.find(("review.session", 0usize)).unwrap().bounds();
+    let status = app.find(("review.status", 0usize)).unwrap().bounds();
+    let avail = app.find(("review.availability", 0usize)).unwrap().bounds();
+    let overlap = app.find(("review.overlap", 0usize)).unwrap().bounds();
+    assert!(
+        row.size.height < px(64.),
+        "2-line row too tall: {:?}",
+        row.size.height
+    );
+    assert!(status.bottom() <= avail.top() + px(4.));
+    assert!(
+        avail.size.width > px(20.),
+        "availability should not be starved by overlap pill: {:?}",
+        avail.size.width
+    );
+    assert!(overlap.size.width > px(20.));
+    assert!(
+        overlap.left() >= avail.right(),
+        "overlap pill should follow availability: avail={avail:?} overlap={overlap:?}"
+    );
+
+    app.update(|w, cx| w.hover(("review.availability", 0usize), cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    let row_name = label(app, ("review.session", 0usize)).unwrap();
+    let row_avail = label(app, ("review.availability", 0usize)).unwrap();
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text().contains(&row_name)
+                && t.text().contains(&row_avail)
+                && t.text().contains("Overlap: shared_module_state.rs")
+        }));
+    });
 }

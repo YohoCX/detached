@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::common::*;
 use detached_app::{chat, shell};
@@ -8,6 +9,7 @@ use detached_core::council::run;
 use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
 use detached_core::sessions;
 use detached_forge_fake::{Job, Pipeline, Status};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::{Level, Notice, ToastAction, ToastSignal};
@@ -226,6 +228,12 @@ fn ask_sheet_shows_full_command_workspace_checkout_and_always_scope(cx: &mut Tes
     assert_eq!(
         label(app, "ask.sheet.kicker").as_deref(),
         Some("Needs you · 1 of 1")
+    );
+    let header_left = app.find("ask.sheet.headerLeft").unwrap().bounds();
+    let kicker = app.find("ask.sheet.kicker").unwrap().bounds();
+    assert!(
+        (header_left.right() - kicker.right()).abs() <= px(1.),
+        "header should not include a duplicate wait-type tag after kicker: header_left={header_left:?} kicker={kicker:?}"
     );
     assert_eq!(
         label(app, "ask.sheet.command"),
@@ -1660,9 +1668,6 @@ fn screens_stay_reachable_at_720x480_with_large_text(cx: &mut TestAppContext) {
 fn passive_toast_omits_footer_and_exposes_status_in_description_and_tooltip(
     cx: &mut TestAppContext,
 ) {
-    use gpui_kit::base::test_support::texts;
-    use std::time::Duration;
-
     let app = &mut open_app(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
 
@@ -1737,4 +1742,98 @@ fn passive_toast_omits_footer_and_exposes_status_in_description_and_tooltip(
         action_h > passive_h,
         "passive toast ({passive_h:?}) should be shorter than actionable ({action_h:?})"
     );
+}
+
+#[gpui_kit::test]
+fn ask_sheet_drops_duplicate_labels_and_mission_peek_uses_compact_repo_table(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "compact");
+        write(
+            &api,
+            [("alpha.rs", "fn a() {}\n"), ("beta.rs", "fn b() {}\n")],
+        );
+        sessions::adopt(&sb.state, &ws, "Compact", &[api.display().to_string()]).unwrap();
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| {
+        chat::ask(
+            repo_path,
+            r#"ask Bash {"command":"echo compact"}"#.into(),
+            cx,
+        )
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().count() == 1)
+    });
+
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert_eq!(
+        label(app, "ask.sheet.kicker").as_deref(),
+        Some("Needs you · 1 of 1")
+    );
+    let header_left = app.find("ask.sheet.headerLeft").unwrap().bounds();
+    let kicker = app.find("ask.sheet.kicker").unwrap().bounds();
+    assert!(
+        (header_left.right() - kicker.right()).abs() <= px(1.),
+        "header should not include a duplicate wait-type tag after kicker: header_left={header_left:?} kicker={kicker:?}"
+    );
+    assert!(
+        label(app, "ask.sheet.card")
+            .as_deref()
+            .is_some_and(|l| l.starts_with("Permission requested · "))
+    );
+    let card = app.find("ask.sheet.card").unwrap().bounds();
+    let command = app.find("ask.sheet.command").unwrap().bounds();
+    assert!(
+        command.top() - card.top() < px(74.),
+        "command box should sit directly below meta without extra section label: {:?}",
+        command.top() - card.top()
+    );
+    app.press("a");
+    wait_until(app, |app| app.find("ask.sheet").is_none());
+
+    app.click("rail.overview");
+    wait_until(app, |app| app.find("overview.working.0").is_some());
+    app.click("overview.working.0");
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    wait_until(app, |app| app.find(("mission.peek.repo", 0usize)).is_some());
+
+    let row = app.find(("mission.peek.repo", 0usize)).unwrap();
+    assert_eq!(row.role(), Some(gpui_kit::Role::Button));
+    assert!(
+        row.bounds().size.height <= px(32.),
+        "repo table row should be 1 line: {:?}",
+        row.bounds().size.height
+    );
+    assert!(app.find(("mission.peek.repo.files", 0usize)).is_none());
+
+    app.update(|w, cx| w.hover(("mission.peek.repo", 0usize), cx));
+    settle(app);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    app.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(texts(w).iter().any(|t| {
+            t.visible()
+                && t.path().contains(&"tooltip-popup".into())
+                && t.text().contains("alpha.rs")
+                && t.text().contains("beta.rs")
+        }));
+    });
+
+    app.click(("mission.peek.repo", 0usize));
+    wait_until(app, |app| {
+        app.find(("mission.peek.repo.files", 0usize)).is_some()
+    });
+    let files = label(app, ("mission.peek.repo.files", 0usize)).unwrap();
+    assert!(files.contains("alpha.rs") && files.contains("beta.rs"));
+
+    app.click(("mission.peek.repo", 0usize));
+    assert!(app.find(("mission.peek.repo.files", 0usize)).is_none());
 }

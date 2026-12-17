@@ -5,12 +5,13 @@ use detached_core::processes::gate::Status;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection};
 use detached_core::sessions::{ComparisonBase, Overlap, Workset};
 use detached_core::types::{FileChange, Side};
-use gpui_kit::base::{ElementExt, TestSupportExt};
+use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    relative,
 };
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::DiffDoc;
@@ -369,6 +370,7 @@ impl Review {
                     .join(" · "),
             });
         let sid = set.id.clone();
+        let status = status_text(&meta);
         let head = div()
             .flex()
             .flex_col()
@@ -390,6 +392,18 @@ impl Review {
                             .text_size(text::body())
                             .child(set.name.clone()),
                     )
+                    .when(queue_len <= 1, |d| {
+                        d.child(
+                            ui::signal_pill(
+                                ("review.status", 0usize),
+                                meta.sub_right_signal.unwrap_or(Signal::Neutral),
+                                status.clone(),
+                                cx,
+                            )
+                            .test_support()
+                            .aria_label(status),
+                        )
+                    })
                     .child(
                         ui::quiet_button("review.room", "Open room →", cx)
                             .test_support()
@@ -1471,130 +1485,202 @@ impl Render for Review {
         }
 
         let t = theme(cx);
+        let show_queue = sets.len() > 1;
         let at = sets
             .iter()
             .position(|s| Some(&s.id) == self.selected.as_ref())
             .map_or(0, |i| i + 1);
-        let items: Vec<_> = sets
-            .iter()
-            .enumerate()
-            .map(|(i, set)| {
-                let selected = self.selected.as_ref() == Some(&set.id);
-                let meta = data::session_signal(cx, Some(set));
-                let status = if meta.changed > 0 && meta.sub_right.starts_with('●') {
-                    format!("{} changed", meta.changed)
-                } else {
-                    meta.sub_right
-                };
-                let overlap = self
-                    .overlaps
-                    .get(&set.id)
-                    .and_then(|o| o.loaded(cx))
-                    .and_then(|o| o.value.as_ref())
-                    .and_then(|o| o.iter().flat_map(|o| &o.paths).next())
-                    .map(|path| format!("Overlap: {}", util::folder_name(path)));
-                let name = SharedString::from(set.name.clone());
-                let id = set.id.clone();
-                let merge_summary = acceptance::loaded_preview(cx, set).map(readiness::summary);
-                ui::row(("review.session", i), selected, cx)
-                    .test_support()
-                    .aria_label(name.clone())
-                    .aria_selected(selected)
-                    .flex_col()
-                    .items_start()
-                    .overflow_hidden()
-                    .gap(space::XS)
-                    .p(space::MD)
-                    .when(narrow, |r| r.flex_none().w(review::QUEUE))
-                    .when(!narrow, |r| r.w_full())
-                    .when(selected, |r| r.bg(t.selected))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .w_full()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(ui::signal_dot(meta.signal, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.fg)
-                                    .child(name),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono(cx))
-                            .text_size(text::label())
-                            .text_color(t.muted)
-                            .child(meta.sub_left),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .w_full()
-                            .min_w_0()
-                            .gap(space::XS)
-                            .child(
-                                ui::signal_pill(
-                                    ("review.status", i),
-                                    meta.sub_right_signal.unwrap_or(Signal::Neutral),
-                                    status.clone(),
-                                    cx,
+        let queue = show_queue.then(|| {
+            let items: Vec<_> = sets
+                .iter()
+                .enumerate()
+                .map(|(i, set)| {
+                    let selected = self.selected.as_ref() == Some(&set.id);
+                    let meta = data::session_signal(cx, Some(set));
+                    let status = status_text(&meta);
+                    let overlap = self
+                        .overlaps
+                        .get(&set.id)
+                        .and_then(|o| o.loaded(cx))
+                        .and_then(|o| o.value.as_ref())
+                        .and_then(|o| o.iter().flat_map(|o| &o.paths).next())
+                        .map(|path| format!("Overlap: {}", util::folder_name(path)));
+                    let name = SharedString::from(set.name.clone());
+                    let id = set.id.clone();
+                    let merge_summary = acceptance::loaded_preview(cx, set).map(readiness::summary);
+                    let mut tip_parts = vec![set.name.clone()];
+                    if !meta.sub_left.is_empty() {
+                        tip_parts.push(meta.sub_left.clone());
+                    }
+                    if let Some(o) = &overlap {
+                        tip_parts.push(o.clone());
+                    }
+                    if let Some(s) = &merge_summary {
+                        tip_parts.push(s.clone());
+                    }
+                    let tip = tip_parts.join("\n");
+                    let has_overlap = overlap.is_some();
+                    let has_summary = merge_summary.is_some();
+                    let has_sub_left = !meta.sub_left.is_empty();
+                    let has_sub = has_sub_left || has_overlap || has_summary;
+                    ui::row(("review.session", i), selected, cx)
+                        .test_support()
+                        .aria_label(name.clone())
+                        .aria_description(tip.clone())
+                        .aria_selected(selected)
+                        .flex_col()
+                        .items_start()
+                        .overflow_hidden()
+                        .gap(space::XS)
+                        .px(space::MD)
+                        .py(space::SM)
+                        .when(narrow, |r| r.flex_none().w(review::QUEUE))
+                        .when(!narrow, |r| r.w_full())
+                        .when(selected, |r| r.bg(t.selected))
+                        .tooltip(move |w, cx| {
+                            let tip = SharedString::from(tip.clone());
+                            Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                                .build(w, cx)
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::SM)
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(ui::signal_dot(meta.signal, cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.fg)
+                                        .child(name),
                                 )
-                                .test_support()
-                                .aria_label(status),
-                            )
-                            .when_some(overlap, |d, overlap| {
-                                d.child(
+                                .child(
                                     ui::signal_pill(
-                                        ("review.overlap", i),
-                                        Signal::Wait,
-                                        overlap.clone(),
+                                        ("review.status", i),
+                                        meta.sub_right_signal.unwrap_or(Signal::Neutral),
+                                        status.clone(),
                                         cx,
                                     )
                                     .test_support()
-                                    .aria_label(SharedString::from(overlap)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .h(review::summary_line())
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .when_some(merge_summary, |d, summary| {
-                                d.child(
-                                    div()
-                                        .id(("review.availability", i))
-                                        .test_support()
-                                        .aria_label(summary.clone())
-                                        .w_full()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(text::label())
-                                        .text_color(t.muted)
-                                        .child(summary),
-                                )
-                            }),
-                    )
-                    .on_hint_click(
-                        cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)),
-                    )
-            })
-            .collect();
+                                    .aria_label(status),
+                                ),
+                        )
+                        .when(has_sub, |r| {
+                            r.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::XS)
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .when(has_sub_left, |d| {
+                                        d.child(
+                                            div()
+                                                .min_w_0()
+                                                .when(has_summary && has_overlap, |s| {
+                                                    s.max_w(relative(0.35))
+                                                })
+                                                .when(has_summary ^ has_overlap, |s| {
+                                                    s.max_w(relative(0.5))
+                                                })
+                                                .truncate()
+                                                .font_family(mono(cx))
+                                                .text_size(text::label())
+                                                .text_color(t.muted)
+                                                .child(meta.sub_left),
+                                        )
+                                    })
+                                    .when_some(merge_summary, |d, summary| {
+                                        d.when(has_sub_left, |d| {
+                                            d.child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(text::label())
+                                                    .text_color(t.muted)
+                                                    .child("·"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id(("review.availability", i))
+                                                .test_support()
+                                                .aria_label(summary.clone())
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(text::label())
+                                                .text_color(t.muted)
+                                                .child(summary),
+                                        )
+                                    })
+                                    .when_some(overlap, |d, overlap| {
+                                        d.child(
+                                            ui::signal_pill(
+                                                ("review.overlap", i),
+                                                Signal::Wait,
+                                                overlap.clone(),
+                                                cx,
+                                            )
+                                            .test_support()
+                                            .aria_label(SharedString::from(overlap))
+                                            .when(has_summary, |p| p.max_w(relative(0.4)))
+                                            .when(!has_summary && has_sub_left, |p| {
+                                                p.max_w(relative(0.5))
+                                            }),
+                                        )
+                                    }),
+                            )
+                        })
+                        .on_hint_click(
+                            cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)),
+                        )
+                })
+                .collect();
+
+            let queue_head = format!("Queue · {at} of {}", sets.len());
+            div()
+                .id("review.queue")
+                .test_support()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .when(!narrow, |d| d.w(review::QUEUE).overflow_y_scroll())
+                .when(narrow, |d| d.w_full())
+                .p(space::SM)
+                .gap(space::XS)
+                .rounded(radius::PANEL)
+                .bg(t.card)
+                .child(
+                    div()
+                        .id("review.queue.header")
+                        .test_support()
+                        .aria_label(queue_head.clone())
+                        .flex()
+                        .items_center()
+                        .px(space::MD)
+                        .py(space::XS)
+                        .text_size(text::small())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(queue_head),
+                )
+                .child(
+                    div()
+                        .id("review.queue.items")
+                        .flex()
+                        .gap(space::XS)
+                        .min_w_0()
+                        .when(narrow, |d| d.overflow_x_scroll())
+                        .when(!narrow, |d| d.flex_col())
+                        .children(items),
+                )
+        });
 
         let hints = [
             ("review.rework", "Rework notes"),
@@ -1602,7 +1688,7 @@ impl Render for Review {
             ("review.next", "Queue"),
         ]
         .into_iter()
-        .filter(|(id, _)| *id != "review.skip" || sets.len() > 1)
+        .filter(|(id, _)| (*id != "review.skip" && *id != "review.next") || show_queue)
         .filter(|(id, _)| *id != "review.rework" || !sets.is_empty())
         .map(|(id, label)| {
             let mut keys = vec![keymap::chord_for(id, cx)];
@@ -1610,6 +1696,9 @@ impl Render for Review {
                 keys.push(keymap::chord_for("review.prev", cx));
             }
             div()
+                .id(SharedString::from(format!("review.hint.{id}")))
+                .test_support()
+                .aria_label(label)
                 .flex()
                 .items_center()
                 .gap(space::XS)
@@ -1620,48 +1709,6 @@ impl Render for Review {
                 )
                 .child(label)
         });
-
-        let queue = div()
-            .id("review.queue")
-            .test_support()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .when(!narrow, |d| d.w(review::QUEUE).overflow_y_scroll())
-            .when(narrow, |d| d.w_full())
-            .p(space::SM)
-            .gap(space::XS)
-            .rounded(radius::PANEL)
-            .bg(t.card)
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .px(space::MD)
-                    .py(space::SM)
-                    .text_size(text::small())
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Queue · {at} of {}", sets.len())),
-                    )
-                    .child(
-                        div()
-                            .font_family(mono(cx))
-                            .text_color(t.muted)
-                            .child("J / K"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("review.queue.items")
-                    .flex()
-                    .gap(space::XS)
-                    .min_w_0()
-                    .when(narrow, |d| d.overflow_x_scroll())
-                    .when(!narrow, |d| d.flex_col())
-                    .children(items),
-            );
 
         let (details, footer) = match &selected {
             Some(set) => self.details(set, sets.len(), narrow, cx),
@@ -1677,10 +1724,10 @@ impl Render for Review {
             .test_support()
             .aria_label("Review")
             .size_full()
-            .p(space::XL)
+            .p(space::MD)
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::MD)
             .child(
                 div()
                     .flex()
@@ -1718,8 +1765,12 @@ impl Render for Review {
                         if bounds.size.width <= px(0.) {
                             return;
                         }
-                        let next =
-                            bounds.size.width - review::QUEUE - space::LG < review::detail_min();
+                        let available = if show_queue {
+                            bounds.size.width - review::QUEUE - space::LG
+                        } else {
+                            bounds.size.width
+                        };
+                        let next = available < review::detail_min();
                         if next != narrow {
                             window.defer(cx, move |_, cx| {
                                 let _ = this.update(cx, |this, cx| {
@@ -1729,7 +1780,7 @@ impl Render for Review {
                             });
                         }
                     })
-                    .child(queue)
+                    .children(queue)
                     .child(
                         div()
                             .id("review.detail")
@@ -1743,5 +1794,13 @@ impl Render for Review {
                             .child(ui::pinned(details, footer, cx)),
                     ),
             )
+    }
+}
+
+fn status_text(meta: &data::SessionRowMeta) -> String {
+    if meta.changed > 0 && meta.sub_right.starts_with('●') {
+        format!("{} changed", meta.changed)
+    } else {
+        meta.sub_right.clone()
     }
 }
