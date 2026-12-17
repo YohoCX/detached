@@ -92,6 +92,8 @@ pub struct Resource<T> {
     pub at: Option<Instant>,
     /// Loads ended so far; one runs at a time.
     loads: u64,
+    /// Last load whose result was kept (not discarded while in flight).
+    applied: u64,
     /// The loads that must have ended for the last refresh to be served: a load already running
     /// when it came read before it.
     due: u64,
@@ -298,6 +300,7 @@ impl<T: Send + 'static> Resource<T> {
             error: None,
             at: None,
             loads: 0,
+            applied: 0,
             due: 0,
             scope: None,
             policy,
@@ -348,6 +351,7 @@ impl<T: Send + 'static> Resource<T> {
                 this.loading = None;
                 this.loads += 1;
                 if !std::mem::take(&mut this.discard_load) {
+                    this.applied = this.loads;
                     this.at = Some(cx.background_executor().now());
                     match r {
                         Ok(_) if this.edited => {}
@@ -520,11 +524,11 @@ impl<T: Send + 'static> Interest<T> {
         self.resource.read(cx)
     }
 
-    /// The resource once a load that started after this interest was taken ended: a load already
-    /// running then never serves it.
+    /// The resource once a kept load that started after this interest was taken ended: a load
+    /// already running then, or one discarded while in flight, never serves it.
     pub fn loaded<'a>(&self, cx: &'a App) -> Option<&'a Resource<T>> {
         let r = self.read(cx);
-        (r.loads >= self.due).then_some(r)
+        (r.applied >= self.due).then_some(r)
     }
 
     /// For a Refresh button: loads now, whatever its age, or once the running load is done.
@@ -903,5 +907,58 @@ mod tests {
         settle(cx, &r);
         assert!(!seen.borrow().contains(&Some(2)));
         assert_eq!(value(cx, &r), Some(3));
+    }
+
+    #[gpui::test]
+    fn a_discarded_in_flight_load_does_not_satisfy_an_interest_before_its_reload(
+        cx: &mut TestAppContext,
+    ) {
+        let _dir = crate::boot(cx);
+        let counter = Rc::new(Cell::new(1));
+        let n = counter.clone();
+        let r = cx.update(|cx| {
+            named(
+                cx,
+                Scope::local("ws".into()),
+                "discarded".into(),
+                Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![On::Plugins],
+                move |_, _| Task::ready(Ok(n.get())),
+            )
+        });
+        let (first, late) = cx.update(|cx| {
+            let first = Interest::new(r.clone(), cx);
+            let late = Interest::new(r.clone(), cx);
+            counter.set(2);
+            input(cx, Input::Machine(&Machine::Local, On::Plugins));
+            (first, late)
+        });
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let (first_due, late_due) = (first.due, late.due);
+        let _watch = cx.update(|cx| {
+            cx.observe(&r, move |r, cx| {
+                let r = r.read(cx);
+                log.borrow_mut()
+                    .push((r.value, r.applied >= first_due, r.applied >= late_due));
+            })
+        });
+        settle(cx, &r);
+        assert!(
+            !seen
+                .borrow()
+                .iter()
+                .any(|(v, f, l)| v.is_none() && (*f || *l)),
+            "{:?}",
+            seen.borrow()
+        );
+        assert_eq!(
+            cx.read(|cx| first.loaded(cx).and_then(|r| r.value)),
+            Some(2)
+        );
+        assert_eq!(cx.read(|cx| late.loaded(cx).and_then(|r| r.value)), Some(2));
     }
 }

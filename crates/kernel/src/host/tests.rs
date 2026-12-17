@@ -1655,6 +1655,7 @@ fn plugin_skills_are_searchable_through_detached_read_and_mcp_prompts(cx: &mut T
         &Identity::owner(),
         r#"{ skills(query: "outline") { name } }"#,
     );
+    assert!(before.get("errors").is_none(), "{before}");
     assert_eq!(before["data"]["skills"], json!([]));
     plugins::accept(&core, &p).unwrap();
 
