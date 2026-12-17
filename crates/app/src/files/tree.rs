@@ -11,7 +11,7 @@ use std::str::Chars;
 use detached_core::git::files::TreeSettings;
 use detached_core::sessions::MemberState;
 use detached_core::types::{FileChange, FileEntry};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
@@ -175,16 +175,21 @@ enum TreeRowKind {
         pinned_ref: bool,
         open: bool,
         available: bool,
+        clean: bool,
     },
     File(Row),
     Change(FileChange),
-    Clean,
+    CleanGroup {
+        count: usize,
+        open: bool,
+        tip: String,
+    },
 }
 
 impl TreeRow {
     fn path(&self) -> &str {
         match &self.kind {
-            TreeRowKind::Root { .. } | TreeRowKind::Clean => "",
+            TreeRowKind::Root { .. } | TreeRowKind::CleanGroup { .. } => "",
             TreeRowKind::File(row) => &row.path,
             TreeRowKind::Change(change) => &change.path,
         }
@@ -301,8 +306,10 @@ impl TreeRow {
             TreeRowKind::Root {
                 open,
                 available: true,
+                clean: false,
                 ..
             } => Some(*open),
+            TreeRowKind::CleanGroup { open, .. } => Some(*open),
             TreeRowKind::File(r) if r.dir || r.kids => Some(r.open),
             _ => None,
         }
@@ -312,6 +319,7 @@ impl TreeRow {
 pub struct Tree {
     live: bool,
     browse: bool,
+    clean_open: bool,
     repo_scope: RepoScope,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -375,6 +383,7 @@ impl Tree {
         let mut this = Tree {
             live,
             browse: false,
+            clean_open: false,
             repo_scope: RepoScope::Follow,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -402,6 +411,7 @@ impl Tree {
         if w.scope().id() != &self.scope {
             self.scope = w.scope().id().clone();
             self.roots.clear();
+            self.clean_open = false;
             self.sel = None;
             self.opened = None;
             self.fade = None;
@@ -524,17 +534,25 @@ impl Tree {
             .map(|r| {
                 let detail = Repo::get(cx, &r.path)
                     .and_then(|r| r.tree_ref.clone().or_else(|| r.status()?.branch.clone()));
+                let count = changes
+                    .then(|| {
+                        Repo::get(cx, &r.path)
+                            .and_then(Repo::status)
+                            .map(|s| s.changes.len())
+                    })
+                    .flatten();
                 (
                     r.path.clone(),
                     r.name.clone(),
                     true,
                     if changes {
-                        Repo::get(cx, &r.path)
-                            .and_then(Repo::status)
-                            .map_or_else(String::new, |s| s.changes.len().to_string())
+                        count
+                            .filter(|&n| n > 0)
+                            .map_or_else(String::new, |n| n.to_string())
                     } else {
                         detail.unwrap_or_default()
                     },
+                    count == Some(0),
                 )
             })
             .collect();
@@ -554,12 +572,17 @@ impl Tree {
                         } else {
                             m.state.label()
                         };
-                        (m.path.clone(), name.into(), false, state.into())
+                        (m.path.clone(), name.into(), false, state.into(), false)
                     }),
             );
         }
         let shared = set.and_then(crate::sessions::shared_branch);
-        for (index, (repo, name, available, detail)) in roots.into_iter().enumerate() {
+        let mut clean_roots = Vec::new();
+        for (index, (repo, name, available, detail, clean)) in roots.into_iter().enumerate() {
+            if changes && available && clean {
+                clean_roots.push((index, repo, name));
+                continue;
+            }
             let pinned_ref =
                 !changes && available && Repo::get(cx, &repo).is_some_and(|r| r.tree_ref.is_some());
             let show_detail = !detail.is_empty()
@@ -579,26 +602,18 @@ impl Tree {
                     pinned_ref,
                     open,
                     available,
+                    clean: false,
                 },
             });
             if open && changes {
-                let status = Repo::get(cx, &repo).and_then(|r| r.status());
-                if let Some(status) = status {
-                    if status.changes.is_empty() {
+                if let Some(status) = Repo::get(cx, &repo).and_then(Repo::status) {
+                    for change in &status.changes {
                         rows.push(TreeRow {
                             repo: repo.clone(),
-                            index,
-                            kind: TreeRowKind::Clean,
+                            index: file_index,
+                            kind: TreeRowKind::Change(change.clone()),
                         });
-                    } else {
-                        for change in &status.changes {
-                            rows.push(TreeRow {
-                                repo: repo.clone(),
-                                index: file_index,
-                                kind: TreeRowKind::Change(change.clone()),
-                            });
-                            file_index += 1;
-                        }
+                        file_index += 1;
                     }
                 }
                 continue;
@@ -615,10 +630,48 @@ impl Tree {
                 }
             }
         }
+        if !clean_roots.is_empty() {
+            let tip = clean_roots
+                .iter()
+                .map(|(_, _, name)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            rows.push(TreeRow {
+                repo: String::new(),
+                index: 0,
+                kind: TreeRowKind::CleanGroup {
+                    count: clean_roots.len(),
+                    open: self.clean_open,
+                    tip,
+                },
+            });
+            if self.clean_open {
+                for (index, repo, name) in clean_roots {
+                    rows.push(TreeRow {
+                        repo,
+                        index,
+                        kind: TreeRowKind::Root {
+                            name,
+                            detail: String::new(),
+                            show_detail: false,
+                            pinned_ref: false,
+                            open: false,
+                            available: true,
+                            clean: true,
+                        },
+                    });
+                }
+            }
+        }
         rows
     }
 
     fn expand(&mut self, repo: &str, path: &str, on: bool, cx: &mut Context<Self>) {
+        if repo.is_empty() {
+            self.clean_open = on;
+            cx.notify();
+            return;
+        }
         if path.is_empty() {
             ui_state::set(&self.scope.ui_key("tree.root", &[repo]), on, cx);
             self.sync_roots(cx);
@@ -706,7 +759,6 @@ impl Tree {
             .iter()
             .enumerate()
             .filter(|(_, row)| match &row.kind {
-                TreeRowKind::Clean => false,
                 TreeRowKind::File(row) => row.error.is_none(),
                 _ => true,
             })
@@ -715,7 +767,10 @@ impl Tree {
             .iter()
             .position(|(_, r)| self.selected(&r.repo, r.path()));
         if ui::menu::is_trigger(e) {
-            if let Some((index, row)) = at.map(|i| selectable[i]) {
+            if let Some((index, row)) = at
+                .map(|i| selectable[i])
+                .filter(|(_, r)| !matches!(r.kind, TreeRowKind::CleanGroup { .. }))
+            {
                 let pos = ui::menu::list_anchor(&self.scroll, index, theme::scale(px(26.)));
                 row.menu(cx).show(pos, w, cx);
                 cx.stop_propagation();
@@ -739,14 +794,21 @@ impl Tree {
                 self.expand(&r.repo, r.path(), false, cx)
             }
             ("left", Some(r)) => {
-                let up = match &r.kind {
-                    TreeRowKind::File(row) => row.parent.as_deref().unwrap_or(dir_name(&row.path)),
-                    _ => "",
+                let parent = match &r.kind {
+                    TreeRowKind::Root { clean: true, .. } => {
+                        selectable.iter().position(|(_, x)| x.repo.is_empty())
+                    }
+                    TreeRowKind::File(row) => {
+                        let up = row.parent.as_deref().unwrap_or(dir_name(&row.path));
+                        selectable
+                            .iter()
+                            .position(|(_, x)| x.repo == r.repo && x.path() == up)
+                    }
+                    _ => selectable
+                        .iter()
+                        .position(|(_, x)| x.repo == r.repo && x.path().is_empty()),
                 };
-                if let Some(p) = selectable
-                    .iter()
-                    .position(|(_, x)| x.repo == r.repo && x.path() == up)
-                {
+                if let Some(p) = parent {
                     self.go(&selectable, p as isize, cx);
                 }
             }
@@ -1115,16 +1177,6 @@ impl Tree {
                 editing || (!self.live && current == Files && self.key.is_some()),
                 |d| d.child(ref_bar),
             )
-            .when(self.live && current == Changes, |d| {
-                d.child(
-                    div()
-                        .px(space::LG)
-                        .pb(space::XS)
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child("Working tree"),
-                )
-            })
     }
 
     fn row(&self, entry: &TreeRow, focused: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1132,15 +1184,38 @@ impl Tree {
         let on = self.selected(&entry.repo, entry.path());
         let i = entry.index;
         let r = match &entry.kind {
-            TreeRowKind::Clean => {
-                return div()
-                    .flex()
-                    .items_center()
+            TreeRowKind::CleanGroup { count, open, tip } => {
+                let label: SharedString = format!("{count} clean").into();
+                let tip: SharedString = tip.clone().into();
+                let open = *open;
+                return ui::list_row("tree.clean", on, focused, cx)
+                    .role(Role::TreeItem)
+                    .aria_label(label.clone())
+                    .aria_expanded(open)
+                    .tooltip(move |w, cx| {
+                        let tip = tip.clone();
+                        Tooltip::element(move |_, _| tip.clone().test_text(tip.clone()))
+                            .build(w, cx)
+                    })
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .aria_selected(on)
                     .h(theme::scale(px(26.)))
-                    .pl(space::PAGE)
-                    .text_color(t.muted)
+                    .px(space::MD)
+                    .gap(space::SM)
                     .text_size(text::small())
-                    .child("No changes")
+                    .text_color(t.muted)
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
+                        this.activate("", "", Some(open), false, cx)
+                    }))
+                    .child(
+                        div().w(theme::control::SMALL_ICON).flex_none().child(
+                            if open { Icon::Down } else { Icon::Chevron }
+                                .size(theme::control::SMALL_ICON),
+                        ),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label))
                     .into_any_element();
             }
             TreeRowKind::Change(change) => {
@@ -1153,7 +1228,7 @@ impl Tree {
                     .aria_label(change.path.clone())
                     .aria_selected(on)
                     .h(theme::scale(px(26.)))
-                    .pl(space::XXL)
+                    .pl(space::MD + space::LG)
                     .pr(space::MD)
                     .gap(space::SM)
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1183,8 +1258,10 @@ impl Tree {
                 pinned_ref,
                 open,
                 available,
+                clean,
             } => {
-                let (repo, open, available) = (entry.repo.clone(), *open, *available);
+                let (repo, open, available, clean) =
+                    (entry.repo.clone(), *open, *available, *clean);
                 let reset_repo = entry.repo.clone();
                 let tip = if detail.is_empty() {
                     name.clone()
@@ -1200,27 +1277,37 @@ impl Tree {
                     .w_full()
                     .min_w_0()
                     .aria_selected(on)
-                    .when(available, |el| el.aria_expanded(open))
+                    .when(available && !clean, |el| el.aria_expanded(open))
                     .on_aux_click(entry.context_menu())
                     .h(theme::scale(px(26.)))
-                    .px(space::MD)
+                    .when(clean, |d| {
+                        d.pl(space::MD + space::LG)
+                            .pr(space::MD)
+                            .text_color(t.muted)
+                    })
+                    .when(!clean, |d| d.px(space::MD))
                     .gap(space::SM)
                     .on_hint_click(cx.listener(move |this, _, _, cx| {
-                        this.activate(&repo, "", available.then_some(open), false, cx)
+                        this.activate(&repo, "", (available && !clean).then_some(open), false, cx)
                     }))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .flex_none()
-                            .text_color(t.muted)
-                            .child(if open { Icon::Down } else { Icon::Chevron }.size(px(12.))),
-                    )
+                    .when(!clean, |d| {
+                        d.child(
+                            div()
+                                .w(theme::control::SMALL_ICON)
+                                .flex_none()
+                                .text_color(t.muted)
+                                .child(
+                                    if open { Icon::Down } else { Icon::Chevron }
+                                        .size(theme::control::SMALL_ICON),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(!clean, |d| d.font_weight(FontWeight::SEMIBOLD))
                             .child(name.clone()),
                     )
                     .when(*show_detail, |d| {
@@ -1228,6 +1315,7 @@ impl Tree {
                             div()
                                 .id(("tree.root.detail", i))
                                 .test_support()
+                                .aria_label(detail.clone())
                                 .max_w(gpui_kit::relative(0.36))
                                 .min_w_0()
                                 .truncate()
@@ -1271,7 +1359,7 @@ impl Tree {
                 .test_support()
                 .aria_label(e.clone())
                 .h(theme::scale(px(26.)))
-                .pl(space::XXL + space::XL * r.depth)
+                .pl(space::XXL + space::LG * r.depth)
                 .pr(space::MD)
                 .text_color(t.error)
                 .child(div().min_w_0().truncate().child(e.clone()))
@@ -1281,10 +1369,13 @@ impl Tree {
         let chevron = div()
             .flex()
             .flex_none()
-            .w(px(12.))
+            .w(theme::control::SMALL_ICON)
             .text_color(t.muted)
             .when(r.dir || r.kids, |d| {
-                d.child(if r.open { Icon::Down } else { Icon::Chevron }.size(px(12.)))
+                d.child(
+                    if r.open { Icon::Down } else { Icon::Chevron }
+                        .size(theme::control::SMALL_ICON),
+                )
             });
         let chevron = match r.dir || r.kids {
             true => {
@@ -1342,7 +1433,7 @@ impl Tree {
             .w_full()
             .h(theme::scale(px(26.)))
             .gap(space::XS)
-            .pl(space::MD + space::XL * r.depth)
+            .pl(space::MD + space::LG * r.depth)
             .pr(space::MD)
             .whitespace_nowrap()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1363,16 +1454,18 @@ impl Tree {
             }))
             .children((0..r.depth).map(|d| {
                 let guide = div().absolute().top_0().bottom_0().w(px(1.)).bg(t.line);
-                guide.left(px(14. + 16. * d as f32))
+                guide.left(space::MD + theme::control::SMALL_ICON / 2. + space::LG * d)
             }))
             .child(chevron)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .text_color(t.muted)
-                    .child(if r.dir { Icon::Folder } else { Icon::File }.size(px(14.))),
-            )
+            .when(r.dir, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .text_color(t.muted)
+                        .child(Icon::Folder.size(ICON)),
+                )
+            })
             .child(
                 div()
                     .id("name")

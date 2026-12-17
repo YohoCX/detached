@@ -165,7 +165,7 @@ fn unified_is_remembered_and_a_forced_side_by_side_ignores_it(cx: &mut TestAppCo
         w.render_frame(cx);
         w.try_find_by_label("Unified")
     });
-    assert!(mode.is_none(), "no Side-by-side | Unified when forced");
+    assert!(mode.is_none(), "no Split | Unified when forced");
 }
 
 #[gpui_kit::test]
@@ -1484,12 +1484,9 @@ fn compare_lists_the_branchs_changes_since_the_merge_base(cx: &mut TestAppContex
     settle(cx);
     wait_until(cx, |cx| cx.find("changes.ab").is_some());
     assert_eq!(label(cx, "changes.ab").as_deref(), Some("↑2 ↓1"));
-    let want = [
-        "Changes since origin/main: 2 files",
-        "feature.txt added",
-        "index.ts modified",
-    ];
+    let want = ["feature.txt added", "index.ts modified"];
     assert_eq!(changes(cx), want);
+    assert_eq!(label(cx, "changes.count").as_deref(), Some("2 files"));
     let field = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             w.render_frame(cx);
@@ -1499,7 +1496,7 @@ fn compare_lists_the_branchs_changes_since_the_merge_base(cx: &mut TestAppContex
     assert_eq!(field(cx).placeholder(), Some("origin/main"));
     assert_eq!(field(cx).value(), Some(""));
 
-    cx.click(("changes.row", 2usize));
+    cx.click(("changes.row", 1usize));
     wait_until(cx, |cx| {
         text(cx, "new", 1).as_deref() == Some("export const touched = true")
     });
@@ -1517,9 +1514,10 @@ fn compare_lists_the_branchs_changes_since_the_merge_base(cx: &mut TestAppContex
     assert!(names.contains(&"origin/main".to_string()), "{names:?}");
     cx.input("HEAD~1");
     cx.press("enter");
-    let want = ["Changes since HEAD~1: 1 file", "index.ts modified"];
+    let want = ["index.ts modified"];
     wait_until(cx, |cx| changes(cx) == want);
     assert_eq!(label(cx, "changes.ab").as_deref(), Some("↑1 ↓0"));
+    assert_eq!(label(cx, "changes.count").as_deref(), Some("1 file"));
 
     // Reopened, the tool is still in Compare with the base, as Compare with Base Branch opens it.
     cx.click("doc.session-overview");
@@ -1556,8 +1554,8 @@ fn a_repo_returned_to_compares_again_before_it_lists_changes(cx: &mut TestAppCon
         "{:?}",
         changes(cx)
     );
-    wait_until(cx, |cx| changes(cx).len() == 4);
-    assert_eq!(changes(cx)[0], "Changes since origin/main: 3 files");
+    wait_until(cx, |cx| changes(cx).len() == 3);
+    assert_eq!(label(cx, "changes.count").as_deref(), Some("3 files"));
 }
 
 #[gpui_kit::test]
@@ -1943,7 +1941,7 @@ fn related_files_nest_under_their_main_file_and_the_switch_flattens_the_tree(
 }
 
 #[gpui_kit::test]
-fn file_names_line_up_with_folder_names(cx: &mut TestAppContext) {
+fn leaf_files_omit_icon_and_indent_by_space_lg(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, nest_layout);
     open_tree(cx, "lib");
     assert_eq!(tree(cx), ["src", "feature.txt", "README.md"]);
@@ -1959,7 +1957,24 @@ fn file_names_line_up_with_folder_names(cx: &mut TestAppContext) {
             })
             .collect::<Vec<_>>()
     });
-    assert!(left.iter().all(|x| *x == left[0]), "{left:?}");
+    assert_eq!(left[1], left[2], "leaf file names align: {left:?}");
+    assert_eq!(
+        left[0] - left[1],
+        ui::theme::control::ICON + ui::space::XS,
+        "leaf files omit the folder icon: {left:?}"
+    );
+    click_row(cx, "src");
+    wait_until(cx, |cx| tree(cx).iter().any(|n| n == "index.ts"));
+    let child_ix = tree_row(cx, "index.ts").0;
+    let child_left = cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.within(("tree.row", child_ix))
+            .try_find("name")
+            .unwrap()
+            .bounds()
+            .left()
+    });
+    assert_eq!(child_left - left[1], ui::space::LG);
 }
 
 #[gpui_kit::test]
@@ -2037,10 +2052,12 @@ fn explorer_roots_leave_the_common_branch_in_the_session_header(cx: &mut TestApp
         assert!(app.find(("tree.root.detail", i)).is_none());
     }
     app.click("tree.changes");
-    assert!(
-        app.find(("tree.root.detail", 0usize)).is_some(),
-        "Changes keeps the count"
+    assert_eq!(
+        label(&mut app, "tree.clean").as_deref(),
+        Some("2 clean"),
+        "Clean repos fold under one row with no 0 detail"
     );
+    assert!(app.find(("tree.root.detail", 0usize)).is_none());
 }
 
 #[gpui_kit::test]
@@ -2930,19 +2947,9 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     assert!((mode_last.center().y - dh.center().y).abs() < px(2.));
     assert!(mode_last.right() <= dh.right() + px(1.));
 
-    // Changes group row truncates a long base branch name and keeps count inside the row.
+    // Changes group rows stay single-line in Local mode; Compare omits the single group row.
     open_changes(cx);
-    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
-    settle(cx);
-    wait_until(cx, |cx| cx.find("changes.base").is_some());
-    cx.click("changes.base");
-    cx.input(long_branch);
-    cx.press("enter");
-    let want_group = format!("Changes since {long_branch}");
-    wait_until(cx, |cx| {
-        cx.find(("changes.group", 0usize))
-            .is_some_and(|e| e.label() == Some(want_group.as_str()))
-    });
+    wait_until(cx, |cx| cx.find(("changes.group", 0usize)).is_some());
     let group = cx.find(("changes.group", 0usize)).unwrap().bounds();
     let title = cx.find(("changes.group.title", 0usize)).unwrap().bounds();
     let count = cx.find(("changes.group.count", 0usize)).unwrap().bounds();
@@ -2952,6 +2959,23 @@ fn viewer_diff_explorer_and_changes_stay_single_line_at_narrow_130_percent(
     assert!(title.size.height <= group.size.height + px(1.));
     assert!(count.right() <= group.right() + px(1.));
     assert!(title.right() <= count.left() + px(1.));
+
+    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
+    settle(cx);
+    wait_until(cx, |cx| cx.find("changes.base").is_some());
+    cx.click("changes.base");
+    cx.input(long_branch);
+    cx.press("enter");
+    wait_until(cx, |cx| cx.find("changes.count").is_some());
+    assert!(cx.find(("changes.group", 0usize)).is_none());
+    let bar = cx.find("changes.bar").unwrap().bounds();
+    let base = cx.find("changes.base").unwrap().bounds();
+    let ab = cx.find("changes.ab").unwrap().bounds();
+    let cnt = cx.find("changes.count").unwrap().bounds();
+    assert!(base.top() >= bar.bottom() - px(1.));
+    assert!(cnt.right() <= bar.right() + px(1.));
+    assert!((ab.center().y - base.center().y).abs() < px(2.));
+    assert!((cnt.center().y - base.center().y).abs() < px(2.));
 }
 
 #[gpui_kit::test]
@@ -3269,4 +3293,248 @@ fn reveal_works_from_explorer_tree_tab_menu_chord_and_reports_errors(cx: &mut Te
                 })
         })
     });
+}
+
+fn hover_tooltip(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<String> {
+    let id = id.into();
+    cx.update(|w, cx| w.hover(id, cx));
+    settle(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    settle(cx);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        texts(w)
+            .into_iter()
+            .filter(|t| t.visible() && t.path().contains(&"tooltip-popup".into()))
+            .map(|t| t.text().to_string())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn slim_viewer_and_diff_header_omits_single_repo_uses_split_label_and_keeps_full_path_tooltip(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let app = repo(sb, "app");
+        std::fs::create_dir_all(app.join("src/notes")).unwrap();
+        sb.commit(&app, "src/notes/todo.txt", "before\n", "init");
+        write(&app, [("src/notes/todo.txt", "after\n")]);
+    });
+    let app = cx.sb.path("repos/app");
+    open(cx, &app, None, "src/notes/todo.txt", None);
+    shown(cx, "after");
+    let header_h = cx.find("viewer.header").unwrap().bounds().size.height;
+    assert_eq!(header_h, ui::theme::control::height() + ui::space::XS);
+    assert!(cx.find("viewer.repo").is_none());
+    assert_eq!(label(cx, "viewer.dir").as_deref(), Some("src/notes"));
+    assert_eq!(label(cx, "viewer.name").as_deref(), Some("todo.txt"));
+    let tip = hover_tooltip(cx, "viewer.name");
+    assert!(
+        tip.iter().any(|t| t == "app / src/notes/todo.txt"),
+        "{tip:?}"
+    );
+    let dir_tip = hover_tooltip(cx, "viewer.dir");
+    assert!(
+        dir_tip.iter().any(|t| t == "app / src/notes/todo.txt"),
+        "{dir_tip:?}"
+    );
+
+    // Viewing a file at a ref still shows repo @ rev even in a single-repo session.
+    open(cx, &app, Some("main"), "src/notes/todo.txt", None);
+    shown(cx, "before");
+    assert_eq!(label(cx, "viewer.repo").as_deref(), Some("app @ main"));
+
+    // Diff header shares the slim height, omits single repo, and labels diff.mode Split / Unified.
+    let doc = DiffDoc {
+        repo: app.display().to_string(),
+        path: "src/notes/todo.txt".into(),
+        orig_path: None,
+        left: Side::Head,
+        right: Side::Worktree,
+    };
+    show(cx, doc, true);
+    wait_until(cx, |cx| {
+        label(cx, "diff.count").is_some_and(|l| l != "Loading…")
+    });
+    assert_eq!(
+        cx.find("viewer.header").unwrap().bounds().size.height,
+        ui::theme::control::height() + ui::space::XS
+    );
+    assert!(cx.find("viewer.repo").is_none());
+    assert_eq!(label(cx, "viewer.name").as_deref(), Some("todo.txt"));
+    let mode_labels = cx.update(|w, cx| {
+        w.render_frame(cx);
+        [0usize, 1usize].map(|i| {
+            w.within("diff.mode")
+                .find(i)
+                .label()
+                .unwrap_or_default()
+                .to_string()
+        })
+    });
+    assert_eq!(mode_labels, ["Split", "Unified"]);
+}
+
+#[gpui_kit::test]
+fn explorer_changes_folds_clean_repos_omits_zero_detail_and_drops_working_tree_caption(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        write(&api, [("README.md", "dirty\n")]);
+        repo(sb, "lib");
+        repo(sb, "web");
+    });
+    cx.click("sessions.row.main");
+    cx.click("tree.changes");
+    wait_until(cx, |cx| cx.find("tree.clean").is_some());
+
+    assert!(painted(cx, "Working tree").is_empty());
+    assert!(painted(cx, "No changes").is_empty());
+    assert_eq!(label(cx, "tree.clean").as_deref(), Some("2 clean"));
+    assert_eq!(
+        cx.find("tree.clean").and_then(|e| e.expanded()),
+        Some(false)
+    );
+    assert_eq!(
+        cx.find(("tree.root.detail", 0usize))
+            .and_then(|e| e.label().map(String::from)),
+        Some("1".into())
+    );
+    assert!(cx.find(("tree.root", 1usize)).is_none());
+
+    let tip = hover_tooltip(cx, "tree.clean");
+    assert!(
+        tip.iter().any(|t| t.contains("lib") && t.contains("web")),
+        "{tip:?}"
+    );
+
+    // Expanding reveals clean roots without a "0" detail or "No changes" rows.
+    cx.click("tree.clean");
+    wait_until(cx, |cx| cx.find(("tree.root", 2usize)).is_some());
+    assert!(cx.find(("tree.root.detail", 1usize)).is_none());
+    assert!(cx.find(("tree.root.detail", 2usize)).is_none());
+    assert!(painted(cx, "No changes").is_empty());
+
+    // When no clean repos remain, the clean group row disappears.
+    for name in ["lib", "web"] {
+        let p = cx.sb.path(&format!("repos/{name}"));
+        write(&p, [("README.md", "dirty\n")]);
+        let path = p.display().to_string();
+        cx.update(|_, cx| invalidate::status(cx, &path).detach());
+    }
+    wait_until(cx, |cx| cx.find("tree.clean").is_none());
+}
+
+#[gpui_kit::test]
+fn changes_toolbar_is_slim_places_base_inline_when_wide_and_hides_compare_group(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open_app_with(cx, layout);
+    open_changes(cx);
+    let lib = cx.sb.repo("lib");
+    make_current(cx, &lib);
+
+    let bar = cx.find("changes.bar").unwrap().bounds();
+    assert_eq!(
+        bar.size.height,
+        ui::theme::control::height() + ui::space::XS
+    );
+    assert!(
+        !painted(cx, "Changes")
+            .iter()
+            .any(|t| t.path().contains(&ElementId::from("changes.bar"))),
+        "redundant Changes heading must be dropped"
+    );
+
+    cx.update(|w, cx| w.within("changes.mode").click(1usize, cx));
+    wait_until(cx, |cx| cx.find("changes.count").is_some());
+    assert!(cx.find(("changes.group", 0usize)).is_none());
+    assert_eq!(label(cx, "changes.count").as_deref(), Some("2 files"));
+    let mode = cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.within("changes.mode").find(1usize).bounds()
+    });
+    let base = cx.find("changes.base").unwrap().bounds();
+    let cnt = cx.find("changes.count").unwrap().bounds();
+    assert!((base.center().y - mode.center().y).abs() < px(2.));
+    assert!((cnt.center().y - mode.center().y).abs() < px(2.));
+
+    let tip = hover_tooltip(cx, "changes.count");
+    assert!(
+        tip.iter().any(|t| t == "Changes since origin/main"),
+        "{tip:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn disk_conflict_banner_is_one_row_with_tooltips_and_no_extra_diff_bar(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "app");
+        sb.commit(&r, "notes.txt", "base line\n", "init");
+    });
+    let root = cx.sb.path("repos/app");
+    let repo_path = root.display().to_string();
+    open(cx, &root, None, "notes.txt", Some(1));
+    shown(cx, "base line");
+    cx.input("draft ");
+    wait_until(cx, |cx| {
+        label(cx, "doc.file.notes.txt").is_some_and(|l| l.ends_with('•'))
+    });
+
+    write(&root, [("notes.txt", "disk line\n")]);
+    cx.update(|_, cx| invalidate::status(cx, &repo_path).detach());
+    wait_until(cx, |cx| cx.find("code.changed").is_some());
+
+    let banner = cx.find("code.changed").unwrap().bounds();
+    assert!(
+        banner.size.height <= ui::theme::control::height() + ui::space::XS + px(1.),
+        "single-row banner height: {:?}",
+        banner.size.height
+    );
+    for id in ["code.keep", "code.compare", "code.reload"] {
+        let b = cx.find(id).unwrap().bounds();
+        assert!((b.center().y - banner.center().y).abs() < px(2.), "{id}");
+    }
+    let keep_tip = hover_tooltip(cx, "code.keep");
+    assert!(
+        keep_tip.iter().any(|t| t.contains("overwrite")),
+        "{keep_tip:?}"
+    );
+    let reload_tip = hover_tooltip(cx, "code.reload");
+    assert!(
+        reload_tip.iter().any(|t| t.contains("Replace")),
+        "{reload_tip:?}"
+    );
+
+    // Narrow pane wraps the actions onto a second row so none clip past the right edge.
+    cx.simulate_resize(gpui_kit::size(px(420.), px(700.)));
+    settle(cx);
+    let narrow = cx.find("code.changed").unwrap().bounds();
+    assert!(narrow.size.height > banner.size.height);
+    for id in ["code.keep", "code.compare", "code.reload"] {
+        let b = cx.find(id).unwrap().bounds();
+        assert!(
+            b.right() <= narrow.right() + px(1.),
+            "{id}: {b:?} vs {narrow:?}"
+        );
+        assert!(
+            b.bottom() <= narrow.bottom() + px(1.),
+            "{id}: {b:?} vs {narrow:?}"
+        );
+    }
+    cx.simulate_resize(gpui_kit::size(px(1200.), px(800.)));
+    settle(cx);
+
+    cx.click("code.compare");
+    wait_until(cx, |cx| text(cx, "old", 1).is_some());
+    assert_eq!(label(cx, "code.diff").as_deref(), Some("Disk ↔ Draft"));
+    assert!(painted(cx, "Disk ↔ Draft").is_empty());
+    let hide_tip = hover_tooltip(cx, "code.compare");
+    assert!(
+        hide_tip.iter().any(|t| t.contains("Disk ↔ Draft")),
+        "{hide_tip:?}"
+    );
 }
