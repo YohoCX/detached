@@ -235,7 +235,12 @@ pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
             for input in &inputs {
                 if matches!(
                     input,
-                    On::Refs(_) | On::Tasks | On::Mission | On::Jira | On::JiraIssue(_)
+                    On::Refs(_)
+                        | On::Tasks
+                        | On::Mission
+                        | On::Jira
+                        | On::JiraIssue(_)
+                        | On::PluginLog
                 ) || input
                     .watch()
                     .is_some_and(|path| entry.paths.contains(&path))
@@ -247,16 +252,20 @@ pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     }
 }
 
-pub(crate) fn limits_changed(cx: &mut App) {
+pub(crate) fn publish_local(cx: &mut App, on: On) {
     resource::input(
         cx,
-        Input::Machine(&crate::calls::Machine::Local, On::Limits),
+        Input::Machine(&crate::calls::Machine::Local, on.clone()),
     );
     for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
         if let Some(feed) = &entry.feed {
-            (feed.emit)(On::Limits);
+            (feed.emit)(on.clone());
         }
     }
+}
+
+pub(crate) fn limits_changed(cx: &mut App) {
+    publish_local(cx, On::Limits);
 }
 
 pub(crate) fn process_definitions_changed(cx: &mut App, scope: &ScopeId, repo: &str) {

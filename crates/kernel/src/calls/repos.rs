@@ -154,6 +154,10 @@ pub(super) fn edit_branch(
 ) -> Task<Result<Reply>> {
     let scope = scope.clone();
     let path = repo.clone();
+    let created = match &edit {
+        BranchEdit::Create { name, start, .. } => Some((name.clone(), start.clone())),
+        _ => None,
+    };
     let done = if let BranchEdit::DeleteRemote { remote, name } = edit {
         Activity::global(cx).update(cx, |activity, cx| {
             activity.run_op_in(
@@ -197,6 +201,11 @@ pub(super) fn edit_branch(
     cx.spawn(async move |cx| {
         let result = done.await;
         let refreshed = cx.update(|cx| {
+            if result.is_ok()
+                && let Some((branch, start)) = created
+            {
+                crate::hooks::branch_created(&scope.workspace, &repo, &branch, &start, cx);
+            }
             invalidate::refs(cx, &scope, &repo);
             if Workspace::get(cx).repo_in(&scope, &repo).is_some() {
                 invalidate::status_in(cx, &scope, &repo)

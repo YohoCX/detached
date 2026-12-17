@@ -135,6 +135,38 @@ fn workspace_id(workspace: &str) -> Option<&str> {
     (!workspace.is_empty()).then_some(workspace)
 }
 
+pub fn log(
+    cx: &mut App,
+    scope: Scope,
+    plugin_scope: plugins::Scope,
+    id: String,
+) -> Entity<Resource<Vec<String>>> {
+    let key = format!("plugin-log:{plugin_scope:?}:{id}");
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![On::PluginLog, On::Plugins],
+        move |scope, cx| {
+            scope.query(
+                cx,
+                Call::PluginLog {
+                    scope: plugin_scope.clone(),
+                    id: id.clone(),
+                },
+                |reply| match reply {
+                    Reply::PluginLog(lines) => Ok(lines),
+                    _ => Err(invalid()),
+                },
+            )
+        },
+    )
+}
+
 pub fn rows(cx: &mut App, scope: Scope, tab: TabRef) -> Entity<Resource<Vec<Row>>> {
     let key = format!(
         "plugin-rows:{:?}",
@@ -340,6 +372,20 @@ fn apply_edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Reply> {
 
 pub(crate) fn read(core: &AppState, workspace: &str) -> Result<Reply> {
     plugins::list(core, workspace_id(workspace)).map(Reply::Plugins)
+}
+
+pub(crate) fn read_log(
+    core: &AppState,
+    workspace: &str,
+    scope: plugins::Scope,
+    id: &str,
+) -> Result<Reply> {
+    if let plugins::Scope::Workspace(ws) = &scope
+        && ws != workspace
+    {
+        return Err(invalid());
+    }
+    plugins::read_log(core, &scope, id).map(Reply::PluginLog)
 }
 
 pub(crate) fn read_rows(

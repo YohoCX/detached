@@ -5,12 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,20 @@ use crate::store::{self, Files, Links};
 pub const BLOCK: &str = "plugins";
 /// The most a plugin's folder holds, and a command prints.
 const MAX: u64 = 8 << 20;
+const LOG_MAX: usize = 256 << 10;
 const TICK: Duration = Duration::from_millis(50);
+
+pub const HOOK_EVENTS: &[&str] = &[
+    "session.started",
+    "session.waiting",
+    "session.finished",
+    "mr.opened",
+    "mr.merged",
+    "pipeline.failed",
+    "issue.transitioned",
+    "branch.created",
+    "council.finished",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +54,26 @@ pub struct Manifest {
     #[serde(default)]
     pub tabs: Vec<Tab>,
     pub worktree: Option<Worktree>,
+    #[serde(default)]
+    pub hooks: Vec<Hook>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hook {
+    pub id: String,
+    pub on: Vec<String>,
+    #[serde(default)]
+    pub branches: Vec<String>,
+    pub run: Vec<String>,
+}
+
+impl Hook {
+    pub fn matches(&self, event: &str, branch: Option<&str>) -> bool {
+        self.on.iter().any(|e| e == event)
+            && (self.branches.is_empty()
+                || branch.is_some_and(|b| self.branches.iter().any(|g| glob_match(g, b))))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,10 +123,11 @@ impl Manifest {
             .iter()
             .flat_map(|t| (t.source.iter().chain(&t.tui)).chain(t.actions.iter().map(|a| &a.run)))
             .chain(self.worktree.iter().flat_map(|w| [&w.install, &w.teardown]))
+            .chain(self.hooks.iter().map(|h| &h.run))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Scope {
     Global,
     Workspace(String),
@@ -131,6 +165,7 @@ pub enum Cmd<'a> {
     Tui(&'a str),
     Install,
     Teardown,
+    Hook(&'a str),
 }
 
 #[derive(Debug)]
@@ -393,6 +428,9 @@ pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
         fs::rename(old, dir)?;
         return Err(e);
     }
+    if let Ok(path) = log_path(state, &p.scope, &p.manifest.id) {
+        _ = fs::remove_file(path);
+    }
     Ok(())
 }
 
@@ -433,6 +471,11 @@ pub fn with_spec<T>(
             .transpose()?,
         Cmd::Install => m.worktree.map(|w| w.install),
         Cmd::Teardown => m.worktree.map(|w| w.teardown),
+        Cmd::Hook(h) => m
+            .hooks
+            .iter()
+            .find(|x| x.id == h)
+            .map(|h| expand_plugin_dir(&h.run, &dir)),
     };
     let argv = argv.ok_or_else(none)?;
     let env = env(state, matches!(cmd, Cmd::Tui(_)));
@@ -466,16 +509,46 @@ pub fn execute(
         }
         Proc::spawn(&spec)
     })?;
-    collect(process, cancel)
+    collect(process, None, None, cancel)
+}
+
+pub fn execute_hook(
+    state: &AppState,
+    p: &Plugin,
+    hook: &str,
+    cwd: &Path,
+    stdin: Vec<u8>,
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<Output> {
+    let process = with_spec(state, p, Cmd::Hook(hook), cwd, |spec| {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
+        Proc::spawn(&spec)
+    })?;
+    collect(process, Some(stdin), Some(timeout), cancel)
 }
 
 /// Runs `spec` with stdin closed to its exit, or until `cancel`; past `MAX` of stdout it is ended.
 pub fn run(spec: &proc::Spec, cancel: &Cancel) -> Result<Output> {
-    collect(Proc::spawn(spec)?, cancel)
+    collect(Proc::spawn(spec)?, None, None, cancel)
 }
 
-fn collect(mut p: Proc, cancel: &Cancel) -> Result<Output> {
-    drop(p.stdin.take());
+fn collect(
+    mut p: Proc,
+    stdin: Option<Vec<u8>>,
+    timeout: Option<Duration>,
+    cancel: &Cancel,
+) -> Result<Output> {
+    match (stdin, p.stdin.take()) {
+        (Some(input), Some(mut pipe)) => {
+            std::thread::spawn(move || {
+                _ = pipe.write_all(&input);
+            });
+        }
+        (_, pipe) => drop(pipe),
+    }
     let mut stdout = p.stdout.take().ok_or_else(|| other("No stdout"))?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -483,10 +556,13 @@ fn collect(mut p: Proc, cancel: &Cancel) -> Result<Output> {
         let read = (&mut stdout).take(MAX + 1).read_to_end(&mut out);
         _ = tx.send(read.map(|_| out));
     });
+    let deadline = timeout.map(|d| Instant::now() + d);
     let cancelled = || cancel.load(Ordering::SeqCst);
+    let timed_out = || deadline.is_some_and(|d| Instant::now() >= d);
     let read = loop {
         match rx.recv_timeout(TICK) {
             _ if cancelled() => break Err(Error::Cancelled),
+            _ if timed_out() => break Err(other("Plugin hook timed out")),
             Ok(read) => break read.map_err(Error::from),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break Err(other("No stdout")),
@@ -505,6 +581,10 @@ fn collect(mut p: Proc, cancel: &Cancel) -> Result<Output> {
             p.kill();
             return Err(Error::Cancelled);
         }
+        if timed_out() {
+            p.kill();
+            return Err(other("Plugin hook timed out"));
+        }
         if let Some(status) = p.wait(TICK) {
             break status;
         }
@@ -514,6 +594,88 @@ fn collect(mut p: Proc, cancel: &Cancel) -> Result<Output> {
         stderr: p.stderr_after_exit(),
         code: status.code(),
     })
+}
+
+pub struct HookRun<'a> {
+    pub event: &'a str,
+    pub hook: &'a str,
+    pub exit: Option<i32>,
+    pub duration_ms: u64,
+    pub detail: Option<&'a str>,
+}
+
+pub fn log_hook_run(
+    state: &AppState,
+    scope: &Scope,
+    plugin_id: &str,
+    run: HookRun<'_>,
+) -> Result<()> {
+    let ts = chrono::DateTime::from_timestamp(crate::os::now(), 0)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| "0".into());
+    let status = match run.exit {
+        Some(code) => format!("exit {code}"),
+        None => "failed".into(),
+    };
+    let line = match run.detail.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => format!(
+            "{ts}  {}  {}  {status}  {}ms  {d}",
+            run.event, run.hook, run.duration_ms
+        ),
+        None => format!(
+            "{ts}  {}  {}  {status}  {}ms",
+            run.event, run.hook, run.duration_ms
+        ),
+    };
+    append_log(state, scope, plugin_id, &line)
+}
+
+pub fn append_log(state: &AppState, scope: &Scope, plugin_id: &str, line: &str) -> Result<()> {
+    let path = log_path(state, scope, plugin_id)?;
+    let lock = state.locks.get(&path);
+    let _guard = lock.lock().unwrap();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut buf = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let clean = line.replace(['\r', '\n'], " ");
+    buf.extend_from_slice(clean.as_bytes());
+    buf.push(b'\n');
+    if buf.len() > LOG_MAX {
+        let drop_from = buf.len() - LOG_MAX;
+        let cut = buf[drop_from..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(drop_from, |i| drop_from + i + 1);
+        buf.drain(..cut);
+    }
+    store::atomic(&path, &buf)
+}
+
+pub fn read_log(state: &AppState, scope: &Scope, plugin_id: &str) -> Result<Vec<String>> {
+    let path = log_path(state, scope, plugin_id)?;
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(text.lines().map(String::from).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn log_path(state: &AppState, scope: &Scope, plugin_id: &str) -> Result<PathBuf> {
+    id(plugin_id)?;
+    let prefix = match scope {
+        Scope::Global => "global".to_string(),
+        Scope::Workspace(ws) => {
+            id(ws)?;
+            format!("ws-{ws}")
+        }
+    };
+    let dir = store::real_root(&state.cache_dir.join("plugins"))?;
+    Ok(dir.join(format!("{prefix}-{plugin_id}.log")))
 }
 
 fn other(why: impl Into<String>) -> Error {
@@ -642,9 +804,9 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
     let bad = |e: toml::de::Error| other(format!("plugin.toml: {}", e.message()));
     let raw: toml::Table = toml::from_str(text).map_err(bad)?;
     match raw.get("detached").and_then(toml::Value::as_integer) {
-        Some(1) => {}
-        Some(2..) => return Err(other("This plugin needs a newer Detached")),
-        _ => return Err(other("plugin.toml needs detached = 1")),
+        Some(1 | 2) => {}
+        Some(3..) => return Err(other("This plugin needs a newer Detached")),
+        _ => return Err(other("plugin.toml needs detached = 1 or 2")),
     }
     let m: Manifest = toml::from_str(text).map_err(bad)?;
     if let Some(profile) = m.worktree.as_ref().and_then(|w| w.profile.as_deref()) {
@@ -672,6 +834,24 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
             id(&a.id)?;
             if !actions.insert(&a.id) {
                 return Err(other(format!("Tab {} has two actions {}", t.id, a.id)));
+            }
+        }
+    }
+    if m.detached < 2 && !m.hooks.is_empty() {
+        return Err(other("Hooks need detached = 2"));
+    }
+    let mut hooks = BTreeSet::new();
+    for h in &m.hooks {
+        id(&h.id)?;
+        if !hooks.insert(&h.id) {
+            return Err(other(format!("Two hooks are {}", h.id)));
+        }
+        if h.on.is_empty() {
+            return Err(other(format!("Hook {} needs at least one event", h.id)));
+        }
+        for ev in &h.on {
+            if !HOOK_EVENTS.contains(&ev.as_str()) {
+                return Err(other(format!("Hook {}: unknown event {ev}", h.id)));
             }
         }
     }
@@ -705,6 +885,43 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         }
     }
     Ok(m)
+}
+
+fn expand_plugin_dir(run: &[String], dir: &Path) -> Vec<String> {
+    let dir = dir.to_string_lossy();
+    let mut argv = Vec::with_capacity(run.len());
+    if let Some((first, rest)) = run.split_first() {
+        argv.push(first.clone());
+        argv.extend(rest.iter().map(|a| a.replace("{plugin_dir}", &dir)));
+    }
+    argv
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut back) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            back = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            back += 1;
+            ti = back;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 fn id(id: &str) -> Result<()> {
@@ -962,6 +1179,7 @@ mod tests {
             description: "Databases of pg-dev.".into(),
             version: "0.1.0".into(),
             worktree: None,
+            hooks: vec![],
             themes: vec!["themes/dusk.json".into()],
             tabs: vec![
                 Tab {
@@ -997,7 +1215,7 @@ mod tests {
         };
         let refused = [
             (format!("{HEAD}colour = 1"), "unknown field `colour`"),
-            (HEAD.replace("= 1", "= 2"), "needs a newer Detached"),
+            (HEAD.replace("= 1", "= 3"), "needs a newer Detached"),
             (HEAD.replace("detached = 1\n", ""), "needs detached = 1"),
             (
                 HEAD.replace("\"p\"", "\"Bad_Id\""),
@@ -1486,5 +1704,151 @@ mod tests {
         assert_eq!(block(&sb)["global"], json!({}));
         assert!(src.join("plugin.toml").is_file());
         assert!(list(&sb.state, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hooks_manifest_validation_consent_globs_stdin_timeout_and_log() {
+        const V2: &str = "detached = 2\nid = \"p\"\nname = \"P\"\n";
+        let valid_toml = format!(
+            "{V2}[[hooks]]\nid = \"red-ci\"\non = [\"pipeline.failed\", \"mr.merged\"]\nbranches = [\"main\", \"release/*\"]\nrun = [\"pg-dev\", \"hook\", \"{{plugin_dir}}/events.jsonl\"]\n"
+        );
+        let m = parse(&valid_toml, &[]).unwrap();
+        assert_eq!(m.detached, 2);
+        assert_eq!(m.hooks.len(), 1);
+        let h = &m.hooks[0];
+        assert!(h.matches("pipeline.failed", Some("main")));
+        assert!(h.matches("pipeline.failed", Some("release/1.0")));
+        assert!(!h.matches("pipeline.failed", Some("feat/x")));
+        assert!(!h.matches("pipeline.failed", None));
+        assert!(!h.matches("mr.opened", Some("main")));
+        assert!(m.commands().count() == 1);
+
+        let refused = [
+            (
+                format!("{HEAD}[[hooks]]\nid = \"h\"\non = [\"mr.opened\"]\nrun = [\"pg-dev\"]\n"),
+                "Hooks need detached = 2",
+            ),
+            (
+                format!("{V2}[[hooks]]\nid = \"h\"\non = []\nrun = [\"pg-dev\"]\n"),
+                "needs at least one event",
+            ),
+            (
+                format!("{V2}[[hooks]]\nid = \"h\"\non = [\"bogus.event\"]\nrun = [\"pg-dev\"]\n"),
+                "unknown event bogus.event",
+            ),
+            (
+                format!(
+                    "{V2}[[hooks]]\nid = \"h\"\non = [\"mr.opened\"]\nrun = [\"pg-dev\"]\n[[hooks]]\nid = \"h\"\non = [\"mr.merged\"]\nrun = [\"pg-dev\"]\n"
+                ),
+                "Two hooks are h",
+            ),
+            (
+                format!("{V2}[[hooks]]\nid = \"h\"\non = [\"mr.opened\"]\nrun = []\n"),
+                "A command is empty",
+            ),
+        ];
+        for (toml, why) in refused {
+            let got = err(parse(&toml, &[]));
+            assert!(got.contains(why), "{toml}\n{got}");
+        }
+
+        let sb = Sandbox::new();
+        let bin = sb.path("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::copy(
+            crate::testutil::fake_hook(),
+            bin.join(format!("fake-hook{EXE_SUFFIX}")),
+        )
+        .unwrap();
+        sb.state.env.write().unwrap().path = bin.display().to_string();
+        let src = sb.path("src/hooker");
+        let events = sb.path("events.jsonl");
+        put(&src.join("reply.json"), r#"{"notice":{"title":"ok"}}"#);
+        put(
+            &src.join("plugin.toml"),
+            &format!(
+                r#"detached = 2
+id = "hooker"
+name = "Hooker"
+[[hooks]]
+id = "ci"
+on = ["pipeline.failed"]
+run = ["fake-hook", "record", {:?}, "{{plugin_dir}}/reply.json"]
+[[hooks]]
+id = "slow"
+on = ["mr.opened"]
+run = ["fake-hook", "sleep"]
+"#,
+                events.display().to_string()
+            ),
+        );
+        let installed = install(&sb.state, &src, &Scope::Global).unwrap();
+        set_on(&sb.state, &installed, true).unwrap();
+        let pending = find(&sb, None, &Scope::Global, "hooker");
+        assert_eq!(pending.state, State::Consent);
+        assert!(
+            execute_hook(
+                &sb.state,
+                &pending,
+                "ci",
+                sb.dir.path(),
+                b"{}".to_vec(),
+                Duration::from_secs(5),
+                &Cancel::default(),
+            )
+            .is_err()
+        );
+        accept(&sb.state, &pending).unwrap();
+        let on = find(&sb, None, &Scope::Global, "hooker");
+        assert_eq!(on.state, State::On);
+
+        let out = execute_hook(
+            &sb.state,
+            &on,
+            "ci",
+            sb.dir.path(),
+            b"{\"event\":\"pipeline.failed\"}".to_vec(),
+            Duration::from_secs(5),
+            &Cancel::default(),
+        )
+        .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            r#"{"notice":{"title":"ok"}}"#
+        );
+        let recorded = fs::read_to_string(&events).unwrap();
+        assert_eq!(recorded.trim(), r#"{"event":"pipeline.failed"}"#);
+
+        let timed = execute_hook(
+            &sb.state,
+            &on,
+            "slow",
+            sb.dir.path(),
+            b"{}".to_vec(),
+            Duration::from_millis(150),
+            &Cancel::default(),
+        );
+        assert!(err(timed).contains("timed out"));
+
+        append_log(&sb.state, &Scope::Global, "hooker", "line 1").unwrap();
+        append_log(&sb.state, &Scope::Global, "hooker", "line 2").unwrap();
+        assert_eq!(
+            read_log(&sb.state, &Scope::Global, "hooker").unwrap(),
+            vec!["line 1", "line 2"]
+        );
+
+        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/plugins/slack-ci")
+            .canonicalize()
+            .unwrap();
+        let (files, links) = store::read(&example, false).unwrap();
+        let m = manifest(&files, &links).unwrap();
+        assert_eq!(m.detached, 2);
+        assert_eq!(m.id, "slack-ci");
+        assert_eq!(m.hooks.len(), 1);
+        assert_eq!(m.hooks[0].id, "red-ci");
+        assert!(m.hooks[0].matches("pipeline.failed", Some("release/0.9")));
+        assert!(!m.hooks[0].matches("pipeline.failed", Some("feat/x")));
     }
 }

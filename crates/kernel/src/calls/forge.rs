@@ -399,7 +399,12 @@ pub(super) fn create(
     });
     cx.spawn(async move |cx| {
         let result = done.await;
-        cx.update(|cx| invalidate::publish(cx, &scope, [On::Mrs(repo)].into()));
+        cx.update(|cx| {
+            if let Ok(mr) = &result {
+                crate::hooks::mr_opened(&scope.workspace, &repo, mr, cx);
+            }
+            invalidate::publish(cx, &scope, [On::Mrs(repo)].into());
+        });
         result.map(|mr| Reply::MrCreated(Box::new(mr)))
     })
 }
@@ -412,9 +417,19 @@ pub(super) fn edit(
 ) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
     let (path, scope) = (repo.clone(), scope.clone());
+    let merged = match &edit {
+        ForgeEdit::Review {
+            project,
+            number,
+            action: MrAction::Merge {
+                auto_merge: false, ..
+            },
+        } => Some((project.clone(), *number)),
+        _ => None,
+    };
     let on = match &edit {
-        ForgeEdit::Review { .. } => On::Mrs(repo),
-        _ => On::Pipelines(repo),
+        ForgeEdit::Review { .. } => On::Mrs(repo.clone()),
+        _ => On::Pipelines(repo.clone()),
     };
     let done = blocking::run(cx, move || match edit {
         ForgeEdit::Review {
@@ -436,7 +451,14 @@ pub(super) fn edit(
     });
     cx.spawn(async move |cx| {
         let result = done.await;
-        cx.update(|cx| invalidate::publish(cx, &scope, [on].into()));
+        cx.update(|cx| {
+            if result.is_ok()
+                && let Some((project, number)) = merged
+            {
+                crate::hooks::mr_merged(&scope.workspace, &repo, &project, number, cx);
+            }
+            invalidate::publish(cx, &scope, [on].into());
+        });
         result.map(|()| Reply::Written)
     })
 }

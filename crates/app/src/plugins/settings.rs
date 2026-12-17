@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use detached_core::error::{Error, Result};
@@ -14,7 +15,8 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
-use ui::page::{button, card, error, item, item_actions, layout, muted, tag};
+use ui::page::{button, card, error, item, item_actions, labeled, layout, muted, tag};
+use ui::theme::{radius, space, text, theme};
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     let scope = Workspace::get(cx).scope().clone();
@@ -22,6 +24,7 @@ pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page {
         ws,
         list: Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
+        logs: HashMap::new(),
         scope,
         source: None,
         path: cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path on host")),
@@ -37,6 +40,7 @@ struct Page {
     path: Entity<InputState>,
     ws: Option<String>,
     list: Interest<Vec<Plugin>>,
+    logs: HashMap<(Scope, String), Interest<Vec<String>>>,
     busy: bool,
     error: Option<String>,
 }
@@ -210,8 +214,20 @@ impl Page {
         } else {
             "the host"
         };
+        let hooks = if plugin.manifest.hooks.is_empty() {
+            String::new()
+        } else {
+            let list = plugin
+                .manifest
+                .hooks
+                .iter()
+                .map(|h| format!("{}: {}", h.id, h.on.join(", ")))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("\n\nHooks:\n{list}")
+        };
         let detail = format!(
-            "{} ({}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}\n\nPrograms on PATH can change independently of these files.",
+            "{} ({}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}{hooks}\n\nPrograms on PATH can change independently of these files.",
             plugin.manifest.id,
             match plugin.scope {
                 Scope::Global => "global",
@@ -263,6 +279,7 @@ impl Page {
                     usize::from(p.manifest.worktree.is_some()),
                     "worktree provider",
                 ),
+                (p.manifest.hooks.len(), "hook"),
             ];
             let mut about = vec![p.manifest.description.clone(), p.manifest.version.clone()];
             about.extend(
@@ -358,7 +375,99 @@ impl Page {
                     .into_any_element(),
                 );
             }
-            rows.push(item_actions(row, actions).into_any_element());
+            let log_key = (p.scope.clone(), p.manifest.id.clone());
+            let showing_log = self.logs.contains_key(&log_key);
+            if !p.manifest.hooks.is_empty() || showing_log {
+                let key = log_key.clone();
+                actions.push(
+                    button(
+                        id("logs"),
+                        if showing_log { "Hide logs" } else { "Logs" },
+                        !self.busy,
+                        cx,
+                        move |page, _, cx| {
+                            if page.logs.remove(&key).is_none() {
+                                let res = kernel::plugins::log(
+                                    cx,
+                                    page.scope.clone(),
+                                    key.0.clone(),
+                                    key.1.clone(),
+                                );
+                                page.logs.insert(key.clone(), Interest::view(res, cx));
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .into_any_element(),
+                );
+            }
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(item_actions(row, actions));
+            if !p.manifest.hooks.is_empty() {
+                let t = theme(cx);
+                let hooks = div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .px(space::LG)
+                    .pb(space::MD)
+                    .children(p.manifest.hooks.iter().map(|h| {
+                        let mut label = format!("{} · {}", h.id, h.on.join(", "));
+                        if !h.branches.is_empty() {
+                            label.push_str(&format!(" ({})", h.branches.join(", ")));
+                        }
+                        labeled(
+                            SharedString::from(format!("plugins.hook.{}.{}", p.manifest.id, h.id)),
+                            label,
+                        )
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                    }));
+                block = block.child(hooks);
+            }
+            if let Some(log) = self.logs.get(&log_key) {
+                let t = theme(cx);
+                let log = log.read(cx);
+                let mut box_ = div()
+                    .mx(space::LG)
+                    .mb(space::MD)
+                    .p(space::SM)
+                    .rounded(radius::ITEM)
+                    .bg(t.code_block_bg)
+                    .border_1()
+                    .border_color(t.line)
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .font_family(ui::theme::mono(cx))
+                    .text_size(text::small())
+                    .text_color(t.muted);
+                if let Some(err) = &log.error {
+                    box_ = box_.child(div().text_color(t.error).child(err.clone()));
+                } else if log.loading() && log.value.is_none() {
+                    box_ = box_.child("Loading…");
+                } else {
+                    let lines = log.value.as_deref().unwrap_or(&[]);
+                    if lines.is_empty() {
+                        box_ = box_.child(labeled(
+                            SharedString::from(format!("plugins.log.{}.empty", p.manifest.id)),
+                            "No hook runs yet",
+                        ));
+                    } else {
+                        for (i, line) in lines.iter().rev().take(20).enumerate() {
+                            box_ = box_.child(labeled(
+                                SharedString::from(format!("plugins.log.{}.{i}", p.manifest.id)),
+                                line.clone(),
+                            ));
+                        }
+                    }
+                }
+                block = block.child(box_);
+            }
+            rows.push(block.into_any_element());
         }
         if rows.is_empty() {
             rows.push(

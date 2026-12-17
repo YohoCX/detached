@@ -1,0 +1,38 @@
+//! A scripted hook binary for tests: `record <log> [reply]` appends stdin JSON to `<log>` and
+//! prints `<reply>` (as file contents when it exists, else literally); `sleep` blocks until killed.
+
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::exit;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("record") => {
+            let mut input = String::new();
+            let _ = std::io::stdin().read_to_string(&mut input);
+            if let Some(log) = args.get(1) {
+                let mut f = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(PathBuf::from(log))
+                    .unwrap();
+                writeln!(f, "{}", input.trim()).unwrap();
+            }
+            if let Some(reply) = args.get(2) {
+                match fs::read_to_string(reply) {
+                    Ok(text) => print!("{text}"),
+                    Err(_) => print!("{reply}"),
+                }
+            }
+        }
+        Some("sleep") => loop {
+            std::thread::park();
+        },
+        _ => {
+            eprintln!("fake-hook: unknown command {args:?}");
+            exit(2);
+        }
+    }
+}

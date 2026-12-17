@@ -15,6 +15,7 @@ pub mod doc;
 pub mod docs;
 pub mod finish;
 pub mod forge;
+pub mod hooks;
 pub mod host;
 pub mod inbox;
 pub mod invalidate;
@@ -88,6 +89,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     session::init(cx);
     chat::init(cx);
     inbox::init(cx);
+    hooks::init(cx);
     council::live::init(cx);
     invalidate::init(cx);
     workspace::init(cx);

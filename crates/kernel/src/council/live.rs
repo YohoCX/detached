@@ -1728,6 +1728,16 @@ impl Council {
                 p.emit(Event::RunEnded(end), cx);
                 p.phase = Phase::Ended;
                 p.tell(cx);
+                if p.scope.is_local() {
+                    crate::hooks::council_finished(
+                        &p.scope.workspace,
+                        &p.repo,
+                        &p.run,
+                        &p.title(),
+                        &p.state,
+                        cx,
+                    );
+                }
                 // Dropped last, after the record's writes: it holds the untrusted root's lock.
                 p.release(cx);
             })

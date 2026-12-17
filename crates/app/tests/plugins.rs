@@ -547,3 +547,67 @@ tui = ["definitely-missing-tui-bin"]
         Some(api)
     );
 }
+
+#[gpui_kit::test]
+fn a_plugin_with_hooks_lists_them_and_shows_its_log_on_settings_plugins(cx: &mut TestAppContext) {
+    use detached_core::plugins::{self, Scope};
+
+    let mut app = open_app_with(cx, |sb| {
+        fixture(sb);
+        let dir = sb.path("ci-hook");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            r#"detached = 2
+id = "ci-hook"
+name = "CI Hook"
+
+[[hooks]]
+id = "red-ci"
+on = ["pipeline.failed", "mr.merged"]
+branches = ["main", "release/*"]
+run = ["pg-dev", "hook"]
+"#,
+        )
+        .unwrap();
+        let installed = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
+        plugins::set_on(&sb.state, &installed, true).unwrap();
+        plugins::accept(&sb.state, &installed).unwrap();
+        plugins::log_hook_run(
+            &sb.state,
+            &Scope::Global,
+            "ci-hook",
+            plugins::HookRun {
+                event: "pipeline.failed",
+                hook: "red-ci",
+                exit: Some(0),
+                duration_ms: 42,
+                detail: None,
+            },
+        )
+        .unwrap();
+    });
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.hook.ci-hook.red-ci").is_some()
+    });
+    assert_eq!(
+        app.find("plugins.hook.ci-hook.red-ci").unwrap().label(),
+        Some("red-ci · pipeline.failed, mr.merged (main, release/*)")
+    );
+    app.click("plugins.logs.ci-hook");
+    wait_until(&mut app, |cx| cx.find("plugins.log.ci-hook.0").is_some());
+    let line = app
+        .find("plugins.log.ci-hook.0")
+        .unwrap()
+        .label()
+        .unwrap()
+        .to_string();
+    assert!(
+        line.contains("pipeline.failed")
+            && line.contains("red-ci")
+            && line.contains("exit 0")
+            && line.contains("42ms"),
+        "{line}"
+    );
+}

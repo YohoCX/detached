@@ -31,6 +31,7 @@ pub type When<T> = fn(Option<&T>) -> bool;
 pub enum On {
     ChatHistory,
     Plugins,
+    PluginLog,
     Skills,
     CouncilHistory(String),
     Limits,
@@ -72,6 +73,7 @@ impl On {
             | Self::CouncilHistory(_)
             | Self::Refs(_)
             | Self::Plugins
+            | Self::PluginLog
             | Self::Skills
             | Self::Limits
             | Self::Tasks
