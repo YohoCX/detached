@@ -146,6 +146,33 @@ pub const ACTIONS: &[Action] = &[
     a("tour.welcome", "Show welcome tour", Group::View),
     a("tour.whatsNew", "What's new", Group::View),
     a("panel.jira", "Jira", Group::View),
+    a(
+        "jira.board.up",
+        "Previous Card on Jira Board",
+        Group::Navigate,
+    ),
+    a(
+        "jira.board.down",
+        "Next Card on Jira Board",
+        Group::Navigate,
+    ),
+    a(
+        "jira.board.left",
+        "Previous Column on Jira Board",
+        Group::Navigate,
+    ),
+    a(
+        "jira.board.right",
+        "Next Column on Jira Board",
+        Group::Navigate,
+    ),
+    a(
+        "jira.board.open",
+        "Open Selected Jira Card",
+        Group::Navigate,
+    ),
+    a("jira.board.moveLeft", "Move Jira Card Left", Group::Vcs),
+    a("jira.board.moveRight", "Move Jira Card Right", Group::Vcs),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

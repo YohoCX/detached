@@ -53,7 +53,7 @@ pub use forge::{
 };
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
-pub use jira::{JiraEdit, JiraIssueDetail, JiraRead, JiraView};
+pub use jira::{JiraBoards, JiraEdit, JiraIssueDetail, JiraRead, JiraView};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
 pub use review::{FindingRef, FixAction};
 pub use settings::{SettingsEdit, SettingsPage};

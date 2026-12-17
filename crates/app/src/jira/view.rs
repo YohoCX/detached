@@ -14,15 +14,18 @@ use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
 use kernel::jira as kernel_jira;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
+use kernel::ui_state;
 use kernel::workspace::Workspace;
 use render::{Markdown, MarkdownOptions};
 use ui::key_hints::HintClick;
 use ui::{self, DrawnMenu, Icon, radius, space, text, theme, theme::mono};
 
+use super::board::{BoardState, VIEW_STATE_KEY};
 use super::{
     apply_transition, ask_agent_for_issue, create_branch_for_issue, new_session_for_issue,
     open_as_tab, open_in_browser, start_mission_for_issue, status_bg, status_color,
 };
+use crate::actions::{self, Group, Registration};
 use crate::settings;
 use crate::util::{ago, now};
 
@@ -30,21 +33,30 @@ const PAGE_SIZE: u32 = 50;
 
 type DetailKey = (ScopeId, Option<String>, String);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ViewMode {
+    List,
+    Board,
+}
+
 pub struct JiraView {
-    scope: Scope,
-    account_id: Option<String>,
+    pub(super) scope: Scope,
+    pub(super) account_id: Option<String>,
+    pub(super) mode: ViewMode,
     jql_input: Entity<InputState>,
-    active_jql: String,
+    pub(super) active_jql: String,
     start_at: u32,
     page_token: Option<String>,
     page_history: Vec<(u32, Option<String>)>,
     search: Option<(Interest<JiraSearchPage>, Subscription)>,
-    selected_key: Option<String>,
-    detail: Option<(DetailKey, Interest<JiraIssueDetail>)>,
+    pub(super) selected_key: Option<String>,
+    pub(super) detail: Option<(DetailKey, Interest<JiraIssueDetail>)>,
     description_md: Option<(String, Entity<Markdown>)>,
     comment_mds: Vec<(String, Entity<Markdown>)>,
-    focus: FocusHandle,
+    pub(super) board: BoardState,
+    pub(super) focus: FocusHandle,
     in_overlay: bool,
+    _actions: Vec<Registration>,
     _settings: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -63,6 +75,11 @@ impl JiraView {
                 .default_value(DEFAULT_JQL)
         });
         let focus = cx.focus_handle().tab_stop(true);
+        let mode = match ui_state::get::<String>(VIEW_STATE_KEY, cx).as_deref() {
+            Some("board") => ViewMode::Board,
+            _ => ViewMode::List,
+        };
+        let board = BoardState::new(initial_key.is_some() && mode == ViewMode::Board, window, cx);
         let subscriptions = vec![
             Workspace::observe(cx, |this, cx| this.sync(cx)),
             cx.subscribe_in(&jql_input, window, |this, _, e: &InputEvent, _, cx| {
@@ -70,13 +87,18 @@ impl JiraView {
                     this.run_jql(cx);
                 }
             }),
+            cx.on_focus_in(&board.focus, window, |this, _, cx| {
+                actions::raise(&this._actions, cx);
+            }),
         ];
         let scope = Workspace::get(cx).scope().clone();
         let _settings = Settings::entity_in(cx, scope.id())
             .map(|e| cx.observe(&e, |this, _, cx| this.sync(cx)));
+        let _actions = Self::register_board_actions(cx);
         let mut this = Self {
             scope,
             account_id: initial_account,
+            mode,
             jql_input,
             active_jql: DEFAULT_JQL.to_string(),
             start_at: 0,
@@ -87,8 +109,10 @@ impl JiraView {
             detail: None,
             description_md: None,
             comment_mds: Vec::new(),
+            board,
             focus,
             in_overlay,
+            _actions,
             _settings,
             _subscriptions: subscriptions,
         };
@@ -96,11 +120,98 @@ impl JiraView {
         this
     }
 
-    pub(super) fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+    fn register_board_actions(cx: &mut Context<Self>) -> Vec<Registration> {
+        let on_board = |view: gpui_kit::WeakEntity<Self>| {
+            move |window: Option<&Window>, cx: &App| {
+                view.upgrade().is_some_and(|v| {
+                    let this = v.read(cx);
+                    if this.mode != ViewMode::Board || this.board.pending_choice.is_some() {
+                        return false;
+                    }
+                    window.is_none_or(|w| this.board.focus.contains_focused(w, cx))
+                })
+            }
+        };
+        let reg = |id: &'static str,
+                   title: &'static str,
+                   group: Group,
+                   f: fn(&mut Self, &mut Window, &mut Context<Self>),
+                   cx: &mut Context<Self>| {
+            let weak = cx.weak_entity();
+            let avail = on_board(weak.clone());
+            actions::register_with_context(cx, id, title, group, avail, move |w, cx| {
+                weak.update(cx, |this, cx| {
+                    if this.mode == ViewMode::Board
+                        && this.board.pending_choice.is_none()
+                        && this.board.focus.contains_focused(w, cx)
+                    {
+                        f(this, w, cx);
+                    }
+                })
+                .ok();
+            })
+        };
+        vec![
+            reg(
+                "jira.board.up",
+                "Previous Card on Jira Board",
+                Group::Navigate,
+                |this, _, cx| this.board_step_card(-1, cx),
+                cx,
+            ),
+            reg(
+                "jira.board.down",
+                "Next Card on Jira Board",
+                Group::Navigate,
+                |this, _, cx| this.board_step_card(1, cx),
+                cx,
+            ),
+            reg(
+                "jira.board.left",
+                "Previous Column on Jira Board",
+                Group::Navigate,
+                |this, _, cx| this.board_step_column(-1, cx),
+                cx,
+            ),
+            reg(
+                "jira.board.right",
+                "Next Column on Jira Board",
+                Group::Navigate,
+                |this, _, cx| this.board_step_column(1, cx),
+                cx,
+            ),
+            reg(
+                "jira.board.open",
+                "Open Selected Jira Card",
+                Group::Navigate,
+                |this, _, cx| this.board_open_selected(cx),
+                cx,
+            ),
+            reg(
+                "jira.board.moveLeft",
+                "Move Jira Card Left",
+                Group::Vcs,
+                |this, w, cx| this.board_move_selected(-1, w, cx),
+                cx,
+            ),
+            reg(
+                "jira.board.moveRight",
+                "Move Jira Card Right",
+                Group::Vcs,
+                |this, w, cx| this.board_move_selected(1, w, cx),
+                cx,
+            ),
+        ]
     }
 
-    fn accounts(&self, cx: &App) -> Vec<JiraAccount> {
+    pub(super) fn focus_handle(&self) -> FocusHandle {
+        match self.mode {
+            ViewMode::Board => self.board.focus.clone(),
+            ViewMode::List => self.focus.clone(),
+        }
+    }
+
+    pub(super) fn accounts(&self, cx: &App) -> Vec<JiraAccount> {
         Settings::in_scope(cx, self.scope.id())
             .map(|s| jira::config_from(s).accounts)
             .unwrap_or_default()
@@ -134,6 +245,7 @@ impl JiraView {
         if accounts.is_empty() {
             self.search = None;
             self.detail = None;
+            self.board.reset_account();
             self.reset_page();
             cx.notify();
             return;
@@ -142,11 +254,15 @@ impl JiraView {
             if scope_changed || account_changed {
                 self.reset_page();
                 self.detail = None;
+                self.board.reset_account();
             }
             self.watch_search(cx);
             if let Some(key) = self.selected_key.clone() {
                 self.watch_detail(key, cx);
             }
+        }
+        if self.mode == ViewMode::Board {
+            self.ensure_board_loaded(cx);
         }
         cx.notify();
     }
@@ -165,13 +281,14 @@ impl JiraView {
             self.page_token.clone(),
         );
         let watch = cx.observe(&res, |this, res, cx| {
-            if this.selected_key.is_none()
+            if this.mode == ViewMode::List
+                && this.selected_key.is_none()
                 && let Some(first) = res.read(cx).value.as_ref().and_then(|p| p.issues.first())
             {
                 this.watch_detail(first.key.clone(), cx);
             }
         });
-        let first = (self.selected_key.is_none())
+        let first = (self.mode == ViewMode::List && self.selected_key.is_none())
             .then(|| {
                 res.read(cx)
                     .value
@@ -186,7 +303,7 @@ impl JiraView {
         }
     }
 
-    fn watch_detail(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(super) fn watch_detail(&mut self, key: String, cx: &mut Context<Self>) {
         self.selected_key = Some(key.clone());
         if self.accounts(cx).is_empty() {
             self.detail = None;
@@ -216,19 +333,28 @@ impl JiraView {
         };
         self.reset_page();
         self.watch_search(cx);
+        if self.board.selected_board_id.is_none() && self.board.data.is_some() {
+            self.watch_board_data(None, cx);
+        }
         cx.notify();
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some((search, _)) = &self.search {
             search.refresh(cx);
+        }
+        if let Some((boards, _)) = &self.board.boards {
+            boards.refresh(cx);
+        }
+        if let Some((data, _)) = &self.board.data {
+            data.refresh(cx);
         }
         if let Some((_, detail)) = &self.detail {
             detail.refresh(cx);
         }
     }
 
-    fn issues(&self, cx: &App) -> Vec<JiraIssue> {
+    pub(super) fn issues(&self, cx: &App) -> Vec<JiraIssue> {
         self.search
             .as_ref()
             .and_then(|(s, _)| s.read(cx).value.as_ref())
@@ -253,10 +379,55 @@ impl JiraView {
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.jql_input.focus_handle(cx).contains_focused(window, cx) {
+        if self.board.pending_choice.is_some() {
+            if e.keystroke.key == "escape" {
+                self.board.pending_choice = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        if self.jql_input.focus_handle(cx).contains_focused(window, cx)
+            || self
+                .board
+                .filter_input
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        {
             return;
         }
         if e.keystroke.modifiers.modified() {
+            return;
+        }
+        if self.mode == ViewMode::Board {
+            match e.keystroke.key.as_str() {
+                "r" => {
+                    self.refresh(cx);
+                    cx.stop_propagation();
+                }
+                "/" => {
+                    self.board
+                        .filter_input
+                        .update(cx, |s, cx| s.focus(window, cx));
+                    cx.stop_propagation();
+                }
+                "o" => {
+                    let url = self
+                        .selected_key
+                        .as_deref()
+                        .and_then(|key| {
+                            self.board_data(cx)
+                                .and_then(|d| d.issues.into_iter().find(|i| i.key == key))
+                                .map(|i| i.web_url)
+                        })
+                        .or_else(|| self.current_detail(cx).map(|d| d.issue.web_url));
+                    if let Some(url) = url {
+                        open_in_browser(url, cx);
+                        cx.stop_propagation();
+                    }
+                }
+                _ => {}
+            }
             return;
         }
         match e.keystroke.key.as_str() {
@@ -374,7 +545,11 @@ impl JiraView {
                             this.reset_page();
                             this.detail = None;
                             this.selected_key = None;
+                            this.board.reset_account();
                             this.watch_search(cx);
+                            if this.mode == ViewMode::Board {
+                                this.ensure_board_loaded(cx);
+                            }
                             cx.notify();
                         });
                     })
@@ -385,6 +560,53 @@ impl JiraView {
         });
         let selected_for_tab = self.selected_key.clone();
         let account_for_tab = self.account_id.clone();
+        let mode_view = cx.entity();
+        let mode_switch = (!accounts.is_empty()).then(|| {
+            ui::segmented(
+                "jira.mode",
+                &[(ViewMode::List, "List"), (ViewMode::Board, "Board")],
+                self.mode,
+                move |next, window, cx| {
+                    mode_view.update(cx, |this, cx| this.set_mode(next, window, cx));
+                },
+                cx,
+            )
+            .test_support()
+        });
+        let middle: AnyElement = if self.mode == ViewMode::Board && !accounts.is_empty() {
+            self.render_board_header_controls(window, cx)
+        } else {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .capture_action(cx.listener(|this, _: &InputEnter, _, cx| {
+                            this.run_jql(cx);
+                            cx.stop_propagation();
+                        }))
+                        .child(Input::new(&self.jql_input).id("jira.jql").small())
+                        .child(ui::anchor("jira.jql")),
+                )
+                .child(
+                    ui::button("jira.search", "Search", cx)
+                        .test_support()
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.run_jql(cx))),
+                )
+                .child(
+                    ui::icon_button("jira.refresh", Icon::Refresh, cx)
+                        .test_support()
+                        .tooltip(|w, cx| Tooltip::new("Refresh").build(w, cx))
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                )
+                .into_any_element()
+        };
         ui::band(div(), cx)
             .flex()
             .flex_none()
@@ -400,30 +622,9 @@ impl JiraView {
                     .text_color(t.fg)
                     .child("Jira"),
             )
+            .children(mode_switch)
             .children(account_picker)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .capture_action(cx.listener(|this, _: &InputEnter, _, cx| {
-                        this.run_jql(cx);
-                        cx.stop_propagation();
-                    }))
-                    .child(Input::new(&self.jql_input).id("jira.jql").small())
-                    .child(ui::anchor("jira.jql")),
-            )
-            .child(
-                ui::button("jira.search", "Search", cx)
-                    .test_support()
-                    .on_hint_click(cx.listener(|this, _, _, cx| this.run_jql(cx))),
-            )
-            .child(
-                ui::icon_button("jira.refresh", Icon::Refresh, cx)
-                    .test_support()
-                    .tooltip(|w, cx| Tooltip::new("Refresh").build(w, cx))
-                    .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
+            .child(middle)
             .when(self.in_overlay, |d| {
                 d.child(
                     ui::quiet_button("jira.openTab", "Open as tab", cx)
@@ -657,7 +858,11 @@ impl JiraView {
             .into_any_element()
     }
 
-    fn render_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_detail(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let Some(((_, _, key), detail_res)) = &self.detail else {
             return div()
@@ -951,6 +1156,8 @@ impl Render for JiraView {
                         }),
                 )
                 .into_any_element()
+        } else if self.mode == ViewMode::Board {
+            self.render_board(window, cx)
         } else {
             let list = self.render_list(cx);
             let detail = self.render_detail(window, cx);

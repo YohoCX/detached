@@ -1,11 +1,12 @@
 //! Jira issues app, overlay screen, actions, and issue-key chips.
 
+mod board;
 pub(crate) mod chip;
 mod view;
 
 use detached_core::jira::{JiraIssue, StatusCategory, branch_name, issue_brief};
 use detached_core::sessions::MAIN;
-use gpui_kit::{App, AppContext, Global, Hsla, Window};
+use gpui_kit::{App, AppContext, ClipboardItem, Global, Hsla, Window};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, JiraEdit, Scope};
 use kernel::invalidate;
@@ -175,6 +176,11 @@ pub(crate) fn open_in_browser(url: String, cx: &mut App) {
         return;
     }
     cx.open_url(&url);
+}
+
+pub(crate) fn copy_issue_key(key: String, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
+    Activity::global(cx).update(cx, |a, cx| a.say(format!("Copied {key}"), false, cx));
 }
 
 pub(crate) fn apply_transition(

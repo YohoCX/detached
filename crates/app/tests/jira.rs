@@ -452,3 +452,454 @@ fn jira_chip_shows_error_for_missing_issue_and_branches_picker_is_interactive(
             .any(|i| label(cx, ("branches.row.jira", i)).as_deref() == Some("DET-101 In Progress"))
     });
 }
+
+#[gpui_kit::test]
+fn jira_board_columns_keyboard_drag_context_menu_unmatched_and_filters(cx: &mut TestAppContext) {
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    // Add a 5th column whose status has no matching transition on any issue.
+    seed.boards[0]
+        .columns
+        .push(detached_forge_fake::JiraBoardColumnSeed {
+            name: "Blocked".into(),
+            status_ids: vec!["99".into()],
+            min: None,
+            max: None,
+        });
+    forge.seed_jira(seed);
+
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "app");
+        sb.git(&r, &["switch", "-c", "DET-101-fix-login"]);
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: cloud_url.clone(),
+                email: "dev@example.com".into(),
+                label: "Work Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+
+    // Open Jira and switch to Board via the segmented List | Board control.
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    wait_until(cx, |cx| cx.find("jira.mode").is_some());
+    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.DET-101").is_some() && cx.find("jira.board.card.DET-102").is_some()
+    });
+    assert_eq!(
+        cx.read(|cx| kernel::ui_state::get::<String>("jira.view", cx)),
+        Some("board".into())
+    );
+    assert_eq!(
+        label(cx, ("jira.board.col", 0usize)).as_deref(),
+        Some("To Do")
+    );
+    assert_eq!(
+        label(cx, ("jira.board.col", 1usize)).as_deref(),
+        Some("In Progress")
+    );
+    assert_eq!(
+        label(cx, ("jira.board.col", 2usize)).as_deref(),
+        Some("In Review")
+    );
+    assert_eq!(
+        label(cx, "jira.board.sprint").as_deref(),
+        Some("Sprint 14 · Dec 7 – Dec 21")
+    );
+    // Linked branch chip appears for DET-101.
+    assert!(cx.find("jira.board.branch.DET-101").is_some());
+
+    // Select DET-101 (In Progress) and move it right to In Review via Shift+Right.
+    cx.click("jira.board.card.DET-101");
+    settle(cx);
+    cx.press("shift-right");
+    wait_until(cx, |_| {
+        forge.writes().iter().any(|w| {
+            w.method == "POST"
+                && w.path == "/jira-cloud/rest/api/3/issue/DET-101/transitions"
+                && w.body["transition"]["id"] == "31"
+        })
+    });
+    wait_until(cx, |cx| {
+        label(cx, "jira.board.card.DET-101").is_some_and(|l| l.contains("(In Review)"))
+    });
+
+    // Open the detail pane docked right of the board via Enter.
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.key").as_deref() == Some("DET-101")
+    });
+    cx.click("jira.board.detail.close");
+    wait_until(cx, |cx| cx.find("jira.board.detail").is_none());
+
+    // Move DET-102 (To Do) to In Progress via drag-and-drop.
+    let from = cx
+        .find("jira.board.card.DET-102")
+        .unwrap()
+        .bounds()
+        .center();
+    let to = cx
+        .find(("jira.board.col", 1usize))
+        .unwrap()
+        .bounds()
+        .center();
+    cx.update(|w, cx| w.drag(from, to, cx));
+    wait_until(cx, |_| {
+        forge.writes().iter().any(|w| {
+            w.method == "POST"
+                && w.path == "/jira-cloud/rest/api/3/issue/DET-102/transitions"
+                && w.body["transition"]["id"] == "21"
+        })
+    });
+    wait_until(cx, |cx| {
+        label(cx, "jira.board.card.DET-102").is_some_and(|l| l.contains("(In Progress)"))
+    });
+
+    // Move DET-101 to Done via card context menu.
+    cx.update(|w, cx| w.right_click("jira.board.card.DET-101", cx));
+    assert!(cx.update(|w, cx| ui::menu::pick("Move to › Done", w, cx)));
+    wait_until(cx, |_| {
+        forge.writes().iter().any(|w| {
+            w.method == "POST"
+                && w.path == "/jira-cloud/rest/api/3/issue/DET-101/transitions"
+                && w.body["transition"]["id"] == "41"
+        })
+    });
+    wait_until(cx, |cx| {
+        label(cx, "jira.board.card.DET-101").is_some_and(|l| l.contains("(Done)"))
+    });
+
+    // Moving DET-101 to Blocked (no matching transition) leaves card and shows notice naming Blocked.
+    cx.update(|w, cx| w.right_click("jira.board.card.DET-101", cx));
+    assert!(cx.update(|w, cx| ui::menu::pick("Move to › Blocked", w, cx)));
+    wait_until(cx, |cx| {
+        cx.read(|cx| {
+            kernel::activity::Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .any(|n| n.title.contains("Blocked"))
+        })
+    });
+    assert!(label(cx, "jira.board.card.DET-101").is_some_and(|l| l.contains("(Done)")));
+
+    // Filter hides non-matching cards.
+    type_into(cx, "jira.board.filter", "timeout");
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.DET-101").is_some() && cx.find("jira.board.card.DET-102").is_none()
+    });
+    cx.click("jira.board.clearFilters");
+    wait_until(cx, |cx| cx.find("jira.board.card.DET-102").is_some());
+
+    // Switch to OPS Kanban via board picker; moving OPS-7 to In Progress (2 statuses) opens transition menu.
+    cx.click("jira.board.picker");
+    wait_until(cx, |cx| {
+        (0usize..10).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("OPS Kanban"))
+    });
+    pick_menu_item(cx, "OPS Kanban");
+    wait_until(cx, |cx| cx.find("jira.board.card.OPS-7").is_some());
+    cx.update(|w, cx| w.right_click("jira.board.card.OPS-7", cx));
+    assert!(cx.update(|w, cx| ui::menu::pick("Move to › In Progress", w, cx)));
+    wait_until(cx, |cx| cx.find("jira.board.transitionMenu").is_some());
+    cx.click(("jira.board.transitionChoice", 1usize));
+    wait_until(cx, |_| {
+        forge.writes().iter().any(|w| {
+            w.method == "POST"
+                && w.path == "/jira-cloud/rest/api/3/issue/OPS-7/transitions"
+                && w.body["transition"]["id"] == "31"
+        })
+    });
+    wait_until(cx, |cx| {
+        label(cx, "jira.board.card.OPS-7").is_some_and(|l| l.contains("(In Review)"))
+    });
+}
+
+#[gpui_kit::test]
+fn jira_board_mr_chip_filters_board_switch_keys_and_rollback(cx: &mut TestAppContext) {
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let gitlab_url = forge.gitlab();
+
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    let base_issue = seed.issues[0].clone();
+    for (key, summary, ty, status, status_id, cat, assignee, proj) in [
+        (
+            "DET-103",
+            "Audit session timeouts",
+            "Task",
+            "In Progress",
+            "3",
+            "indeterminate",
+            "Sam Ops",
+            "DET",
+        ),
+        (
+            "DET-104",
+            "Fix token refresh race",
+            "Bug",
+            "In Progress",
+            "3",
+            "indeterminate",
+            "Sam Ops",
+            "DET",
+        ),
+        (
+            "OPS-8",
+            "Verify backup restore",
+            "Task",
+            "To Do",
+            "1",
+            "new",
+            "Jane Dev",
+            "OPS",
+        ),
+    ] {
+        let mut issue = base_issue.clone();
+        issue.key = key.into();
+        issue.project = proj.into();
+        issue.summary = summary.into();
+        issue.issue_type = ty.into();
+        issue.status = status.into();
+        issue.status_id = status_id.into();
+        issue.status_category = cat.into();
+        issue.assignee = Some(assignee.into());
+        issue.comments.clear();
+        seed.issues.push(issue);
+    }
+    seed.boards[0].sprints[0]
+        .issue_keys
+        .extend(["DET-103".into(), "DET-104".into()]);
+    seed.boards[1].issue_keys.insert(0, "OPS-8".into());
+    forge.seed_jira(seed.clone());
+
+    let mut app = open_app_with(cx, |sb| {
+        let r = repo(sb, "app");
+        let sha = sb.git(&r, &["rev-parse", "HEAD"]);
+        sb.git(
+            &r,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("{gitlab_url}/group/app.git"),
+            ],
+        );
+        sb.git(
+            &r,
+            &[
+                "update-ref",
+                "refs/remotes/origin/DET-101-fix-login",
+                "HEAD",
+            ],
+        );
+        sb.git(
+            &r,
+            &[
+                "switch",
+                "-c",
+                "DET-101-fix-login",
+                "--track",
+                "origin/DET-101-fix-login",
+            ],
+        );
+        forge.reset(Seed {
+            user: "tester".into(),
+            projects: vec![Project {
+                forge: Kind::Gitlab,
+                path: "group/app".into(),
+                default_branch: "main".into(),
+                mrs: vec![Mr {
+                    number: 1,
+                    title: "DET-101 Fix login timeout".into(),
+                    description: String::new(),
+                    author: "tester".into(),
+                    state: MrState::Open,
+                    draft: false,
+                    source_branch: "DET-101-fix-login".into(),
+                    target_branch: "main".into(),
+                    base_sha: sha.clone(),
+                    head_sha: sha,
+                    source: None,
+                }],
+                pipelines: vec![],
+                issues: vec![],
+                git: None,
+            }],
+        });
+        api::save_account(
+            &sb.state,
+            AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                base_url: gitlab_url.clone(),
+                username: "tester".into(),
+                label: "GitLab".into(),
+                token: Some("gitlab-token".into()),
+            },
+        )
+        .unwrap();
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: cloud_url.clone(),
+                email: "dev@example.com".into(),
+                label: "Work Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+    let repo_path = cx.workspace(|w, _| w.repos()[0].path.clone());
+
+    // Wait for the top bar's current_mr resource to load for the tracked branch.
+    wait_until(cx, |cx| {
+        cx.read(|cx| {
+            let scope = kernel::workspace::Workspace::get(cx).scope().id().clone();
+            !kernel::forge::loaded_mrs(cx, &scope, &repo_path).is_empty()
+        })
+    });
+
+    // Open Jira overlay and switch to Board; linked MR chip and over-WIP badge appear.
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    wait_until(cx, |cx| cx.find("jira.mode").is_some());
+    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.DET-101").is_some()
+            && cx.find("jira.board.card.DET-103").is_some()
+            && cx.find("jira.board.mr.DET-101").is_some()
+    });
+    assert_eq!(label(cx, "jira.board.mr.DET-101").as_deref(), Some("!1"));
+    assert_eq!(
+        label(cx, ("jira.board.col.count", 1usize)).as_deref(),
+        Some("In Progress 3 / 2 (over WIP limit)")
+    );
+
+    // Only mine hides Sam Ops's cards and shows filtered count against the WIP limit.
+    cx.click("jira.board.onlyMine");
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.DET-101").is_some() && cx.find("jira.board.card.DET-103").is_none()
+    });
+    assert_eq!(
+        label(cx, ("jira.board.col.count", 1usize)).as_deref(),
+        Some("In Progress 1/3 · max 2 (over WIP limit)")
+    );
+    cx.click("jira.board.onlyMine");
+    wait_until(cx, |cx| cx.find("jira.board.card.DET-103").is_some());
+
+    // Select DET-101, then filter it out via Assignee = Sam Ops; Enter opens visible DET-103.
+    cx.click("jira.board.card.DET-101");
+    settle(cx);
+    cx.click("jira.board.assignee");
+    wait_until(cx, |cx| {
+        (0usize..10).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("Sam Ops"))
+    });
+    pick_menu_item(cx, "Sam Ops");
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.DET-101").is_none() && cx.find("jira.board.card.DET-103").is_some()
+    });
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.key").as_deref() == Some("DET-103")
+    });
+    cx.click("jira.board.detail.close");
+    wait_until(cx, |cx| cx.find("jira.board.detail").is_none());
+    cx.click("jira.board.clearFilters");
+    wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
+
+    // Type filter shows only matching issue type.
+    cx.click("jira.board.type");
+    wait_until(cx, |cx| {
+        (0usize..10).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("Story"))
+    });
+    pick_menu_item(cx, "Story");
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.DET-102").is_some() && cx.find("jira.board.card.DET-101").is_none()
+    });
+    cx.click("jira.board.clearFilters");
+    wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
+
+    // Transition error rolls back optimistic move and shows an error notice.
+    let mut failing = seed.clone();
+    failing.fail_transitions = true;
+    forge.seed_jira(failing);
+    cx.click("jira.board.card.DET-102");
+    settle(cx);
+    cx.press("shift-right");
+    wait_until(cx, |cx| {
+        cx.read(|cx| {
+            kernel::activity::Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .any(|n| n.title.contains("Could not move DET-102"))
+        })
+    });
+    assert!(label(cx, "jira.board.card.DET-102").is_some_and(|l| l.contains("(To Do)")));
+    forge.seed_jira(seed);
+
+    // Select DET-101, switch to OPS Kanban: min WIP range renders, Enter opens OPS-8, Shift+Right moves OPS-8.
+    cx.click("jira.board.card.DET-101");
+    settle(cx);
+    cx.click("jira.board.picker");
+    wait_until(cx, |cx| {
+        (0usize..10).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("OPS Kanban"))
+    });
+    pick_menu_item(cx, "OPS Kanban");
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.OPS-8").is_some() && cx.find("jira.board.card.OPS-7").is_some()
+    });
+    assert_eq!(
+        label(cx, ("jira.board.col.count", 1usize)).as_deref(),
+        Some("In Progress 0 · 1–3")
+    );
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.key").as_deref() == Some("OPS-8")
+    });
+    cx.click("jira.board.detail.close");
+    wait_until(cx, |cx| cx.find("jira.board.detail").is_none());
+
+    // Shift+Right opens transition picker for OPS-8; Enter is blocked while the picker is open.
+    cx.press("shift-right");
+    wait_until(cx, |cx| cx.find("jira.board.transitionMenu").is_some());
+    cx.press("enter");
+    settle(cx);
+    assert!(cx.find("jira.board.detail").is_none());
+    assert!(cx.find("jira.board.transitionMenu").is_some());
+    cx.click(("jira.board.transitionChoice", 0usize));
+    wait_until(cx, |cx| {
+        label(cx, "jira.board.card.OPS-8").is_some_and(|l| l.contains("(In Progress)"))
+    });
+    cx.press("shift-right");
+    wait_until(cx, |_| {
+        forge.writes().iter().any(|w| {
+            w.method == "POST"
+                && w.path == "/jira-cloud/rest/api/3/issue/OPS-8/transitions"
+                && w.body["transition"]["id"] == "41"
+        })
+    });
+
+    // Switch back to DET Scrum and click the linked MR chip: overlay closes and MR tab opens.
+    cx.click("jira.board.picker");
+    wait_until(cx, |cx| {
+        (0usize..10).any(|n| label(cx, ("menu.item", n)).as_deref() == Some("DET Scrum"))
+    });
+    pick_menu_item(cx, "DET Scrum");
+    wait_until(cx, |cx| cx.find("jira.board.mr.DET-101").is_some());
+    cx.click("jira.board.mr.DET-101");
+    wait_until(cx, |cx| {
+        cx.find("jira.board").is_none()
+            && label(cx, "mr.title").as_deref() == Some("DET-101 Fix login timeout")
+    });
+}

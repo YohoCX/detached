@@ -225,12 +225,14 @@ fn key_detection_branch_slug_and_brief() {
         key: "DET-101".into(),
         summary: "Fix login".into(),
         status: "In Progress".into(),
+        status_id: "3".into(),
         status_category: StatusCategory::InProgress,
         issue_type: "Bug".into(),
         priority: Some("High".into()),
         assignee: Some("Jane".into()),
         reporter: None,
         project: "DET".into(),
+        parent_key: None,
         description: "Body text".into(),
         comments: vec![JiraComment {
             id: "1".into(),
@@ -318,5 +320,112 @@ fn multi_account_routes_projects_and_issues_across_accounts() {
     assert_eq!(
         get_issue(&sb.state, None, "OPS-7").unwrap().status,
         "In Progress"
+    );
+}
+
+#[test]
+fn agile_boards_columns_scrum_kanban_and_404_fallback() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    // Add a Done issue older than 14 days to OPS kanban to verify the 14-day filter.
+    let mut old_done = seed.issues[2].clone();
+    old_done.key = "OPS-1".into();
+    old_done.summary = "Old archived rotation".into();
+    old_done.updated = "2026-10-01T10:00:00.000+0000".into();
+    seed.issues.push(old_done);
+    seed.boards[1].issue_keys.push("OPS-1".into());
+    forge.seed_jira(seed);
+
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+    let dc = save_dc(&sb, &forge, "jira-dc-token");
+
+    // Boards (unfiltered and filtered by project) work on both Cloud and Data Center.
+    let all = boards(&sb.state, Some(&cloud.id), None).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].name, "DET Scrum");
+    assert_eq!(all[0].board_type, JiraBoardType::Scrum);
+    assert_eq!(all[0].project_key.as_deref(), Some("DET"));
+    assert_eq!(all[1].name, "OPS Kanban");
+    assert_eq!(all[1].board_type, JiraBoardType::Kanban);
+    assert_eq!(all[1].project_key.as_deref(), Some("OPS"));
+
+    let det_only = boards(&sb.state, Some(&dc.id), Some("DET")).unwrap();
+    assert_eq!(det_only.len(), 1);
+    assert_eq!(det_only[0].id, all[0].id);
+
+    // Columns with status ids and WIP min/max limits.
+    let scrum_cols = board_columns(&sb.state, Some(&cloud.id), all[0].id).unwrap();
+    assert_eq!(
+        scrum_cols
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["To Do", "In Progress", "In Review", "Done"]
+    );
+    assert_eq!(scrum_cols[1].status_ids, ["3"]);
+    assert_eq!(scrum_cols[1].max, Some(2));
+
+    let kanban_cols = board_columns(&sb.state, Some(&dc.id), all[1].id).unwrap();
+    assert_eq!(kanban_cols[1].status_ids, ["3", "4"]);
+    assert_eq!(kanban_cols[1].min, Some(1));
+    assert_eq!(kanban_cols[1].max, Some(3));
+
+    // Scrum active sprint issues include status_id and parent_key.
+    let scrum = board_issues(&sb.state, Some(&cloud.id), &all[0]).unwrap();
+    assert_eq!(
+        scrum.sprint.as_ref().map(|s| s.name.as_str()),
+        Some("Sprint 14")
+    );
+    assert_eq!(
+        scrum
+            .issues
+            .iter()
+            .map(|i| i.key.as_str())
+            .collect::<Vec<_>>(),
+        ["DET-101", "DET-102"]
+    );
+    assert_eq!(scrum.issues[0].status_id, "3");
+    assert_eq!(scrum.issues[0].parent_key.as_deref(), Some("DET-10"));
+
+    // Kanban excludes Done issues older than 14 days while keeping recent Done issues.
+    let kanban = board_issues(&sb.state, Some(&dc.id), &all[1]).unwrap();
+    assert!(kanban.sprint.is_none());
+    assert_eq!(
+        kanban
+            .issues
+            .iter()
+            .map(|i| i.key.as_str())
+            .collect::<Vec<_>>(),
+        ["OPS-7"]
+    );
+
+    // 404 on Agile API falls back to a 3-column board from JQL.
+    let mut no_agile = detached_forge_fake::JiraSeed::sample();
+    no_agile.agile_disabled = true;
+    forge.seed_jira(no_agile);
+    assert!(boards(&sb.state, Some(&cloud.id), None).unwrap().is_empty());
+    let fallback = load_board(&sb.state, Some(&cloud.id), None, "").unwrap();
+    assert!(fallback.fallback);
+    assert!(fallback.board.is_none());
+    assert_eq!(
+        fallback
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.category))
+            .collect::<Vec<_>>(),
+        [
+            ("To Do", Some(StatusCategory::Todo)),
+            ("In Progress", Some(StatusCategory::InProgress)),
+            ("Done", Some(StatusCategory::Done)),
+        ]
+    );
+    assert_eq!(
+        fallback
+            .issues
+            .iter()
+            .map(|i| i.key.as_str())
+            .collect::<Vec<_>>(),
+        ["DET-101", "DET-102"]
     );
 }
