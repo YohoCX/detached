@@ -158,6 +158,7 @@ pub enum Call {
         action: String,
         row: Option<detached_core::plugins::Row>,
     },
+    CheckPluginUpdate(crate::plugins::InstallRef),
     EnvOverrides {
         checkout: String,
     },
@@ -374,6 +375,7 @@ impl Call {
             | Self::Plugins
             | Self::PluginRows(_)
             | Self::PluginActionPreview { .. }
+            | Self::CheckPluginUpdate(_)
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::CheckScripts { .. }
@@ -1446,6 +1448,7 @@ pub(crate) enum Reply {
     PluginRows(Vec<detached_core::plugins::Row>),
     PluginActionPreview(crate::plugins::CommandPreview),
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
+    PluginUpdate(Option<Box<detached_core::plugins::GitUpdate>>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
@@ -2048,6 +2051,9 @@ fn dispatch(
                 Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),
                 Call::PluginActionPreview { tab, action, row } => {
                     crate::plugins::preview(&core, &workspace, tab, action, row)
+                }
+                Call::CheckPluginUpdate(target) => {
+                    crate::plugins::check_update(&core, &workspace, target, &cancel)
                 }
                 Call::EnvOverrides { checkout } => {
                     detached_core::secrets::overrides(&core, checkout.as_ref())

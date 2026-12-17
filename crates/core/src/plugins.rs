@@ -1,4 +1,4 @@
-//! Plugins from a folder: a manifest's themes, tabs and commands, installed as a
+//! Plugins from a folder or a Git URL: a manifest's themes, tabs and commands, installed as a
 //! copy, global or a workspace's own. A command runs only through `spec`, while the plugin is on
 //! and its files hash to the ones the owner accepted.
 
@@ -20,6 +20,13 @@ use crate::error::{Error, Result};
 use crate::proc::{self, Proc};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, Files, Links};
+
+mod git;
+
+pub use git::{
+    GitCheckout, GitSource, GitUpdate, ManifestDiff, SectionDiff, check_git_update, fetch_git,
+    fetch_git_update, install_git, update_git,
+};
 
 pub const BLOCK: &str = "plugins";
 /// The most a plugin's folder holds, and a command prints.
@@ -119,6 +126,8 @@ pub struct Plugin {
     pub state: State,
     /// A global plugin the workspace's own install of its id hides.
     pub shadowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitSource>,
 }
 
 pub type Row = serde_json::Map<String, Value>;
@@ -151,6 +160,13 @@ pub(crate) struct Block {
     other: BTreeMap<String, Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Source {
+    Folder(String),
+    Git(GitSource),
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Entry {
@@ -159,7 +175,7 @@ struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<String>,
+    source: Option<Source>,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
 }
@@ -293,7 +309,16 @@ impl Output {
 /// A copy of the folder `from` into `scope`, off.
 pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     let from = from.canonicalize()?;
-    let (files, links) = store::read_capped(&from, MAX)?;
+    install_from(
+        state,
+        &from,
+        scope,
+        Source::Folder(from.display().to_string()),
+    )
+}
+
+fn install_from(state: &AppState, from: &Path, scope: &Scope, source: Source) -> Result<Plugin> {
+    let (files, links) = store::read_capped(from, MAX)?;
     let m = manifest(&files, &links)?;
     let settings = crate::sessions::lock(state)?;
     let root = root(state, scope)?;
@@ -304,11 +329,10 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
         return Err(other(format!("{} is already installed", m.id)));
     }
     fs::create_dir_all(&root)?;
-    store::copy(&from, &dir, &files, &links)?;
-    let source = Some(from.display().to_string());
+    store::copy(from, &dir, &files, &links)?;
     let entry = |e: &mut Option<Entry>| {
         *e = Some(Entry {
-            source,
+            source: Some(source),
             ..Default::default()
         })
     };
@@ -320,9 +344,13 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
 }
 
 pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
-    let dir = home(state, p)?;
     let from = from.canonicalize()?;
-    let (files, links) = store::read_capped(&from, MAX)?;
+    replace_from(state, p, &from, Source::Folder(from.display().to_string()))
+}
+
+fn replace_from(state: &AppState, p: &Plugin, from: &Path, source: Source) -> Result<()> {
+    let dir = home(state, p)?;
+    let (files, links) = store::read_capped(from, MAX)?;
     if manifest(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
@@ -336,14 +364,14 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
         .prefix(".update-")
         .tempdir_in(parent)?;
     let (new, old) = (staged.path().join("new"), staged.path().join("old"));
-    store::copy(&from, &new, &files, &links)?;
+    store::copy(from, &new, &files, &links)?;
     fs::rename(&dir, &old)?;
     if let Err(e) = fs::rename(&new, &dir) {
         fs::rename(&old, &dir)?;
         return Err(e.into());
     }
     if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| {
-        entry.get_or_insert_default().source = Some(from.display().to_string());
+        entry.get_or_insert_default().source = Some(source);
     }) {
         fs::rename(&dir, new)?;
         fs::rename(&old, dir)?;
@@ -594,6 +622,10 @@ fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
         hash,
         state,
         shadowed: false,
+        git: match entry.source {
+            Some(Source::Git(git)) => Some(git),
+            _ => None,
+        },
     }
 }
 
