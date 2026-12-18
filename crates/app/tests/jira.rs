@@ -5,7 +5,7 @@ use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Kind, Mr, MrState, Project, Seed};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Role, TestAppContext, VisualTestContext};
+use gpui_kit::{ElementId, Role, ScrollDelta, TestAppContext, VisualTestContext, point, px};
 use kernel::repo::Repo;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
@@ -1104,4 +1104,123 @@ fn jira_list_rows_are_two_lines_resizable_and_hide_empty_pager_and_description(
     });
     cx.click("jira.nextPage");
     wait_until(cx, |cx| cx.find("jira.prevPage").is_some());
+}
+
+#[gpui_kit::test]
+fn jira_board_wheel_scrolls_one_axis_at_a_time(cx: &mut TestAppContext) {
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    for i in 1..=4 {
+        seed.boards[0]
+            .columns
+            .push(detached_forge_fake::JiraBoardColumnSeed {
+                name: format!("Extra {i}"),
+                status_ids: vec![format!("{}", 90 + i)],
+                min: None,
+                max: None,
+            });
+    }
+    let template = seed.issues[1].clone();
+    for n in 200..220 {
+        let mut issue = template.clone();
+        issue.key = format!("DET-{n}");
+        issue.summary = format!("Column card {n}");
+        issue.status = "To Do".into();
+        issue.status_id = "1".into();
+        issue.status_category = "new".into();
+        issue.comments.clear();
+        seed.issues.push(issue);
+        seed.boards[0].sprints[0]
+            .issue_keys
+            .push(format!("DET-{n}"));
+        seed.boards[0].issue_keys.push(format!("DET-{n}"));
+    }
+    forge.seed_jira(seed);
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "app");
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: cloud_url.clone(),
+                email: "dev@example.com".into(),
+                label: "Work Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    wait_until(cx, |cx| cx.find("jira.mode").is_some());
+    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| {
+        cx.find("jira.board.card.DET-200").is_some()
+            && cx.find(("jira.board.col", 7usize)).is_some()
+    });
+
+    let col_x0 = cx
+        .find(("jira.board.col", 0usize))
+        .unwrap()
+        .bounds()
+        .origin
+        .x;
+    let card_y0 = cx
+        .find("jira.board.card.DET-102")
+        .unwrap()
+        .bounds()
+        .origin
+        .y;
+
+    let down = ScrollDelta::Pixels(point(px(0.), px(-200.)));
+    cx.update(|w, cx| w.scroll(("jira.board.col", 0usize), down, cx));
+    settle(cx);
+    let col_x1 = cx
+        .find(("jira.board.col", 0usize))
+        .unwrap()
+        .bounds()
+        .origin
+        .x;
+    let card_y1 = cx
+        .find("jira.board.card.DET-102")
+        .unwrap()
+        .bounds()
+        .origin
+        .y;
+    assert!(
+        card_y1 < card_y0,
+        "vertical wheel should scroll column down: {card_y0:?} -> {card_y1:?}"
+    );
+    assert_eq!(
+        col_x1, col_x0,
+        "vertical wheel must not scroll board sideways: {col_x0:?} -> {col_x1:?}"
+    );
+
+    let right = ScrollDelta::Pixels(point(px(-200.), px(0.)));
+    cx.update(|w, cx| w.scroll(("jira.board.col", 0usize), right, cx));
+    settle(cx);
+    let col_x2 = cx
+        .find(("jira.board.col", 0usize))
+        .unwrap()
+        .bounds()
+        .origin
+        .x;
+    let card_y2 = cx
+        .find("jira.board.card.DET-102")
+        .unwrap()
+        .bounds()
+        .origin
+        .y;
+    assert!(
+        col_x2 < col_x1,
+        "horizontal wheel should scroll board sideways: {col_x1:?} -> {col_x2:?}"
+    );
+    assert_eq!(
+        card_y2, card_y1,
+        "horizontal wheel must not scroll column vertically: {card_y1:?} -> {card_y2:?}"
+    );
 }

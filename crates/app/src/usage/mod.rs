@@ -97,6 +97,7 @@ pub fn open_screen(window: &mut Window, cx: &mut App) {
         },
         move |_, _| gpui_kit::IntoElement::into_any_element(body.clone()),
     )
+    .fixed()
     .watch(&view)
     .focus_with(move |cx| focus.read(cx).focus_handle());
     shell::open_overlay(layer, window, cx);

@@ -1301,6 +1301,7 @@ impl JiraView {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
                         .gap(space::SM)
                         .p(space::SM)
                         .children(cards),
@@ -1315,6 +1316,7 @@ impl JiraView {
             .min_w_0()
             .min_h_0()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .gap(space::MD)
             .p(space::MD)
             .children(col_els)
