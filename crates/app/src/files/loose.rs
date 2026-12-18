@@ -294,9 +294,12 @@ impl DocKind for LooseDocs {
         cx.new(|cx| Loose::new(path, read_only, window, cx)).into()
     }
 
-    fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
+    fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
         if let Ok(v) = view.clone().downcast::<Loose>() {
             actions::raise(&v.read(cx)._actions, cx);
+        }
+        if let Some(focus) = self.input_focus(view, cx) {
+            window.focus(&focus, cx);
         }
     }
 

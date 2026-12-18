@@ -353,7 +353,13 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
     let web = app.sb.path("repos/web/settings/config.json");
     for (path, initial) in [(&api, "api"), (&web, "web")] {
         open(app, path);
-        wait_until(app, |cx| editor_text(cx).as_deref() == Some(initial));
+        wait_until_or(
+            app,
+            |cx| {
+                editor(cx).is_some_and(|e| e.focused() == Some(true) && e.value() == Some(initial))
+            },
+            focus,
+        );
         app.input("X");
         wait_until_or(
             app,
@@ -377,14 +383,37 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
     settle(app);
     for (path, text) in [(&api, "Xapi"), (&web, "Xweb")] {
         open(app, path);
-        wait_until(app, |cx| editor_text(cx).as_deref() == Some(text));
+        wait_until_or(app, |cx| editor_text(cx).as_deref() == Some(text), focus);
     }
     std::fs::write(&web, "external").unwrap();
     confirm(app);
     app.simulate_prompt_answer("Save");
-    wait_until(app, |cx| {
-        std::fs::read_to_string(&api).unwrap() == "Xapi" && cx.find("code.keep").is_some()
-    });
+    let dirty_tabs = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("doc.file.settings/config.json")
+                .into_iter()
+                .filter(|t| t.label().is_some_and(|l| l.ends_with('•')))
+                .count()
+        })
+    };
+    wait_until_or(
+        app,
+        |cx| {
+            std::fs::read_to_string(&api).unwrap() == "Xapi"
+                && dirty_tabs(cx) == 1
+                && cx.find("code.keep").is_some()
+        },
+        |cx| {
+            format!(
+                "api={:?}, dirty_tabs={}, keep={}, {}",
+                std::fs::read_to_string(&api),
+                dirty_tabs(cx),
+                cx.find("code.keep").is_some(),
+                focus(cx),
+            )
+        },
+    );
     assert_eq!(editor_text(app).as_deref(), Some("Xweb"));
     assert_eq!(std::fs::read_to_string(&web).unwrap(), "external");
 
@@ -398,7 +427,17 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
     wait_until_or(app, |cx| editor_text(cx).as_deref() == Some("YXapi"), focus);
     confirm(app);
     app.simulate_prompt_answer("Discard 2 files");
-    wait_until(app, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
+    wait_until_or(
+        app,
+        |cx| cx.cx.read(|cx| cx.windows().is_empty()),
+        |cx| {
+            format!(
+                "windows={}, {}",
+                cx.cx.read(|cx| cx.windows().len()),
+                focus(cx)
+            )
+        },
+    );
     assert_eq!(std::fs::read_to_string(api).unwrap(), "Xapi");
     assert_eq!(std::fs::read_to_string(web).unwrap(), "external");
 }

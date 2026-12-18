@@ -664,13 +664,28 @@ pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) 
         })
     };
     // The repo list loads late on a busy runner, and a menu that closed meanwhile opens again.
-    wait_until(cx, |cx| {
-        let open = cx.find(("menu.item", 0usize)).is_some();
-        if !open {
-            cx.click(picker);
-        }
-        open && find(cx).is_some()
-    });
+    wait_until_or(
+        cx,
+        |cx| {
+            let open = cx.find(("menu.item", 0usize)).is_some();
+            if !open {
+                cx.click(picker);
+            }
+            open && find(cx).is_some()
+        },
+        |cx| {
+            let items: Vec<_> = (0usize..16)
+                .filter_map(|i| {
+                    cx.find(("menu.item", i))
+                        .and_then(|e| e.label().map(str::to_owned))
+                })
+                .collect();
+            format!(
+                "picker={picker:?}, target={label:?}, picker_label={:?}, items={items:?}",
+                cx.find(picker).and_then(|e| e.label().map(str::to_owned)),
+            )
+        },
+    );
     let item = find(cx).unwrap_or_else(|| panic!("repo picker {picker} missing item {label:?}"));
     cx.click(("menu.item", item));
     settle(cx);
@@ -694,7 +709,16 @@ pub fn wait_until_or(
 }
 
 pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
-    wait_until(cx, |cx| cx.find(id).is_some());
+    wait_until_or(
+        cx,
+        |cx| cx.find(id).is_some(),
+        |cx| {
+            format!(
+                "missing {id:?}, body={:?}",
+                cx.find("settings.body").map(|e| e.bounds())
+            )
+        },
+    );
     let bounds = cx.find(id).unwrap().bounds();
     let body = cx.find("settings.body").unwrap().bounds();
     // GPUI clicks the center. A clipped button can already have a visible edge.
@@ -708,10 +732,20 @@ pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
             );
         });
     }
-    wait_until(cx, |cx| {
-        cx.find(id)
-            .is_some_and(|control| control.visible() && body.contains(&control.bounds().center()))
-    });
+    wait_until_or(
+        cx,
+        |cx| {
+            cx.find(id).is_some_and(|control| {
+                control.visible() && body.contains(&control.bounds().center())
+            })
+        },
+        |cx| {
+            format!(
+                "id={id:?}, control={:?}, body={body:?}",
+                cx.find(id).map(|e| (e.visible(), e.bounds()))
+            )
+        },
+    );
 }
 
 pub fn assert_sharing_preview(cx: &mut VisualTestContext, expected: &str) {

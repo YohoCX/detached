@@ -130,7 +130,7 @@ impl Render for Page {
             return page.child(button(
                 "skills.retry",
                 "Retry",
-                !resource.loading(),
+                !self.busy,
                 cx,
                 |this, _, cx| {
                     if let Some(data) = &this.data {

@@ -323,6 +323,7 @@ impl Code {
         self.editor.update(cx, |e, cx| {
             if focus {
                 e.set_cursor_position(at, window, cx);
+                e.focus(window, cx);
             } else {
                 let offset = e.text().position_to_offset(&at);
                 e.set_selected_range(offset..offset, cx);

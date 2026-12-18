@@ -108,6 +108,7 @@ impl Viewer {
             }
             _ => return,
         }
+        self.raise(cx);
         cx.notify();
     }
 }
@@ -319,9 +320,12 @@ impl DocKind for ViewerDocs {
         }
     }
 
-    fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
+    fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
         if let Ok(v) = view.clone().downcast::<Viewer>() {
             v.read(cx).raise(cx);
+        }
+        if let Some(focus) = self.input_focus(view, cx) {
+            window.focus(&focus, cx);
         }
     }
 

@@ -1755,7 +1755,17 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
 
     app.simulate_resize(size(px(1400.), px(820.)));
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
-    wait_until(app, |cx| cx.find("room.leftCol").is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find("room.leftCol").is_some(),
+        |cx| {
+            format!(
+                "session={}, leftCol={}",
+                cx.workspace(|w, _| w.session_id().to_string()),
+                cx.find("room.leftCol").is_some()
+            )
+        },
+    );
     app.simulate_resize(size(px(880.), px(820.)));
     settle(app);
 
@@ -1776,7 +1786,11 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
 
     app.click("room.details.toggle");
     let left_col = app.find("room.leftCol").unwrap().bounds();
-    wait_until(app, |cx| cx.find(("room.commit.peek", 0usize)).is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find(("room.commit.peek", 0usize)).is_some(),
+        |cx| format!("commit0={:?}", label(cx, ("room.commit.subject", 0usize))),
+    );
     let commit = app.find(("room.commit", 0usize)).unwrap().bounds();
     let subject = app.find(("room.commit.subject", 0usize)).unwrap().bounds();
     let peek = app.find(("room.commit.peek", 0usize)).unwrap().bounds();
@@ -1789,13 +1803,27 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
 
     let long_prompt = "write README.md agent-edit for a very long conversation prompt title that must never widen diff note buttons";
     app.update(|_, cx| chat::ask(paths[0].clone(), long_prompt.into(), cx));
-    wait_until(app, |cx| {
-        cx.update(|_, cx| {
-            chat::find(&paths[0], 0, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
-        })
-    });
+    wait_until_or(
+        app,
+        |cx| {
+            cx.update(|_, cx| {
+                chat::find(&paths[0], 0, cx)
+                    .is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+            })
+        },
+        |cx| {
+            format!(
+                "chat_state={:?}",
+                cx.update(|_, cx| chat::find(&paths[0], 0, cx).map(|c| c.read(cx).state(cx)))
+            )
+        },
+    );
     let reveal_in_left = |cx: &mut VisualTestContext, id: ElementId| {
-        wait_until(cx, |cx| cx.find(id.clone()).is_some());
+        wait_until_or(
+            cx,
+            |cx| cx.find(id.clone()).is_some(),
+            |_| format!("missing {id:?} in room.left"),
+        );
         let bounds = cx.find(id.clone()).unwrap().bounds();
         let body = cx.find("room.left").unwrap().bounds();
         if !body.contains(&bounds.center()) {
@@ -1808,16 +1836,34 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
                 );
             });
         }
-        wait_until(cx, |cx| {
-            cx.find(id.clone())
-                .is_some_and(|e| e.visible() && body.contains(&e.bounds().center()))
-        });
+        wait_until_or(
+            cx,
+            |cx| {
+                cx.find(id.clone())
+                    .is_some_and(|e| e.visible() && body.contains(&e.bounds().center()))
+            },
+            |cx| {
+                format!(
+                    "id={id:?}, bounds={:?}, body={body:?}",
+                    cx.find(id.clone()).map(|e| (e.visible(), e.bounds()))
+                )
+            },
+        );
     };
 
     app.click("doc.session-overview");
     reveal_in_left(app, ("room.chat.turns", 0usize).into());
     app.click(("room.chat.turns", 0usize));
-    wait_until(app, |cx| cx.find(("room.turn.snapshot", 0usize)).is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find(("room.turn.snapshot", 0usize)).is_some(),
+        |cx| {
+            format!(
+                "snapshot0={}",
+                cx.find(("room.turn.snapshot", 0usize)).is_some()
+            )
+        },
+    );
     reveal_in_left(app, ("room.turn.restore", 0usize).into());
     let left_col = app.find("room.leftCol").unwrap().bounds();
     let turn_open = app.find(("room.turn.open", 0usize)).unwrap().bounds();
@@ -1830,14 +1876,22 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     );
     let diff_before = app.find(("room.turn.diff", 0usize)).unwrap().bounds();
     app.click(("room.turn.restore", 0usize));
-    wait_until(app, |cx| cx.find(("room.turn.plan", 0usize)).is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find(("room.turn.plan", 0usize)).is_some(),
+        |cx| format!("plan0={}", cx.find(("room.turn.plan", 0usize)).is_some()),
+    );
     let diff_planned = app.find(("room.turn.diff", 0usize)).unwrap().bounds();
     assert!(
         (diff_before.left() - diff_planned.left()).abs() <= px(1.),
         "Turn diff must not shift during Planned: before={diff_before:?} planned={diff_planned:?}"
     );
     app.click(("room.turn.confirm", 0usize));
-    wait_until(app, |cx| cx.find(("room.turn.plan", 0usize)).is_none());
+    wait_until_or(
+        app,
+        |cx| cx.find(("room.turn.plan", 0usize)).is_none(),
+        |cx| format!("plan0={}", cx.find(("room.turn.plan", 0usize)).is_some()),
+    );
     let diff_done = app.find(("room.turn.diff", 0usize)).unwrap().bounds();
     assert!(
         (diff_before.left() - diff_done.left()).abs() <= px(1.),
@@ -1854,9 +1908,20 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
     });
     let proc_name = "very-long-process-name-for-watch-chip-truncation";
     app.update(|_, cx| proc::start(cx, &paths[0], proc_name, false).detach());
-    wait_until(app, |cx| {
-        cx.update(|_, cx| proc::get(cx, &paths[0], proc_name).is_some_and(|p| p.read(cx).running()))
-    });
+    wait_until_or(
+        app,
+        |cx| {
+            cx.update(|_, cx| {
+                proc::get(cx, &paths[0], proc_name).is_some_and(|p| p.read(cx).running())
+            })
+        },
+        |cx| {
+            format!(
+                "proc_running={:?}",
+                cx.update(|_, cx| proc::get(cx, &paths[0], proc_name).map(|p| p.read(cx).running()))
+            )
+        },
+    );
     app.update(|_, cx| {
         inbox::join(cx, &conv_id, Some("Narrow".into()));
         inbox::watch(
@@ -1871,7 +1936,11 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
         )
         .unwrap();
     });
-    wait_until(app, |cx| cx.find(("room.watch", 0usize)).is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find(("room.watch", 0usize)).is_some(),
+        |cx| format!("watch0={:?}", label(cx, ("room.watch", 0usize))),
+    );
     let watch = app.find(("room.watch", 0usize)).unwrap().bounds();
     let left_col = app.find("room.leftCol").unwrap().bounds();
     assert!(
@@ -1879,13 +1948,26 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
         "watch chip bounded: watch={watch:?} left={left_col:?}"
     );
     app.update(|_, cx| proc::stop(cx, &paths[0], proc_name, false).detach());
-    wait_until(app, |cx| {
-        cx.update(|_, cx| {
-            proc::get(cx, &paths[0], proc_name).is_some_and(|p| !p.read(cx).running())
-        })
-    });
+    wait_until_or(
+        app,
+        |cx| {
+            cx.update(|_, cx| {
+                proc::get(cx, &paths[0], proc_name).is_some_and(|p| !p.read(cx).running())
+            })
+        },
+        |cx| {
+            format!(
+                "proc_running={:?}",
+                cx.update(|_, cx| proc::get(cx, &paths[0], proc_name).map(|p| p.read(cx).running()))
+            )
+        },
+    );
 
-    wait_until(app, |cx| cx.find("overview.repositories").is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find("overview.repositories").is_some(),
+        |cx| format!("repositories={:?}", label(cx, "overview.repositories")),
+    );
     let repo_line = app.find("overview.repositories").unwrap().bounds();
     assert!(
         repo_line.right() <= left_col.right() + px(1.)
@@ -1896,35 +1978,91 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
 
     // Notes chooser inside the Changes screen stays capped and keeps Send button width stable.
     app.press("secondary-3");
-    let beta_row = |cx: &mut VisualTestContext| {
-        (0usize..6)
-            .map(|i| ("room.changes.row", i))
-            .find(|&id| label(cx, id).as_deref() == Some("beta.txt"))
-    };
-    // The other repo's rows can land later and move beta's, so select it until its diff shows.
-    wait_until(app, |cx| {
-        if let Some(row) = beta_row(cx)
-            && cx.find(row).and_then(|e| e.selected()) != Some(true)
-        {
-            cx.click(row);
-        }
-        cx.update(|w, cx| {
+    let changes_state = |cx: &mut VisualTestContext| {
+        let rows: Vec<_> = (0usize..8)
+            .filter_map(|i| {
+                cx.find(("room.changes.row", i))
+                    .map(|e| (i, e.label().map(str::to_owned), e.selected()))
+            })
+            .collect();
+        let sources: Vec<_> = cx.update(|w, cx| {
             w.render_frame(cx);
             w.find_all("source")
                 .into_iter()
-                .any(|e| e.label() == Some("beta changed"))
-        })
-    });
+                .filter_map(|e| e.label().map(str::to_owned))
+                .collect()
+        });
+        format!(
+            "screen={}, rows={rows:?}, path={:?}, pending={:?}, note={:?}, unavail={:?}, sources={sources:?}, add={}, notes_input={}, choose={}",
+            cx.find("room.changes").is_some(),
+            label(cx, "room.changes.path"),
+            label(cx, "overview.changePending"),
+            label(cx, "overview.changeNote"),
+            label(cx, "overview.changeUnavailable"),
+            cx.find("diff.add").is_some(),
+            cx.find("room.notes.input").is_some(),
+            cx.find("room.notes.choose").is_some(),
+        )
+    };
+    let row_named = |cx: &mut VisualTestContext, name: &str| {
+        (0usize..8)
+            .map(|i| ("room.changes.row", i))
+            .find(|&id| label(cx, id).as_deref() == Some(name))
+    };
+    // Wait until both repos' rows have landed so beta's row index is stable before selecting it.
+    wait_until_or(
+        app,
+        |cx| {
+            cx.find("room.changes").is_some()
+                && row_named(cx, "feature.txt").is_some()
+                && row_named(cx, "beta.txt").is_some()
+        },
+        changes_state,
+    );
+    wait_until_or(
+        app,
+        |cx| {
+            if let Some(row) = row_named(cx, "beta.txt")
+                && cx.find(row).and_then(|e| e.selected()) != Some(true)
+            {
+                cx.click(row);
+            }
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                w.find_all("source")
+                    .into_iter()
+                    .any(|e| e.label() == Some("beta changed"))
+            })
+        },
+        changes_state,
+    );
     app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
-    wait_until(app, |cx| cx.find("diff.add").is_some());
+    wait_until_or(app, |cx| cx.find("diff.add").is_some(), changes_state);
     app.click("diff.add");
-    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find("room.notes.input").is_some(),
+        changes_state,
+    );
     app.input("Check narrow note controls.");
     app.click("room.notes.save");
-    wait_until(app, |cx| cx.find("room.notes.choose").is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find("room.notes.choose").is_some(),
+        changes_state,
+    );
     let send_before = app.find("room.notes.send").unwrap().bounds();
     app.click("room.notes.choose");
-    wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
+    wait_until_or(
+        app,
+        |cx| cx.find(("menu.item", 1usize)).is_some(),
+        |cx| {
+            let items: Vec<_> = (0usize..4)
+                .filter_map(|i| label(cx, ("menu.item", i)))
+                .collect();
+            format!("menu_items={items:?}")
+        },
+    );
     app.click(("menu.item", 1usize));
     settle(app);
     let choose = app.find("room.notes.choose").unwrap().bounds();

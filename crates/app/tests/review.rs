@@ -588,10 +588,37 @@ fn host_review_fast_forwards_then_rebases_the_second_session_with_confirmation(
     });
     let remote =
         host.read(|server| app.update(|_, cx| Remote::loopback("home".into(), home, server, cx)));
-    wait_until(&mut app, |app| {
-        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
-    });
+    wait_until_or(
+        &mut app,
+        |app| app.update(|_, cx| remote.read(cx).state() == &LinkState::Online),
+        |app| {
+            format!(
+                "link={:?}",
+                app.update(|_, cx| remote.read(cx).state().clone())
+            )
+        },
+    );
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    let repo_path = repo.display().to_string();
+    let review_state = |app: &mut VisualTestContext| {
+        let head = app.update(|_, cx| {
+            kernel::repo::Repo::get_in(cx, &scope, &repo_path)
+                .and_then(|r| r.status()?.head.clone())
+        });
+        format!(
+            "selected={:?}, merge={}, rebase={}, confirm={}, cancel={}, confirmation={}, result0={:?}, avail={:?}, head={head:?}",
+            selected(app),
+            app.find("review.merge").is_some(),
+            app.find("review.rebase").is_some(),
+            app.find("review.confirm").is_some(),
+            app.find("review.cancel").is_some(),
+            app.find("review.confirmation").is_some(),
+            app.find(("review.result", 0usize))
+                .and_then(|e| e.label().map(str::to_owned)),
+            app.find("review.availability")
+                .and_then(|e| e.label().map(str::to_owned)),
+        )
+    };
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click("rail.review");
@@ -604,47 +631,89 @@ fn host_review_fast_forwards_then_rebases_the_second_session_with_confirmation(
             .unwrap();
         app.click(("review.session", index));
     };
-    wait_until(&mut app, |app| {
-        app.find(("review.session", 1usize)).is_some()
-    });
+    wait_until_or(
+        &mut app,
+        |app| app.find(("review.session", 1usize)).is_some(),
+        review_state,
+    );
     select(&mut app, "Topic");
-    wait_until(&mut app, |app| app.find("review.merge").is_some());
+    wait_until_or(
+        &mut app,
+        |app| app.find("review.merge").is_some(),
+        review_state,
+    );
     app.click("review.merge");
-    wait_until(&mut app, |app| {
-        app.find(("review.result", 0usize))
-            .is_some_and(|row| row.label() == Some("Already merged"))
-    });
+    // Wait for Topic's acceptance run and the host's head update on repos/api so its On::Head
+    // event cannot arrive late and clear Second's preview mid-confirmation.
+    wait_until_or(
+        &mut app,
+        |app| {
+            let head_synced = app.update(|_, cx| {
+                kernel::repo::Repo::get_in(cx, &scope, &repo_path)
+                    .and_then(|r| r.status()?.head.clone())
+                    .as_deref()
+                    == Some(reviewed.as_str())
+            });
+            head_synced
+                && app
+                    .find(("review.result", 0usize))
+                    .is_some_and(|row| row.label() == Some("Already merged"))
+                && app
+                    .find("review.availability")
+                    .is_some_and(|a| a.label() != Some("Acceptance in progress"))
+        },
+        review_state,
+    );
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD"]), reviewed);
 
     select(&mut app, "Second");
-    wait_until(&mut app, |app| {
-        selected(app).as_deref() == Some("Second") && app.find("review.rebase").is_some()
-    });
+    wait_until_or(
+        &mut app,
+        |app| selected(app).as_deref() == Some("Second") && app.find("review.rebase").is_some(),
+        review_state,
+    );
     assert!(app.find("review.merge").is_none());
     app.press("a");
     assert!(app.find("review.confirmation").is_none());
-    // The host's head event for Topic's merge can land late and reload Second's preview.
-    wait_until(&mut app, |app| app.find("review.rebase").is_some());
+    wait_until_or(
+        &mut app,
+        |app| app.find("review.rebase").is_some(),
+        review_state,
+    );
     app.click("review.rebase");
-    wait_until(&mut app, |app| app.find("review.cancel").is_some());
+    wait_until_or(
+        &mut app,
+        |app| app.find("review.cancel").is_some(),
+        review_state,
+    );
     assert_eq!(app.sb.git(&second, &["rev-parse", "HEAD"]), second_head);
     app.click("review.cancel");
-    wait_until(&mut app, |app| {
-        app.find("review.confirmation").is_none() && app.find("review.rebase").is_some()
-    });
+    wait_until_or(
+        &mut app,
+        |app| app.find("review.confirmation").is_none() && app.find("review.rebase").is_some(),
+        review_state,
+    );
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD"]), reviewed);
     assert_eq!(app.sb.git(&second, &["rev-parse", "HEAD"]), second_head);
     app.click("review.rebase");
-    wait_until(&mut app, |app| app.find("review.confirm").is_some());
+    wait_until_or(
+        &mut app,
+        |app| app.find("review.confirm").is_some(),
+        review_state,
+    );
     app.click("review.confirm");
     // The preview can read the merge before the run ends, which must not outlive the test.
-    wait_until(&mut app, |app| {
-        app.find(("review.result", 0usize))
-            .is_some_and(|row| row.label() == Some("Already merged"))
-            && app
-                .find("review.availability")
-                .is_some_and(|a| a.label() != Some("Acceptance in progress"))
-    });
+    wait_until_or(
+        &mut app,
+        |app| {
+            app.find(("review.result", 0usize))
+                .is_some_and(|row| row.label() == Some("Already merged"))
+                && app
+                    .find("review.availability")
+                    .is_some_and(|a| a.label() != Some("Acceptance in progress"))
+        },
+        review_state,
+    );
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD^"]), reviewed);
     assert_ne!(app.sb.git(&second, &["rev-parse", "HEAD"]), second_head);
     assert_eq!(

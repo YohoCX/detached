@@ -754,7 +754,18 @@ fn open_mr(cx: &mut VisualTestContext, name: &str) {
     show(cx, name);
     let repo = cx.workspace(|w, _| w.current().unwrap().to_string());
     cx.workspace(|w, cx| w.show(Doc::Mr { repo, number: 1 }, cx));
-    wait_until(cx, |cx| label(cx, "mr.title").is_some());
+    wait_until_or(
+        cx,
+        |cx| label(cx, "mr.title").is_some(),
+        |cx| {
+            format!(
+                "name={name:?}, title={:?}, state={:?}, shown={:?}",
+                label(cx, "mr.title"),
+                label(cx, "mr.state"),
+                cx.workspace(|w, _| w.shown().cloned()),
+            )
+        },
+    );
 }
 
 const GL_MR: &str = "/gitlab/api/v4/projects/group/app/merge_requests/1";
@@ -765,6 +776,23 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     let (mut app, forge, seed) = open_forge(cx);
     let cx = &mut app;
     let head = seed.projects[0].mrs[0].head_sha.clone();
+    let note = (("thread", 0usize), ("note", 0usize));
+    let mr_state = |cx: &mut VisualTestContext| {
+        let approve = cx
+            .find("mr.approve")
+            .map(|e| (e.label().map(str::to_owned), e.disabled()));
+        let submit = cx.find("merge.submit").map(|e| e.disabled());
+        let writes: Vec<_> = forge
+            .writes()
+            .into_iter()
+            .map(|w| (w.method, w.path, w.body))
+            .collect();
+        format!(
+            "state={:?}, approve={approve:?}, submit={submit:?}, note={:?}, writes={writes:?}",
+            label(cx, "mr.state"),
+            label_in(cx, note.0, note.1),
+        )
+    };
     open_mr(cx, "gitlab");
     assert_eq!(label(cx, "mr.number").as_deref(), Some("!1"));
     assert_eq!(label(cx, "mr.title").as_deref(), Some("Add feature"));
@@ -783,18 +811,32 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     cx.input("Looks good");
     click_in(cx, "mr.comment", "thread.send");
     let notes = format!("{GL_MR}/notes");
-    wait_until(cx, |_| {
-        sent(&forge, "POST", &notes, json!({ "body": "Looks good" }))
-    });
-    let note = (("thread", 0usize), ("note", 0usize));
-    wait_until(cx, |cx| {
-        label_in(cx, note.0, note.1).as_deref() == Some("Looks good")
-    });
+    wait_until_or(
+        cx,
+        |_| sent(&forge, "POST", &notes, json!({ "body": "Looks good" })),
+        mr_state,
+    );
+    // Detail reloads on On::Mrs before MrPage::act clears busy, so wait for buttons to re-enable.
+    wait_until_or(
+        cx,
+        |cx| {
+            label_in(cx, note.0, note.1).as_deref() == Some("Looks good")
+                && cx
+                    .find("mr.approve")
+                    .is_some_and(|e| e.disabled() != Some(true))
+        },
+        mr_state,
+    );
 
     cx.click("mr.approve");
-    wait_until(cx, |cx| {
-        label(cx, "mr.approve").as_deref() == Some("Unapprove")
-    });
+    wait_until_or(
+        cx,
+        |cx| {
+            cx.find("mr.approve")
+                .is_some_and(|e| e.label() == Some("Unapprove") && e.disabled() != Some(true))
+        },
+        mr_state,
+    );
     assert!(wrote(
         &forge,
         &format!("{GL_MR}/approve"),
@@ -825,8 +867,12 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Merge and delete");
     let merge = json!({ "squash": true, "should_remove_source_branch": true, "sha": head });
     let path = format!("{GL_MR}/merge");
-    wait_until(cx, |_| sent(&forge, "PUT", &path, merge.clone()));
-    wait_until(cx, |cx| label(cx, "mr.state").as_deref() == Some("merged"));
+    wait_until_or(cx, |_| sent(&forge, "PUT", &path, merge.clone()), mr_state);
+    wait_until_or(
+        cx,
+        |cx| label(cx, "mr.state").as_deref() == Some("merged"),
+        mr_state,
+    );
     assert!(cx.find("merge.submit").is_none() && cx.find("mr.close").is_none());
 }
 

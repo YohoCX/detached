@@ -423,7 +423,11 @@ fn says(cx: &mut VisualTestContext, text: &str, error: bool) {
         text: text.into(),
         error,
     });
-    wait_until(cx, |cx| said(cx) == want);
+    wait_until_or(
+        cx,
+        |cx| said(cx) == want,
+        |cx| format!("want={want:?}, said={:?}", said(cx)),
+    );
 }
 
 fn outcome(cx: &mut VisualTestContext, repo: &str) -> Option<String> {
@@ -930,9 +934,17 @@ fn switch_branch(cx: &mut VisualTestContext) {
     }
     let repo = ("overview.repository", index);
     let switch = ("overview.switch", index);
-    wait_until(cx, |cx| {
-        cx.find(repo).is_some() && cx.find(switch).is_some()
-    });
+    wait_until_or(
+        cx,
+        |cx| cx.find(repo).is_some() && cx.find(switch).is_some(),
+        |cx| {
+            format!(
+                "repo={}, switch={}",
+                cx.find(repo).is_some(),
+                cx.find(switch).is_some()
+            )
+        },
+    );
     let row = cx.find(repo).unwrap().bounds();
     let viewport = cx.find("session.overview").unwrap().bounds();
     if row.bottom() > viewport.bottom() || row.top() < viewport.top() {
@@ -947,11 +959,18 @@ fn switch_branch(cx: &mut VisualTestContext) {
         settle(cx);
     }
     cx.update(|w, cx| w.hover(repo, cx));
-    wait_until(cx, |cx| {
-        cx.find(switch).is_some_and(|button| button.visible())
-    });
+    wait_until_or(
+        cx,
+        |cx| cx.find(switch).is_some_and(|button| button.visible()),
+        |cx| {
+            format!(
+                "switch={:?}",
+                cx.find(switch).map(|b| (b.visible(), b.bounds()))
+            )
+        },
+    );
     cx.click(switch);
-    wait_until(cx, |cx| cx.find("branches.picker").is_some());
+    wait_until_or(cx, |cx| cx.find("branches.picker").is_some(), picker_state);
 }
 
 fn current_branch(cx: &mut VisualTestContext) -> Option<String> {
@@ -1147,9 +1166,29 @@ fn picked(cx: &mut VisualTestContext) -> Option<String> {
         .map(|r| r.0)
 }
 
+fn picker_state(cx: &mut VisualTestContext) -> String {
+    let notices: Vec<_> = cx.activity(|a, _| a.notices.iter().map(|n| n.title.clone()).collect());
+    format!(
+        "picker={}, repo={:?}, sections={:?}, rows={:?}, picked={:?}, branch={:?}, name={:?}, menu={:?}, notices={notices:?}",
+        cx.find("branches.picker").is_some(),
+        cx.find("branches.repo")
+            .and_then(|e| e.label().map(str::to_owned)),
+        labels(cx, "branches.picker.section"),
+        labels(cx, "branches.picker.row"),
+        picked(cx),
+        current_branch(cx),
+        cx.find("branches.name").map(|e| e.focused()),
+        menu_items(cx),
+    )
+}
+
 /// Filters the branches picker by `query` and waits until `branch` is the selected row.
 fn search(cx: &mut VisualTestContext, query: &str, branch: &str) {
-    wait_until(cx, |cx| cx.find("branches.picker.filter").is_some());
+    wait_until_or(
+        cx,
+        |cx| cx.find("branches.picker.filter").is_some(),
+        picker_state,
+    );
     if cx
         .find("branches.picker.filter")
         .is_some_and(|f| f.focused() != Some(true))
@@ -1157,7 +1196,7 @@ fn search(cx: &mut VisualTestContext, query: &str, branch: &str) {
         cx.press("/");
     }
     cx.input(query);
-    wait_until(cx, |cx| picked(cx).as_deref() == Some(branch));
+    wait_until_or(cx, |cx| picked(cx).as_deref() == Some(branch), picker_state);
 }
 
 fn branch_of(cx: &TestApp, repo: &str) -> String {
@@ -1385,10 +1424,18 @@ fn recent_lists_the_branch_left_and_a_remote_branch_checks_out_tracking_it(
     switch_branch(cx);
     search(cx, "main", "main");
     cx.press("enter");
-    wait_until(cx, |cx| current_branch(cx).as_deref() == Some("main"));
+    // Checkout refreshes Repo::status before finish_checkout records Recent and posts its notice.
+    wait_until_or(
+        cx,
+        |cx| {
+            current_branch(cx).as_deref() == Some("main")
+                && cx.activity(|a, _| a.notices.iter().any(|n| n.title == "Checked out main"))
+        },
+        picker_state,
+    );
 
     switch_branch(cx);
-    wait_until(cx, |cx| picked(cx).is_some());
+    wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
     assert_eq!(
         labels(cx, "branches.picker.section"),
         ["Recent", "Local", "Remote"]
@@ -1408,7 +1455,14 @@ fn recent_lists_the_branch_left_and_a_remote_branch_checks_out_tracking_it(
     switch_branch(cx);
     search(cx, "topic", "origin/topic");
     cx.press("enter");
-    wait_until(cx, |cx| current_branch(cx).as_deref() == Some("topic"));
+    wait_until_or(
+        cx,
+        |cx| {
+            current_branch(cx).as_deref() == Some("topic")
+                && cx.activity(|a, _| a.notices.iter().any(|n| n.title == "Checked out topic"))
+        },
+        picker_state,
+    );
     assert_eq!(upstream(cx, "lib", "topic"), "origin/topic");
 }
 
@@ -2043,20 +2097,37 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
     let api = path(cx.sb.path("repos/api"));
     let web = path(cx.sb.path("repos/web"));
     cx.workspace(|w, cx| w.set_current(Some(api.clone()), cx));
-    wait_until(cx, |cx| {
-        cx.find("branches")
-            .and_then(|e| e.label().map(String::from))
-            .as_deref()
-            == Some("api · main")
-    });
+    wait_until_or(
+        cx,
+        |cx| {
+            cx.find("branches")
+                .and_then(|e| e.label().map(String::from))
+                .as_deref()
+                == Some("api · main")
+        },
+        |cx| {
+            format!(
+                "branches={:?}",
+                cx.find("branches")
+                    .and_then(|e| e.label().map(str::to_owned))
+            )
+        },
+    );
 
     // Open `branches.repo`: Escape closes only the dropdown, second Escape closes the picker.
     cx.click("branches");
-    wait_until(cx, |cx| cx.find("branches.repo").is_some());
+    wait_until_or(
+        cx,
+        |cx| cx.find("branches.repo").is_some() && picked(cx).is_some(),
+        picker_state,
+    );
     assert_eq!(cx.find("branches.repo").unwrap().label(), Some("api"));
     cx.click("branches.repo");
-    settle(cx);
-    assert!(cx.find(("menu.item", 0usize)).is_some());
+    wait_until_or(
+        cx,
+        |cx| cx.find(("menu.item", 0usize)).is_some(),
+        picker_state,
+    );
     cx.press("escape");
     settle(cx);
     assert!(cx.find(("menu.item", 0usize)).is_none());
@@ -2067,25 +2138,46 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
 
     // Keyboard navigation in `branches.repo` picks `web`.
     cx.click("branches");
-    wait_until(cx, |cx| cx.find("branches.repo").is_some());
+    wait_until_or(
+        cx,
+        |cx| cx.find("branches.repo").is_some() && picked(cx).is_some(),
+        picker_state,
+    );
     cx.click("branches.repo");
-    settle(cx);
+    wait_until_or(
+        cx,
+        |cx| cx.find(("menu.item", 0usize)).is_some(),
+        picker_state,
+    );
     cx.press("down");
     cx.press("down");
     cx.press("enter");
     settle(cx);
     assert_eq!(cx.find("branches.repo").unwrap().label(), Some("web"));
-    wait_until(cx, |cx| {
-        labels(cx, "branches.picker.row").contains(&"web-feat".to_string())
-    });
+    wait_until_or(
+        cx,
+        |cx| labels(cx, "branches.picker.row").contains(&"web-feat".to_string()),
+        picker_state,
+    );
     pick_repo(cx, "branches.repo", "web");
     search(cx, "web-feat", "web-feat");
     cx.press("enter");
-    wait_until(cx, |cx| {
-        cx.update(|_, cx| Repo::get(cx, &web)?.status()?.branch.clone())
-            .as_deref()
-            == Some("web-feat")
-    });
+    wait_until_or(
+        cx,
+        |cx| {
+            cx.update(|_, cx| Repo::get(cx, &web)?.status()?.branch.clone())
+                .as_deref()
+                == Some("web-feat")
+                && cx.activity(|a, _| a.notices.iter().any(|n| n.title == "Checked out web-feat"))
+        },
+        |cx| {
+            format!(
+                "web_branch={:?}, {}",
+                cx.update(|_, cx| Repo::get(cx, &web).and_then(|r| r.status()?.branch.clone())),
+                picker_state(cx)
+            )
+        },
+    );
     assert_eq!(
         cx.sb
             .git(&cx.sb.path("repos/web"), &["branch", "--show-current"]),
@@ -2111,22 +2203,34 @@ fn branches_picker_open_for_top_bar_prefix_and_sidebar_menu_keep_current_repo(
         Some(api.clone())
     );
     cx.update(|w, cx| assert!(menu::pick("Branches…", w, cx)));
-    wait_until(cx, |cx| cx.find("branches.repo").is_some());
+    wait_until_or(cx, |cx| cx.find("branches.repo").is_some(), picker_state);
     assert_eq!(cx.find("branches.repo").unwrap().label(), Some("web"));
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(api.clone())
     );
-    wait_until(cx, |cx| {
-        labels(cx, "branches.picker.row").contains(&"main".to_string())
-    });
+    wait_until_or(
+        cx,
+        |cx| labels(cx, "branches.picker.row").contains(&"main".to_string()),
+        picker_state,
+    );
     search(cx, "main", "main");
     cx.press("enter");
-    wait_until(cx, |cx| {
-        cx.update(|_, cx| Repo::get(cx, &web)?.status()?.branch.clone())
-            .as_deref()
-            == Some("main")
-    });
+    wait_until_or(
+        cx,
+        |cx| {
+            cx.update(|_, cx| Repo::get(cx, &web)?.status()?.branch.clone())
+                .as_deref()
+                == Some("main")
+        },
+        |cx| {
+            format!(
+                "web_branch={:?}, {}",
+                cx.update(|_, cx| Repo::get(cx, &web).and_then(|r| r.status()?.branch.clone())),
+                picker_state(cx)
+            )
+        },
+    );
     assert_eq!(
         cx.sb
             .git(&cx.sb.path("repos/web"), &["branch", "--show-current"]),
@@ -2212,7 +2316,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
 
     // Mod+B opens and toggles closed; Leader B opens again.
     cx.press("secondary-b");
-    wait_until(cx, |cx| picked(cx).is_some());
+    wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
     assert_eq!(labels(cx, "branches.picker.section"), ["Local", "Remote"]);
     assert_eq!(labels(cx, "branches.picker.row"), ["alpha", "beta", "main"]);
     cx.press("secondary-b");
@@ -2220,7 +2324,7 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
 
     cx.press("secondary-shift-space");
     cx.press("b");
-    wait_until(cx, |cx| picked(cx).is_some());
+    wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
 
     // j/k and Ctrl+N/P move selection; → drills into actions and ← returns.
     assert_eq!(picked(cx).as_deref(), Some("alpha"));
@@ -2237,15 +2341,24 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
 
     // `n` creates a new branch; `d` deletes the selected branch; Mod+3 picks row 3.
     cx.press("n");
-    wait_until(cx, |cx| cx.find("branches.name").is_some());
+    wait_until_or(
+        cx,
+        |cx| {
+            cx.find("branches.name")
+                .is_some_and(|e| e.focused() == Some(true))
+        },
+        picker_state,
+    );
     cx.input("gamma");
     cx.press("enter");
-    wait_until(cx, |cx| {
-        current_branch(cx).as_deref() == Some("gamma") && cx.find("branches.name").is_none()
-    });
+    wait_until_or(
+        cx,
+        |cx| current_branch(cx).as_deref() == Some("gamma") && cx.find("branches.name").is_none(),
+        picker_state,
+    );
 
     cx.press("secondary-b");
-    wait_until(cx, |cx| picked(cx).is_some());
+    wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
     // Recent has `main`; Tab switches to Local: ["alpha", "beta", "gamma", "main"].
     assert_eq!(
         labels(cx, "branches.picker.section"),
@@ -2256,9 +2369,11 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
     assert_eq!(picked(cx).as_deref(), Some("alpha"));
     cx.press("d");
     says(cx, "Deleted branch alpha", false);
-    wait_until(cx, |cx| {
-        labels(cx, "branches.picker.row") == ["beta", "gamma", "main"]
-    });
+    wait_until_or(
+        cx,
+        |cx| labels(cx, "branches.picker.row") == ["beta", "gamma", "main"],
+        picker_state,
+    );
     assert!(
         cx.sb
             .git(&cx.sb.path("repos/app"), &["branch", "--list", "alpha"])
@@ -2267,7 +2382,14 @@ fn branches_picker_opens_on_mod_b_and_leader_b_with_sections_keys_and_mod_digits
 
     // Mod+3 picks "main" directly.
     cx.press("secondary-3");
-    wait_until(cx, |cx| current_branch(cx).as_deref() == Some("main"));
+    wait_until_or(
+        cx,
+        |cx| {
+            current_branch(cx).as_deref() == Some("main")
+                && cx.activity(|a, _| a.notices.iter().any(|n| n.title == "Checked out main"))
+        },
+        picker_state,
+    );
 }
 
 #[gpui_kit::test]
@@ -2543,7 +2665,7 @@ fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &m
     cx.workspace(|w, cx| w.set_current(Some(app), cx));
 
     cx.press("secondary-b");
-    wait_until(cx, |cx| picked(cx).is_some());
+    wait_until_or(cx, |cx| picked(cx).is_some(), picker_state);
     assert_eq!(labels(cx, "branches.picker.section"), ["Local", "Remote"]);
     let rows = labels(cx, "branches.picker.row");
     let main_ix = rows.iter().position(|r| r == "main").unwrap();

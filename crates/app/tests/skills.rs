@@ -127,6 +127,21 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
         let root = repo(sb, "main");
         skill(&root.join(".detached/skills/team"), "team skill");
     });
+    let state = |cx: &mut gpui_kit::VisualTestContext| {
+        format!(
+            "error={:?}, loading={}, retry={:?}, team={:?}, empty={:?}, sharing={}, confirm={}",
+            cx.find("skills.error")
+                .and_then(|e| e.label().map(str::to_owned)),
+            cx.find("skills.loading").is_some(),
+            cx.find("skills.retry").map(|e| e.disabled()),
+            cx.find("skills.Shared.team")
+                .and_then(|e| e.label().map(str::to_owned)),
+            cx.find("skills.empty")
+                .and_then(|e| e.label().map(str::to_owned)),
+            cx.find("settings.sharing").is_some(),
+            cx.find("sharing.focus.team.Shared.confirm").is_some(),
+        )
+    };
     let root = app.sb.path("repos/main");
     let store = root.join(".git");
     let saved = app.sb.path("parked-git");
@@ -134,13 +149,13 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
     app.workspace(|w, cx| w.set_current(Some(name), cx));
     std::fs::rename(&store, &saved).unwrap();
     app.update(|_, cx| settings::open(cx, "skills"));
-    wait_until(app, |cx| cx.find("skills.error").is_some());
+    wait_until_or(app, |cx| cx.find("skills.error").is_some(), state);
     assert!(app.find("skills.loading").is_none());
     assert!(app.find("skills.retry").is_some());
     assert!(app.find("skills.Shared.team").is_none());
     std::fs::rename(&saved, &store).unwrap();
     app.click("skills.retry");
-    wait_until(app, |cx| cx.find("skills.Shared.team").is_some());
+    wait_until_or(app, |cx| cx.find("skills.Shared.team").is_some(), state);
     assert!(app.find("skills.error").is_none());
     assert_eq!(
         label(app, "skills.Shared.team"),
@@ -148,22 +163,24 @@ fn retry_recovers_a_shared_skill_and_returns_to_an_empty_list(cx: &mut TestAppCo
     );
     reveal_setting(app, "skills.review.Shared.team");
     app.click("skills.review.Shared.team");
-    wait_until(app, |cx| cx.find("settings.sharing").is_some());
+    wait_until_or(app, |cx| cx.find("settings.sharing").is_some(), state);
     reveal_setting(app, "sharing.focus.review");
     app.click("sharing.focus.review");
-    wait_until(app, |cx| {
-        cx.find("sharing.focus.team.Shared.confirm").is_some()
-    });
+    wait_until_or(
+        app,
+        |cx| cx.find("sharing.focus.team.Shared.confirm").is_some(),
+        state,
+    );
     reveal_setting(app, "sharing.backToSkills");
     app.click("sharing.backToSkills");
-    wait_until(app, |cx| cx.find("skills.Shared.team").is_some());
+    wait_until_or(app, |cx| cx.find("skills.Shared.team").is_some(), state);
     std::fs::rename(
         root.join(".detached/skills/team"),
         app.sb.path("parked-team"),
     )
     .unwrap();
     app.click("skills.refresh");
-    wait_until(app, |cx| cx.find("skills.empty").is_some());
+    wait_until_or(app, |cx| cx.find("skills.empty").is_some(), state);
     assert_eq!(label(app, "skills.empty"), "No skills found.");
     for stale in ["skills.error", "skills.loading", "skills.Shared.team"] {
         assert!(app.find(stale).is_none());

@@ -144,16 +144,16 @@ fn select(
     mark(node, cx);
     area.select_panel(id, w, cx);
     if let Some(panel) = area.panel(id) {
-        if keyboard {
-            w.focus(&panel.focus_handle(cx), cx);
-        }
         if let Ok(tab) = panel.view().downcast::<DocTab>() {
-            tab.update(cx, |tab, cx| {
-                super::visit(tab, cx);
-                tab.take_focus(w, cx);
-            });
+            tab.update(cx, super::visit);
             let doc = tab.read(cx).doc.clone();
             Workspace::global(cx).update(cx, |work, cx| work.set_shown(Some(doc), cx));
+            if keyboard {
+                w.focus(&panel.focus_handle(cx), cx);
+                tab.update(cx, |tab, cx| tab.take_focus(w, cx));
+            }
+        } else if keyboard {
+            w.focus(&panel.focus_handle(cx), cx);
         }
     }
     cx.notify();
