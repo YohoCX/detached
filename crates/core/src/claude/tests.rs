@@ -194,6 +194,59 @@ fn a_turn_the_cli_begins_before_the_last_one_ended_is_announced_after_it() {
 }
 
 #[test]
+fn overlapping_turn_ends_drain_in_wire_order_with_turn_began_between_them() {
+    let (tx, rx) = mpsc::channel();
+    let mut st = State {
+        sink: Some(Box::new(move |e| _ = tx.send(e))),
+        ..State::default()
+    };
+    st.ending.push_back(Ending {
+        id: 1,
+        done: None,
+        began: true,
+    });
+    st.ending.push_back(Ending {
+        id: 2,
+        done: None,
+        began: false,
+    });
+    let mk = |tokens| {
+        Ok(Turn {
+            stop: StopReason::EndTurn,
+            tokens: Some((tokens, 1)),
+            cache_read: None,
+            cache_write: None,
+        })
+    };
+    st.end(2, mk(200), TurnConfig::default());
+    assert!(rx.try_recv().is_err());
+    st.end(1, mk(100), TurnConfig::default());
+    let events: Vec<_> = rx.try_iter().collect();
+    assert_eq!(events.len(), 3);
+    assert!(matches!(
+        &events[0],
+        Event::Ended(
+            Ok(Turn {
+                tokens: Some((100, 1)),
+                ..
+            }),
+            _
+        )
+    ));
+    assert!(matches!(&events[1], Event::Update(Update::TurnBegan)));
+    assert!(matches!(
+        &events[2],
+        Event::Ended(
+            Ok(Turn {
+                tokens: Some((200, 1)),
+                ..
+            }),
+            _
+        )
+    ));
+}
+
+#[test]
 fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_usage() {
     let run = boot();
     std::fs::write(

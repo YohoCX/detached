@@ -2,7 +2,7 @@
 //! session in its own group under a leash, its control requests answered here. Frames are loose
 //! JSON: what is not known is skipped, and a request the CLI lacks drops that piece alone.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -764,6 +764,14 @@ struct Client {
     _plugin: Option<TempDir>,
 }
 
+type TurnEnd = (std::result::Result<Turn, Failure>, TurnConfig);
+
+struct Ending {
+    id: u64,
+    done: Option<TurnEnd>,
+    began: bool,
+}
+
 #[derive(Default)]
 struct State {
     /// Set once `Opened` went out; taken by the exit.
@@ -771,9 +779,9 @@ struct State {
     /// Stdout ended before the open was handed over.
     gone: bool,
     busy: bool,
-    /// A result came and its `Ended` has not gone out; a turn the CLI began meanwhile.
-    ending: bool,
-    began: bool,
+    /// Results whose `Ended` has not gone out, in wire order, with any self-started turn after.
+    ending: VecDeque<Ending>,
+    ends: u64,
     cancelled: bool,
     /// Tasks running, and the ones the running turn started.
     tasks: Vec<String>,
@@ -995,6 +1003,28 @@ impl State {
             .find(|c| c.id == "effort" && !c.value.is_empty())
             .map(|c| c.value.clone())
     }
+
+    fn emit(&mut self, e: Event) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink(e);
+        }
+    }
+
+    fn end(&mut self, id: u64, turn: std::result::Result<Turn, Failure>, config: TurnConfig) {
+        if let Some(e) = self.ending.iter_mut().find(|e| e.id == id) {
+            e.done = Some((turn, config));
+        }
+        while let Some(e) = self.ending.pop_front() {
+            let Some((turn, config)) = e.done else {
+                self.ending.push_front(e);
+                break;
+            };
+            self.emit(Event::Ended(turn, config));
+            if e.began {
+                self.emit(Event::Update(Update::TurnBegan));
+            }
+        }
+    }
 }
 
 fn effort_request(e: &str) -> Value {
@@ -1050,9 +1080,7 @@ impl Client {
     }
 
     fn emit(&self, e: Event) {
-        if let Some(sink) = self.state.lock().unwrap().sink.as_mut() {
-            sink(e);
-        }
+        self.state.lock().unwrap().emit(e);
     }
 
     fn update(&self, u: Update) {
@@ -1282,23 +1310,16 @@ impl Client {
             effort: st.effort(),
             ..TurnConfig::default()
         };
-        if st.ending {
-            st.began = true;
-            return;
+        if let Some(last) = st.ending.back_mut() {
+            last.began = true;
+        } else {
+            st.emit(Event::Update(Update::TurnBegan));
         }
-        drop(st);
-        self.update(Update::TurnBegan);
     }
 
-    /// `Ended`, then the turn the CLI began before it went out.
-    fn end(&self, turn: std::result::Result<Turn, Failure>, config: TurnConfig) {
-        self.emit(Event::Ended(turn, config));
-        let mut st = self.state.lock().unwrap();
-        st.ending = false;
-        if std::mem::take(&mut st.began) {
-            drop(st);
-            self.update(Update::TurnBegan);
-        }
+    /// `Ended` in wire order, each followed by any turn the CLI began before it went out.
+    fn end(&self, id: u64, turn: std::result::Result<Turn, Failure>, config: TurnConfig) {
+        self.state.lock().unwrap().end(id, turn, config);
     }
 
     fn system(self: &Arc<Self>, v: &Value) {
@@ -1420,7 +1441,14 @@ impl Client {
             });
             return;
         }
-        (st.busy, st.ending) = (false, true);
+        st.busy = false;
+        st.ends += 1;
+        let end_id = st.ends;
+        st.ending.push_back(Ending {
+            id: end_id,
+            done: None,
+            began: false,
+        });
         let cancelled = std::mem::take(&mut st.cancelled);
         let mut config = std::mem::take(&mut st.turn_config);
         let model = config
@@ -1488,12 +1516,12 @@ impl Client {
                 return;
             };
             if !limits || c.lacks(Piece::Limits) {
-                return c.end(turn, config);
+                return c.end(end_id, turn, config);
             }
             let c = c.clone();
             thread::spawn(move || {
                 c.limits(LIMITS_WAIT);
-                c.end(turn, config);
+                c.end(end_id, turn, config);
             });
         });
         if self.lacks(Piece::Context) {
