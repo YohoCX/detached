@@ -45,13 +45,17 @@ pub fn progress(cx: &App, session: &str) -> Option<(usize, usize)> {
 /// The owner's edit; a remote scope's list reloads once the host wrote it.
 pub fn edit(cx: &mut App, scope: Scope, session: String, edit: Edit) -> Task<Result<()>> {
     let done = scope.edit_tasks(cx, session, edit);
-    cx.spawn(async move |cx| {
-        done.await?;
-        if !scope.id().is_local() {
-            cx.update(|cx| invalidate::publish(cx, scope.id(), [On::Tasks].into()));
-        }
-        Ok(())
-    })
+    crate::spawn_or(
+        cx,
+        || Err(crate::calls::closed()),
+        async move |cx| {
+            done.await?;
+            if !scope.id().is_local() {
+                cx.update(|cx| invalidate::publish(cx, scope.id(), [On::Tasks].into()));
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Writes this machine's list of `session` and reloads who shows it.
@@ -64,11 +68,15 @@ pub(crate) fn apply(
     let core = crate::core(cx).clone();
     let scope = ScopeId::local(ws.clone());
     let done = blocking::run(cx, move || f(&core, &ws, &session));
-    cx.spawn(async move |cx| {
-        let tasks = done.await?;
-        cx.update(|cx| invalidate::publish(cx, &scope, [On::Tasks].into()));
-        Ok(tasks)
-    })
+    crate::spawn_or(
+        cx,
+        || Err(crate::calls::closed()),
+        async move |cx| {
+            let tasks = done.await?;
+            cx.update(|cx| invalidate::publish(cx, &scope, [On::Tasks].into()));
+            Ok(tasks)
+        },
+    )
 }
 
 /// A started plan loop's steps, as tasks `by` the loop; their ids in step order, none when the
@@ -141,15 +149,19 @@ fn logged(
     f: impl FnOnce(&AppState, &str, &str) -> Result<Vec<Entry>> + Send + 'static,
 ) -> Task<Option<Vec<Entry>>> {
     let done = apply(cx, ws, session, f);
-    cx.spawn(async move |cx| match done.await {
-        Ok(tasks) => Some(tasks),
-        Err(e) => {
-            cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| {
-                    a.say(format!("Could not update the task list. {e}"), true, cx)
-                })
-            });
-            None
-        }
-    })
+    crate::spawn_or(
+        cx,
+        || None,
+        async move |cx| match done.await {
+            Ok(tasks) => Some(tasks),
+            Err(e) => {
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.say(format!("Could not update the task list. {e}"), true, cx)
+                    })
+                });
+                None
+            }
+        },
+    )
 }

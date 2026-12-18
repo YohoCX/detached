@@ -125,14 +125,18 @@ fn load_inline(
         on,
         move |scope, cx| {
             let image = scope.inline_image(cx, root.clone(), rev.clone(), path.clone());
-            cx.spawn(async move |cx| {
-                let Some(data) = image.await? else {
-                    return Ok(None);
-                };
-                Ok(cx
-                    .update(|cx| blocking::run(cx, move || data_image(&data)))
-                    .await)
-            })
+            kernel::spawn_or(
+                cx,
+                || Err(detached_core::error::Error::Cancelled),
+                async move |cx| {
+                    let Some(data) = image.await? else {
+                        return Ok(None);
+                    };
+                    Ok(cx
+                        .update(|cx| blocking::run(cx, move || data_image(&data)))
+                        .await)
+                },
+            )
         },
     );
     let scope = scope.clone();
@@ -613,7 +617,7 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
             rev.as_deref().map(|rev| (&*core, rev)),
         )
     });
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let result = job.await;
         let external = cx.update(|cx| {
             let current = Workspace::get(cx);
@@ -656,7 +660,7 @@ pub(crate) fn reveal_agent_link(url: &str, folder: &Path, cx: &mut App) -> Task<
         .collect();
     let (url, folder) = (url.to_owned(), folder.to_owned());
     let job = blocking::run(cx, move || agent_file_in(&url, &folder, &repos, None));
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let result = job.await;
         let reveal = cx.update(|cx| {
             let current = Workspace::get(cx);

@@ -902,7 +902,7 @@ fn open_folder(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
     move |_, cx| {
         let path = path.clone();
         let done = blocking::run(cx, move || api::open_folder(&path));
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             if let Err(error) = done.await {
                 cx.update(|cx| say(error.to_string(), true, cx));
             }

@@ -137,21 +137,25 @@ pub(super) fn edit_workspace(
         };
         Ok((None, Some(RepoList::new(repos))))
     });
-    cx.spawn(async move |cx| {
-        let (id, list) = done.await?;
-        cx.update(|cx| {
-            if let Some(ws) = removed_ws {
-                crate::chat::close_workspace(&ws, cx);
-                crate::session::history_changed(cx);
-            }
-            if let Some(list) = list {
-                invalidate::listed(cx, workspace, list);
-            } else {
-                invalidate::rescan(cx);
-            }
-        });
-        Ok(Reply::WorkspaceEdited(id))
-    })
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let (id, list) = done.await?;
+            cx.update(|cx| {
+                if let Some(ws) = removed_ws {
+                    crate::chat::close_workspace(&ws, cx);
+                    crate::session::history_changed(cx);
+                }
+                if let Some(list) = list {
+                    invalidate::listed(cx, workspace, list);
+                } else {
+                    invalidate::rescan(cx);
+                }
+            });
+            Ok(Reply::WorkspaceEdited(id))
+        },
+    )
 }
 
 pub(super) fn edit_branch(
@@ -206,24 +210,28 @@ pub(super) fn edit_branch(
             BranchEdit::DeleteRemote { .. } => unreachable!(),
         })
     };
-    cx.spawn(async move |cx| {
-        let result = done.await;
-        let refreshed = cx.update(|cx| {
-            if result.is_ok()
-                && let Some((branch, start)) = created
-            {
-                crate::hooks::branch_created(&scope.workspace, &repo, &branch, &start, cx);
-            }
-            invalidate::refs(cx, &scope, &repo);
-            if Workspace::get(cx).repo_in(&scope, &repo).is_some() {
-                invalidate::status_in(cx, &scope, &repo)
-            } else {
-                Task::ready(())
-            }
-        });
-        refreshed.await;
-        result.map(Reply::BranchEdited)
-    })
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let result = done.await;
+            let refreshed = cx.update(|cx| {
+                if result.is_ok()
+                    && let Some((branch, start)) = created
+                {
+                    crate::hooks::branch_created(&scope.workspace, &repo, &branch, &start, cx);
+                }
+                invalidate::refs(cx, &scope, &repo);
+                if Workspace::get(cx).repo_in(&scope, &repo).is_some() {
+                    invalidate::status_in(cx, &scope, &repo)
+                } else {
+                    Task::ready(())
+                }
+            });
+            refreshed.await;
+            result.map(Reply::BranchEdited)
+        },
+    )
 }
 
 #[cfg(test)]

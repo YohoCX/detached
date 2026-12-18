@@ -48,7 +48,7 @@ impl Page {
         );
         self.busy = true;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             _ = this.update(cx, |this, cx| {
                 this.busy = false;

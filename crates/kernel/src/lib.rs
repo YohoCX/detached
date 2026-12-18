@@ -46,8 +46,8 @@ use std::sync::Arc;
 use detached_core::state::AppState;
 use futures::FutureExt;
 use futures::channel::oneshot;
-use futures::future::{Shared, select};
-use gpui::{App, AsyncApp, Global, Task};
+use futures::future::{Either, Shared, select};
+use gpui::{App, AsyncApp, Context, Global, Task, WeakEntity};
 
 struct Core(Arc<AppState>);
 
@@ -60,17 +60,61 @@ struct AppLifetime {
 
 impl Global for AppLifetime {}
 
-fn app_closed(cx: &App) -> Shared<oneshot::Receiver<()>> {
-    cx.global::<AppLifetime>().closed.clone()
+/// Resolves once the app is dropped; `None` when `kernel::init` was not called.
+pub fn app_closed(cx: &App) -> Option<Shared<oneshot::Receiver<()>>> {
+    cx.try_global::<AppLifetime>()
+        .map(|life| life.closed.clone())
 }
 
-fn spawn(cx: &App, f: impl AsyncFnOnce(&mut AsyncApp) + 'static) -> Task<()> {
-    let closed = cx
-        .try_global::<AppLifetime>()
-        .map(|life| life.closed.clone());
+/// Whether a lifetime token from `app_closed` has already closed.
+pub fn is_closed(closed: &Option<Shared<oneshot::Receiver<()>>>) -> bool {
+    closed
+        .as_ref()
+        .is_some_and(|closed| closed.clone().now_or_never().is_some())
+}
+
+/// Runs `f` on the foreground executor, stopping cleanly if the app is dropped first.
+pub fn spawn(cx: &App, f: impl AsyncFnOnce(&mut AsyncApp) + 'static) -> Task<()> {
+    spawn_or(cx, || (), f)
+}
+
+/// Runs `f` on the foreground executor, resolving with `or` if the app is dropped first.
+pub fn spawn_or<R: 'static>(
+    cx: &App,
+    or: impl FnOnce() -> R + 'static,
+    f: impl AsyncFnOnce(&mut AsyncApp) -> R + 'static,
+) -> Task<R> {
+    let closed = app_closed(cx);
     cx.spawn(async move |cx| match closed {
-        Some(closed) => _ = select(closed, Box::pin(f(cx))).await,
+        Some(closed) => match select(closed, Box::pin(f(cx))).await {
+            Either::Left(_) => or(),
+            Either::Right((r, _)) => r,
+        },
         None => f(cx).await,
+    })
+}
+
+/// Like `spawn`, for an entity `Context<T>`.
+pub fn spawn_entity<T: 'static>(
+    cx: &Context<T>,
+    f: impl AsyncFnOnce(WeakEntity<T>, &mut AsyncApp) + 'static,
+) -> Task<()> {
+    spawn_entity_or(cx, || (), f)
+}
+
+/// Like `spawn_or`, for an entity `Context<T>`.
+pub fn spawn_entity_or<T: 'static, R: 'static>(
+    cx: &Context<T>,
+    or: impl FnOnce() -> R + 'static,
+    f: impl AsyncFnOnce(WeakEntity<T>, &mut AsyncApp) -> R + 'static,
+) -> Task<R> {
+    let closed = app_closed(cx);
+    cx.spawn(async move |this, cx| match closed {
+        Some(closed) => match select(closed, Box::pin(f(this, cx))).await {
+            Either::Left(_) => or(),
+            Either::Right((r, _)) => r,
+        },
+        None => f(this, cx).await,
     })
 }
 

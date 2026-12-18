@@ -37,7 +37,7 @@ pub(crate) fn checkout_in(
     let repo = repo.to_string();
     let done = scope.edit_branch(cx, repo.clone(), BranchEdit::Checkout(target));
     let scope = scope.id().clone();
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let result = done.await.and_then(|reply| match reply {
             BranchResult::CheckedOut(result) => Ok(result),
             _ => Err(Error::Other("Invalid checkout result".into())),

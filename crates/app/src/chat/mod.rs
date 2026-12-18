@@ -267,7 +267,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             return;
         };
         let shown = crate::owner::show(crate::owner::current_display(), cx);
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             let result = shown.await;
             cx.update(|cx| {
                 if let Err(err) = result {
@@ -533,7 +533,7 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
     let mission = matches!(open, OpenChat::Mission);
     let selected = Workspace::get(cx).scope().id().clone();
     let done = scope.open_chat(cx, open);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let done = done.await;
         let opened = cx.update(|cx| {
             if mission {
@@ -594,16 +594,20 @@ fn projected(scope: ScopeId, id: String, cx: &mut App) -> Task<Option<Entity<Cha
             let _ = tx.send(chat);
         }
     });
-    cx.spawn(async move |cx| {
-        let _watch = watch;
-        let deadline = cx
-            .background_executor()
-            .timer(std::time::Duration::from_secs(12));
-        match futures::future::select(rx, deadline).await {
-            futures::future::Either::Left((Ok(chat), _)) => Some(chat),
-            _ => None,
-        }
-    })
+    kernel::spawn_or(
+        cx,
+        || None,
+        async move |cx| {
+            let _watch = watch;
+            let deadline = cx
+                .background_executor()
+                .timer(std::time::Duration::from_secs(12));
+            match futures::future::select(rx, deadline).await {
+                futures::future::Either::Left((Ok(chat), _)) => Some(chat),
+                _ => None,
+            }
+        },
+    )
 }
 
 pub(crate) fn send_to_host_session(
@@ -643,39 +647,43 @@ pub(crate) fn send_to_host_session(
         );
         cx.spawn(async move |_| done.await.map(|opened| opened.id))
     };
-    cx.spawn(async move |cx| {
-        let id = start.await?;
-        let wait = cx.update(|cx| projected(scope.id().clone(), id, cx));
-        let chat = wait
-            .await
-            .ok_or_else(|| Error::Other("Waiting for the host chat".into()))?;
-        let (read, _watch) = cx.update(|cx| {
-            let (tx, rx) = futures::channel::oneshot::channel();
-            let state = move |chat: &Chat, cx: &App| {
-                if model::by_id(chat.scope(), chat.id(), cx).is_none() {
-                    return Some(PromptState::Returned);
-                }
-                chat.prompt_state(&receipt, cx)
-                    .filter(|state| *state != PromptState::Queued)
-            };
-            if let Some(state) = state(chat.read(cx), cx) {
-                let _ = tx.send(state);
-                return (rx, None);
-            }
-            let mut tx = Some(tx);
-            let watch = cx.observe(&chat, move |chat, cx| {
-                if let Some(state) = state(chat.read(cx), cx)
-                    && let Some(tx) = tx.take()
-                {
+    kernel::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            let id = start.await?;
+            let wait = cx.update(|cx| projected(scope.id().clone(), id, cx));
+            let chat = wait
+                .await
+                .ok_or_else(|| Error::Other("Waiting for the host chat".into()))?;
+            let (read, _watch) = cx.update(|cx| {
+                let (tx, rx) = futures::channel::oneshot::channel();
+                let state = move |chat: &Chat, cx: &App| {
+                    if model::by_id(chat.scope(), chat.id(), cx).is_none() {
+                        return Some(PromptState::Returned);
+                    }
+                    chat.prompt_state(&receipt, cx)
+                        .filter(|state| *state != PromptState::Queued)
+                };
+                if let Some(state) = state(chat.read(cx), cx) {
                     let _ = tx.send(state);
+                    return (rx, None);
                 }
+                let mut tx = Some(tx);
+                let watch = cx.observe(&chat, move |chat, cx| {
+                    if let Some(state) = state(chat.read(cx), cx)
+                        && let Some(tx) = tx.take()
+                    {
+                        let _ = tx.send(state);
+                    }
+                });
+                (rx, Some(watch))
             });
-            (rx, Some(watch))
-        });
-        read.await
-            .map(|state| (chat, state))
-            .map_err(|_| Error::Other("Waiting for the host prompt".into()))
-    })
+            read.await
+                .map(|state| (chat, state))
+                .map_err(|_| Error::Other("Waiting for the host prompt".into()))
+        },
+    )
 }
 
 pub(crate) fn new_session_chat(cx: &mut App) {
@@ -907,7 +915,7 @@ pub(crate) fn command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App) {
     };
     let save_defaults = matches!(action, ChatAction::SaveDefaults);
     let done = scope.chat_action(cx, chat.id().into(), action);
-    cx.spawn(async move |cx| match done.await {
+    kernel::spawn(cx, async move |cx| match done.await {
         WriteOutcome::Confirmed(()) if save_defaults => cx.update(|cx| {
             Activity::global(cx).update(cx, |a, cx| a.say("Chat defaults saved", false, cx));
         }),
@@ -924,7 +932,7 @@ pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &
         return say("Host workspace is unavailable", cx);
     };
     let done = scope.answer_ask(cx, s.entry_id().into(), id, answer);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(e) = done.await {
             cx.update(|cx| say(e, cx));
         }
@@ -961,22 +969,21 @@ pub(crate) fn confirm_stop(
         &["Cancel", "Stop group"],
         cx,
     );
-    window
-        .spawn(cx, async move |cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = cx.update(|_, cx| {
-                    if kernel::inbox::stop_preview(cx, session.read(cx)) == affected {
-                        stop(cx);
-                    } else {
-                        say(
-                            "The group changed. Open Stop to review its current workers and steps.",
-                            cx,
-                        );
-                    }
-                });
-            }
-        })
-        .detach();
+    crate::spawn_window(window, cx, async move |cx| {
+        if matches!(answer.await, Ok(1)) {
+            let _ = cx.update(|_, cx| {
+                if kernel::inbox::stop_preview(cx, session.read(cx)) == affected {
+                    stop(cx);
+                } else {
+                    say(
+                        "The group changed. Open Stop to review its current workers and steps.",
+                        cx,
+                    );
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 fn can_start(cx: &mut App) -> bool {
@@ -1500,13 +1507,12 @@ impl ConversationHistory {
                     &["Delete", "Cancel"],
                     cx,
                 );
-                window
-                    .spawn(cx, async move |cx| {
-                        if matches!(prompt.await, Ok(0)) {
-                            _ = cx.update(|window, cx| target.apply(None, window, cx));
-                        }
-                    })
-                    .detach();
+                crate::spawn_window(window, cx, async move |cx| {
+                    if matches!(prompt.await, Ok(0)) {
+                        _ = cx.update(|window, cx| target.apply(None, window, cx));
+                    }
+                })
+                .detach();
             })
     }
 }
@@ -1522,7 +1528,7 @@ pub(crate) fn rename(scope: Scope, id: String, title: &str, window: &mut Window,
             }
             let done = scope.retitle_chat(cx, id.clone(), title);
             crate::shell::close_overlay(window, cx);
-            cx.spawn(async move |cx| {
+            kernel::spawn(cx, async move |cx| {
                 if let Err(e) = done.await {
                     cx.update(|cx| say(e, cx));
                 }
@@ -1557,35 +1563,34 @@ fn edit_history(
     cx: &mut App,
 ) {
     let done = scope.edit_chat_history(cx, edit.clone());
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            _ = cx.update(|window, cx| {
-                if let Err(error) = result {
-                    return say(error, cx);
-                }
-                if let Some(Tab {
-                    owner: Some((ws, session)),
-                    repo,
-                    n,
-                    ..
-                }) = tab
-                    && model::find(scope.id(), &session, &repo, n, cx).is_none()
-                {
-                    dock::close_chat(&ws, &session, &Doc::Chat { repo, n }, window, cx);
-                }
-                if edit.archived.is_none() {
-                    for tab in dock::tabs_in(scope.id(), cx) {
-                        if matches!(&tab.read(cx).doc, Doc::PastChat { provider, id, .. }
+    crate::spawn_window(window, cx, async move |cx| {
+        let result = done.await;
+        _ = cx.update(|window, cx| {
+            if let Err(error) = result {
+                return say(error, cx);
+            }
+            if let Some(Tab {
+                owner: Some((ws, session)),
+                repo,
+                n,
+                ..
+            }) = tab
+                && model::find(scope.id(), &session, &repo, n, cx).is_none()
+            {
+                dock::close_chat(&ws, &session, &Doc::Chat { repo, n }, window, cx);
+            }
+            if edit.archived.is_none() {
+                for tab in dock::tabs_in(scope.id(), cx) {
+                    if matches!(&tab.read(cx).doc, Doc::PastChat { provider, id, .. }
                         if provider == &edit.provider && id == &edit.id)
-                        {
-                            dock::remove_doc(tab, window, cx);
-                        }
+                    {
+                        dock::remove_doc(tab, window, cx);
                     }
                 }
-            });
-        })
-        .detach();
+            }
+        });
+    })
+    .detach();
 }
 
 fn next_owned_number(scope: &ScopeId, session: &str, repo: &str, cx: &App) -> u32 {

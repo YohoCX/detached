@@ -375,7 +375,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
                 }
                 None => devices::local(cx, cmd),
             };
-            cx.spawn(async move |cx| {
+            kernel::spawn(cx, async move |cx| {
                 let result = task.await;
                 cx.update(|cx| {
                     Activity::global(cx).update(cx, |a, cx| match result {
@@ -394,7 +394,7 @@ fn open_file(file: PathBuf, cx: &mut App) {
 }
 
 fn say_error(opened: Task<Result<()>>, cx: &mut App) {
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(e) = opened.await {
             cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx)));
         }

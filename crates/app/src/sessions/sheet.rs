@@ -160,7 +160,7 @@ impl Sheet {
             },
         };
         let work = scope.edit_session(cx, edit);
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = work.await;
             _ = this.update_in(cx, |s, window, cx| {
                 match done {

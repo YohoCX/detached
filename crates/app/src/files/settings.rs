@@ -43,7 +43,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 pub fn hide(scope: &Scope, name: String, cx: &mut App) {
     let done = scope.edit_file_settings(cx, FileSettingsEdit::HideName(name.clone()));
     let scope = scope.id().clone();
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let error = edit_error(done.await);
         cx.update(|cx| {
             Activity::global(cx).update(cx, |a, cx| {
@@ -80,7 +80,7 @@ pub(crate) fn restore_hidden(scope: &ScopeId, name: String, cx: &mut App) {
             add: false,
         },
     );
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Some(error) = edit_error(done.await) {
             cx.update(|cx| crate::chat::say(error, cx));
         }
@@ -137,7 +137,7 @@ impl Page {
         let scope = self.scope.clone();
         self.busy = true;
         self.error = None;
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let error = edit_error(done.await);
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;

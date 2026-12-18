@@ -261,7 +261,7 @@ impl Review {
             return;
         }
         let done = scope.accept_session(cx, current.id.clone(), rows, action);
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             if let Err(error) = done.await {
                 cx.update(|cx| {
                     kernel::activity::Activity::global(cx)
@@ -1353,7 +1353,7 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
 }
 
 fn report_draft(done: gpui_kit::Task<detached_core::error::Result<()>>, cx: &App) {
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(error) = done.await {
             cx.update(|cx| crate::chat::say(format!("Draft commit message: {error}"), cx));
         }

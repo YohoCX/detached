@@ -605,7 +605,7 @@ impl JiraView {
                 _ => None,
             },
         );
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = fetch.await;
             this.update(cx, |this, cx| match result {
                 Ok(transitions) => {
@@ -684,7 +684,7 @@ impl JiraView {
         let target_status_id = tr.to_status_id.clone();
         let target_status = tr.to_status.clone();
         let tname = tr.name.clone();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
                 let same_opt = |opt: &OptimisticStatus| {

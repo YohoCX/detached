@@ -228,7 +228,7 @@ impl FixCard {
     fn act(&self, action: FixAction, cx: &App) {
         let t =
             super::live::current_route(&self.scope, cx).fix_action(cx, self.ids().into(), action);
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             let r = t.await;
             cx.update(|cx| {
                 if let Err(e) = r {

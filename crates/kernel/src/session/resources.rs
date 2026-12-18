@@ -55,7 +55,7 @@ pub(super) fn watch(cx: &mut App) {
         return;
     }
     resources.update(cx, |state, cx| {
-        state.poll = Some(cx.spawn(async move |this, cx| {
+        state.poll = Some(crate::spawn_entity(cx, async move |this, cx| {
             let mut sampler = ProcessSampler::default();
             loop {
                 let roots = cx.update(|cx| {

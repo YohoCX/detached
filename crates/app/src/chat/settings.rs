@@ -351,7 +351,7 @@ impl Page {
         });
         (self.saving, self.error) = (true, None);
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let saved = saved.await;
             _ = this.update(cx, |page, cx| {
                 match saved {

@@ -266,7 +266,7 @@ impl Page {
         let target = self.target.clone();
         let layers = self.layers.as_ref().map(|i| i.resource().clone());
         self.busy = true;
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
             if let Some(layers) = layers {
                 layers.update(cx, |layers, cx| layers.refresh(cx));

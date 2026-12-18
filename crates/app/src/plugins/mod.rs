@@ -126,49 +126,47 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
     };
     let confirm = action.confirm.is_some();
     let title = action.title;
-    window
-        .spawn(cx, async move |cx| {
-            let result = async {
-                let preview = if confirm {
-                    let prep = cx
-                        .update(|_, cx| scope.preview_global_plugin_action(cx, target.clone()))
-                        .map_err(|_| Error::Cancelled)?;
-                    let preview = prep.await?;
-                    if let Some(message) = &preview.confirmation {
-                        let detail =
-                            format!("{message}\n\n{:?} {:?}", preview.program, preview.args);
-                        let prompt = cx
-                            .update(|window, cx| {
-                                window.prompt(
-                                    PromptLevel::Warning,
-                                    &preview.title,
-                                    Some(&detail),
-                                    &[&preview.title, "Cancel"],
-                                    cx,
-                                )
-                            })
-                            .map_err(|_| Error::Cancelled)?;
-                        if !matches!(prompt.await, Ok(0)) {
-                            return Ok(None);
-                        }
-                    }
-                    Some(preview)
-                } else {
-                    None
-                };
-                let task = cx
-                    .update(|_, cx| scope.run_global_plugin_action(cx, target, title, preview))
+    crate::spawn_window(window, cx, async move |cx| {
+        let result = async {
+            let preview = if confirm {
+                let prep = cx
+                    .update(|_, cx| scope.preview_global_plugin_action(cx, target.clone()))
                     .map_err(|_| Error::Cancelled)?;
-                task.await.map(Some)
-            }
-            .await;
-            let _ = cx.update(|_, cx| match result {
-                Ok(Some(out)) => show_output(out, cx),
-                Ok(None) | Err(Error::Cancelled) => {}
-                Err(e) => say(e.to_string(), true, cx),
-            });
-        })
-        .detach();
+                let preview = prep.await?;
+                if let Some(message) = &preview.confirmation {
+                    let detail = format!("{message}\n\n{:?} {:?}", preview.program, preview.args);
+                    let prompt = cx
+                        .update(|window, cx| {
+                            window.prompt(
+                                PromptLevel::Warning,
+                                &preview.title,
+                                Some(&detail),
+                                &[&preview.title, "Cancel"],
+                                cx,
+                            )
+                        })
+                        .map_err(|_| Error::Cancelled)?;
+                    if !matches!(prompt.await, Ok(0)) {
+                        return Ok(None);
+                    }
+                }
+                Some(preview)
+            } else {
+                None
+            };
+            let task = cx
+                .update(|_, cx| scope.run_global_plugin_action(cx, target, title, preview))
+                .map_err(|_| Error::Cancelled)?;
+            task.await.map(Some)
+        }
+        .await;
+        let _ = cx.update(|_, cx| match result {
+            Ok(Some(out)) => show_output(out, cx),
+            Ok(None) | Err(Error::Cancelled) => {}
+            Err(e) => say(e.to_string(), true, cx),
+        });
+    })
+    .detach();
 }
 
 fn show_output(out: ActionResult, cx: &mut App) {
@@ -331,18 +329,17 @@ pub(crate) fn attach_ext_doc_hit(
     cx: &mut App,
 ) {
     let fetch = scope.get_ext_doc(cx, hit.provider, hit.id);
-    window
-        .spawn(cx, async move |cx| {
-            let result = fetch.await;
-            let _ = cx.update(|window, cx| {
-                if Workspace::get(cx).scope().id() != scope.id() {
-                    return;
-                }
-                match result {
-                    Ok(doc) => crate::chat::attach_external_doc(doc, window, cx),
-                    Err(e) => say(e.to_string(), true, cx),
-                }
-            });
-        })
-        .detach();
+    crate::spawn_window(window, cx, async move |cx| {
+        let result = fetch.await;
+        let _ = cx.update(|window, cx| {
+            if Workspace::get(cx).scope().id() != scope.id() {
+                return;
+            }
+            match result {
+                Ok(doc) => crate::chat::attach_external_doc(doc, window, cx),
+                Err(e) => say(e.to_string(), true, cx),
+            }
+        });
+    })
+    .detach();
 }

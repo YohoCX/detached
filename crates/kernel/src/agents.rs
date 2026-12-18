@@ -226,7 +226,7 @@ impl Agents {
             let (rows, limits_updated) = scan(&core);
             (rows, limits_updated, stored)
         });
-        cx.spawn(async move |this, cx| {
+        crate::spawn_entity(cx, async move |this, cx| {
             let (scan, limits_updated, stored) = done.await;
             this.update(cx, |a, cx| {
                 a.loading = false;
@@ -265,7 +265,7 @@ impl Agents {
             });
             (fetched.err(), stored, config, installed)
         });
-        cx.spawn(async move |this, cx| {
+        crate::spawn_entity(cx, async move |this, cx| {
             let (error, catalog, config, installed) = done.await;
             this.update(cx, |a, cx| {
                 a.checking = false;
@@ -349,7 +349,7 @@ impl Agents {
         done: gpui::Task<Result<Installed>>,
         cx: &mut Context<Self>,
     ) {
-        cx.spawn(async move |this, cx| {
+        crate::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
             this.update(cx, |a, cx| {
                 if let Some(row) = a.row_mut(id) {
@@ -399,27 +399,31 @@ impl Agents {
             core.change_block(BLOCK, edit)?;
             Ok(scan(&core))
         });
-        cx.spawn(async move |this, cx| {
-            let done: Result<(Scan, bool)> = done.await;
-            this.update(cx, |a, cx| {
-                let result = match done {
-                    Ok((scan, limits_updated)) => {
-                        a.apply(scan);
-                        if limits_updated {
-                            crate::invalidate::limits_changed(cx);
+        crate::spawn_entity_or(
+            cx,
+            || Err(Error::Cancelled),
+            async move |this, cx| {
+                let done: Result<(Scan, bool)> = done.await;
+                this.update(cx, |a, cx| {
+                    let result = match done {
+                        Ok((scan, limits_updated)) => {
+                            a.apply(scan);
+                            if limits_updated {
+                                crate::invalidate::limits_changed(cx);
+                            }
+                            Ok(Reply::Written)
                         }
-                        Ok(Reply::Written)
-                    }
-                    Err(e) => {
-                        a.error = Some(e.to_string());
-                        Err(e)
-                    }
-                };
-                cx.notify();
-                result
-            })
-            .map_err(|_| Error::Cancelled)?
-        })
+                        Err(e) => {
+                            a.error = Some(e.to_string());
+                            Err(e)
+                        }
+                    };
+                    cx.notify();
+                    result
+                })
+                .map_err(|_| Error::Cancelled)?
+            },
+        )
     }
 }
 
@@ -652,13 +656,18 @@ fn save_council(cx: &App, start: CouncilStart) -> Task<Result<Reply>> {
 
 pub fn set_council(cx: &App, start: CouncilStart) -> Task<bool> {
     let saved = save_council(cx, start);
-    cx.spawn(async move |cx| {
-        let Err(e) = saved.await else { return true };
-        let say =
-            |cx: &mut App| Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
-        cx.update(say);
-        false
-    })
+    crate::spawn_or(
+        cx,
+        || false,
+        async move |cx| {
+            let Err(e) = saved.await else { return true };
+            let say = |cx: &mut App| {
+                Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
+            };
+            cx.update(say);
+            false
+        },
+    )
 }
 
 #[cfg(test)]

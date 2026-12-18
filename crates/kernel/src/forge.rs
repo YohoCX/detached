@@ -836,48 +836,52 @@ pub(crate) fn act(
     let prepared = blocking::run(cx, move || {
         prepare_act(&core, &prep_path, &prep_name, &prep_act)
     });
-    cx.spawn(async move |cx| {
-        let prep = prepared.await?;
-        let card = prep.card();
-        let always_confirm = prep.always_confirm();
-        let on = prep.invalidation(repo_path.clone());
-        let (said, answer) = oneshot::channel();
-        let reply = Reply::new(move |a| _ = said.send(a));
-        cx.update(|cx| {
-            me.update(cx, |s, cx| {
-                if !s.same_turn(Some(at)) {
-                    return;
-                }
-                if always_confirm {
-                    s.ask_user(card, None, reply, cx);
-                } else {
-                    s.ask_action(card, None, reply, cx);
-                }
-            });
-        });
-        let answer = answer
-            .await
-            .map_err(|_| "The forge action request ended.".to_string())?;
-        match answer {
-            ReplyAnswer::Allow if cx.update(|cx| me.read(cx).same_turn(Some(at))) => {}
-            ReplyAnswer::Reject => return Err("Declined by the user.".into()),
-            _ => return Err("The turn ended before the forge action ran.".into()),
-        }
-        let core = cx.update(|cx| crate::core(cx).clone());
-        let exec_path = repo_path.clone();
-        let result = cx
-            .update(|cx| blocking::run(cx, move || run_prepared(&core, &exec_path, prep)))
-            .await;
-        if result.is_ok() {
+    crate::spawn_or(
+        cx,
+        || Err("The forge action request ended.".into()),
+        async move |cx| {
+            let prep = prepared.await?;
+            let card = prep.card();
+            let always_confirm = prep.always_confirm();
+            let on = prep.invalidation(repo_path.clone());
+            let (said, answer) = oneshot::channel();
+            let reply = Reply::new(move |a| _ = said.send(a));
             cx.update(|cx| {
-                if let Some(on) = on {
-                    invalidate::publish(cx, &scope, [on].into());
-                }
-                me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                me.update(cx, |s, cx| {
+                    if !s.same_turn(Some(at)) {
+                        return;
+                    }
+                    if always_confirm {
+                        s.ask_user(card, None, reply, cx);
+                    } else {
+                        s.ask_action(card, None, reply, cx);
+                    }
+                });
             });
-        }
-        result
-    })
+            let answer = answer
+                .await
+                .map_err(|_| "The forge action request ended.".to_string())?;
+            match answer {
+                ReplyAnswer::Allow if cx.update(|cx| me.read(cx).same_turn(Some(at))) => {}
+                ReplyAnswer::Reject => return Err("Declined by the user.".into()),
+                _ => return Err("The turn ended before the forge action ran.".into()),
+            }
+            let core = cx.update(|cx| crate::core(cx).clone());
+            let exec_path = repo_path.clone();
+            let result = cx
+                .update(|cx| blocking::run(cx, move || run_prepared(&core, &exec_path, prep)))
+                .await;
+            if result.is_ok() {
+                cx.update(|cx| {
+                    if let Some(on) = on {
+                        invalidate::publish(cx, &scope, [on].into());
+                    }
+                    me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                });
+            }
+            result
+        },
+    )
 }
 
 #[cfg(test)]

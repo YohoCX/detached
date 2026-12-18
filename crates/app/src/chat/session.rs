@@ -132,7 +132,7 @@ pub(super) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mu
         adapters::resume_command(&core, provider, &conversation)
     });
     let chat = chat.downgrade();
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let result = async {
             let command = command.await.map_err(|e| e.to_string())?;
             ready.await.map_err(|e| e.to_string())?;

@@ -40,7 +40,7 @@ impl HostChat {
         let (pipes, mut waiting) = mpsc::unbounded();
         let chat = host.update(|cx| {
             kernel::init(Arc::new(state), cx);
-            let accept = cx.spawn(async move |cx| {
+            let accept = kernel::spawn(cx, async move |cx| {
                 while let Some(pipe) = waiting.next().await {
                     cx.update(|cx| serve_local(cx, pipe)).detach();
                 }

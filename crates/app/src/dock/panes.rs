@@ -1053,7 +1053,7 @@ pub(super) fn confirm_close(
             &["Close", "Cancel"],
             cx,
         );
-        w.spawn(cx, async move |cx| {
+        crate::spawn_window(w, cx, async move |cx| {
             if matches!(prompt.await, Ok(0)) {
                 let _ = cx.update(close);
             }
@@ -1086,7 +1086,7 @@ pub(super) fn confirm_live(
         buttons,
         cx,
     );
-    w.spawn(cx, async move |cx| {
+    crate::spawn_window(w, cx, async move |cx| {
         let choice = prompt.await;
         let _ = cx.update(|w, cx| {
             cx.default_global::<Panes>().asking = false;
@@ -1181,7 +1181,7 @@ pub(super) fn confirm_unsaved(
         &["Save", &discard, "Cancel"],
         cx,
     );
-    w.spawn(cx, async move |cx| match prompt.await {
+    crate::spawn_window(w, cx, async move |cx| match prompt.await {
         Ok(0) => {
             let save = |w: &mut Window, cx: &mut App| {
                 let saves = tabs.iter().map(|t| t.update(cx, |t, cx| t.save(w, cx)));

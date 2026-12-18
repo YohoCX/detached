@@ -224,7 +224,7 @@ impl SetupSheet {
             let login = blocking::run(cx, crate::owner::service::starts_at_login);
             #[cfg(target_os = "macos")]
             let login = blocking::run(cx, crate::owner::launchd::starts_at_login);
-            cx.spawn(async move |this, cx| {
+            kernel::spawn_entity(cx, async move |this, cx| {
                 if let Ok(saved) = login.await {
                     let _ = this.update(cx, |this: &mut SetupSheet, cx| {
                         if this.login_saved.is_none() && this.login_note.is_none() && !this.busy {
@@ -261,7 +261,7 @@ impl SetupSheet {
 
         let data_dir = core(cx).data_dir.clone();
         let load_key = blocking::run(cx, move || host_key_id(&data_dir));
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             if let Ok(id) = load_key.await {
                 _ = this.update(cx, |this, cx| {
                     this.host_id = Some(id);
@@ -373,7 +373,7 @@ impl SetupSheet {
         }
         let scope = self.local_scope(cx);
         let info = scope.remote_info(cx);
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             if let Ok(info) = info.await {
                 _ = this.update(cx, |this, cx| {
                     if let Some(id) = info.endpoint_id {

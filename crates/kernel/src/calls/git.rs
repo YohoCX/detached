@@ -91,14 +91,18 @@ pub(super) fn sync(repo: String, op: SyncOp, scope: &ScopeId, cx: &mut App) -> T
             cx,
         )
     });
-    cx.spawn(async move |cx| {
-        let result = done.await;
-        cx.update(|cx| {
-            invalidate::refs(cx, &scope, &repo);
-            invalidate::fetched(cx, &scope, &repo);
-        });
-        result.map(Reply::Synced)
-    })
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| {
+                invalidate::refs(cx, &scope, &repo);
+                invalidate::fetched(cx, &scope, &repo);
+            });
+            result.map(Reply::Synced)
+        },
+    )
 }
 
 pub(super) fn worktree_recipe(core: &AppState, repo: &str) -> Result<Reply> {
@@ -159,17 +163,21 @@ pub(super) fn edit_worktree(
         )
     });
     let scope = scope.clone();
-    cx.spawn(async move |cx| {
-        let result = done.await;
-        cx.update(|cx| {
-            if let Ok((_, Some(root))) = &result {
-                crate::chat::close_under(&scope, vec![root.clone()], cx);
-                crate::session::history_changed(cx);
-            }
-            invalidate::rescan(cx);
-        });
-        result.map(|(msg, _)| Reply::WorktreeEdited(msg))
-    })
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| {
+                if let Ok((_, Some(root))) = &result {
+                    crate::chat::close_under(&scope, vec![root.clone()], cx);
+                    crate::session::history_changed(cx);
+                }
+                invalidate::rescan(cx);
+            });
+            result.map(|(msg, _)| Reply::WorktreeEdited(msg))
+        },
+    )
 }
 
 #[cfg(test)]

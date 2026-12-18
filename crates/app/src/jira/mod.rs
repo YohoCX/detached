@@ -211,7 +211,7 @@ pub(crate) fn apply_transition(
             to,
         },
     );
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let result = done.await;
         cx.update(|cx| {
             Activity::global(cx).update(cx, |a, cx| match result {
@@ -251,7 +251,7 @@ pub(crate) fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mu
                     checkout: true,
                 },
             );
-            cx.spawn(async move |cx| {
+            kernel::spawn(cx, async move |cx| {
                 let result = done.await;
                 cx.update(|cx| {
                     invalidate::status_in(cx, &scope_id, &repo).detach();

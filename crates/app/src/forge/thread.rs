@@ -259,7 +259,7 @@ impl Thread {
         };
         self.busy = true;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let ok = done.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;

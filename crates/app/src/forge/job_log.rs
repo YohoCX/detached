@@ -135,7 +135,7 @@ impl JobLog {
             self.job = job;
         }
         cx.notify();
-        self._fetch = cx.spawn(async move |this, cx| {
+        self._fetch = kernel::spawn_entity(cx, async move |this, cx| {
             loop {
                 if !scope.is_connected() {
                     let _ = this.update(cx, |this, cx| {

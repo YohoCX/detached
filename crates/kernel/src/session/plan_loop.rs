@@ -261,84 +261,88 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
         Err(error) => return Task::ready(Err(error)),
     };
     let reservation = super::mission::reserve(cx, owner.clone(), mission_revision, act.clone());
-    cx.spawn(async move |cx| {
-        let receipt = match reservation.await? {
-            super::mission::Launch::Started(result) => return Ok(result),
-            super::mission::Launch::Start(receipt) => receipt,
-        };
-        let prepared = cx.update(|cx| {
-            allowed(cx, &me, &plan.repo)?;
-            let (core, owner, plan) = (crate::core(cx).clone(), owner.clone(), plan.clone());
-            let provider = spec.provider;
-            Ok::<_, String>(blocking::run(cx, move || {
-                let base = plan.prepare(&core, &owner)?;
-                let guard = plan.guard(&core, &owner, provider)?;
-                guard.require_trusted()?;
-                let store = Store::open(&core, Path::new(&plan.repo))?;
-                Ok::<_, Error>((base, guard, Arc::new(store)))
-            }))
-        })?;
-        let (base, guard, store) = prepared.await.map_err(|e| e.to_string())?;
-        let answer = cx.update(|cx| {
-            allowed(cx, &me, &plan.repo)?;
-            let (said, answer) = oneshot::channel();
-            let mut input = json!({"checkout": plan.repo, "stage_branch": plan.branch,
+    crate::spawn_or(
+        cx,
+        || Err(STOPPED.into()),
+        async move |cx| {
+            let receipt = match reservation.await? {
+                super::mission::Launch::Started(result) => return Ok(result),
+                super::mission::Launch::Start(receipt) => receipt,
+            };
+            let prepared = cx.update(|cx| {
+                allowed(cx, &me, &plan.repo)?;
+                let (core, owner, plan) = (crate::core(cx).clone(), owner.clone(), plan.clone());
+                let provider = spec.provider;
+                Ok::<_, String>(blocking::run(cx, move || {
+                    let base = plan.prepare(&core, &owner)?;
+                    let guard = plan.guard(&core, &owner, provider)?;
+                    guard.require_trusted()?;
+                    let store = Store::open(&core, Path::new(&plan.repo))?;
+                    Ok::<_, Error>((base, guard, Arc::new(store)))
+                }))
+            })?;
+            let (base, guard, store) = prepared.await.map_err(|e| e.to_string())?;
+            let answer = cx.update(|cx| {
+                allowed(cx, &me, &plan.repo)?;
+                let (said, answer) = oneshot::channel();
+                let mut input = json!({"checkout": plan.repo, "stage_branch": plan.branch,
                 "head": base, "steps": plan.steps});
-            if let Some(budget) = plan.budget {
-                input["budget"] = json!(budget);
+                if let Some(budget) = plan.budget {
+                    input["budget"] = json!(budget);
+                }
+                if !plan.agent.is_empty() {
+                    input["agent"] = json!(plan.agent);
+                }
+                if let Some(plugins) = &plan.plugins {
+                    input["plugins"] = json!(plugins);
+                }
+                let tool = Tool {
+                    id: KIND.into(),
+                    kind: Some(KIND.into()),
+                    title: Some(format!("Run {} steps on {}", plan.steps.len(), plan.branch)),
+                    input: Some(input),
+                    ..Default::default()
+                };
+                let reply = Reply::new(move |a| _ = said.send(a));
+                me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
+                Ok::<_, String>(answer)
+            })?;
+            match answer.await {
+                Ok(Answer::Allow) => {}
+                Ok(Answer::Reject) => return Err("Declined by the user.".into()),
+                _ => return Err("The turn ended before the plan started.".into()),
             }
-            if !plan.agent.is_empty() {
-                input["agent"] = json!(plan.agent);
-            }
-            if let Some(plugins) = &plan.plugins {
-                input["plugins"] = json!(plugins);
-            }
-            let tool = Tool {
-                id: KIND.into(),
-                kind: Some(KIND.into()),
-                title: Some(format!("Run {} steps on {}", plan.steps.len(), plan.branch)),
-                input: Some(input),
-                ..Default::default()
-            };
-            let reply = Reply::new(move |a| _ = said.send(a));
-            me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
-            Ok::<_, String>(answer)
-        })?;
-        match answer.await {
-            Ok(Answer::Allow) => {}
-            Ok(Answer::Reject) => return Err("Declined by the user.".into()),
-            _ => return Err("The turn ended before the plan started.".into()),
-        }
-        let (result, saved) = cx.update(|cx| {
-            allowed(cx, &me, &plan.repo)?;
-            if super::mission::authorize(me.read(cx), &act, cx)? != mission_revision {
-                return Err("The mission scope changed before the loop opened.".into());
-            }
-            let id = backend::random();
-            let result = launch_result(&id, &plan);
-            let plugins = me.read(cx).worker_plugins(plan.plugins.as_deref());
-            let launch = Launch {
-                plan,
-                owner,
-                conductor,
-                provider: spec.provider.id.into(),
-                model: spec.model.clone(),
-                effort: spec.effort.clone(),
-                start: base,
-                mission_revision,
-                plugins,
-            };
-            let mut progress = Progress::first(&id, &launch);
-            progress.baseline = Some(guard);
-            Ok::<_, String>((
-                result,
-                launch_run(cx, id, launch, spec, store, progress, receipt),
-            ))
-        })?;
-        saved.await.map_err(|_| STOPPED)??;
-        cx.update(|cx| me.update(cx, |s, cx| s.acted(act, cx)));
-        Ok(result)
-    })
+            let (result, saved) = cx.update(|cx| {
+                allowed(cx, &me, &plan.repo)?;
+                if super::mission::authorize(me.read(cx), &act, cx)? != mission_revision {
+                    return Err("The mission scope changed before the loop opened.".into());
+                }
+                let id = backend::random();
+                let result = launch_result(&id, &plan);
+                let plugins = me.read(cx).worker_plugins(plan.plugins.as_deref());
+                let launch = Launch {
+                    plan,
+                    owner,
+                    conductor,
+                    provider: spec.provider.id.into(),
+                    model: spec.model.clone(),
+                    effort: spec.effort.clone(),
+                    start: base,
+                    mission_revision,
+                    plugins,
+                };
+                let mut progress = Progress::first(&id, &launch);
+                progress.baseline = Some(guard);
+                Ok::<_, String>((
+                    result,
+                    launch_run(cx, id, launch, spec, store, progress, receipt),
+                ))
+            })?;
+            saved.await.map_err(|_| STOPPED)??;
+            cx.update(|cx| me.update(cx, |s, cx| s.acted(act, cx)));
+            Ok(result)
+        },
+    )
 }
 
 fn launch_result(id: &str, plan: &Plan) -> Value {
@@ -398,7 +402,7 @@ fn launch_run(
         cancelled: cancelled.shared(),
     };
     let (started, saved) = oneshot::channel();
-    let task = cx.spawn(async move |cx| {
+    let task = crate::spawn(cx, async move |cx| {
         let mut result = run.save(cx, &progress).await;
         let mut receipt_saved = false;
         if result.is_ok()
@@ -523,14 +527,18 @@ pub(super) fn resume(
         true => s.ask_user(tool, None, reply, cx),
         false => s.ask_action(tool, None, reply, cx),
     });
-    cx.spawn(async move |cx| match answer.await {
-        Ok(Answer::Allow) => cx.update(|cx| {
-            allowed(cx, &me)?;
-            unpause(cx, act)
-        }),
-        Ok(Answer::Reject) => Err("Declined by the user.".into()),
-        _ => Err("The turn ended before the plan resumed.".into()),
-    })
+    crate::spawn_or(
+        cx,
+        || Err(STOPPED.into()),
+        async move |cx| match answer.await {
+            Ok(Answer::Allow) => cx.update(|cx| {
+                allowed(cx, &me)?;
+                unpause(cx, act)
+            }),
+            Ok(Answer::Reject) => Err("Declined by the user.".into()),
+            _ => Err("The turn ended before the plan resumed.".into()),
+        },
+    )
 }
 
 fn unpause(cx: &mut App, act: ResumeLoop) -> Result<Value, String> {
@@ -573,28 +581,32 @@ pub(super) fn stop_plan(
     };
     let reply = Reply::new(move |a| _ = said.send(a));
     me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
-    cx.spawn(async move |cx| {
-        match answer.await {
-            Ok(Answer::Allow) => {}
-            Ok(Answer::Reject) => return Err("Declined by the user.".into()),
-            _ => return Err("The turn ended before the plan stopped.".into()),
-        }
-        let ended = cx.update(|cx| {
-            if !me.read(cx).same_turn(at) {
-                return Err("The turn ended before the plan stopped.".to_string());
+    crate::spawn_or(
+        cx,
+        || Err(STOPPED.into()),
+        async move |cx| {
+            match answer.await {
+                Ok(Answer::Allow) => {}
+                Ok(Answer::Reject) => return Err("Declined by the user.".into()),
+                _ => return Err("The turn ended before the plan stopped.".into()),
             }
-            let c = cx.global_mut::<Sessions>().loops.get_mut(&act.plan);
-            let c = c.ok_or_else(|| format!("Plan {} already ended.", act.plan))?;
-            let (end, ended) = oneshot::channel();
-            c.ended.push(end);
-            for worker in stop_where(cx, |id, _| id == act.plan) {
-                worker.update(cx, |run, cx| run.cancel_and_end(cx));
-            }
-            Ok(ended)
-        })?;
-        _ = ended.await;
-        Ok(json!({"plan": act.plan, "stopped": true}))
-    })
+            let ended = cx.update(|cx| {
+                if !me.read(cx).same_turn(at) {
+                    return Err("The turn ended before the plan stopped.".to_string());
+                }
+                let c = cx.global_mut::<Sessions>().loops.get_mut(&act.plan);
+                let c = c.ok_or_else(|| format!("Plan {} already ended.", act.plan))?;
+                let (end, ended) = oneshot::channel();
+                c.ended.push(end);
+                for worker in stop_where(cx, |id, _| id == act.plan) {
+                    worker.update(cx, |run, cx| run.cancel_and_end(cx));
+                }
+                Ok(ended)
+            })?;
+            _ = ended.await;
+            Ok(json!({"plan": act.plan, "stopped": true}))
+        },
+    )
 }
 
 pub(super) fn report(

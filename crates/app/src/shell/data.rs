@@ -224,7 +224,7 @@ pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
         FixAction::Discard { branch }
     };
     let job = scope.fix_action(cx, [&*entry.repo, task, round, finding].into(), action);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let result = job.await;
         cx.update(|cx| report_result(result, merge.then_some("Council fix merged"), cx));
     })
@@ -394,7 +394,7 @@ fn stop_agent(scope: &ScopeId, entry: &str, cx: &App) {
         return;
     };
     let done = scope.stop_agent(cx, entry.into());
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(error) = done.await {
             cx.update(|cx| chat::say(error, cx));
         }

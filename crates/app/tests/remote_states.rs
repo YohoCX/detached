@@ -78,7 +78,7 @@ fn host_device_pipe(
     let (tx, mut rx) = mpsc::unbounded();
     let endpoint = endpoint.to_owned();
     let accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let endpoint = endpoint.clone();
                 cx.update(|cx| calls::serve(cx, pipe, endpoint)).detach();
@@ -114,7 +114,6 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
             .1
             .id;
     });
-    let server = host.update(|cx| cx.to_async());
     let host_core = host.read(|cx| kernel::core(cx).clone());
     let mut app = open_app(cx);
     let local_workspace = app.workspace(|w, _| w.scope().id().workspace.clone());
@@ -122,52 +121,64 @@ fn check_lost_finish_reply(cx: &mut TestAppContext, final_reply: bool) {
     let armed = interrupt.clone();
     let write_count = Rc::new(Cell::new(0));
     let writes = write_count.clone();
+    let (pipes_tx, mut pipes_rx) = mpsc::unbounded::<(Pipe, bool)>();
+    let _accept = host.update(|cx| {
+        let writes = writes.clone();
+        kernel::spawn(cx, async move |cx| {
+            while let Some((mut pipe, arm)) = pipes_rx.next().await {
+                if arm {
+                    let writes = writes.clone();
+                    cx.update(|cx| {
+                        kernel::spawn(cx, async move |cx| {
+                            let Some(start) = pipe.rx.next().await else {
+                                return;
+                            };
+                            let request: serde_json::Value =
+                                serde_json::from_slice(&start[4..]).unwrap();
+                            let record_step =
+                                request.pointer("/start/call/editFinish/Record").is_some();
+                            if record_step {
+                                writes.set(writes.get() + 1);
+                            }
+                            let (mut upstream, host) = Pipe::pair();
+                            let _serving = cx.update(|cx| calls::serve_local(cx, host));
+                            upstream.tx.send(start).await.unwrap();
+                            while let Some(reply) = upstream.rx.next().await {
+                                let response: serde_json::Value =
+                                    serde_json::from_slice(&reply[4..]).unwrap();
+                                // Lose the acknowledgement only after the host has journaled its first step.
+                                if record_step
+                                    && response
+                                        .pointer("/reply/finishRecord")
+                                        .is_some_and(|r| !final_reply || !r["completed"].is_null())
+                                {
+                                    break;
+                                }
+                                if pipe.tx.send(reply).await.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    });
+                } else {
+                    cx.update(|cx| calls::serve_local(cx, pipe)).detach();
+                }
+            }
+        })
+    });
     let remote = app.update(|_, cx| {
         Remote::connect(
             "finish-host".into(),
             ws.clone(),
             move || {
-                let (client, mut pipe) = Pipe::pair();
-                if armed.get() {
-                    let writes = writes.clone();
-                    server
-                        .update(|cx| {
-                            cx.spawn(async move |cx| {
-                                let Some(start) = pipe.rx.next().await else {
-                                    return;
-                                };
-                                let request: serde_json::Value =
-                                    serde_json::from_slice(&start[4..]).unwrap();
-                                let record_step =
-                                    request.pointer("/start/call/editFinish/Record").is_some();
-                                if record_step {
-                                    writes.set(writes.get() + 1);
-                                }
-                                let (mut upstream, host) = Pipe::pair();
-                                let _serving = cx.update(|cx| calls::serve_local(cx, host));
-                                upstream.tx.send(start).await.unwrap();
-                                while let Some(reply) = upstream.rx.next().await {
-                                    let response: serde_json::Value =
-                                        serde_json::from_slice(&reply[4..]).unwrap();
-                                    // Lose the acknowledgement only after the host has journaled its first step.
-                                    if record_step
-                                        && response.pointer("/reply/finishRecord").is_some_and(
-                                            |r| !final_reply || !r["completed"].is_null(),
-                                        )
-                                    {
-                                        break;
-                                    }
-                                    if pipe.tx.send(reply).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            })
-                        })
-                        .detach();
-                } else {
-                    server.update(|cx| calls::serve_local(cx, pipe)).detach();
-                }
-                std::future::ready(Ok(client))
+                let (client, pipe) = Pipe::pair();
+                std::future::ready(
+                    pipes_tx
+                        .unbounded_send((pipe, armed.get()))
+                        .map(|()| client)
+                        .map_err(|_| Error::Other("host closed".into())),
+                )
             },
             cx,
         )
@@ -479,7 +490,7 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let served = feeds.clone();
     let _accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let task = cx.update(|cx| calls::serve_local(cx, pipe));
                 served.borrow_mut().push(task);
@@ -763,4 +774,35 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     let versions = label(&mut cx, "shell.hostIncompatible.versions").unwrap_or_default();
     assert!(versions.contains(&Version::current().build), "{versions}");
     assert!(versions.contains("0.7.0"), "{versions}");
+}
+
+#[gpui_kit::test]
+fn dropping_an_app_with_in_flight_remote_and_detached_tasks_does_not_panic(
+    cx: &mut TestAppContext,
+) {
+    let (host, _profile, ws) = boot_host(cx, |sb| {
+        repo(sb, "srv");
+    });
+    let mut secondary = cx.new_app();
+    let mut app = open_app(&mut secondary);
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("ephemeral-host".into(), ws.clone(), server, cx))
+    });
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    app.update(|_, cx| {
+        remote::switch_to_host(remote.clone(), cx);
+        kernel::activity::Activity::global(cx).update(cx, |a, cx| {
+            a.say("Transient toast while shutting down", false, cx);
+        });
+    });
+
+    drop(app);
+    drop(secondary);
+    drop(remote);
+
+    cx.executor().allow_parking();
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
 }

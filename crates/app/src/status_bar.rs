@@ -84,15 +84,14 @@ impl Render for StatusBar {
                                 &["Copy", "Close"],
                                 cx,
                             );
-                            window
-                                .spawn(cx, async move |cx| {
-                                    if matches!(answer.await, Ok(0)) {
-                                        let _ = cx.update(|_, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(full));
-                                        });
-                                    }
-                                })
-                                .detach();
+                            crate::spawn_window(window, cx, async move |cx| {
+                                if matches!(answer.await, Ok(0)) {
+                                    let _ = cx.update(|_, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(full));
+                                    });
+                                }
+                            })
+                            .detach();
                         })
                 })
                 .when(!error, |b| {
@@ -189,7 +188,7 @@ impl Render for StatusBar {
                         .on_hint_click(move |_, _, cx| {
                             if let Some((scope, boot)) = &target {
                                 let done = Activity::cancel_host_op(scope, boot, id, cx);
-                                cx.spawn(async move |cx| {
+                                kernel::spawn(cx, async move |cx| {
                                     let error = match done.await {
                                         WriteOutcome::Confirmed(()) => return,
                                         WriteOutcome::Refused(error) => error.to_string(),

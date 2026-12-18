@@ -456,7 +456,7 @@ impl View {
                     terminal::start_plugin(ptys, workspace.clone(), spec).map_err(Error::from)
                 })
             });
-            cx.spawn_in(window, async move |view, cx| {
+            crate::spawn_entity_in(window, cx, async move |view, cx| {
                 let result = task.await;
                 let _ = view.update_in(cx, |v, window, cx| {
                     if v.launch != launch {
@@ -475,7 +475,7 @@ impl View {
             return;
         }
         let task = scope.open_plugin_tui(cx, tab);
-        cx.spawn_in(window, async move |view, cx| {
+        crate::spawn_entity_in(window, cx, async move |view, cx| {
             let result = match task.await {
                 WriteOutcome::Confirmed(pty) => Ok(pty),
                 WriteOutcome::Refused(error) => Err(error),
@@ -607,7 +607,7 @@ impl View {
         let scope = self.scope.clone();
         let prep = scope.preview_plugin_action(cx, tab.clone(), id.clone(), row.clone());
         self.busy = true;
-        cx.spawn_in(window, async move |view, cx| {
+        crate::spawn_entity_in(window, cx, async move |view, cx| {
             let result = async {
                 let preview = prep.await?;
                 if let Some(message) = &preview.confirmation {

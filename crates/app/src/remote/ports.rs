@@ -298,7 +298,7 @@ impl Forwards {
             return;
         }
         let query = scope.ports(cx);
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let listed = query.await.ok().unwrap_or_default();
             this.update(cx, |this, cx| {
                 this.in_flight_ready.remove(&key);
@@ -427,7 +427,7 @@ impl Forwards {
         );
         cx.notify();
 
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = bind_task.await;
             this.update(cx, |this, cx| {
                 let Some(entry) = this.entries.get_mut(&key) else {
@@ -464,7 +464,7 @@ impl Forwards {
                             ForwardState::Offline
                         };
                         let watch_key = key.clone();
-                        let watch = cx.spawn(async move |this, cx| {
+                        let watch = kernel::spawn_entity(cx, async move |this, cx| {
                             loop {
                                 let event = {
                                     let a = pin!(active_rx.changed());

@@ -349,7 +349,7 @@ pub fn archive(window: &mut Window, cx: &mut App) {
 pub(crate) fn archive_now(id: String, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     let task = scope.edit_session(cx, EditSession::Archive(id));
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(e) = task.await {
             cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx)));
         }
@@ -362,7 +362,7 @@ pub(crate) fn drop_members_now(id: String, repos: Vec<String>, cx: &mut App) {
         return;
     }
     let scope = Workspace::get(cx).scope().clone();
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         for repo in repos {
             let task = cx.update(|cx| {
                 scope.edit_session(
@@ -762,7 +762,7 @@ impl Sheet {
         let resume = matches!(edit, EditSession::Resume(_));
         let archive = matches!(edit, EditSession::Archive(_));
         let task = scope.edit_session(cx, edit);
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = task.await;
             _ = this.update_in(cx, |s, window, cx| {
                 s.busy = false;
@@ -819,7 +819,7 @@ impl Sheet {
         let tag = detached_core::backend::random();
         self.op = Some((scope.clone(), tag.clone()));
         let task = scope.run_workset(cx, tag, run);
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let outcome = task.await;
             _ = this.update_in(cx, |s, window, cx| {
                 s.op = None;

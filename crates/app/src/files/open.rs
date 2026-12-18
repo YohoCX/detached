@@ -31,7 +31,7 @@ pub fn url_paths(urls: &[String]) -> Vec<PathBuf> {
 
 /// Opens what the OS hands to the running app, as the URLs arrive.
 pub fn listen(mut urls: mpsc::UnboundedReceiver<Vec<String>>, cx: &mut App) {
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         while let Some(urls) = urls.next().await {
             let paths = url_paths(&urls);
             if paths.is_empty() {
@@ -81,7 +81,7 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
         });
         (sub, rx)
     });
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Some((_sub, listed)) = listed {
             listed.await.ok();
         }

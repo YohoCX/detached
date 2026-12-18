@@ -677,24 +677,28 @@ pub(super) fn start(
     let started = current_route(scope, cx).start_council(cx, start);
     let id = scope.id().clone();
     let session = Workspace::get(cx).session_id_in(&id).to_owned();
-    cx.spawn(async move |cx| {
-        let CouncilRef { repo, task, run } = started.await?;
-        cx.update(|cx| {
-            Workspace::global(cx).update(cx, |w, cx| {
-                if w.scope().id() == &id && w.session_id() == session {
-                    w.show(
-                        Doc::Council {
-                            repo,
-                            task,
-                            round: run,
-                        },
-                        cx,
-                    );
-                }
+    kernel::spawn_or(
+        cx,
+        || Err(detached_core::error::Error::Cancelled),
+        async move |cx| {
+            let CouncilRef { repo, task, run } = started.await?;
+            cx.update(|cx| {
+                Workspace::global(cx).update(cx, |w, cx| {
+                    if w.scope().id() == &id && w.session_id() == session {
+                        w.show(
+                            Doc::Council {
+                                repo,
+                                task,
+                                round: run,
+                            },
+                            cx,
+                        );
+                    }
+                });
             });
-        });
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
 
 pub(super) fn current_route<'a>(scope: &'a Scope, cx: &'a App) -> &'a Scope {
@@ -1240,7 +1244,7 @@ fn has_active(cx: &App) -> bool {
 
 /// Keeps a view drawn while runs are active, notifying once more when the last one ends.
 pub fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
-    cx.spawn(async move |this, cx| {
+    kernel::spawn_entity(cx, async move |this, cx| {
         let mut had = cx.update(|cx| has_active(cx));
         loop {
             cx.background_executor()
@@ -1265,7 +1269,7 @@ pub fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
 
 /// Runs `t` and shows its error in the status message.
 pub(super) fn report(t: Task<detached_core::error::Result<()>>, cx: &mut App) {
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(e) = t.await {
             cx.update(|cx| {
                 let a = kernel::activity::Activity::global(cx);

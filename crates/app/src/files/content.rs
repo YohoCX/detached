@@ -65,45 +65,50 @@ pub(super) fn tab(
                 let dir = kernel::core(cx).data_dir.clone();
                 blocking::run(cx, move || key.load(&dir))
             });
-            cx.spawn(async move |cx| {
-                let draft = match draft {
-                    Some(draft) => draft.await,
-                    None => None,
-                };
-                let read = cx
-                    .update(|cx| scope.read_file(cx, source, format.is_some() && draft.is_none()));
-                let (data, repo) = match read.await {
-                    Ok(read) => (read.data, read.repo),
-                    Err(error) if draft.is_some() => {
-                        return Ok(TabContent {
-                            content: Err(error.to_string()),
-                            repo: None,
-                            draft,
-                        });
-                    }
-                    Err(error) => return Err(error),
-                };
-                let content = match data {
-                    FileData::Content(file) => Ok(Loaded::File(file)),
-                    FileData::Image(bytes) => {
-                        let format = format.expect("an image format was requested");
-                        cx.update(|cx| {
-                            blocking::run(cx, move || {
-                                Image::from_bytes(format, bytes)
-                                    .to_image_data(renderer)
-                                    .map(Loaded::Image)
-                                    .map_err(|_| "Could not decode image".into())
+            kernel::spawn_or(
+                cx,
+                || Err(detached_core::error::Error::Cancelled),
+                async move |cx| {
+                    let draft = match draft {
+                        Some(draft) => draft.await,
+                        None => None,
+                    };
+                    let read = cx.update(|cx| {
+                        scope.read_file(cx, source, format.is_some() && draft.is_none())
+                    });
+                    let (data, repo) = match read.await {
+                        Ok(read) => (read.data, read.repo),
+                        Err(error) if draft.is_some() => {
+                            return Ok(TabContent {
+                                content: Err(error.to_string()),
+                                repo: None,
+                                draft,
+                            });
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let content = match data {
+                        FileData::Content(file) => Ok(Loaded::File(file)),
+                        FileData::Image(bytes) => {
+                            let format = format.expect("an image format was requested");
+                            cx.update(|cx| {
+                                blocking::run(cx, move || {
+                                    Image::from_bytes(format, bytes)
+                                        .to_image_data(renderer)
+                                        .map(Loaded::Image)
+                                        .map_err(|_| "Could not decode image".into())
+                                })
                             })
-                        })
-                        .await
-                    }
-                };
-                Ok(TabContent {
-                    content,
-                    repo,
-                    draft,
-                })
-            })
+                            .await
+                        }
+                    };
+                    Ok(TabContent {
+                        content,
+                        repo,
+                        draft,
+                    })
+                },
+            )
         },
     )
 }

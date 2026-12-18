@@ -129,7 +129,7 @@ impl Repo {
         self.outcome = Some(o);
         cx.notify();
         if ok {
-            cx.spawn(async move |this, cx| {
+            crate::spawn_entity(cx, async move |this, cx| {
                 cx.background_executor().timer(FADE).await;
                 this.update(cx, |r, cx| {
                     if r.outcomes == n {
@@ -148,7 +148,7 @@ impl Repo {
             return;
         };
         let branches = scope.branches(cx, self.path.clone());
-        cx.spawn(async move |this, cx| {
+        crate::spawn_entity(cx, async move |this, cx| {
             let branches = branches.await;
             this.update(cx, |r, cx| match branches {
                 Ok(b) => {

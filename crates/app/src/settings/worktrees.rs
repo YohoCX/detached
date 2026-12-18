@@ -110,7 +110,7 @@ impl Page {
         self.error_path = None;
         self.remove_retry = true;
         (self.refused, self.confirm) = (None, None);
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
                 this.busy = false;

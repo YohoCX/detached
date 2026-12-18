@@ -67,7 +67,7 @@ impl Page {
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
                 this.busy = false;

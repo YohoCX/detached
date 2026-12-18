@@ -507,7 +507,7 @@ fn host_device_pipe(
     let (tx, mut rx) = mpsc::unbounded();
     let endpoint = endpoint.to_owned();
     let accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let endpoint = endpoint.clone();
                 cx.update(|cx| calls::serve(cx, pipe, endpoint)).detach();

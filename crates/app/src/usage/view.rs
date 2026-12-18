@@ -167,7 +167,7 @@ impl UsageView {
         let core = kernel::core(cx).clone();
         self.error = None;
         let task = blocking::run(cx, move || usage::report(&core, period));
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != seq {
@@ -209,7 +209,7 @@ impl UsageView {
             multiple: false,
             prompt: Some("Choose folder for usage CSV".into()),
         });
-        cx.spawn(async move |_, cx| {
+        kernel::spawn(cx, async move |cx| {
             let folder: Option<PathBuf> = picked
                 .await
                 .ok()

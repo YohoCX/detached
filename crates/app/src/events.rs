@@ -305,15 +305,13 @@ fn confirm_clear_all(total: usize, last: u64, window: &mut Window, cx: &mut App)
         &["Clear all", "Cancel"],
         cx,
     );
-    window
-        .spawn(cx, async move |cx| {
-            if matches!(answer.await, Ok(0)) {
-                let _ = cx.update(|_, cx| {
-                    activity.update(cx, |a, cx| a.clear_log_through(None, last, cx))
-                });
-            }
-        })
-        .detach();
+    crate::spawn_window(window, cx, async move |cx| {
+        if matches!(answer.await, Ok(0)) {
+            let _ =
+                cx.update(|_, cx| activity.update(cx, |a, cx| a.clear_log_through(None, last, cx)));
+        }
+    })
+    .detach();
 }
 
 struct Events {

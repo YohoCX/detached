@@ -1733,12 +1733,16 @@ fn listing(
         on,
         move |scope, cx| {
             let list = scope.file_tree(cx, repo.clone(), rev.clone(), dir.clone());
-            cx.spawn(async move |cx| {
-                let entries = list.await?;
-                Ok(cx
-                    .update(|cx| blocking::run(cx, move || build_tree(entries)))
-                    .await)
-            })
+            kernel::spawn_or(
+                cx,
+                || Err(detached_core::error::Error::Cancelled),
+                async move |cx| {
+                    let entries = list.await?;
+                    Ok(cx
+                        .update(|cx| blocking::run(cx, move || build_tree(entries)))
+                        .await)
+                },
+            )
         },
     )
 }

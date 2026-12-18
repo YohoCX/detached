@@ -347,7 +347,7 @@ impl<T: Send + 'static> Resource<T> {
         }
         self.due = self.loads + 1;
         let done = (self.load)(self.scope.as_ref(), cx);
-        self.loading = Some(cx.spawn(async move |this, cx| {
+        self.loading = Some(crate::spawn_entity(cx, async move |this, cx| {
             let r = done.await;
             this.update(cx, |this, cx| {
                 this.loading = None;
@@ -450,7 +450,7 @@ impl<T: Send + 'static> Resource<T> {
             return;
         }
         self.polling = true;
-        cx.spawn(async move |this, cx| {
+        crate::spawn_entity(cx, async move |this, cx| {
             loop {
                 cx.background_executor().timer(every).await;
                 let go = this.update(cx, |r, cx| {

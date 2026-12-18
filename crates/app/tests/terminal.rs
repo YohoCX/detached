@@ -670,7 +670,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     let _listener = host.update(|cx| {
         kernel::init(Arc::new(sb.state), cx);
         detached_app::register(cx);
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some((pipe, abort)) = incoming.next().await {
                 let serve = cx.update(|cx| calls::serve_local(cx, pipe));
                 cx.spawn(async move |_| {

@@ -1355,6 +1355,7 @@ fn local_changes_wait_for_each_checkout_and_keep_the_list_during_refresh(cx: &mu
 #[gpui_kit::test]
 fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut TestAppContext) {
     use detached_core::error::Error;
+    use futures::StreamExt;
     use kernel::calls::{Pipe, serve_local};
     use kernel::remote::{LinkState, Remote};
 
@@ -1365,7 +1366,6 @@ fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut 
     });
     let [dirty, clean] = ["dirty", "clean"].map(|name| home.sb.path(&format!("repos/{name}")));
     let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
-    let server = host.read(|cx| cx.to_async());
     let mut client = open_app(cx);
     open_changes(&mut client);
     client.click("sessions.fold");
@@ -1375,18 +1375,28 @@ fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut 
     );
     let online = Rc::new(Cell::new(true));
     let pipes = Rc::new(RefCell::new(Vec::new()));
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<Pipe>();
+    let served = pipes.clone();
+    let _accept = host.update(|cx| {
+        kernel::spawn(cx, async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                served
+                    .borrow_mut()
+                    .push(cx.update(|cx| serve_local(cx, pipe)));
+            }
+        })
+    });
     let remote = client.update(|_, cx| {
-        let (online, pipes) = (online.clone(), pipes.clone());
+        let online = online.clone();
         Remote::connect(
             "home".into(),
             workspace,
             move || {
                 std::future::ready(if online.get() {
                     let (client, host) = Pipe::pair();
-                    pipes
-                        .borrow_mut()
-                        .push(server.update(|cx| serve_local(cx, host)));
-                    Ok(client)
+                    tx.unbounded_send(host)
+                        .map(|()| client)
+                        .map_err(|_| Error::Other("Test host closed".into()))
                 } else {
                     Err(Error::Other("Test host offline".into()))
                 })
@@ -2570,7 +2580,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     let (tx, mut incoming) = mpsc::unbounded();
     let _server = host.update(|cx| {
         let feed = feed.clone();
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some((pipe, subscription)) = incoming.next().await {
                 let task = cx.update(|cx| serve_local(cx, pipe));
                 if subscription {

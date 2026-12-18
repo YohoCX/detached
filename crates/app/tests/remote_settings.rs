@@ -391,7 +391,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     let peer = client_key.clone();
     // The shared executor can still poll tasks after the host is dropped.
     let _accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let peer = peer.clone();
                 cx.update(|cx| calls::serve(cx, pipe, peer)).detach();
@@ -728,7 +728,7 @@ fn guarded_confirmations_protect_revoke_update_and_remote_off(cx: &mut TestAppCo
     let (tx, mut rx) = mpsc::unbounded();
     let peer = client_key.clone();
     let _accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let peer = peer.clone();
                 cx.update(|cx| calls::serve(cx, pipe, peer)).detach();
@@ -840,7 +840,7 @@ fn self_revoke_requires_confirmation_and_drops_to_revoked(cx: &mut TestAppContex
     let (tx, mut rx) = mpsc::unbounded();
     let peer = client_key.clone();
     let _accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let peer = peer.clone();
                 cx.update(|cx| calls::serve(cx, pipe, peer)).detach();
@@ -916,7 +916,7 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
     let served = feeds.clone();
     let peer = client_key.clone();
     let _accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let peer = peer.clone();
                 let task = cx.update(|cx| calls::serve(cx, pipe, peer));

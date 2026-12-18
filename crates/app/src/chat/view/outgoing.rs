@@ -240,7 +240,7 @@ impl ChatView {
         let Some(receipt) = receipt else { return };
         let done = scope.chat_action(cx, chat, ChatAction::Prompt { receipt, prompt });
         let entry = entry.downgrade();
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             let outcome = done.await;
             entry
                 .update(cx, |p, cx| {
@@ -284,7 +284,7 @@ impl ChatView {
                         cx.notify();
                     }
                 });
-                cx.spawn(async move |_, cx| {
+                kernel::spawn(cx, async move |cx| {
                     let result = check.await;
                     cx.update(|cx| {
                         entry.update(cx, |p, cx| {

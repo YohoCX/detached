@@ -76,7 +76,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     let _accept = home.update(|w, cx| {
         let tasks = served.clone();
         let peer = client_id.clone();
-        let accept = cx.spawn(async move |cx| {
+        let accept = kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let task = cx.update(|cx| calls::serve(cx, pipe, peer.clone()));
                 tasks
@@ -323,7 +323,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     let (tx, mut rx) = mpsc::unbounded();
     let _accept = host.update(|cx| {
         let served = served.clone();
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 served
                     .borrow_mut()
@@ -472,7 +472,7 @@ fn long_host_chip_and_link_banner_stay_bounded_at_narrow_130_percent(cx: &mut Te
     let (tx, mut rx) = mpsc::unbounded();
     let _accept = host.update(|cx| {
         let served = served.clone();
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 served
                     .borrow_mut()
@@ -730,7 +730,7 @@ fn places_shows_down_host_workspaces_dimmed_and_connects_on_select(cx: &mut Test
     let (tx, mut rx) = mpsc::unbounded();
     let _accept = host.update(|cx| {
         let served = served.clone();
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 served
                     .borrow_mut()

@@ -405,7 +405,7 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
                     finding.clone(),
                 );
                 let job = scope.commit_details(cx, repo.clone(), shas, CommitComparison::Range);
-                cx.spawn(async move |cx| {
+                kernel::spawn(cx, async move |cx| {
                     let details = job.await.ok();
                     cx.update(|cx| {
                         let doc = details

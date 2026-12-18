@@ -70,7 +70,7 @@ pub fn start(cx: &mut gpui_kit::App) {
         eprintln!("detached: systemd notification: {e}");
     }
     let core = core(cx).clone();
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let mut previous = None;
         loop {
             let core = core.clone();

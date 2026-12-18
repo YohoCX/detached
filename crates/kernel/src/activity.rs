@@ -200,7 +200,7 @@ impl Activity {
         self.message = Some(Message { text, error });
         self.message_version += 1;
         let version = self.message_version;
-        cx.spawn(async move |this, cx| {
+        crate::spawn_entity(cx, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(10))
                 .await;
@@ -356,7 +356,7 @@ impl Activity {
         };
         if auto_ms > 0 {
             self.timers.insert(id, (auto_ms, auto_ms));
-            cx.spawn(async move |this, cx| {
+            crate::spawn_entity(cx, async move |this, cx| {
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(TOAST_TICK_MS))
@@ -541,15 +541,18 @@ impl Activity {
             },
         );
         let repo = repo.to_string();
+        let closed = crate::app_closed(cx);
         cx.spawn(async move |this, cx| {
             let r = done.await;
-            this.update(cx, |a, cx| {
-                a.ops.retain(|o| o.id != id);
-                a.op_scopes.remove(&id);
-                cx.emit(OpEnded { scope, repo });
-                cx.notify();
-            })
-            .ok();
+            if !crate::is_closed(&closed) {
+                this.update(cx, |a, cx| {
+                    a.ops.retain(|o| o.id != id);
+                    a.op_scopes.remove(&id);
+                    cx.emit(OpEnded { scope, repo });
+                    cx.notify();
+                })
+                .ok();
+            }
             r
         })
     }

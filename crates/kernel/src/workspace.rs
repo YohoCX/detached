@@ -670,20 +670,24 @@ impl Workspace {
         let seq = crate::invalidate::bump_status(cx, scope, source.path_key(&repo));
         let status = source.scope.status(cx, repo.clone());
         let scope = scope.clone();
-        cx.spawn(async move |this, cx| {
-            let status = match status.await {
-                Ok(status) => Ok(status),
-                Err(_) if stamp.is_some() => return false,
-                Err(error) => Err(error.to_string()),
-            };
-            this.update(cx, |w, cx| {
-                let key = w.path_key_in(&scope, &repo).to_string();
-                w.scope_in(&scope).and_then(Scope::stamp) == Some(stamp)
-                    && crate::invalidate::accept_status(cx, &scope, &key, seq)
-                    && w.apply_status(&scope, &repo, Some(status), cx)
-            })
-            .unwrap_or(false)
-        })
+        crate::spawn_entity_or(
+            cx,
+            || false,
+            async move |this, cx| {
+                let status = match status.await {
+                    Ok(status) => Ok(status),
+                    Err(_) if stamp.is_some() => return false,
+                    Err(error) => Err(error.to_string()),
+                };
+                this.update(cx, |w, cx| {
+                    let key = w.path_key_in(&scope, &repo).to_string();
+                    w.scope_in(&scope).and_then(Scope::stamp) == Some(stamp)
+                        && crate::invalidate::accept_status(cx, &scope, &key, seq)
+                        && w.apply_status(&scope, &repo, Some(status), cx)
+                })
+                .unwrap_or(false)
+            },
+        )
     }
 
     pub fn project_status(

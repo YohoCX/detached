@@ -133,15 +133,14 @@ impl MergeWidget {
                         cx,
                     );
                     let page = cx.weak_entity();
-                    window
-                        .spawn(cx, async move |cx| {
-                            if matches!(prompt.await, Ok(0)) {
-                                let _ = cx.update(|_, cx| {
-                                    let _ = page.update(cx, |p, cx| p.act(action, cx).detach());
-                                });
-                            }
-                        })
-                        .detach();
+                    crate::spawn_window(window, cx, async move |cx| {
+                        if matches!(prompt.await, Ok(0)) {
+                            let _ = cx.update(|_, cx| {
+                                let _ = page.update(cx, |p, cx| p.act(action, cx).detach());
+                            });
+                        }
+                    })
+                    .detach();
                 },
             )
             .into_any_element(),

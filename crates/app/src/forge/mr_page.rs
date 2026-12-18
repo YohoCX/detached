@@ -268,7 +268,7 @@ impl MrPage {
         let done = self
             .scope
             .mr_comparison(cx, self.repo.clone(), m, !self.read_only);
-        let task = cx.spawn(async move |this, cx| {
+        let task = kernel::spawn_entity(cx, async move |this, cx| {
             let r = done.await;
             this.update(cx, |this, cx| this.resolved(r, cx)).ok();
         });
@@ -503,24 +503,28 @@ impl MrPage {
         self.busy = true;
         cx.notify();
         let done = self.scope.edit_forge(cx, self.repo.clone(), edit);
-        cx.spawn(async move |this, cx| {
-            let r = done.await;
-            let ok = r.is_ok();
-            cx.update(|cx| {
-                action_notice(
-                    &r,
-                    "Merge request updated",
-                    "Could not update merge request",
-                    cx,
-                )
-            });
-            this.update(cx, |this, cx| {
-                (this.busy, this.failure) = (false, r.err().map(|e| e.to_string()));
-                cx.notify();
-            })
-            .ok();
-            ok
-        })
+        kernel::spawn_entity_or(
+            cx,
+            || false,
+            async move |this, cx| {
+                let r = done.await;
+                let ok = r.is_ok();
+                cx.update(|cx| {
+                    action_notice(
+                        &r,
+                        "Merge request updated",
+                        "Could not update merge request",
+                        cx,
+                    )
+                });
+                this.update(cx, |this, cx| {
+                    (this.busy, this.failure) = (false, r.err().map(|e| e.to_string()));
+                    cx.notify();
+                })
+                .ok();
+                ok
+            },
+        )
     }
 
     pub(super) fn queue_review_comment(
@@ -598,7 +602,7 @@ impl MrPage {
         let key = self.review_key.clone();
         ui_state::set(&key, &saved, cx);
         let done = self.act(action, cx);
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             if done.await {
                 cx.update(|_, cx| {
                     if ui_state::get::<PendingReview>(&key, cx).as_ref() == Some(&saved) {
@@ -620,7 +624,7 @@ impl MrPage {
     fn request_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let body = self.review.read(cx).value().trim().to_string();
         let done = self.act(MrAction::RequestChanges { body }, cx);
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             if done.await {
                 this.update_in(cx, |this, window, cx| {
                     this.review.update(cx, |s, cx| s.set_value("", window, cx))

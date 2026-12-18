@@ -764,27 +764,29 @@ fn remote_review_keeps_confirmation_until_reconnected_and_sends_once(cx: &mut Te
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let (served, accepted) = (feeds.clone(), writes.clone());
     let _accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(mut downstream) = rx.next().await {
                 let accepted = accepted.clone();
-                let task = cx.spawn(async move |cx| {
-                    let Some(frame) = downstream.rx.next().await else {
-                        return;
-                    };
-                    let mut request: serde_json::Value =
-                        serde_json::from_slice(&frame[4..]).unwrap();
-                    if let Ok(Call::AcceptSession { rows, action, .. }) =
-                        serde_json::from_value(request["start"]["call"].take())
-                    {
-                        accepted.borrow_mut().push((rows, action));
-                    }
-                    let (mut upstream, pipe) = Pipe::pair();
-                    let _handler = cx.update(|cx| calls::serve_local(cx, pipe));
-                    upstream.tx.try_send(frame).unwrap();
-                    let toward_host = downstream.rx.map(Ok).forward(upstream.tx);
-                    let toward_client = upstream.rx.map(Ok).forward(downstream.tx);
-                    pin_mut!(toward_host, toward_client);
-                    let _ = select(toward_host, toward_client).await;
+                let task = cx.update(|cx| {
+                    kernel::spawn(cx, async move |cx| {
+                        let Some(frame) = downstream.rx.next().await else {
+                            return;
+                        };
+                        let mut request: serde_json::Value =
+                            serde_json::from_slice(&frame[4..]).unwrap();
+                        if let Ok(Call::AcceptSession { rows, action, .. }) =
+                            serde_json::from_value(request["start"]["call"].take())
+                        {
+                            accepted.borrow_mut().push((rows, action));
+                        }
+                        let (mut upstream, pipe) = Pipe::pair();
+                        let _handler = cx.update(|cx| calls::serve_local(cx, pipe));
+                        upstream.tx.try_send(frame).unwrap();
+                        let toward_host = downstream.rx.map(Ok).forward(upstream.tx);
+                        let toward_client = upstream.rx.map(Ok).forward(downstream.tx);
+                        pin_mut!(toward_host, toward_client);
+                        let _ = select(toward_host, toward_client).await;
+                    })
                 });
                 served.borrow_mut().push(task);
             }

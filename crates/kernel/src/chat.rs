@@ -1066,27 +1066,32 @@ impl Chat {
                 .map_err(|e| Error::Other(format!("Cannot save the trust: {e}")))
         });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let saved = saved.await;
-            this.update(cx, |c, cx| {
-                if saved.is_ok() {
-                    if let Some(s) = c.live(cx).filter(|s| !s.read(cx).spec.trusted) {
-                        s.update(cx, |s, cx| {
-                            s.note(
-                                "Trusted: the repo's settings load from the next message.".into(),
-                            );
-                            s.cancel_and_end(cx);
-                        });
+        crate::spawn_entity_or(
+            cx,
+            || Err(Error::Cancelled),
+            async move |this, cx| {
+                let saved = saved.await;
+                this.update(cx, |c, cx| {
+                    if saved.is_ok() {
+                        if let Some(s) = c.live(cx).filter(|s| !s.read(cx).spec.trusted) {
+                            s.update(cx, |s, cx| {
+                                s.note(
+                                    "Trusted: the repo's settings load from the next message."
+                                        .into(),
+                                );
+                                s.cancel_and_end(cx);
+                            });
+                        }
+                    } else {
+                        c.accepted = None;
+                        c.check_trust(cx);
                     }
-                } else {
-                    c.accepted = None;
-                    c.check_trust(cx);
-                }
-                cx.notify();
-            })
-            .ok();
-            saved
-        })
+                    cx.notify();
+                })
+                .ok();
+                saved
+            },
+        )
     }
 
     fn work(
@@ -1095,7 +1100,7 @@ impl Chat {
         f: impl AsyncFnOnce(gpui::WeakEntity<Self>, &mut gpui::AsyncApp) + 'static,
     ) {
         self._work.retain(|t| !t.is_ready());
-        self._work.push(cx.spawn(f));
+        self._work.push(crate::spawn_entity(cx, f));
     }
 
     /// Shows `p`'s past conversation `id` in place of this one, with its last settings; the next
@@ -1363,7 +1368,7 @@ fn update_index(
     index.revision += 1;
     let revision = index.revision;
     let previous = index.pending.take();
-    let task = cx.spawn(async move |cx| {
+    let task = crate::spawn(cx, async move |cx| {
         if let Some(previous) = previous {
             previous.await;
         }
@@ -1531,7 +1536,7 @@ fn stale_command_keys(keys: Vec<String>) -> Vec<String> {
 
 fn prune_commands(keys: Vec<String>, cx: &App) {
     let check = blocking::run(cx, move || stale_command_keys(keys));
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let gone = check.await;
         if gone.is_empty() {
             return;
@@ -1654,7 +1659,7 @@ pub fn close_under(scope: &ScopeId, roots: Vec<(PathBuf, PathBuf)>, cx: &mut App
             .map(|(chat, _)| chat)
             .collect::<Vec<_>>()
     });
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let to_close = check.await;
         cx.update(|cx| {
             for chat in to_close {

@@ -381,7 +381,7 @@ impl Pipelines {
         let scope = self.scope.id().clone();
         let path = repo.to_string();
         let task = self.scope.branches(cx, path.clone());
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let res = task.await;
             this.update(cx, |this, cx| {
                 if this.scope.id() != &scope {
@@ -485,7 +485,7 @@ impl Pipelines {
         let path = repo.to_string();
         let asked = missing.clone();
         let task = self.scope.commit_subjects(cx, path.clone(), missing);
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             if let Ok(found) = task.await {
                 this.update(cx, |this, cx| {
                     if this.scope.id() != &scope || found.is_empty() {
@@ -563,7 +563,7 @@ impl Pipelines {
             ForgeEdit::Review { .. } => unreachable!(),
         };
         let done = self.scope.edit_forge(cx, repo.clone(), edit);
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let r = done.await;
             cx.update(|cx| action_notice(&r, success, failure, cx));
             this.update(cx, |this, cx| {
@@ -698,7 +698,7 @@ impl Pipelines {
                     _ => None,
                 },
             );
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let form = form.await;
             cx.update(|window, cx| {
                 this.update(cx, |this, cx| {
@@ -849,7 +849,7 @@ impl Pipelines {
                     _ => None,
                 },
             );
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let form = form.await;
             cx.update(|window, cx| {
                 this.update(cx, |this, cx| {

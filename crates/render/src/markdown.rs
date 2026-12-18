@@ -295,7 +295,7 @@ impl Markdown {
             }
             return;
         };
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let image = job.await;
             this.update(cx, |m, cx| m.set_image(url, image, cx)).ok();
         })
@@ -312,7 +312,7 @@ impl Markdown {
         }
         let src = source.clone();
         let job = blocking::run(cx, move || mermaid::render(&src, dark));
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let diagram = job.await;
             this.update(cx, |m, cx| {
                 m.drawing.remove(&(source.clone(), dark));

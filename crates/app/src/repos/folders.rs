@@ -117,31 +117,29 @@ impl Picker {
         let this = cx.weak_entity();
         self.save_error = None;
         self.saving = true;
-        window
-            .spawn(cx, async move |cx| {
-                let result = task.await;
-                let _ = cx.update(|window, cx| match result {
-                    Ok(id) => {
-                        if let Some(id) = id {
-                            super::select_workspace(&scope, id, cx);
-                        }
-                        if this.update(cx, |_, _| ()).is_ok()
-                            && shell::overlay_active(window, cx).as_deref()
-                                == Some("repos.hostFolders")
-                        {
-                            shell::close_overlay(window, cx);
-                        }
+        crate::spawn_window(window, cx, async move |cx| {
+            let result = task.await;
+            let _ = cx.update(|window, cx| match result {
+                Ok(id) => {
+                    if let Some(id) = id {
+                        super::select_workspace(&scope, id, cx);
                     }
-                    Err(error) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.saving = false;
-                            this.save_error = Some(error.to_string());
-                            cx.notify();
-                        });
+                    if this.update(cx, |_, _| ()).is_ok()
+                        && shell::overlay_active(window, cx).as_deref() == Some("repos.hostFolders")
+                    {
+                        shell::close_overlay(window, cx);
                     }
-                });
-            })
-            .detach();
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.saving = false;
+                        this.save_error = Some(error.to_string());
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 }

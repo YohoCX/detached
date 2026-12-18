@@ -422,7 +422,7 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
         closed.store(true, Ordering::Release);
     })
     .detach();
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         while let Some(mut stream) = connections.next().await {
             let request = cx
                 .update(|cx| {
@@ -451,9 +451,8 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
                 };
                 let leases = leases.clone();
                 let workspace = workspace.clone();
-                let app = cx.clone();
                 cx.update(|cx| {
-                    cx.spawn(async move |_| {
+                    crate::spawn(cx, async move |cx| {
                         let _ = super::serve(
                             local,
                             workspace,
@@ -461,7 +460,7 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
                             offset,
                             snapshot_version,
                             controls,
-                            &app,
+                            cx,
                         )
                         .await;
                         bridge.flush().await;

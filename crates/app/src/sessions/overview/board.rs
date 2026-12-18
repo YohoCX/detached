@@ -728,21 +728,17 @@ fn stop_selected(
         }
         let title = format!("Stop {}?", card.title);
         let answer = window.prompt(PromptLevel::Warning, &title, None, &["Cancel", "Stop"], cx);
-        window
-            .spawn(cx, async move |cx| {
-                if matches!(answer.await, Ok(1)) {
-                    let _ = cx.update(|_, cx| {
-                        let run = live_run.read(cx);
-                        if let Some(scope) = chat::route(run.scope(), cx) {
-                            report_stop(
-                                scope.council_action(cx, run.id(), CouncilAction::Stop),
-                                cx,
-                            );
-                        }
-                    });
-                }
-            })
-            .detach();
+        crate::spawn_window(window, cx, async move |cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = cx.update(|_, cx| {
+                    let run = live_run.read(cx);
+                    if let Some(scope) = chat::route(run.scope(), cx) {
+                        report_stop(scope.council_action(cx, run.id(), CouncilAction::Stop), cx);
+                    }
+                });
+            }
+        })
+        .detach();
         return;
     }
     let Some(session) = card_session(card, cx) else {
@@ -781,34 +777,33 @@ fn confirm_stop_session(
         &["Cancel", confirm],
         cx,
     );
-    window
-        .spawn(cx, async move |cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = cx.update(|_, cx| {
-                    if kernel::inbox::stop_preview(cx, session.read(cx)) != affected {
-                        chat::say(
-                            "The group changed. Open Stop to review its current workers and steps.",
-                            cx,
-                        );
-                        return;
+    crate::spawn_window(window, cx, async move |cx| {
+        if matches!(answer.await, Ok(1)) {
+            let _ = cx.update(|_, cx| {
+                if kernel::inbox::stop_preview(cx, session.read(cx)) != affected {
+                    chat::say(
+                        "The group changed. Open Stop to review its current workers and steps.",
+                        cx,
+                    );
+                    return;
+                }
+                if let Some(chat_entity) = chat_entity {
+                    let entry = session.read(cx).entry_id().to_owned();
+                    chat::command(&chat_entity, ChatAction::Stop { entry }, cx);
+                } else {
+                    let run = session.read(cx);
+                    if let Some(scope) = chat::route(run.workspace(), cx) {
+                        report_stop(scope.stop_agent(cx, run.entry_id().to_owned()), cx);
                     }
-                    if let Some(chat_entity) = chat_entity {
-                        let entry = session.read(cx).entry_id().to_owned();
-                        chat::command(&chat_entity, ChatAction::Stop { entry }, cx);
-                    } else {
-                        let run = session.read(cx);
-                        if let Some(scope) = chat::route(run.workspace(), cx) {
-                            report_stop(scope.stop_agent(cx, run.entry_id().to_owned()), cx);
-                        }
-                    }
-                });
-            }
-        })
-        .detach();
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 fn report_stop(done: Task<detached_core::error::Result<()>>, cx: &App) {
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(error) = done.await {
             cx.update(|cx| chat::say(error, cx));
         }

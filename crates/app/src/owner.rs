@@ -91,7 +91,7 @@ fn setup(
     });
     #[cfg(unix)]
     let epoch = detached_core::backend::random();
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         while let Some((tab, ask, send)) = rx.next().await {
             let answer = cx.update(|cx| match (tab, ask) {
                 (_, Ask::Q(q)) => query(&q, cx),
@@ -163,11 +163,15 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
                 .local_id()
                 .workspace
                 .clone();
-            return cx.spawn(async move |cx| {
-                let (_, invitation) =
-                    local_invitation(default_host_name(), None, workspace, cx).await?;
-                Ok(Value::String(invitation.encode()?))
-            });
+            return kernel::spawn_or(
+                cx,
+                || Err(Error::Cancelled),
+                async move |cx| {
+                    let (_, invitation) =
+                        local_invitation(default_host_name(), None, workspace, cx).await?;
+                    Ok(Value::String(invitation.encode()?))
+                },
+            );
         }
         Recovery::Pending { code } => {
             return Task::ready(
@@ -204,25 +208,29 @@ pub fn start(
     let socket = owner::socket(&kernel::core(cx).data_dir);
     let (tabs, handle) = setup(socket.clone(), query, cx);
     let serving = blocking::run(cx, move || owner::serve(&socket, tabs, handle));
-    cx.spawn(async move |cx| {
-        let server = serving.await.inspect_err(|e| {
-            let message = match e {
-                Error::Io(err) if err.kind() == ErrorKind::AddrInUse => String::from(
-                    "The detached-cli connection for this data folder is already in use. If another \
+    kernel::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            let server = serving.await.inspect_err(|e| {
+                let message = match e {
+                    Error::Io(err) if err.kind() == ErrorKind::AddrInUse => String::from(
+                        "The detached-cli connection for this data folder is already in use. If another \
                      Detached instance is using this folder, quit it and relaunch this instance.",
-                ),
-                #[cfg(windows)]
-                Error::Io(err) if err.kind() == ErrorKind::PermissionDenied => format!(
-                    "This instance could not start detached-cli support ({e}). Check whether another \
+                    ),
+                    #[cfg(windows)]
+                    Error::Io(err) if err.kind() == ErrorKind::PermissionDenied => format!(
+                        "This instance could not start detached-cli support ({e}). Check whether another \
                      Detached instance is using this data folder or whether access is denied."
-                ),
-                _ => format!("This instance could not start detached-cli support ({e})."),
-            };
-            cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(message, true, cx)));
-        })?;
-        cx.update_global::<Owner, _>(|o, _| o._server = Some(server));
-        Ok(())
-    })
+                    ),
+                    _ => format!("This instance could not start detached-cli support ({e})."),
+                };
+                cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(message, true, cx)));
+            })?;
+            cx.update_global::<Owner, _>(|o, _| o._server = Some(server));
+            Ok(())
+        },
+    )
 }
 
 /// The launcher's graphical session, sent with `Ask::Show`.
@@ -362,8 +370,10 @@ pub fn show(display: DisplayEnv, cx: &mut App) -> Task<Result<()>> {
         Some(o) => (o.transition.clone(), o.windowing.clone()),
         None => (None, Windowing::default()),
     };
-    let task = cx
-        .spawn(async move |cx| {
+    let task = kernel::spawn_or(
+        cx,
+        || Err("App closed".into()),
+        async move |cx| {
             if let Some(prev) = prev {
                 let _ = prev.await;
             }
@@ -397,8 +407,9 @@ pub fn show(display: DisplayEnv, cx: &mut App) -> Task<Result<()>> {
                 }
             });
             result
-        })
-        .shared();
+        },
+    )
+    .shared();
     if cx.has_global::<Owner>() {
         let o = cx.global_mut::<Owner>();
         o.transition = Some(task.clone());
@@ -413,8 +424,10 @@ pub fn go_headless(cx: &mut App) {
         Some(o) => (o.transition.clone(), o.windowing.clone()),
         None => (None, Windowing::default()),
     };
-    let task = cx
-        .spawn(async move |cx| {
+    let task = kernel::spawn_or(
+        cx,
+        || Ok(()),
+        async move |cx| {
             if let Some(prev) = prev {
                 let _ = prev.await;
             }
@@ -431,8 +444,9 @@ pub fn go_headless(cx: &mut App) {
                 cx.update(|cx| sync_display(cx));
             }
             Ok(())
-        })
-        .shared();
+        },
+    )
+    .shared();
     if cx.has_global::<Owner>() {
         cx.global_mut::<Owner>().transition = Some(task.clone());
     }
@@ -465,16 +479,20 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
         }
     };
     let core = kernel::core(cx).clone();
-    cx.spawn(async move |cx| {
-        allowed.await.map_err(|e| Error::Other(e.into()))?;
-        let values =
-            cx.update(|cx| blocking::run(cx, move || secrets::values_for(&core, &profile, &cwd)));
-        let values = values
-            .await?
-            .into_iter()
-            .map(|(k, v)| (k, Value::String(v)));
-        Ok(Value::Object(values.collect()))
-    })
+    kernel::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            allowed.await.map_err(|e| Error::Other(e.into()))?;
+            let values = cx
+                .update(|cx| blocking::run(cx, move || secrets::values_for(&core, &profile, &cwd)));
+            let values = values
+                .await?
+                .into_iter()
+                .map(|(k, v)| (k, Value::String(v)));
+            Ok(Value::Object(values.collect()))
+        },
+    )
 }
 
 fn ask(
@@ -499,19 +517,23 @@ Working directory: {}",
         )
     };
     let prompt = window.and_then(|w| w.update(cx, prompt).ok());
-    cx.spawn(async move |cx| {
-        let answer = match prompt {
-            None => Err("No window to ask in."),
-            Some(p) => match p.await {
-                Ok(0) => Ok(()),
-                _ => Err("The owner did not allow it."),
-            },
-        };
-        if answer.is_err() {
-            cx.update_global::<Owner, _>(|o, _| o.allowed.remove(&key));
-        }
-        answer
-    })
+    kernel::spawn_or(
+        cx,
+        || Err("The owner did not allow it."),
+        async move |cx| {
+            let answer = match prompt {
+                None => Err("No window to ask in."),
+                Some(p) => match p.await {
+                    Ok(0) => Ok(()),
+                    _ => Err("The owner did not allow it."),
+                },
+            };
+            if answer.is_err() {
+                cx.update_global::<Owner, _>(|o, _| o.allowed.remove(&key));
+            }
+            answer
+        },
+    )
 }
 
 #[cfg(test)]

@@ -1592,7 +1592,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     let served = Rc::new(RefCell::new(Vec::new()));
     let routes = served.clone();
     let _server = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = pipes.next().await {
                 routes
                     .borrow_mut()

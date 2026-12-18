@@ -541,7 +541,7 @@ impl Archive {
                     cx,
                     EditSession::Delete(plans.into_iter().map(|p| p.id).collect()),
                 );
-                cx.spawn(async move |_, cx| {
+                kernel::spawn(cx, async move |cx| {
                     if let Err(e) = task.await {
                         cx.update(|cx| {
                             Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
@@ -552,7 +552,7 @@ impl Archive {
             }
             BulkKind::RemoveWorktrees(Some(plans)) => {
                 let scope = self.scope.clone();
-                cx.spawn(async move |_, cx| {
+                kernel::spawn(cx, async move |cx| {
                     for WorktreePlan { id, rows, .. } in plans {
                         let expected: Vec<_> = rows
                             .into_iter()
@@ -618,7 +618,7 @@ impl Archive {
         self.clearing = true;
         self.confirm_clear = false;
         let scope = self.scope.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             for (provider, repo, id) in chats {
                 let task = this.update(cx, |_, cx| {
                     if scope.id().is_local() {
@@ -1408,7 +1408,7 @@ impl Transcript {
                 .chat_transcript(cx, self.provider.id.into(), repo, id);
             cx.spawn(async move |_, _| read.await.map(messages))
         };
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = read.await.map_err(|e| e.to_string());
             _ = this.update(cx, |view, cx| {
                 view.result = Some(result);

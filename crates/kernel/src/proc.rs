@@ -438,27 +438,35 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
             }
             let stopped = get(cx, &repo, &name).map(|p| halt(cx, p));
             let repo = repo.clone();
-            cx.spawn(async move |cx| {
-                if let Some(stopped) = stopped {
-                    stopped.await;
-                }
-                let done = cx.update(|cx| {
-                    blocking::run(cx, move || {
-                        processes::remove(&core, Path::new(&repo), &name)
-                    })
-                });
-                let result = done.await;
-                cx.update(|cx| cx.global_mut::<Procs>().deleting.remove(&key));
-                result
-            })
+            crate::spawn_or(
+                cx,
+                || Err(Error::Cancelled),
+                async move |cx| {
+                    if let Some(stopped) = stopped {
+                        stopped.await;
+                    }
+                    let done = cx.update(|cx| {
+                        blocking::run(cx, move || {
+                            processes::remove(&core, Path::new(&repo), &name)
+                        })
+                    });
+                    let result = done.await;
+                    cx.update(|cx| cx.global_mut::<Procs>().deleting.remove(&key));
+                    result
+                },
+            )
         }
     };
     let scope = scope.clone();
-    cx.spawn(async move |cx| {
-        let result = work.await;
-        cx.update(|cx| crate::invalidate::process_definitions_changed(cx, &scope, &repo));
-        result
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            let result = work.await;
+            cx.update(|cx| crate::invalidate::process_definitions_changed(cx, &scope, &repo));
+            result
+        },
+    )
 }
 
 /// Whether `name`'s definition lets agents start, stop and restart it.
@@ -501,13 +509,17 @@ fn start_with(
     let since = p.read(cx).stops;
     let check = agent.then(|| allowed(cx, repo, name));
     let (repo, name) = (repo.to_string(), name.to_string());
-    cx.spawn(async move |cx| {
-        if let Some(check) = check {
-            check.await?;
-        }
-        cx.update(|cx| run(cx, &p, since, agent, local_git, &repo, &name))
-            .await
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            if let Some(check) = check {
+                check.await?;
+            }
+            cx.update(|cx| run(cx, &p, since, agent, local_git, &repo, &name))
+                .await
+        },
+    )
 }
 
 /// Stops the run of `name` and what it started, and cancels any start or restart under way;
@@ -515,15 +527,19 @@ fn start_with(
 pub fn stop(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
     let check = agent.then(|| allowed(cx, repo, name));
     let p = get(cx, repo, name);
-    cx.spawn(async move |cx| {
-        if let Some(check) = check {
-            check.await?;
-        }
-        if let Some(p) = p {
-            cx.update(|cx| halt(cx, p)).await;
-        }
-        Ok(())
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            if let Some(check) = check {
+                check.await?;
+            }
+            if let Some(p) = p {
+                cx.update(|cx| halt(cx, p)).await;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Stops the run and starts it again, unless a stop comes meanwhile.
@@ -547,17 +563,21 @@ fn restart_with(
     let since = p.read(cx).stops;
     let check = agent.then(|| allowed(cx, repo, name));
     let (repo, name) = (repo.to_string(), name.to_string());
-    cx.spawn(async move |cx| {
-        if let Some(check) = check {
-            check.await?;
-        }
-        if p.read_with(cx, |p, _| p.stops) != since {
-            return Err(stopped(&name));
-        }
-        let mine = cx.update(|cx| halt(cx, p.clone())).await;
-        cx.update(|cx| run(cx, &p, mine, agent, local_git, &repo, &name))
-            .await
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            if let Some(check) = check {
+                check.await?;
+            }
+            if p.read_with(cx, |p, _| p.stops) != since {
+                return Err(stopped(&name));
+            }
+            let mine = cx.update(|cx| halt(cx, p.clone())).await;
+            cx.update(|cx| run(cx, &p, mine, agent, local_git, &repo, &name))
+                .await
+        },
+    )
 }
 
 fn stopped(name: &str) -> Error {
@@ -618,25 +638,29 @@ fn run(
         }
     });
     let p = p.clone();
-    cx.spawn(async move |cx| {
-        let run = started.await;
-        p.update(cx, |p, cx| {
-            changed(cx);
-            p.done();
-            let run = run.inspect_err(|e| p.state = State::Failed(e.to_string()))?;
-            (p.state, p.run) = (State::Running, Some(run));
-            p._drain = Some(cx.spawn(async move |p, cx| {
-                while woken.next().await.is_some() {
-                    let batch = queue.lock().unwrap().take();
-                    if p.update(cx, |p, cx| p.on(batch, cx)).is_err() {
-                        return;
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            let run = started.await;
+            p.update(cx, |p, cx| {
+                changed(cx);
+                p.done();
+                let run = run.inspect_err(|e| p.state = State::Failed(e.to_string()))?;
+                (p.state, p.run) = (State::Running, Some(run));
+                p._drain = Some(crate::spawn_entity(cx, async move |p, cx| {
+                    while woken.next().await.is_some() {
+                        let batch = queue.lock().unwrap().take();
+                        if p.update(cx, |p, cx| p.on(batch, cx)).is_err() {
+                            return;
+                        }
+                        cx.background_executor().timer(FRAME).await;
                     }
-                    cx.background_executor().timer(FRAME).await;
-                }
-            }));
-            Ok(())
-        })
-    })
+                }));
+                Ok(())
+            })
+        },
+    )
 }
 
 /// Cancels the starts under way, waits for the spawns and stops in progress, then stops the run,
@@ -651,26 +675,30 @@ fn halt(cx: &mut App, p: Entity<Proc>) -> Task<u64> {
         });
         (p.stops, busy)
     });
-    cx.spawn(async move |cx| {
-        if let Some(idle) = busy {
-            _ = idle.await;
-        }
-        let stopper = p.update(cx, |p, _| {
-            let stopper = p.run.as_ref().map(Run::stopper);
-            p.busy += stopper.is_some() as u32;
-            stopper
-        });
-        if let Some(stopper) = stopper {
-            cx.update(|cx| blocking::run(cx, move || stopper.stop()))
-                .await;
-            p.update(cx, |p, cx| {
-                p.run = None;
-                p.done();
-                changed(cx);
+    crate::spawn_or(
+        cx,
+        move || stops,
+        async move |cx| {
+            if let Some(idle) = busy {
+                _ = idle.await;
+            }
+            let stopper = p.update(cx, |p, _| {
+                let stopper = p.run.as_ref().map(Run::stopper);
+                p.busy += stopper.is_some() as u32;
+                stopper
             });
-        }
-        stops
-    })
+            if let Some(stopper) = stopper {
+                cx.update(|cx| blocking::run(cx, move || stopper.stop()))
+                    .await;
+                p.update(cx, |p, cx| {
+                    p.run = None;
+                    p.done();
+                    changed(cx);
+                });
+            }
+            stops
+        },
+    )
 }
 
 /// What a run printed since the last frame took it; past `LOG` lines the oldest go.
@@ -756,12 +784,18 @@ pub(crate) fn act_in(
         ),
     };
     let said = format!("An agent {verb} the process {name} in {}.", repo.name);
-    cx.spawn(async move |cx| {
-        done.await?;
-        let event = said.clone();
-        cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.record(Level::Warn, event, cx)));
-        Ok(said)
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            done.await?;
+            let event = said.clone();
+            cx.update(|cx| {
+                Activity::global(cx).update(cx, |a, cx| a.record(Level::Warn, event, cx))
+            });
+            Ok(said)
+        },
+    )
 }
 
 /// An agent's `define`. A brand-new definition without a profile goes by the chat's mode; changing
@@ -802,93 +836,97 @@ pub(crate) fn define(
     let core = crate::core(cx).clone();
     let (repo, name) = (repo_path.clone(), act.name.clone());
     let was = blocking::run(cx, move || existing(&core, &repo, &name));
-    cx.spawn(async move |cx| {
-        let was = was.await.map_err(|e| e.to_string())?;
-        let name = def.name.clone();
-        if let Some(access) = was
-            && access != Agents::Start
-        {
-            return Err(format!(
-                "{name} in {repo_path} has {access:?} access. Its owner keeps it out of agents' reach."
-            ));
-        }
-        let free = was.is_none() && def.profile.is_none() && name != gate::NAME;
-        let card = backend::random();
-        let tool = Tool {
-            id: card.clone(),
-            kind: Some(DEFINE.into()),
-            title: Some(format!("Define the process {name} in {shown}")),
-            input: Some(serde_json::json!(act)),
-            ..Default::default()
-        };
-        let (said, answer) = oneshot::channel();
-        let reply = Reply::new(move |a| _ = said.send((a, detached_core::os::now())));
-        let mode = cx.update(|cx| {
-            me.update(cx, |s, cx| {
-                match (s.same_turn(at), free) {
-                    (false, _) => {}
-                    (true, true) => s.ask_action(tool, None, reply, cx),
-                    (true, false) => s.ask_user(tool, None, reply, cx),
-                }
-                s.option("mode").and_then(Mode::parse).map(Mode::label)
-            })
-        });
-        let (answer, when) = answer.await.map_err(|_| "The definition request ended.")?;
-        let mut result = match answer {
-            Answer::Allow if cx.update(|cx| me.read(cx).same_turn(at)) => {
-                let saved = cx.update(|cx| {
-                    let (core, repo) = (crate::core(cx).clone(), repo_path.clone());
-                    blocking::run(cx, move || save_definition(&core, &repo, &def, was))
-                });
-                saved
-                    .await
-                    .map_err(|e| format!("Could not save the definition: {e}"))
+    crate::spawn_or(
+        cx,
+        || Err("The definition request ended.".into()),
+        async move |cx| {
+            let was = was.await.map_err(|e| e.to_string())?;
+            let name = def.name.clone();
+            if let Some(access) = was
+                && access != Agents::Start
+            {
+                return Err(format!(
+                    "{name} in {repo_path} has {access:?} access. Its owner keeps it out of agents' reach."
+                ));
             }
-            Answer::Reject => Err("Declined by the user.".into()),
-            _ => Err("The turn ended before the process was defined.".into()),
-        };
-        cx.update(|cx| {
-            if result.is_ok() {
-                crate::invalidate::process_definitions_changed(cx, &scope, &repo_path);
-            }
-            me.update(cx, |s, cx| {
-                let ask = s
-                    .items
-                    .iter_mut()
-                    .rev()
-                    .find(|item| matches!(item, Item::Ask { tool, .. } if tool.id == card));
-                if let Some(Item::Ask { tool, answer, .. }) = ask {
-                    let message = match &mut result {
-                        Ok(message) | Err(message) => message,
-                    };
-                    let outcome = if *answer == Decision::Rejected {
-                        "No definition written."
-                    } else {
-                        message.as_str()
-                    };
-                    tool.output = Some(serde_json::json!({
-                        "at": when, "mode": mode, "result": outcome,
-                    }));
-                    let source = match answer {
-                        Decision::Auto => mode,
-                        Decision::Once | Decision::Always | Decision::Rejected => Some("owner"),
-                        _ => None,
-                    };
-                    if let Some(source) = source {
-                        message.push_str(&format!(
-                            " Decision recorded at {when} (Unix seconds, {source})."
-                        ));
+            let free = was.is_none() && def.profile.is_none() && name != gate::NAME;
+            let card = backend::random();
+            let tool = Tool {
+                id: card.clone(),
+                kind: Some(DEFINE.into()),
+                title: Some(format!("Define the process {name} in {shown}")),
+                input: Some(serde_json::json!(act)),
+                ..Default::default()
+            };
+            let (said, answer) = oneshot::channel();
+            let reply = Reply::new(move |a| _ = said.send((a, detached_core::os::now())));
+            let mode = cx.update(|cx| {
+                me.update(cx, |s, cx| {
+                    match (s.same_turn(at), free) {
+                        (false, _) => {}
+                        (true, true) => s.ask_action(tool, None, reply, cx),
+                        (true, false) => s.ask_user(tool, None, reply, cx),
                     }
-                }
-                if result.is_ok() {
-                    s.acted(Act::Define(act), cx);
-                } else {
-                    cx.notify();
-                }
+                    s.option("mode").and_then(Mode::parse).map(Mode::label)
+                })
             });
-        });
-        result
-    })
+            let (answer, when) = answer.await.map_err(|_| "The definition request ended.")?;
+            let mut result = match answer {
+                Answer::Allow if cx.update(|cx| me.read(cx).same_turn(at)) => {
+                    let saved = cx.update(|cx| {
+                        let (core, repo) = (crate::core(cx).clone(), repo_path.clone());
+                        blocking::run(cx, move || save_definition(&core, &repo, &def, was))
+                    });
+                    saved
+                        .await
+                        .map_err(|e| format!("Could not save the definition: {e}"))
+                }
+                Answer::Reject => Err("Declined by the user.".into()),
+                _ => Err("The turn ended before the process was defined.".into()),
+            };
+            cx.update(|cx| {
+                if result.is_ok() {
+                    crate::invalidate::process_definitions_changed(cx, &scope, &repo_path);
+                }
+                me.update(cx, |s, cx| {
+                    let ask = s
+                        .items
+                        .iter_mut()
+                        .rev()
+                        .find(|item| matches!(item, Item::Ask { tool, .. } if tool.id == card));
+                    if let Some(Item::Ask { tool, answer, .. }) = ask {
+                        let message = match &mut result {
+                            Ok(message) | Err(message) => message,
+                        };
+                        let outcome = if *answer == Decision::Rejected {
+                            "No definition written."
+                        } else {
+                            message.as_str()
+                        };
+                        tool.output = Some(serde_json::json!({
+                            "at": when, "mode": mode, "result": outcome,
+                        }));
+                        let source = match answer {
+                            Decision::Auto => mode,
+                            Decision::Once | Decision::Always | Decision::Rejected => Some("owner"),
+                            _ => None,
+                        };
+                        if let Some(source) = source {
+                            message.push_str(&format!(
+                                " Decision recorded at {when} (Unix seconds, {source})."
+                            ));
+                        }
+                    }
+                    if result.is_ok() {
+                        s.acted(Act::Define(act), cx);
+                    } else {
+                        cx.notify();
+                    }
+                });
+            });
+            result
+        },
+    )
 }
 
 fn save_definition(
