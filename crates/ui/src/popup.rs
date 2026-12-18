@@ -6,10 +6,10 @@ use std::rc::Rc;
 use gpui_kit::base::{POPUP_PRIORITY, Popup, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Global, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, point,
-    prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, anchored, deferred, div,
+    point, prelude::FluentBuilder, px,
 };
 
 use super::key_hints::HintClick;
@@ -111,6 +111,19 @@ struct State {
     focus: FocusHandle,
     scroll: ScrollHandle,
     _blur: Subscription,
+}
+
+#[derive(Default)]
+struct OpenMenu(Option<WeakEntity<State>>);
+
+impl Global for OpenMenu {}
+
+/// Whether any `DrawnMenu` popup is currently open.
+pub fn menu_open(cx: &App) -> bool {
+    cx.try_global::<OpenMenu>()
+        .and_then(|m| m.0.as_ref())
+        .and_then(WeakEntity::upgrade)
+        .is_some_and(|s| s.read(cx).open)
 }
 
 impl DrawnMenu {
@@ -233,6 +246,16 @@ impl DrawnMenu {
         let set = {
             let state = state.clone();
             move |open: bool, at: Option<usize>, cx: &mut App| {
+                let active = cx.default_global::<OpenMenu>();
+                if open {
+                    active.0 = Some(state.downgrade());
+                } else if active
+                    .0
+                    .as_ref()
+                    .is_some_and(|w| w.entity_id() == state.entity_id())
+                {
+                    active.0 = None;
+                }
                 state.update(cx, |s, cx| {
                     (s.open, s.at) = (open, at);
                     if let Some(i) = at {
@@ -470,6 +493,7 @@ mod tests {
         };
         act(cx, &|w, cx| w.click("trigger", cx));
         let a = item(cx, 1).expect("open");
+        assert!(cx.read(menu_open));
         assert_eq!(a.checked(), Some(true));
         let (menu, trigger) = cx.update(|w, _| (w.find("menu"), w.find("trigger")));
         assert!(
@@ -480,11 +504,14 @@ mod tests {
         act(cx, &|w, cx| w.press("down", cx));
         act(cx, &|w, cx| w.press("enter", cx));
         assert!(item(cx, 1).is_none());
+        assert!(!cx.read(menu_open));
         assert_eq!(*ran.borrow(), [2], "Down skips the disabled item");
         act(cx, &|w, cx| w.press("down", cx));
         assert!(item(cx, 1).is_some(), "Down opens it");
+        assert!(cx.read(menu_open));
         act(cx, &|w, cx| w.press("escape", cx));
         assert!(item(cx, 1).is_none());
+        assert!(!cx.read(menu_open));
         act(cx, &|w, cx| w.press("enter", cx));
         act(cx, &|w, cx| w.press("enter", cx));
         assert_eq!(*ran.borrow(), [2, 0], "Enter twice takes the first item");

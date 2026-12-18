@@ -121,7 +121,7 @@ pub(crate) fn init(cx: &mut App) {
 /// Checks now and then daily.
 pub fn start(cx: &mut App) {
     let agents = Agents::global(cx);
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         loop {
             agents.update(cx, |a, cx| a.check(cx));
             cx.background_executor().timer(DAY).await;

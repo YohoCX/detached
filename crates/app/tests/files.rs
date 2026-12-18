@@ -3170,6 +3170,9 @@ fn explorer_ref_picker_inline_reset_and_clicks_keep_current_repo(cx: &mut TestAp
         Some(api.clone())
     );
     click_row(cx, "extra.txt");
+    wait_until(cx, |cx| {
+        editor_text(cx).is_some_and(|t| t.contains("extra"))
+    });
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(api.clone())

@@ -1728,13 +1728,15 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         if cancelled {
             return Err(invalid());
         }
-        let work = cx.update(|cx| dispatch_write(*call, &scope, true, cx));
         let (ack, wait) = oneshot::channel();
         // The reply pipe can close before accepted work finishes.
-        cx.spawn(async move |_| {
-            let _ = ack.send(work.await);
-        })
-        .detach();
+        cx.update(|cx| {
+            let work = dispatch_write(*call, &scope, true, cx);
+            crate::spawn(cx, async move |_| {
+                let _ = ack.send(work.await);
+            })
+            .detach();
+        });
         let send = async {
             tx.send(encode(&Response {
                 id,
