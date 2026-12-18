@@ -5302,6 +5302,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
             },
             outcome: TurnOutcome::Stopped(StopReason::EndTurn),
             cost: None,
+            cost_per_turn: true,
             scope: Some(scope),
             effort: effort.clone(),
         })

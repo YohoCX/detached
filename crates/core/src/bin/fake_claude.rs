@@ -114,6 +114,7 @@ struct Shared {
     tasks: Vec<(String, String)>,
     fake: Value,
     turned: bool,
+    turns: usize,
     hooks: bool,
     mcp: bool,
     hold: bool,
@@ -674,6 +675,12 @@ impl Turn<'_> {
         let said = self.said.lock().unwrap().clone();
         let mut s = self.shared.lock().unwrap();
         s.turned = true;
+        s.turns += 1;
+        let total_cost = s.fake["turn_costs"]
+            .as_array()
+            .and_then(|costs| costs.get(s.turns - 1))
+            .and_then(Value::as_f64)
+            .unwrap_or(s.turns as f64 * 0.01);
         let id = s.id.clone();
         drop(s);
         let status = match &result {
@@ -690,7 +697,7 @@ impl Turn<'_> {
             Err(Stop::Api(_, e)) => ("success", "end_turn", true, e),
         };
         let mut frame = json!({"type": "result", "subtype": subtype, "is_error": error,
-            "result": result, "stop_reason": reason, "total_cost_usd": 0.01,
+            "result": result, "stop_reason": reason, "total_cost_usd": total_cost,
             "usage": {"input_tokens": 100, "output_tokens": 10}, "session_id": id});
         if let Some(status) = status {
             frame["api_error_status"] = json!(status);

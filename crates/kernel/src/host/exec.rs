@@ -1989,7 +1989,7 @@ fn usage_totals_row(t: &detached_core::usage::Totals) -> Value {
     let shares: Vec<Value> = t
         .limit_share
         .iter()
-        .map(|(window, percent)| json!({"window": window, "percent": percent}))
+        .map(|(window, share)| json!({"window": window, "percent": share.latest()}))
         .collect();
     json!({
         "turns": t.turns,
@@ -2781,6 +2781,7 @@ mod tests {
                     detached_core::backend::StopReason::EndTurn,
                 ),
                 cost: Some(0.03),
+                cost_per_turn: true,
                 scope: None,
                 effort: None,
             })
@@ -2801,6 +2802,7 @@ mod tests {
                     detached_core::backend::StopReason::EndTurn,
                 ),
                 cost: None,
+                cost_per_turn: true,
                 scope: None,
                 effort: None,
             })

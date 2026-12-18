@@ -255,6 +255,7 @@ fn one_turn(
             metrics,
             outcome,
             cost,
+            cost_per_turn: true,
             scope: None,
             effort,
         };

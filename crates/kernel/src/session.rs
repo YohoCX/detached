@@ -221,7 +221,6 @@ struct ActiveTurn {
     began: Instant,
     began_ms: i64,
     starts: Vec<(String, String)>,
-    limits: Vec<Limit>,
     metrics: Metrics,
     model_choice: Option<String>,
     reported: Option<(Instant, i64)>,
@@ -277,7 +276,6 @@ struct Steering {
 
 struct PreparedTurn {
     trees: Vec<(Result<String>, String)>,
-    limits: Vec<Limit>,
 }
 
 pub struct Session {
@@ -1809,14 +1807,27 @@ impl Session {
             let owner = (past.is_none() && spec.kind == backend::Kind::Chat).then_some(provider);
             let repo = spec.repo.clone();
             let state = core.clone();
+            let share_me = me.clone();
             let events = Box::new(move |mut event| {
+                let mut share = None;
                 let saved = match &event {
                     Event::Opened(opened) if backend.caps_for(spec.provider).limits => {
                         account.clone_from(&opened.account);
                         Some(quota::select(&state, provider, account.as_ref()))
                     }
-                    Event::Update(Update::Limits { windows, .. }) if !windows.is_empty() => {
-                        Some(quota::record(&state, provider, account.as_ref(), windows))
+                    Event::Update(Update::Limits {
+                        windows,
+                        before_turn,
+                    }) if !windows.is_empty() => {
+                        match quota::record(&state, provider, account.as_ref(), windows) {
+                            Ok(previous) => {
+                                if !before_turn {
+                                    share = Some(LimitShare::between(&previous, windows));
+                                }
+                                Some(Ok(()))
+                            }
+                            Err(error) => Some(Err(error)),
+                        }
                     }
                     _ => None,
                 };
@@ -1830,6 +1841,18 @@ impl Session {
                                 cx,
                             )
                         }),
+                    }));
+                }
+                if let Some(share) = share {
+                    let session = share_me.clone();
+                    let _ = quota_tx.unbounded_send(Box::new(move |cx| {
+                        let _ = session.update(cx, |s, _| {
+                            if let Some(turn) = &mut s.turn {
+                                for entry in share {
+                                    turn.metrics.add_limit_share(entry);
+                                }
+                            }
+                        });
                     }));
                 }
                 if let (Some(provider), Event::Opened(o)) = (owner, &mut event)
@@ -2596,7 +2619,6 @@ impl Session {
         self.hibernation = None;
         let core = crate::core(cx).clone();
         let (spec, was) = (self.spec.clone(), self.access.clone());
-        let (account, reports_limits) = (self.account.clone(), self.supports_limits());
         let repos = match self.seat {
             Some(_) => vec![],
             None => self.repos(cx),
@@ -2621,19 +2643,7 @@ impl Session {
                     .filter(|r| Path::new(r).join(".git").exists())
                     .filter_map(snap)
                     .collect();
-                let limits = if reports_limits {
-                    quota::Snapshot::load(&core).map_or_else(
-                        |_| Vec::new(),
-                        |snapshot| {
-                            snapshot
-                                .windows(spec.provider.id, account.as_ref())
-                                .to_vec()
-                        },
-                    )
-                } else {
-                    vec![]
-                };
-                PreparedTurn { trees, limits }
+                PreparedTurn { trees }
             })
         });
         self.task(cx, async move |this, cx| {
@@ -2726,7 +2736,7 @@ impl Session {
 
     fn prompted(
         &mut self,
-        mut ready: PreparedTurn,
+        ready: PreparedTurn,
         submission: Submission,
         assembly: bool,
         cx: &mut Context<Self>,
@@ -2754,9 +2764,6 @@ impl Session {
                 if let Some(id) = submission.receipt {
                     self.prompt_states.insert(id, PromptState::Sent);
                 }
-                if let Some(windows) = &self.limits {
-                    quota::merge(&mut ready.limits, windows);
-                }
                 let mut starts = vec![];
                 for (tree, repo) in ready.trees {
                     match tree {
@@ -2770,7 +2777,6 @@ impl Session {
                     began,
                     began_ms: council_record::now(),
                     starts,
-                    limits: ready.limits,
                     metrics: Metrics::default(),
                     model_choice: self.option("model").map(String::from),
                     reported: None,
@@ -3555,19 +3561,7 @@ impl Session {
             Update::TurnBegan => self.self_started(cx),
             Update::Commands(c) => self.commands = Some(c),
             Update::Tasks(t) => self.tasks = t,
-            Update::Limits {
-                windows,
-                before_turn,
-            } => {
-                if let Some(turn) = &mut self.turn
-                    && !windows.is_empty()
-                {
-                    if before_turn {
-                        quota::merge(&mut turn.limits, &windows);
-                    } else if turn.reported.is_some() {
-                        turn.metrics.limit_share = LimitShare::between(&turn.limits, &windows);
-                    }
-                }
+            Update::Limits { windows, .. } => {
                 self.limits = Some(windows);
             }
             Update::Lacks(p) => self.lacks.push(p),
@@ -3617,7 +3611,6 @@ impl Session {
             began: cx.background_executor().now(),
             began_ms: council_record::now(),
             starts: vec![],
-            limits: vec![],
             metrics: Metrics::default(),
             model_choice: self.option("model").map(String::from),
             reported: None,
@@ -3897,6 +3890,9 @@ impl Session {
         effort: Option<String>,
         cx: &App,
     ) -> (u64, Option<Arc<TurnRecord>>) {
+        if turn.reported.is_none() {
+            turn.metrics.limit_share.clear();
+        }
         let (at, finished_at_ms) = turn
             .reported
             .unwrap_or_else(|| (cx.background_executor().now(), council_record::now()));
@@ -3928,6 +3924,7 @@ impl Session {
             metrics: turn.metrics,
             outcome,
             cost: turn.cost,
+            cost_per_turn: true,
             scope: turn.scope,
             effort,
         });

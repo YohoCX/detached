@@ -788,6 +788,19 @@ impl Demux {
                 if !self.sinks.contains_key(&id) {
                     return;
                 }
+                let (tokens, cache_read, cache_write) = match &turn {
+                    Ok(t) => (t.tokens, t.cache_read, t.cache_write),
+                    Err(_) => (None, None, None),
+                };
+                self.got(Event::Update(
+                    id.clone(),
+                    Update::TurnUsage {
+                        tokens,
+                        cache_read,
+                        cache_write,
+                        cost: None,
+                    },
+                ));
                 if let Some(windows) = limits {
                     self.got(Event::Update(
                         id.clone(),
@@ -1592,7 +1605,13 @@ impl Adapter {
             .send_request(PromptRequest::new(session.to_string(), blocks))
             .on_receiving_result(async move |r| {
                 let turn = r.map(|r| {
-                    let tokens = r.usage.as_ref().map(|u| (u.input_tokens, u.output_tokens));
+                    let tokens = r.usage.as_ref().map(|u| {
+                        (
+                            u.input_tokens,
+                            u.output_tokens
+                                .saturating_add(u.thought_tokens.unwrap_or(0)),
+                        )
+                    });
                     let cache_read = r.usage.as_ref().and_then(|u| u.cached_read_tokens);
                     let cache_write = r.usage.as_ref().and_then(|u| u.cached_write_tokens);
                     Turn {

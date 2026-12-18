@@ -367,6 +367,17 @@ impl Fake {
                 self.turns.push(turn.clone());
                 self.notify("turn/completed", json!({"turn": turn}));
             }
+            "mid-turn limits" => {
+                let used = 12 + self.turns.len() + 1;
+                self.notify(
+                    "account/rateLimits/updated",
+                    json!({"rateLimits": {
+                        "limitId": "codex",
+                        "primary": {"usedPercent": used, "windowDurationMins": 300, "resetsAt": 1800000000}
+                    }}),
+                );
+                self.end("completed", "updated");
+            }
             "crash" => {
                 self.clean();
                 eprintln!("died in its turn");
