@@ -1,7 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::env::Env;
 use crate::error::Result;
+use crate::git::git_dir;
 use crate::git::runner::{Kind, out};
 use crate::types::{CommitSummary, FileChange, InProgress, RepoStatus};
 
@@ -41,8 +42,7 @@ pub fn status(env: &Env, repo: &Path) -> Result<RepoStatus> {
     if st.head.is_some() {
         st.last_commit = commits(env, repo, &["-1"])?.pop();
     }
-    let dir =
-        PathBuf::from(out(env, repo, &["rev-parse", "--absolute-git-dir"], Kind::Read)?.trim());
+    let dir = git_dir(env, repo)?;
     st.in_progress = [
         ("rebase-merge", InProgress::Rebase),
         ("rebase-apply", InProgress::Rebase),

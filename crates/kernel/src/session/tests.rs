@@ -6,7 +6,7 @@ use std::time::Duration;
 use detached_acp::testutil::install;
 use detached_core::adapters::{self, BLOCK, CLAUDE, CODEX, Config};
 use detached_core::backend::{AgentChoice, Kind};
-use detached_core::git::testutil::Sandbox;
+use detached_core::git::testutil::{Sandbox, Template};
 use detached_core::os::KeepAwake;
 use detached_core::proc;
 use gpui::TestAppContext;
@@ -400,16 +400,21 @@ pub(crate) fn boot_on(
         }
     }
     for d in [
-        &repo,
         &dir.path().join("claude-config"),
         &dir.path().join("claude-tmp"),
     ] {
         std::fs::create_dir_all(d).unwrap();
     }
-    let sb = Sandbox { dir, state };
-    sb.git(&repo, &["init", "-q"]);
-    sb.commit(&repo, "README.md", "hi\n", "init");
-    let Sandbox { dir, state } = sb;
+    static REPO: std::sync::OnceLock<Template> = std::sync::OnceLock::new();
+    let tpl = REPO.get_or_init(|| {
+        Sandbox::template("session-repo", |sb| {
+            let repo = sb.dir.path().join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            sb.git(&repo, &["init", "-q"]);
+            sb.commit(&repo, "README.md", "hi\n", "init");
+        })
+    });
+    Sandbox::copy_tree(&tpl.path().join("repo"), &repo);
     let config = Config {
         cli: [(provider.id.into(), cli.display().to_string())].into(),
         codex: true,

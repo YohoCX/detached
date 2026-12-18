@@ -136,14 +136,10 @@ pub(crate) fn scoped_gradle(
     let env = core.env();
     let mut roots = std::collections::BTreeSet::new();
     for path in checkouts {
-        let common = crate::git::runner::out(
-            &env,
-            std::path::Path::new(path),
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            crate::git::runner::Kind::Read,
-        );
-        let Ok(common) = common else { return Ok(None) };
-        roots.insert(std::fs::canonicalize(common.trim())?);
+        let Ok(common) = crate::git::git_common_dir(&env, std::path::Path::new(path)) else {
+            return Ok(None);
+        };
+        roots.insert(std::fs::canonicalize(&common)?);
     }
     if roots.is_empty() {
         return Ok(None);

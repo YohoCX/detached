@@ -5,7 +5,7 @@
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use detached_app::{actions, keymap, shell};
@@ -27,7 +27,7 @@ use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
-pub use detached_core::git::testutil::Sandbox;
+pub use detached_core::git::testutil::{Sandbox, Template};
 
 #[cfg(unix)]
 pub const POSIX_SHELL: &str = "exec env ENV= 'PS1=detached-test-shell> ' /bin/sh";
@@ -82,10 +82,17 @@ pub fn claude(sb: &Sandbox, cli: &Path) -> PathBuf {
 
 /// `repos/<name>` with one commit on main.
 pub fn repo(sb: &Sandbox, name: &str) -> PathBuf {
+    static TEMPLATE: OnceLock<Template> = OnceLock::new();
+    let tpl = TEMPLATE.get_or_init(|| {
+        Sandbox::template("app-repo", |tpl| {
+            let repo = tpl.path("repo");
+            fs::create_dir_all(&repo).unwrap();
+            tpl.git(&repo, &["init", "-q"]);
+            tpl.commit(&repo, "README.md", "hello\n", "initial");
+        })
+    });
     let repo = sb.path("repos").join(name);
-    std::fs::create_dir_all(&repo).unwrap();
-    sb.git(&repo, &["init", "-q"]);
-    sb.commit(&repo, "README.md", "hello\n", "initial");
+    Sandbox::copy_tree(&tpl.path().join("repo"), &repo);
     repo
 }
 
@@ -189,77 +196,151 @@ fn folders(sb: &Sandbox, folders: &[PathBuf]) {
     }
 }
 
+fn layout_template() -> &'static Path {
+    static TEMPLATE: OnceLock<Template> = OnceLock::new();
+    TEMPLATE
+        .get_or_init(|| {
+            Sandbox::template("app-layout", |sb| {
+                let (root, g) = (sb.root(), |cwd: &Path, args: &[&str]| sb.git(cwd, args));
+                let clone = |to: &Path| {
+                    g(
+                        &root,
+                        &["clone", "-q", "origin.git", &to.display().to_string()],
+                    )
+                };
+                fs::create_dir_all(sb.repo("group")).unwrap();
+                g(&root, &["init", "-q", "--bare", "origin.git"]);
+                g(&root, &["clone", "-q", "origin.git", "seed"]);
+                let seed = root.join("seed");
+                let comps = (0..40).map(|i| {
+                    let path = format!("src/components/comp-{:02}.ts", i + 1);
+                    (path, format!("export const c{i} = {i}\n"))
+                });
+                let files = [
+                    ("README.md", lines(60, &[])),
+                    ("src/old.ts", "export const old = 1\n".into()),
+                    ("src/index.ts", "export {}\n".into()),
+                ];
+                sb.commit_files(
+                    &seed,
+                    "initial",
+                    files.map(|(p, t)| (p.into(), t)).into_iter().chain(comps),
+                );
+                g(&seed, &["push", "-q", "origin", "main"]);
+                let (api, web) = (sb.repo("group/api"), sb.repo("group/web"));
+                clone(&api);
+                clone(&web);
+                sb.commit_files(&seed, "upstream change", [("CHANGELOG.md", "upstream\n")]);
+                g(&seed, &["push", "-q", "origin", "main"]);
+                sb.commit_files(&web, "web local", [("web.txt", "web\n")]);
+                for r in [&api, &web] {
+                    g(r, &["fetch", "-q"]);
+                }
+
+                let app = sb.repo("app");
+                clone(&app);
+                g(&app, &["switch", "-qc", "other"]);
+                let readme = lines(60, &[(5, "line 5 on other")]);
+                sb.commit_files(&app, "other readme", [("README.md", readme)]);
+                g(&app, &["switch", "-qc", "spike", "main"]);
+                sb.commit_files(&app, "spike work", [("spike.txt", "spike\n")]);
+                g(&app, &["switch", "-q", "main"]);
+                g(&app, &["worktree", "add", "-q", "../app-wt", "-b", "wt"]);
+                let readme = lines(60, &[(5, "line 5 changed"), (50, "line 50 changed")]);
+                write(
+                    &app,
+                    [("README.md", readme), ("notes.txt", "notes\n".into())],
+                );
+                g(&app, &["mv", "src/old.ts", "src/new.ts"]);
+
+                let lib = sb.repo("lib");
+                clone(&lib);
+                g(&lib, &["switch", "-qc", "feature", "HEAD~1"]);
+                sb.commit_files(&lib, "add feature", [("feature.txt", "feature\n")]);
+                let index = "export const touched = true\n";
+                sb.commit_files(&lib, "touch index", [("src/index.ts", index)]);
+
+                let solo = sb.solo();
+                clone(&solo);
+                let beta = [
+                    ("data/beta-a.txt", "beta-42 first\n"),
+                    ("data/beta-b.txt", "x\nbeta-7 second\n"),
+                ];
+                sb.commit_files(&solo, "data", beta);
+                for r in [&seed, &api, &web, &app, &lib, &solo] {
+                    g(r, &["remote", "set-url", "origin", "__ORIGIN__"]);
+                }
+                fs::write(
+                    sb.repo("app-wt").join(".git"),
+                    "gitdir: __ROOT__/ws/app/.git/worktrees/app-wt\n",
+                )
+                .unwrap();
+                fs::write(
+                    app.join(".git/worktrees/app-wt/gitdir"),
+                    "__ROOT__/ws/app-wt/.git\n",
+                )
+                .unwrap();
+            })
+        })
+        .path()
+}
+
 /// The fixture repos, with `ws/` and `solo` the workspace's folders: `ws/` holds app
 /// (with worktree app-wt), group/api (behind), group/web (diverged) and lib (on feature); `solo`
 /// is a repo added as its own folder. All clone the bare `origin.git`. A seed for `open_app_with`.
 pub fn layout(sb: &Sandbox) {
-    let (root, g) = (sb.root(), |cwd: &Path, args: &[&str]| sb.git(cwd, args));
-    let clone = |to: &Path| {
-        g(
-            &root,
-            &["clone", "-q", "origin.git", &to.display().to_string()],
-        )
-    };
-    fs::create_dir_all(sb.repo("group")).unwrap();
-    g(&root, &["init", "-q", "--bare", "origin.git"]);
-    g(&root, &["clone", "-q", "origin.git", "seed"]);
-    let seed = root.join("seed");
-    let comps = (0..40).map(|i| {
-        let path = format!("src/components/comp-{:02}.ts", i + 1);
-        (path, format!("export const c{i} = {i}\n"))
-    });
-    let files = [
-        ("README.md", lines(60, &[])),
-        ("src/old.ts", "export const old = 1\n".into()),
-        ("src/index.ts", "export {}\n".into()),
-    ];
-    sb.commit_files(
-        &seed,
-        "initial",
-        files.map(|(p, t)| (p.into(), t)).into_iter().chain(comps),
-    );
-    g(&seed, &["push", "-q", "origin", "main"]);
-    let (api, web) = (sb.repo("group/api"), sb.repo("group/web"));
-    clone(&api);
-    clone(&web);
-    sb.commit_files(&seed, "upstream change", [("CHANGELOG.md", "upstream\n")]);
-    g(&seed, &["push", "-q", "origin", "main"]);
-    sb.commit_files(&web, "web local", [("web.txt", "web\n")]);
-    for r in [&api, &web] {
-        g(r, &["fetch", "-q"]);
+    let tpl = layout_template();
+    let root = sb.root();
+    let root_s = root.to_string_lossy().replace('\\', "/");
+    let origin = format!("{root_s}/origin.git");
+    for name in ["origin.git", "seed", "ws", "solo"] {
+        Sandbox::copy_tree(&tpl.join(name), &root.join(name));
     }
-
-    let app = sb.repo("app");
-    clone(&app);
-    g(&app, &["switch", "-qc", "other"]);
-    let readme = lines(60, &[(5, "line 5 on other")]);
-    sb.commit_files(&app, "other readme", [("README.md", readme)]);
-    g(&app, &["switch", "-qc", "spike", "main"]);
-    sb.commit_files(&app, "spike work", [("spike.txt", "spike\n")]);
-    g(&app, &["switch", "-q", "main"]);
-    g(&app, &["worktree", "add", "-q", "../app-wt", "-b", "wt"]);
-    let readme = lines(60, &[(5, "line 5 changed"), (50, "line 50 changed")]);
-    write(
-        &app,
-        [("README.md", readme), ("notes.txt", "notes\n".into())],
+    for parts in [
+        &["seed", ".git", "config"][..],
+        &["ws", "group", "api", ".git", "config"],
+        &["ws", "group", "web", ".git", "config"],
+        &["ws", "app", ".git", "config"],
+        &["ws", "lib", ".git", "config"],
+        &["solo", ".git", "config"],
+    ] {
+        let p = parts.iter().fold(root.clone(), |p, s| p.join(s));
+        Sandbox::rewrite(&p, "__ORIGIN__", &origin);
+    }
+    Sandbox::rewrite(
+        &root.join("ws").join("app-wt").join(".git"),
+        "__ROOT__",
+        &root_s,
     );
-    g(&app, &["mv", "src/old.ts", "src/new.ts"]);
+    Sandbox::rewrite(
+        &root
+            .join("ws")
+            .join("app")
+            .join(".git")
+            .join("worktrees")
+            .join("app-wt")
+            .join("gitdir"),
+        "__ROOT__",
+        &root_s,
+    );
+    folders(sb, &[sb.ws(), sb.solo()]);
+}
 
-    let lib = sb.repo("lib");
-    clone(&lib);
-    g(&lib, &["switch", "-qc", "feature", "HEAD~1"]);
-    sb.commit_files(&lib, "add feature", [("feature.txt", "feature\n")]);
-    let index = "export const touched = true\n";
-    sb.commit_files(&lib, "touch index", [("src/index.ts", index)]);
-
-    let solo = sb.solo();
-    clone(&solo);
-    let beta = [
-        ("data/beta-a.txt", "beta-42 first\n"),
-        ("data/beta-b.txt", "x\nbeta-7 second\n"),
-    ];
-    sb.commit_files(&solo, "data", beta);
-    folders(sb, &[sb.ws(), solo]);
+/// Only `solo` (and its bare `origin.git`) from `layout`, for tests that need one repo.
+pub fn solo_layout(sb: &Sandbox) {
+    let tpl = layout_template();
+    let root = sb.root();
+    let root_s = root.to_string_lossy().replace('\\', "/");
+    let origin = format!("{root_s}/origin.git");
+    for name in ["origin.git", "solo"] {
+        Sandbox::copy_tree(&tpl.join(name), &root.join(name));
+    }
+    Sandbox::rewrite(
+        &root.join("solo").join(".git").join("config"),
+        "__ORIGIN__",
+        &origin,
+    );
+    folders(sb, &[sb.solo()]);
 }
 
 /// `forge/gitlab` and `forge/github`, each on `feature` tracking `origin`, which
@@ -301,27 +382,18 @@ pub fn open_forge_setup(
     (app, forge, seed)
 }
 
-fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
-    let user = "tester".to_string();
-    // Started first, since the repos' origin holds its port.
-    let forge = forge(
-        sb,
-        Seed {
-            user: user.clone(),
-            projects: vec![],
-        },
-    );
-    let g = |cwd: &Path, args: &[&str]| sb.git(cwd, args);
-    let xss = "<img src=x onerror=alert(1)>";
-    let mounts = [
-        (Kind::Gitlab, "gitlab", "group/app", forge.gitlab()),
-        (Kind::Ghe, "github", "owner/app", forge.ghe()),
-    ];
-    let projects = mounts
-        .into_iter()
-        .zip(1..)
-        .map(|((kind, dir, path, base), i)| {
-            let repo = sb.forge_dir().join(dir);
+struct ForgeTemplate {
+    dir: Template,
+    base_sha: String,
+    head_sha: String,
+}
+
+fn forge_template() -> &'static ForgeTemplate {
+    static TEMPLATE: OnceLock<ForgeTemplate> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let dir = Sandbox::template("app-forge", |sb| {
+            let g = |cwd: &Path, args: &[&str]| sb.git(cwd, args);
+            let repo = sb.path("repo");
             fs::create_dir_all(&repo).unwrap();
             g(&repo, &["init", "-q"]);
             let files = [
@@ -339,10 +411,7 @@ fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
             ];
             sb.commit_files(&repo, "feature work", files);
             let head_sha = g(&repo, &["rev-parse", "HEAD"]);
-            g(
-                &repo,
-                &["remote", "add", "origin", &format!("{base}/{path}.git")],
-            );
+            g(&repo, &["remote", "add", "origin", "__URL__"]);
             g(
                 &repo,
                 &["update-ref", "refs/remotes/origin/main", &base_sha],
@@ -351,15 +420,58 @@ fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
                 &repo,
                 &["update-ref", "refs/remotes/origin/feature", &head_sha],
             );
-            let head = [
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/main",
-            ];
-            g(&repo, &head);
+            g(
+                &repo,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/main",
+                ],
+            );
             g(
                 &repo,
                 &["branch", "-q", "--set-upstream-to", "origin/feature"],
+            );
+            fs::write(sb.path("shas"), format!("{base_sha}\n{head_sha}\n")).unwrap();
+        });
+        let shas = fs::read_to_string(dir.path().join("shas")).unwrap();
+        let mut lines = shas.lines();
+        let base_sha = lines.next().unwrap().to_string();
+        let head_sha = lines.next().unwrap().to_string();
+        ForgeTemplate {
+            dir,
+            base_sha,
+            head_sha,
+        }
+    })
+}
+
+fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
+    let user = "tester".to_string();
+    // Started first, since the repos' origin holds its port.
+    let forge = forge(
+        sb,
+        Seed {
+            user: user.clone(),
+            projects: vec![],
+        },
+    );
+    let tpl = forge_template();
+    let xss = "<img src=x onerror=alert(1)>";
+    let mounts = [
+        (Kind::Gitlab, "gitlab", "group/app", forge.gitlab()),
+        (Kind::Ghe, "github", "owner/app", forge.ghe()),
+    ];
+    let projects = mounts
+        .into_iter()
+        .zip(1..)
+        .map(|((kind, dir, path, base), i)| {
+            let repo = sb.forge_dir().join(dir);
+            Sandbox::copy_tree(&tpl.dir.path().join("repo"), &repo);
+            Sandbox::rewrite(
+                &repo.join(".git").join("config"),
+                "__URL__",
+                &format!("{base}/{path}.git"),
             );
             let id = i * 100;
             let job = Job {
@@ -382,14 +494,14 @@ fn make_forge(sb: &Sandbox) -> (Forge, Seed) {
                     draft: false,
                     source_branch: "feature".into(),
                     target_branch: "main".into(),
-                    base_sha,
-                    head_sha: head_sha.clone(),
+                    base_sha: tpl.base_sha.clone(),
+                    head_sha: tpl.head_sha.clone(),
                     source: None,
                 }],
                 pipelines: vec![Pipeline {
                     id,
                     r#ref: "feature".into(),
-                    sha: head_sha,
+                    sha: tpl.head_sha.clone(),
                     status: Status::Success,
                     jobs: vec![job],
                     source: None,
@@ -814,15 +926,25 @@ fn wait_for(
     cx.executor().allow_parking();
     // The executor's clock follows real time while it parks, and a test can move it on.
     let start = cx.executor().now();
+    let mut step = Duration::from_millis(1);
+    let mut parked = false;
     while !done(cx) {
-        let waited = cx.executor().now() - start;
-        let scaled = detached_core::testutil::scaled(limit);
-        if waited >= scaled {
-            let why = why(cx);
-            panic!("wait_until timed out after {limit:?} ({scaled:?}) {why}");
+        if !parked {
+            parked = true;
+            cx.run_until_parked();
+            continue;
         }
-        let tick = cx.executor().timer(Duration::from_millis(10));
+        let waited = cx.executor().now() - start;
+        if waited >= limit {
+            let scaled = detached_core::testutil::scaled(limit);
+            if waited >= scaled {
+                let why = why(cx);
+                panic!("wait_until timed out after {limit:?} ({scaled:?}) {why}");
+            }
+        }
+        let tick = cx.executor().timer(step);
         cx.foreground_executor().block_test(tick);
+        step = (step * 2).min(Duration::from_millis(10));
     }
 }
 

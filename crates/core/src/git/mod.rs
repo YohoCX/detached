@@ -17,8 +17,9 @@ pub mod status;
 pub mod testutil;
 pub mod worktree;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crate::env::Env;
 use crate::error::Result;
 use crate::state::AppState;
 
@@ -36,6 +37,71 @@ pub fn locked<T>(state: &AppState, repo: &Path, f: impl FnOnce() -> Result<T>) -
     let lock = state.locks.get(repo);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     f()
+}
+
+fn overrides_git_dir(env: &Env) -> bool {
+    env.vars
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("GIT_DIR") || k.eq_ignore_ascii_case("GIT_COMMON_DIR"))
+}
+
+fn resolve_git_dir(env: &Env, repo: &Path) -> Option<PathBuf> {
+    if overrides_git_dir(env) || !repo.is_absolute() {
+        return None;
+    }
+    let dot = repo.join(".git");
+    let git = if dot.is_dir() {
+        dot
+    } else if dot.is_file() {
+        let text = std::fs::read_to_string(&dot).ok()?;
+        let target = text.strip_prefix("gitdir:")?.trim();
+        repo.join(target)
+    } else {
+        return None;
+    };
+    git.join("HEAD")
+        .is_file()
+        .then(|| crate::os::canonical(&git).ok())
+        .flatten()
+}
+
+/// Absolute git directory of `repo`, reading `.git` directly when possible.
+pub fn git_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
+    if let Some(git) = resolve_git_dir(env, repo) {
+        return Ok(git);
+    }
+    Ok(PathBuf::from(
+        runner::out(
+            env,
+            repo,
+            &["rev-parse", "--absolute-git-dir"],
+            runner::Kind::Read,
+        )?
+        .trim(),
+    ))
+}
+
+/// Absolute common git directory of `repo`, reading `.git` and `commondir` directly when possible.
+pub fn git_common_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
+    if let Some(git) = resolve_git_dir(env, repo) {
+        let common = match std::fs::read_to_string(git.join("commondir")) {
+            Ok(text) => crate::os::canonical(&git.join(text.trim())).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(git),
+            Err(_) => None,
+        };
+        if let Some(common) = common.filter(|p| p.is_dir()) {
+            return Ok(common);
+        }
+    }
+    Ok(PathBuf::from(
+        runner::out(
+            env,
+            repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            runner::Kind::Read,
+        )?
+        .trim(),
+    ))
 }
 
 pub fn error_summary(stderr: &str) -> String {
@@ -89,6 +155,59 @@ mod tests {
         assert_eq!(
             error_summary("error: hook at /tmp/checkout hook failed\nfatal: permission denied"),
             "permission denied"
+        );
+    }
+
+    #[test]
+    fn git_dir_and_common_dir_match_rev_parse_across_repo_layouts() {
+        let sb = super::testutil::Sandbox::new();
+        let main = sb.clone_pair("main");
+        let sub = main.join("nested");
+        std::fs::create_dir(&sub).unwrap();
+        let wt = sb.path("wt");
+        sb.git(
+            &main,
+            &["worktree", "add", "-qb", "wt", wt.to_str().unwrap()],
+        );
+        let env = sb.state.env();
+        for path in [
+            main.as_path(),
+            sub.as_path(),
+            wt.as_path(),
+            &sb.path("origin.git"),
+        ] {
+            let want_git = crate::os::canonical(std::path::Path::new(
+                &sb.git(path, &["rev-parse", "--absolute-git-dir"]),
+            ))
+            .unwrap();
+            let want_common = crate::os::canonical(std::path::Path::new(&sb.git(
+                path,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )))
+            .unwrap();
+            assert_eq!(
+                crate::os::canonical(&super::git_dir(&env, path).unwrap()).unwrap(),
+                want_git
+            );
+            assert_eq!(
+                crate::os::canonical(&super::git_common_dir(&env, path).unwrap()).unwrap(),
+                want_common
+            );
+        }
+        let mut overridden = env;
+        overridden.vars.push((
+            "git_dir".into(),
+            sb.path("origin.git").display().to_string(),
+        ));
+        assert!(super::overrides_git_dir(&overridden));
+        overridden.vars.pop();
+        overridden.vars.push((
+            "GIT_DIR".into(),
+            sb.path("origin.git").display().to_string(),
+        ));
+        assert_eq!(
+            crate::os::canonical(&super::git_dir(&overridden, &main).unwrap()).unwrap(),
+            crate::os::canonical(&sb.path("origin.git")).unwrap()
         );
     }
 }

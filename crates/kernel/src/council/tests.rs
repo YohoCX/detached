@@ -26,15 +26,27 @@ const LONG: Duration = Duration::from_secs(90);
 const LINE: &str = "let x = 1";
 
 fn boot(cx: &mut TestAppContext) -> Fixture {
+    static REPO: std::sync::OnceLock<detached_core::git::testutil::Template> =
+        std::sync::OnceLock::new();
+    let tpl = REPO.get_or_init(|| {
+        detached_core::git::testutil::Sandbox::template("council-repo", |sb| {
+            let repo = sb.dir.path().join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            sb.git(&repo, &["init", "-q"]);
+            sb.commit(&repo, "README.md", "hi\n", "init");
+            sb.git(&repo, &["switch", "-qc", "feat"]);
+            std::fs::write(repo.join("a.txt"), format!("{LINE}\n")).unwrap();
+            std::fs::write(repo.join(".gitignore"), "cache/\n").unwrap();
+            sb.git(&repo, &["add", "-A"]);
+            sb.git(&repo, &["commit", "-qm", "feat"]);
+            sb.git(&repo, &["switch", "-q", "main"]);
+        })
+    });
     let cli = detached_core::testutil::claude::fake();
     let f = boot_on(cx, &cli, &[], &CLAUDE, |_| {});
     let repo = Path::new(&f.repo);
-    git(&f, &["switch", "-qc", "feat"]);
-    std::fs::write(repo.join("a.txt"), format!("{LINE}\n")).unwrap();
-    std::fs::write(repo.join(".gitignore"), "cache/\n").unwrap();
-    git(&f, &["add", "-A"]);
-    git(&f, &["commit", "-qm", "feat"]);
-    git(&f, &["switch", "-q", "main"]);
+    std::fs::remove_dir_all(repo).unwrap();
+    detached_core::git::testutil::Sandbox::copy_tree(&tpl.path().join("repo"), repo);
     cx.update(|cx| live::set_reach(cx, || true));
     f
 }

@@ -311,7 +311,7 @@ fn mr_trust_takes_the_repo_s_mark_and_forks_only_when_included(cx: &mut TestAppC
 fn a_cancel_stops_an_mr_s_fetch(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (forge, _) = on_forge(&f);
-    forge.delay(2000);
+    forge.delay(100);
     let s = Start {
         repo: f.repo.clone(),
         mode: "triage".into(),

@@ -198,17 +198,25 @@ fn wait_on<T: std::fmt::Debug>(
     use std::time::{Duration, Instant};
     cx.executor().allow_parking();
     let start = Instant::now();
+    let mut step = Duration::from_millis(1);
+    let mut parked = false;
     loop {
         let s = cx.read(&state);
         if done(&s) {
             return s;
         }
-        let limit = detached_core::testutil::scaled(limit);
-        assert!(
-            start.elapsed() < limit,
-            "timed out after {limit:?} at {s:?}"
-        );
-        let tick = cx.executor().timer(Duration::from_millis(10));
+        if !parked {
+            parked = true;
+            cx.run_until_parked();
+            continue;
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= limit {
+            let scaled = detached_core::testutil::scaled(limit);
+            assert!(elapsed < scaled, "timed out after {scaled:?} at {s:?}");
+        }
+        let tick = cx.executor().timer(step);
         cx.foreground_executor().block_test(tick);
+        step = (step * 2).min(Duration::from_millis(10));
     }
 }

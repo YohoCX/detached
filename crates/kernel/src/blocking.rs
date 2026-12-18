@@ -85,8 +85,21 @@ pub fn stream<T: Send + 'static, R: Send + 'static>(
                 break;
             }
             let mut batch = vec![first];
-            batch.extend(std::iter::from_fn(|| rx.try_recv().ok()));
+            let mut ended = false;
+            loop {
+                match rx.next().now_or_never() {
+                    Some(Some(item)) => batch.push(item),
+                    Some(None) => {
+                        ended = true;
+                        break;
+                    }
+                    None => break,
+                }
+            }
             cx.update(|cx| on_batch(batch, cx));
+            if ended {
+                break;
+            }
             cx.background_executor().timer(FRAME).await;
         }
         done.await

@@ -49,9 +49,8 @@ pub fn set_auto_fetch_seconds(state: &AppState, seconds: u32) -> Result<Settings
 }
 
 fn sync_lock(state: &AppState, repo: &Path) -> Result<Arc<Mutex<()>>> {
-    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    let dir = out(&state.env(), repo, &args, Kind::Read)?;
-    let dir = crate::os::canonical(Path::new(dir.trim_end_matches('\n')))?;
+    let dir = crate::git::git_common_dir(&state.env(), repo)?;
+    let dir = crate::os::canonical(&dir)?;
     Ok(state.sync_locks.get(&dir))
 }
 

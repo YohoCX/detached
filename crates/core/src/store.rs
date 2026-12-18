@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::git::runner::{Kind as GitKind, out};
+use crate::git::git_common_dir;
 use crate::paths::{self, IDENTIFIER};
 use crate::state::AppState;
 
@@ -167,14 +167,9 @@ pub struct RepoStore {
 impl RepoStore {
     pub fn open(state: &AppState, repo: &Path) -> Result<Self> {
         let repo = crate::os::canonical(repo)?;
-        let common = out(
-            &state.env(),
-            &repo,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            GitKind::Read,
-        )?;
+        let common = git_common_dir(&state.env(), &repo)?;
         Ok(Self {
-            local: crate::os::canonical(Path::new(common.trim()))?.join("detached"),
+            local: crate::os::canonical(&common)?.join("detached"),
             shared: repo.join(".detached"),
             repo,
         })

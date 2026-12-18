@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{GRACE, Spec, unbusy};
@@ -14,6 +14,7 @@ use crate::os::ProcessTree;
 const FLAG: &str = "--detached-agent-leash";
 const TICK: Duration = Duration::from_millis(100);
 static HUP: AtomicBool = AtomicBool::new(false);
+static SIGCHLD_FD: AtomicI32 = AtomicI32::new(-1);
 #[cfg(any(test, feature = "testutil"))]
 static HOST_ENTRY: AtomicBool = AtomicBool::new(false);
 
@@ -109,11 +110,33 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<ExitStatus> {
     extern "C" fn hangup(_: libc::c_int) {
         HUP.store(true, Ordering::Relaxed);
     }
+    extern "C" fn child_exited(_: libc::c_int) {
+        let fd = SIGCHLD_FD.load(Ordering::Acquire);
+        if fd >= 0 {
+            let b = 0u8;
+            unsafe {
+                let err = errno_ptr();
+                let saved = *err;
+                libc::write(fd, (&raw const b).cast(), 1);
+                *err = saved;
+            }
+        }
+    }
+    let (mut sig_r, sig_w) = io::pipe()?;
+    for fd in [sig_r.as_raw_fd(), sig_w.as_raw_fd()] {
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    SIGCHLD_FD.store(sig_w.as_raw_fd(), Ordering::Release);
     unsafe {
         if libc::setsid() < 0 || libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
             return Err(io::Error::last_os_error());
         }
-        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+        libc::signal(
+            libc::SIGCHLD,
+            child_exited as *const () as libc::sighandler_t,
+        );
         libc::signal(libc::SIGHUP, hangup as *const () as libc::sighandler_t);
     }
     let mut control = unsafe { io::PipeReader::from_raw_fd(3) };
@@ -156,11 +179,18 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<ExitStatus> {
     let mut term_at = None;
     let mut force = false;
     let mut signalled = HashSet::new();
-    let mut poll = libc::pollfd {
-        fd: control.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
+    let mut polls = [
+        libc::pollfd {
+            fd: control.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: sig_r.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
     loop {
         let no_children = reap(agent, &mut status)?;
         let now = Instant::now();
@@ -195,26 +225,43 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<ExitStatus> {
                 && !live
                 && let Some(status) = status
             {
+                SIGCHLD_FD.store(-1, Ordering::Release);
                 return Ok(status);
             }
         }
-        if unsafe { libc::poll(&raw mut poll, 1, TICK.as_millis() as i32) } > 0 {
-            let mut byte = [0];
-            match control.read(&mut byte) {
-                Ok(1) => {
-                    force |= byte == *b"K";
-                    let now = Instant::now();
-                    term_at = Some(term_at.unwrap_or(now).min(now));
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                _ => {
-                    // Give the agent time to finish on protocol EOF after a host exit.
-                    poll.fd = -1;
-                    term_at.get_or_insert_with(|| Instant::now() + GRACE);
+        if unsafe { libc::poll(polls.as_mut_ptr(), 2, TICK.as_millis() as i32) } > 0 {
+            if polls[1].revents & libc::POLLIN != 0 {
+                let mut buf = [0u8; 64];
+                while sig_r.read(&mut buf).is_ok_and(|n| n > 0) {}
+            }
+            if polls[0].revents != 0 {
+                let mut byte = [0];
+                match control.read(&mut byte) {
+                    Ok(1) => {
+                        force |= byte == *b"K";
+                        let now = Instant::now();
+                        term_at = Some(term_at.unwrap_or(now).min(now));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    _ => {
+                        // Give the agent time to finish on protocol EOF after a host exit.
+                        polls[0].fd = -1;
+                        term_at.get_or_insert_with(|| Instant::now() + GRACE);
+                    }
                 }
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    unsafe { libc::__errno_location() }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    unsafe { libc::__error() }
 }
 
 fn reap(agent: i32, status: &mut Option<ExitStatus>) -> io::Result<bool> {
