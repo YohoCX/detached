@@ -6,9 +6,9 @@ use std::thread;
 use std::time::Duration;
 
 use detached_core::state::AppState;
-use futures::StreamExt;
 use futures::channel::{mpsc as chan, oneshot};
 use futures::future::AbortHandle;
+use futures::{FutureExt, StreamExt};
 use gpui::{App, Task};
 
 type Job = Box<dyn FnOnce() + Send>;
