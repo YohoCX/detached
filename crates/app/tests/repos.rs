@@ -86,6 +86,21 @@ fn click_in(cx: &mut VisualTestContext, row: &ElementId, id: &'static str) {
     settle(cx);
 }
 
+fn menu_items(cx: &mut VisualTestContext) -> Vec<String> {
+    (0usize..)
+        .map_while(|i| cx.find(("menu.item", i)))
+        .filter_map(|row| row.label().map(String::from))
+        .collect()
+}
+
+fn pick_menu_item(cx: &mut VisualTestContext, label: &str) {
+    let item = (0usize..)
+        .map_while(|i| cx.find(("menu.item", i)))
+        .position(|row| row.label() == Some(label))
+        .unwrap_or_else(|| panic!("no menu item {label:?}; got {:?}", menu_items(cx)));
+    cx.click(("menu.item", item));
+}
+
 #[gpui_kit::test]
 fn adding_a_folder_lists_nested_repos_worktrees_under_their_repo_and_branch_state(
     cx: &mut TestAppContext,
@@ -179,6 +194,7 @@ fn the_empty_state_adds_folders_and_creates_default(cx: &mut TestAppContext) {
     assert!(cx.workspace(|w, _| w.session_repos().is_empty()));
     cx.click("overview.main");
     cx.click("overview.addFolder");
+    pick_menu_item(cx, "Add folder…");
     let picked = vec![cx.sb.ws(), cx.sb.solo()];
     cx.simulate_path_prompt_response(|o| {
         assert!(o.directories && o.multiple && !o.files);
@@ -204,11 +220,7 @@ fn the_main_checkouts_menu_adds_a_folder(cx: &mut TestAppContext) {
     });
     cx.click("sessions.row.main");
     cx.click("session.more");
-    let item = (0usize..)
-        .map_while(|i| cx.find(("menu.item", i)))
-        .position(|row| row.label() == Some("Add a folder…"))
-        .expect("the Add a folder menu item");
-    cx.click(("menu.item", item));
+    pick_menu_item(cx, "Add folder…");
     let extra = cx.sb.path("extra");
     cx.simulate_path_prompt_response(|o| {
         assert!(o.directories && o.multiple && !o.files);
@@ -690,6 +702,7 @@ fn the_switcher_swaps_the_sidebar_a_rename_keeps_the_id_and_a_delete_leaves_the_
     assert_eq!(label(cx, "sidebar.empty"), "No repositories yet.");
 
     cx.click("sidebar.add");
+    pick_menu_item(cx, "Add folder…");
     let picked = vec![cx.sb.repo("lib")];
     cx.simulate_path_prompt_response(|_| Some(picked));
     wait_until(cx, |cx| paths(cx) == [lib.as_str()]);
@@ -982,6 +995,7 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
 
     open_repositories(cx);
     cx.click("sidebar.add");
+    pick_menu_item(cx, "Add folder…");
     let host_path = path(&host_repo);
     wait_until(cx, |cx| cx.find(host_path.clone()).is_some());
     cx.click(host_path.clone());
@@ -2179,6 +2193,7 @@ fn host_folders_and_branches_not_merged_pin_actions_at_720x480_with_large_text(
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
     open_repositories(cx);
     cx.click("sidebar.add");
+    pick_menu_item(cx, "Add folder…");
     wait_until(cx, |cx| cx.find("repos.addHostFolder").is_some());
     assert_reachable(cx, "repos.addHostFolder");
 }
@@ -2576,4 +2591,52 @@ fn branches_picker_hides_empty_recent_and_moves_current_to_signal_tooltip(cx: &m
             .map(String::as_str),
         Some("New branch from here…")
     );
+}
+
+#[gpui_kit::test]
+fn add_folder_menu_offers_knowledge_base_and_adds_read_only(cx: &mut TestAppContext) {
+    const MENU: [&str; 2] = ["Add folder…", "Add knowledge base folder…"];
+    let cx = &mut open_app_with(cx, |sb| {
+        let id = api::get_settings(&sb.state).workspaces[0].id.clone();
+        api::remove_workspace(&sb.state, id).unwrap();
+        sb.clone_pair("kb_one/docs");
+        sb.clone_pair("kb_two/specs");
+    });
+    let docs = path(cx.sb.path("kb_one/docs"));
+    let specs = path(cx.sb.path("kb_two/specs"));
+
+    cx.click("overview.main");
+    cx.click("overview.addFolder");
+    assert_eq!(menu_items(cx), MENU);
+    cx.press("escape");
+
+    cx.click("session.more");
+    let more = menu_items(cx);
+    for item in MENU {
+        assert!(more.iter().any(|l| l == item), "{more:?}");
+    }
+    cx.press("escape");
+
+    open_repositories(cx);
+    assert!(cx.find("sidebar.addKnowledge").is_none());
+    let kb_one = cx.sb.path("kb_one");
+    let kb_two = cx.sb.path("kb_two");
+    cx.click("sidebar.addFolder");
+    assert_eq!(menu_items(cx), MENU);
+    pick_menu_item(cx, "Add knowledge base folder…");
+    cx.simulate_path_prompt_response(|o| {
+        assert!(o.directories && o.multiple && !o.files);
+        Some(vec![kb_one])
+    });
+    wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&docs)));
+
+    open_repositories(cx);
+    cx.click("sidebar.add");
+    assert_eq!(menu_items(cx), MENU);
+    pick_menu_item(cx, "Add knowledge base folder…");
+    cx.simulate_path_prompt_response(|o| {
+        assert!(o.directories && o.multiple && !o.files);
+        Some(vec![kb_two])
+    });
+    wait_until(cx, |cx| cx.workspace(|w, _| w.is_read_only(&specs)));
 }

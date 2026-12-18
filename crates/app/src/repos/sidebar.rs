@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use super::branches::{self, Intent};
 use super::sync::{Kind, preview_batch, prune_in, sync_one_in};
-use super::{State, add_folders, add_folders_with_mode, say, workspace_then};
+use super::{State, add_folder_menu, say, workspace_then};
 use crate::util::{folder_name, in_folder};
 use kernel::blocking;
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
@@ -638,7 +638,7 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let filter = self.filter.read(cx).value();
         let rows = Rc::new(self.shown(cx));
         let refresh = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -675,17 +675,15 @@ impl Render for Sidebar {
                     ),
             )
             .child(
-                ui::titled(ui::icon_button("sidebar.add", Icon::Plus, cx), "Add folder")
-                    .test_support()
-                    .on_hint_click(|_, window, cx| add_folders(window, cx)),
-            )
-            .child(
-                ui::titled(
-                    ui::icon_button("sidebar.addKnowledge", Icon::Book, cx),
-                    "Add knowledge base folder",
-                )
-                .test_support()
-                .on_hint_click(|_, window, cx| add_folders_with_mode(true, window, cx)),
+                add_folder_menu()
+                    .button(
+                        "sidebar.add.menu",
+                        ui::titled(ui::icon_button("sidebar.add", Icon::Plus, cx), "Add folder")
+                            .test_support(),
+                        window,
+                        cx,
+                    )
+                    .flex_none(),
             )
             .child(
                 ui::titled(
@@ -708,9 +706,17 @@ impl Render for Sidebar {
         } else {
             empty("No repositories yet.", cx)
                 .child(
-                    ui::primary_button("sidebar.addFolder", "Add folder…", cx)
-                        .test_support()
-                        .on_hint_click(|_, window, cx| add_folders(window, cx)),
+                    add_folder_menu()
+                        .button(
+                            "sidebar.addFolder.menu",
+                            ui::primary_button("sidebar.addFolder", "Add folder", cx)
+                                .gap(ui::space::XS)
+                                .child(Icon::Down.size(ui::theme::control::CHEVRON))
+                                .test_support(),
+                            window,
+                            cx,
+                        )
+                        .flex_none(),
                 )
                 .into_any_element()
         };

@@ -337,7 +337,7 @@ pub(crate) fn more_menu(cx: &App) -> ui::DrawnMenu {
         });
     }
     if main {
-        menu = menu.item("Add a folder…", crate::repos::add_folders);
+        menu = crate::repos::add_folder_items(menu);
     } else {
         menu = menu.item("Rename session…", |w, cx| {
             actions::dispatch(w, cx, "session.rename")

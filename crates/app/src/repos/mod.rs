@@ -342,11 +342,18 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
-pub(crate) fn add_folders(window: &mut Window, cx: &mut App) {
-    add_folders_with_mode(false, window, cx);
+pub(crate) fn add_folder_items(menu: ui::DrawnMenu) -> ui::DrawnMenu {
+    menu.item("Add folder…", |w, cx| add_folders(false, w, cx))
+        .item("Add knowledge base folder…", |w, cx| {
+            add_folders(true, w, cx)
+        })
 }
 
-pub(crate) fn add_folders_with_mode(read_only: bool, window: &mut Window, cx: &mut App) {
+pub(crate) fn add_folder_menu() -> ui::DrawnMenu {
+    add_folder_items(ui::DrawnMenu::default())
+}
+
+fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     if !scope.id().is_local() {
         return folders::open_with_mode(scope, read_only, window, cx);
