@@ -21,7 +21,7 @@ use crate::update;
 pub const CATALOG_URL: &str =
     "https://github.com/YohoCX/detached/releases/download/plugins/plugins.json";
 /// The catalog key's public half, which `make plugins-sign` prints when it makes the key.
-pub const CATALOG_KEY: &str = "";
+pub const CATALOG_KEY: &str = "RWSkQnj4aP9KIxBuoxoGL64ZPuIoJeApXY+EoDO+ctXT7nk/8SkqN/ts";
 
 pub(super) const CATALOG_SOURCE: &str = "catalog";
 const BINS_DIR: &str = "plugin-bins";
