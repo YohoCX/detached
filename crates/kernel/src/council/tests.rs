@@ -1881,9 +1881,14 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
         ),
     );
     let p = start(&f, "review", cx);
+    let config = f.dir.path().join("claude-config");
     wait_for(cx, LONG, |cx| {
         let p = p.read(cx);
-        p.state.paused.is_some()
+        // An Idle session may not have been prompted yet; its marker shows the 429 was sent.
+        ["f1", "f2", "f3", "f4"]
+            .iter()
+            .all(|n| config.join(format!("lim-{n}")).exists())
+            && p.state.paused.is_some()
             && p.live.len() == 4
             && p.live.iter().all(|l| {
                 l.session
