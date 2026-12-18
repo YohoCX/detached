@@ -591,23 +591,15 @@ fn a_paused_council_notifies_its_asker_once(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(pause_ids(cx), [first_key.as_str()]);
-    // A manually paused run is never reused: a second caller starts a new run.
-    let second = call_launch(&chat2, paused_act, cx);
+    // A manually paused run blocks a duplicate launch until the owner resumes it.
+    let runs_before = cx.read(|cx| live::all(cx).len());
+    let task = launched(&chat2, paused_act, cx);
+    let err = cx.foreground_executor().block_test(task).unwrap_err();
     assert!(
-        second["reused"].is_null() && second["run"] != json!(run),
-        "manually paused run must not be reused: {second}"
+        err.contains(&run) && err.contains("paused, waiting for owner to resume"),
+        "{err}"
     );
-    let second_id = second["run"].as_str().unwrap().to_string();
-    let p2 = cx.read(|cx| {
-        live::all(cx)
-            .into_iter()
-            .find(|p| p.read(cx).run == second_id)
-            .unwrap()
-    });
-    p2.update(cx, |p, cx| p.cancel(cx));
-    wait_for(cx, LONG, |cx| {
-        matches!(p2.read(cx).phase, Phase::Ended | Phase::Failed(_))
-    });
+    assert_eq!(cx.read(|cx| live::all(cx).len()), runs_before);
     // Resuming and pausing again delivers a second notice with a distinct id.
     std::fs::write(cfg.join("p4go"), "").unwrap();
     p.update(cx, |p, cx| p.resume(cx));

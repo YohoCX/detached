@@ -195,6 +195,8 @@ pub struct Live {
     prompted: bool,
     /// The resume failed: the next attempt starts over with its brief.
     restart: bool,
+    /// This attempt's session resumed an earlier one and already has the brief.
+    resumed: bool,
     reported: bool,
     raised: usize,
     counted: u64,
@@ -257,7 +259,7 @@ pub struct Council {
     checking: usize,
     budget: Option<u64>,
     backoffs: usize,
-    until: Option<Instant>,
+    until: Option<(Instant, i64)>,
     /// The wall clock at the last tick.
     walled: i64,
     probed: Instant,
@@ -770,6 +772,7 @@ impl Council {
             accept: (kind == Kind::Chat).then(|| self.repo.clone()),
         };
         let past = l.sid.clone().filter(|_| !l.restart);
+        let resumed = past.is_some();
         let started = Event::ParticipantStarted {
             participant: l.name.clone(),
             role: l.role.clone(),
@@ -790,6 +793,7 @@ impl Council {
         let l = &mut self.live[i];
         (l.session, l._watch, l.status, l.last) = (Some(s), Some(watch), Status::Running, now);
         (l.read, l.prompted, l.counted, l.pulse) = (0, false, 0, (0, 0));
+        l.resumed = resumed;
         l.recorded = None;
         l.reported = false;
         self.emit(started, cx);
@@ -899,7 +903,7 @@ impl Council {
                 let so_far = self.reported_so_far(name);
                 let l = &mut self.live[i];
                 (l.prompted, l.last) = (true, now);
-                let text = match (l.sid.is_some() && l.attempt > 1 && !l.restart, l.restart) {
+                let text = match (l.resumed, l.restart) {
                     (true, _) => CONTINUE.to_string(),
                     (_, true) => format!("{}\n\n{so_far}", l.brief),
                     _ => l.brief.clone(),
@@ -962,6 +966,7 @@ impl Council {
             return self.fail(name, format!("It called `done` without {what}."), cx);
         }
         if self.live[i].reported {
+            self.backoffs = 0;
             self.live[i].status = Status::Done;
             self.close(i, cx);
             return self.schedule(cx);
@@ -1286,12 +1291,22 @@ impl Council {
 
     /// Goes on after a pause: idle participants get their prompt again.
     pub fn resume(&mut self, cx: &mut Context<Self>) {
-        if !self.scope.is_local() || self.state.paused.is_none() || self.offline.is_some() {
+        if !self.scope.is_local()
+            || self.phase != Phase::Running
+            || self.state.paused.is_none()
+            || self.offline.is_some()
+        {
             return;
         }
         self.until = None;
         self.told_paused = false;
         self.emit(Event::Resumed, cx);
+        let now = Self::now(cx);
+        for l in &mut self.live {
+            if l.status == Status::Running && !l.prompted {
+                l.last = now;
+            }
+        }
         let idle: Vec<(String, Entity<Session>)> = (self.live.iter())
             .filter(|l| l.status == Status::Running)
             .filter_map(|l| Some((l.name.clone(), l.session.clone()?)))
@@ -1307,13 +1322,21 @@ impl Council {
             return;
         }
         let now = Self::now(cx);
-        if let Some(until) = resets
-            .and_then(|at| at.checked_sub((cx.global::<Councils>().wall)().max(0) as u64))
-            .filter(|&ms| ms > 0)
-            .and_then(|ms| now.checked_add(Duration::from_millis(ms)))
+        let wall = (cx.global::<Councils>().wall)();
+        if let Some((mono, at)) = resets
+            .and_then(|at| i64::try_from(at).ok())
+            .and_then(|at| at.checked_sub(wall).filter(|&ms| ms > 0).map(|ms| (ms, at)))
+            .and_then(|(ms, at)| Some((now.checked_add(Duration::from_millis(ms as u64))?, at)))
         {
-            self.until = Some(self.until.map_or(until, |old| old.max(until)));
+            self.until = Some(
+                self.until
+                    .map_or((mono, at), |(m, w)| (m.max(mono), w.max(at))),
+            );
             return self.pause("Rate limited: waiting for the reset".into(), cx);
+        }
+        // Concurrent 429s share the active back-off window instead of stepping it multiple times.
+        if self.until.is_some() {
+            return;
         }
         let Some(secs) = BACKOFF.get(self.backoffs) else {
             self.until = None;
@@ -1323,8 +1346,9 @@ impl Council {
             );
         };
         self.backoffs += 1;
-        let until = now + Duration::from_secs(*secs);
-        self.until = Some(self.until.map_or(until, |old| old.max(until)));
+        let mono = now + Duration::from_secs(*secs);
+        let at = wall.saturating_add(i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX));
+        self.until = Some((mono, at));
         self.pause(
             format!("Rate limited: backing off {} minutes", secs / 60),
             cx,
@@ -1370,16 +1394,18 @@ impl Council {
             self.task(cx, async move |this, cx| {
                 if up.await {
                     this.update(cx, |p, cx| {
-                        p.offline = None;
-                        p.told_paused = false;
-                        p.emit(Event::Resumed, cx);
-                        p.schedule(cx);
+                        if p.offline.take().is_some() {
+                            p.resume(cx);
+                        }
                     })
                     .ok();
                 }
             });
         }
-        if self.until.is_some_and(|u| now >= u) {
+        if self
+            .until
+            .is_some_and(|(mono, at)| now >= mono || wall >= at)
+        {
             self.resume(cx);
         }
         let paused = self.state.paused.is_some();
@@ -1387,11 +1413,19 @@ impl Council {
             .filter(|l| l.status == Status::Running && !paused)
             .filter_map(|l| {
                 let s = l.session.as_ref()?.read(cx);
-                // From its prompt to its turn's end.
-                let busy = l.prompted && s.state == session::State::Running;
-                let limit = if in_tool(&s.items) { tool } else { stall };
+                let waiting = match s.state {
+                    session::State::Running => l.prompted,
+                    session::State::Starting => true,
+                    session::State::Idle => !l.prompted,
+                    session::State::Ended(_) => false,
+                };
+                let limit = if l.prompted && in_tool(&s.items) {
+                    tool
+                } else {
+                    stall
+                };
                 let quiet = now.saturating_duration_since(l.last);
-                (busy && quiet > limit).then(|| (l.name.clone(), quiet))
+                (waiting && quiet > limit).then(|| (l.name.clone(), quiet))
             })
             .collect();
         for (name, quiet) in stalled {
@@ -1809,6 +1843,7 @@ fn live(
         read: 0,
         prompted: false,
         restart: false,
+        resumed: false,
         reported: false,
         raised: 0,
         counted: 0,

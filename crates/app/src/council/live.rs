@@ -769,12 +769,24 @@ pub fn tokens(n: u64) -> String {
     }
 }
 
+pub(crate) fn stage_counts(p: &Council, s: Stage) -> (usize, usize) {
+    let (done, all) = p.state.reported(s);
+    let queued = p.live.iter().filter(|l| l.stage == s).count();
+    (done, all.max(queued))
+}
+
+fn remote_stale(p: &Council, cx: &App) -> bool {
+    !p.scope().is_local()
+        && kernel::remote::Remote::get(p.scope(), cx)
+            .is_none_or(|r| r.read(cx).state() != &kernel::remote::LinkState::Online)
+}
+
 /// "find 2/2 · merge · verify 1/3": each stage of the mode, with who reported.
 fn rail(p: &Council) -> String {
     let now = p.state.stage;
     let part = |s: Stage| {
         let name = format!("{s:?}").to_lowercase();
-        let (done, all) = p.state.reported(s);
+        let (done, all) = stage_counts(p, s);
         let mark = if Some(s) == now { "▸ " } else { "" };
         match all {
             0 => format!("{mark}{name}"),
@@ -789,10 +801,22 @@ fn rail(p: &Council) -> String {
 }
 
 fn status_summary(p: &Council, cx: &App) -> String {
-    let stage = p.state.stage.map_or("preparing".into(), |s| {
-        let (done, all) = p.state.reported(s);
-        format!("{} {done}/{all}", format!("{s:?}").to_lowercase())
+    let mut stage = p.state.stage.map_or("preparing".into(), |s| {
+        let name = format!("{s:?}").to_lowercase();
+        let (done, total) = stage_counts(p, s);
+        match total {
+            0 => name,
+            _ => format!("{name} {done}/{total}"),
+        }
     });
+    if p.offline.is_some() {
+        stage.push_str(" · offline");
+    } else if let Some(reason) = &p.state.paused {
+        stage.push_str(&format!(" · paused: {reason}"));
+    }
+    if remote_stale(p, cx) {
+        stage.push_str(" · stale");
+    }
     let w = Workspace::get(cx);
     if w.session_repos().len() >= 2 || w.repos().len() >= 2 {
         format!("{} · {}: {stage}", w.name_of(&p.repo), p.title())
@@ -1156,6 +1180,7 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                 round: p.run.clone(),
             };
             let summary = status_summary(p, cx);
+            let warn = p.offline.is_some() || p.state.paused.is_some() || remote_stale(p, cx);
             let count = tokens(p.tokens(cx));
             let label = SharedString::from(format!("{summary}, {count}"));
             let tip = label.clone();
@@ -1171,7 +1196,13 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                 .items_center()
                 .gap(space::XS)
                 .max_w(theme::council::status_max())
-                .child(div().min_w_0().truncate().text_color(t.fg).child(summary))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(if warn { t.warning } else { t.fg })
+                        .child(summary),
+                )
                 .child(
                     ui::metric(count, theme::council::tokens_min(), cx)
                         .id(("status.council.tokens", i))
@@ -1201,17 +1232,26 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
         .collect()
 }
 
-/// Keeps a view drawn once runs exist: quiet clocks and the elapsed time move on their own.
+fn has_active(cx: &App) -> bool {
+    live::all(cx)
+        .iter()
+        .any(|p| matches!(p.read(cx).phase, Phase::Preparing | Phase::Running))
+}
+
+/// Keeps a view drawn while runs are active, notifying once more when the last one ends.
 pub fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
     cx.spawn(async move |this, cx| {
+        let mut had = cx.update(|cx| has_active(cx));
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(1))
                 .await;
-            let live = cx.update(|cx| !live::all(cx).is_empty());
+            let live = cx.update(|cx| has_active(cx));
+            let notify = live || had;
+            had = live;
             if this
                 .update(cx, |_, cx| {
-                    if live {
+                    if notify {
                         cx.notify()
                     }
                 })

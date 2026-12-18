@@ -24,6 +24,7 @@ pub struct StatusBar {
     _workspace: Subscription,
     _activity: Subscription,
     _update: Subscription,
+    _councils: Subscription,
     _council: gpui_kit::Task<()>,
 }
 
@@ -33,6 +34,7 @@ impl StatusBar {
             _workspace: Workspace::observe(cx, |_, cx| cx.notify()),
             _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
+            _councils: kernel::council::live::observe_runs(cx),
             _council: crate::council::live::ticking(cx),
         }
     }

@@ -190,6 +190,10 @@ impl Patch {
                         cx,
                     )
                 });
+                let watch = cx.observe(&p, |_, cx| {
+                    cx.global_mut::<Councils>();
+                });
+                p.update(cx, |p, _| p._observe = Some(watch));
                 cx.global_mut::<Councils>()
                     .mirrors
                     .entry(scope.clone())

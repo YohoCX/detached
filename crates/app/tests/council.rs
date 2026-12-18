@@ -3457,3 +3457,360 @@ fn stats_rows_are_dense_clickable_rows_without_details_buttons(cx: &mut TestAppC
     app.click("council.stats.role.bugs.details");
     assert!(app.find(("council.stats.metric", 0usize)).is_none());
 }
+
+#[gpui_kit::test]
+fn status_pill_clears_when_the_last_run_ends_between_ticks(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui_kit::AppContext;
+    use kernel::council::live::{self, Phase};
+
+    struct TickProbe {
+        _tick: gpui_kit::Task<()>,
+    }
+
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "reviewed");
+        sb.git(&r, &["switch", "-qc", "feat"]);
+        sb.commit(&r, "a.txt", "let x = 1\n", "feat");
+        mark_trusted(sb, &r);
+        let dir = &sb.state.config_dir;
+        let mode =
+            "+++\ngraph = [\"find\"]\n[[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n+++\nReview it.\n";
+        write(&dir.join("modes"), [("review.md", mode)]);
+        let role = format!("+++\nlenses = [\"bugs\"]\n+++\nfake: wait go;act {DONE}\n");
+        write(&dir.join("roles"), [("f1.md", role)]);
+    });
+
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    app.click("council.form.start");
+    open_tab(&mut app, "tab.repos");
+    wait_until(&mut app, |cx| cx.find(("status.council", 0usize)).is_some());
+
+    let active_notifies = Rc::new(Cell::new(0usize));
+    let inactive_notifies = Rc::new(Cell::new(0usize));
+    let (active_count, inactive_count) = (active_notifies.clone(), inactive_notifies.clone());
+    let (_probe, _obs) = app.update(|_, cx| {
+        let probe = cx.new(|cx| TickProbe {
+            _tick: detached_app::council::live::ticking(cx),
+        });
+        let obs = cx.observe(&probe, move |_, cx| {
+            let active = live::all(cx)
+                .iter()
+                .any(|p| matches!(p.read(cx).phase, Phase::Preparing | Phase::Running));
+            let cell = if active {
+                &active_count
+            } else {
+                &inactive_count
+            };
+            cell.set(cell.get() + 1);
+        });
+        (probe, obs)
+    });
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(&app);
+    assert!(active_notifies.get() >= 1, "expected tick while active");
+    assert_eq!(inactive_notifies.get(), 0);
+
+    let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
+    fs::write(app.sb.path("claude/go"), "").unwrap();
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| council.read(cx).phase == Phase::Ended)
+            && cx.find(("status.council", 0usize)).is_none()
+    });
+
+    // A view relying only on ticking still receives one final notify after the last run ends.
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(&app);
+    assert_eq!(
+        inactive_notifies.get(),
+        1,
+        "ticking must notify once more when active runs drop to empty"
+    );
+    app.executor().advance_clock(Duration::from_secs(2));
+    settle(&app);
+    assert_eq!(inactive_notifies.get(), 1);
+}
+
+#[gpui_kit::test]
+fn status_pill_shows_full_verifier_total_paused_and_offline_states(cx: &mut TestAppContext) {
+    use detached_core::council::marks::{BLOCK, Council as Limits, Mark};
+    use detached_core::council::mode::Stage;
+    use kernel::council::live::{self, Phase, Status};
+    use serde_json::json;
+
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "reviewed");
+        sb.git(&r, &["switch", "-qc", "feat"]);
+        sb.commit(&r, "a.txt", "line 1\nline 2\nline 3\nline 4\n", "feat");
+        let mark = Mark {
+            name: r.display().to_string(),
+            ..Mark::default()
+        };
+        sb.state
+            .set_block(
+                BLOCK,
+                Limits {
+                    repos: vec![mark],
+                    cap: 3,
+                    ..Limits::default()
+                },
+            )
+            .unwrap();
+        let finding = |line: u32| {
+            let q = format!("line {line}");
+            let args = json!({"severity": "major", "class": "correctness",
+                "title": format!("issue {line}"), "body": "b", "file": "a.txt",
+                "line": line, "quote": q, "lenses": ["bugs"]});
+            format!("act {}", json!({"action": "report_finding", "args": args}))
+        };
+        let finder = format!(
+            "{};{};{};{};act {DONE}",
+            finding(1),
+            finding(2),
+            finding(3),
+            finding(4)
+        );
+        live_mode(sb, &finder, &format!("wait go;act {DONE}"));
+    });
+
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
+    app.click("council.form.start");
+    wait_until(&mut app, |cx| cx.find("council.live").is_some());
+
+    let council = app.update(|_, cx| live::all(cx).into_iter().next().unwrap());
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            let c = council.read(cx);
+            c.state.stage == Some(Stage::Verify)
+                && c.state.reported(Stage::Verify) == (0, 3)
+                && c.live.iter().filter(|l| l.stage == Stage::Verify).count() == 4
+                && c.live
+                    .iter()
+                    .any(|l| l.stage == Stage::Verify && l.status == Status::Queued)
+        }) && cx.find(("status.council", 0usize)).is_some()
+    });
+
+    let pill = label(&mut app, ("status.council", 0usize)).unwrap();
+    assert!(pill.contains("verify 0/4"), "expected 0/4 in pill: {pill}");
+    let rail = label(&mut app, "council.rail").unwrap();
+    assert!(rail.contains("verify 0/4"), "expected 0/4 in rail: {rail}");
+    let board_step = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let scope = kernel::workspace::Workspace::get(cx).scope().id().clone();
+            detached_app::chat::board::cards(&scope, detached_core::sessions::MAIN, cx)
+                .into_iter()
+                .find(|c| matches!(c.kind, detached_app::chat::board::CardKind::Council { .. }))
+                .and_then(|c| c.step)
+        })
+    };
+    assert_eq!(board_step(&mut app).as_deref(), Some("Verify 0/4"));
+
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.state.paused = Some("The budget of 50 tokens is reached: resume to go on".into());
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    let paused = label(&mut app, ("status.council", 0usize)).unwrap();
+    assert!(
+        paused.contains("verify 0/4") && paused.contains("paused: The budget of 50 tokens"),
+        "{paused}"
+    );
+
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.offline = Some(1);
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    let offline = label(&mut app, ("status.council", 0usize)).unwrap();
+    assert!(
+        offline.contains("verify 0/4") && offline.contains("offline"),
+        "{offline}"
+    );
+
+    // A stage with 0 participants omits the 0/0 fraction.
+    app.update(|w, cx| {
+        council.update(cx, |c, cx| {
+            c.offline = None;
+            c.state.paused = None;
+            c.state.stage = Some(Stage::Merge);
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    let empty_stage = label(&mut app, ("status.council", 0usize)).unwrap();
+    assert!(
+        empty_stage.contains(": merge,") && !empty_stage.contains("0/0"),
+        "{empty_stage}"
+    );
+    assert_eq!(board_step(&mut app).as_deref(), Some("Merge"));
+
+    fs::write(app.sb.path("claude/go"), "").unwrap();
+    app.update(|_, cx| council.update(cx, |c, cx| c.cancel(cx)));
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| council.read(cx).phase == Phase::Ended)
+            && cx.find(("status.council", 0usize)).is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn remote_status_pill_marks_stale_on_disconnect_and_clears_when_mirrored_run_ends(
+    cx: &mut TestAppContext,
+) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use detached_core::council::run::Start;
+    use detached_core::error::Error;
+    use futures::StreamExt;
+    use futures::channel::mpsc;
+    use gpui_kit::{AppContext, Subscription, Task};
+    use kernel::calls::{self, Pipe};
+    use kernel::council::live::{self, Phase};
+    use kernel::remote::{LinkState, Remote};
+
+    struct ObserveProbe {
+        _runs: Subscription,
+    }
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    claude(&sb, &detached_core::testutil::claude::fake());
+    let reviewed = repo(&sb, "reviewed");
+    sb.git(&reviewed, &["switch", "-qc", "feat"]);
+    sb.commit(&reviewed, "a.txt", "let x = 1\n", "feat");
+    mark_trusted(&sb, &reviewed);
+    let dir = &sb.state.config_dir;
+    let mode =
+        "+++\ngraph = [\"find\"]\n[[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n+++\nReview it.\n";
+    write(&dir.join("modes"), [("review.md", mode)]);
+    let role = format!("+++\nlenses = [\"bugs\"]\n+++\nfake: wait go;act {DONE}\n");
+    write(&dir.join("roles"), [("f1.md", role)]);
+    let gate_file = sb.path("claude/go");
+    let path = reviewed.display().to_string();
+    sb.state.add_folder(None, path.clone()).unwrap();
+    let home = sb.state.get_settings().workspaces[0].id.clone();
+    let Sandbox { dir: _host, state } = sb;
+    host.executor().allow_parking();
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "local");
+    });
+    let online = Rc::new(Cell::new(true));
+    let feeds = Rc::new(RefCell::new(
+        Vec::<Task<detached_core::error::Result<()>>>::new(),
+    ));
+    let (tx, mut rx) = mpsc::unbounded::<Pipe>();
+    let served = feeds.clone();
+    let _accept = host.update(|cx| {
+        cx.spawn(async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                let task = cx.update(|cx| calls::serve_local(cx, pipe));
+                served.borrow_mut().push(task);
+            }
+        })
+    });
+    let flag = online.clone();
+    let remote = app.update(|_, cx| {
+        let remote = Remote::connect(
+            "home".into(),
+            home.clone(),
+            move || {
+                if !flag.get() {
+                    return std::future::ready(Err(Error::Other("offline".into())));
+                }
+                std::future::ready(open_test_pipe(&tx))
+            },
+            cx,
+        );
+        detached_app::remote::register_host("Home".into(), remote.clone(), cx);
+        remote
+    });
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    app.update(|_, cx| detached_app::remote::switch_to_host(remote.clone(), cx));
+    settle(&app);
+
+    let scope = app.update(|_, cx| remote.read(cx).scope().clone());
+    let start = Start {
+        repo: path,
+        branch: "feat".into(),
+        base: "main".into(),
+        mode: "review".into(),
+        ..Default::default()
+    };
+    let task = app.update(|_, cx| scope.preview_council(cx, start.clone()));
+    let preview = app.foreground_executor().block_test(task).unwrap();
+    let task = app.update(|_, cx| {
+        scope.start_council(
+            cx,
+            Start {
+                head: Some(preview.subject.head_sha),
+                ..start
+            },
+        )
+    });
+    let id = app.foreground_executor().block_test(task).unwrap();
+
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            live::find_in(scope.id(), cx, &id.repo, &id.task, &id.run)
+                .is_some_and(|p| p.read(cx).phase == Phase::Running)
+        }) && cx.find(("status.council", 0usize)).is_some()
+    });
+    let live_pill = label(&mut app, ("status.council", 0usize)).unwrap();
+    assert!(!live_pill.contains("stale"), "{live_pill}");
+
+    online.set(false);
+    feeds.borrow_mut().clear();
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Reconnecting)
+    });
+    wait_until(&mut app, |cx| {
+        label(cx, ("status.council", 0usize)).is_some_and(|l| l.contains("· stale"))
+    });
+
+    online.set(true);
+    app.update(|_, cx| remote.read(cx).retry());
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+            && label(cx, ("status.council", 0usize)).is_some_and(|l| !l.contains("stale"))
+    });
+
+    let observed = Rc::new(Cell::new(0usize));
+    let count = observed.clone();
+    let (_probe, _obs) = app.update(|_, cx| {
+        let probe = cx.new(|cx| ObserveProbe {
+            _runs: live::observe_runs(cx),
+        });
+        let obs = cx.observe(&probe, move |_, _| count.set(count.get() + 1));
+        (probe, obs)
+    });
+
+    fs::write(&gate_file, "").unwrap();
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            live::find_in(scope.id(), cx, &id.repo, &id.task, &id.run)
+                .is_some_and(|p| p.read(cx).phase == Phase::Ended)
+        }) && cx.find(("status.council", 0usize)).is_none()
+    });
+    assert!(
+        observed.get() >= 1,
+        "mirrored council update must notify observe_runs"
+    );
+}

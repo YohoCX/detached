@@ -1846,3 +1846,236 @@ fn starting_a_main_checkout_council_while_a_named_session_is_active_stamps_main(
         Some(set.id.as_str())
     );
 }
+
+#[gpui::test]
+fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1", "f2", "f3", "f4"]);
+    role(
+        &f,
+        "f1",
+        &format!(
+            "fake: first lim-f1 fail 429 rate limit exceeded;{};{}",
+            finding(1, LINE),
+            done()
+        ),
+    );
+    for n in ["f2", "f3", "f4"] {
+        role(
+            &f,
+            n,
+            &format!(
+                "fake: first lim-{n} fail 429 rate limit exceeded;{}",
+                done()
+            ),
+        );
+    }
+    role(
+        &f,
+        "verifier",
+        &format!(
+            "fake: first lim-v fail 429 rate limit exceeded;{};{}",
+            verdict("f1-1", "confirmed"),
+            done()
+        ),
+    );
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        p.state.paused.is_some()
+            && p.live.len() == 4
+            && p.live.iter().all(|l| {
+                l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Idle)
+            })
+    });
+    p.read_with(cx, |p, _| {
+        assert_eq!(
+            p.state.paused.as_deref(),
+            Some("Rate limited: backing off 5 minutes")
+        );
+        assert!(!p.paused_for_owner());
+    });
+    cx.executor()
+        .advance_clock(Duration::from_secs(5 * 60 + 10));
+    // Finders finish and reset backoffs, so the verifier's 429 starts at 5 minutes again.
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        p.state.stage == Some(Stage::Verify) && p.state.paused.is_some()
+    });
+    p.read_with(cx, |p, _| {
+        assert_eq!(
+            p.state.paused.as_deref(),
+            Some("Rate limited: backing off 5 minutes")
+        );
+    });
+    cx.executor()
+        .advance_clock(Duration::from_secs(5 * 60 + 10));
+    let s = ended(&p, cx);
+    assert_eq!(s.participants.len(), 5);
+    assert!(
+        s.participants
+            .iter()
+            .all(|p| p.status == Status::Done && p.attempt == 1)
+    );
+}
+
+#[gpui::test]
+fn a_wall_clock_jump_expires_backoff_until(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let f = boot(cx);
+    let wall = Arc::new(AtomicI64::new(1_800_000_000_000));
+    let w = wall.clone();
+    cx.update(|cx| live::set_wall(cx, move || w.load(Ordering::SeqCst)));
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(
+        &f,
+        "f1",
+        &format!("fake: first lim fail 429 rate limit exceeded;{}", done()),
+    );
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_some());
+    // Jump wall clock past the 5-minute backoff while monotonic time advances only one tick.
+    wall.fetch_add(6 * 60 * 1000, Ordering::SeqCst);
+    cx.executor().advance_clock(Duration::from_secs(10));
+    wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_none());
+    let s = ended(&p, cx);
+    assert_eq!(
+        (s.participants[0].status, s.participants[0].attempt),
+        (Status::Done, 1)
+    );
+}
+
+#[gpui::test]
+fn a_verifier_stuck_in_starting_times_out_after_stall(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1"]);
+    role(
+        &f,
+        "f1",
+        &format!("fake: wait go;{};{}", finding(1, LINE), done()),
+    );
+    role(
+        &f,
+        "verifier",
+        &format!("fake: {};{}", verdict("f1-1", "confirmed"), done()),
+    );
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| {
+        p.read(cx)
+            .live
+            .first()
+            .and_then(|l| l.session.as_ref())
+            .is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+    });
+    let cfg = f.dir.path().join("claude-config");
+    std::fs::write(
+        cfg.join("fake.json"),
+        json!({"init_wait": "init_go"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(cfg.join("go"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        p.read(cx).live.iter().any(|l| {
+            l.stage == Stage::Verify
+                && l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Starting)
+        })
+    });
+    let stall = cx.read(|cx| live::limits(cx).stall);
+    cx.executor().advance_clock(Duration::from_secs(stall + 10));
+    wait_for(cx, LONG, |cx| {
+        let s = &p.read(cx).state;
+        s.participants
+            .iter()
+            .any(|x| x.stage == Stage::Verify && x.attempt == 2)
+            && s.timeline
+                .iter()
+                .any(|e| e.kind == "attempt" && e.text.starts_with("Stalled:"))
+    });
+    std::fs::write(cfg.join("init_go"), "").unwrap();
+    let s = ended(&p, cx);
+    let v = s
+        .participants
+        .iter()
+        .find(|x| x.stage == Stage::Verify)
+        .unwrap();
+    assert_eq!((v.status, v.attempt), (Status::Done, 2), "{:?}", s.timeline);
+}
+
+#[gpui::test]
+fn offline_recovery_refreshes_and_prompts_idle_sibling_without_stalling(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    let mut cfg = marks::load(&f.core);
+    cfg.cap = 2;
+    f.core.set_block(marks::BLOCK, cfg).unwrap();
+    cx.update(crate::settings::refresh);
+    wait_for(cx, LONG, |cx| live::limits(cx).cap == 2);
+    mode(&f, "review", &["find"], &["f1", "f2", "f3"]);
+    role(&f, "f1", &format!("fake: wait go1;{}", done()));
+    role(
+        &f,
+        "f2",
+        &format!("fake: wait go2;first died die\nfake-resume: {}", done()),
+    );
+    role(&f, "f3", &format!("fake: {}", done()));
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        ["f1", "f2"].iter().all(|name| {
+            p.live
+                .iter()
+                .find(|l| l.name == *name)
+                .and_then(|l| l.session.as_ref())
+                .is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+        })
+    });
+    let claude_cfg = f.dir.path().join("claude-config");
+    std::fs::write(
+        claude_cfg.join("fake.json"),
+        json!({"init_wait": "init_go"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(claude_cfg.join("go1"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        p.read(cx).live.iter().any(|l| {
+            l.name == "f3"
+                && l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Starting)
+        })
+    });
+    cx.update(|cx| live::set_reach(cx, || false));
+    std::fs::write(claude_cfg.join("go2"), "").unwrap();
+    wait_for(cx, LONG, |cx| p.read(cx).offline.is_some());
+    // Outage lasts past the stall limit; f3 reaches Idle while paused and must be prompted on recovery.
+    let stall = cx.read(|cx| live::limits(cx).stall);
+    cx.executor().advance_clock(Duration::from_secs(stall + 60));
+    std::fs::write(claude_cfg.join("init_go"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        p.read(cx).live.iter().any(|l| {
+            l.name == "f3"
+                && l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Idle)
+        })
+    });
+    cx.update(|cx| live::set_reach(cx, || true));
+    cx.executor().advance_clock(Duration::from_secs(35));
+    let s = ended(&p, cx);
+    assert!(
+        s.participants
+            .iter()
+            .all(|x| x.status == Status::Done && x.attempt == 1),
+        "{:?}",
+        s.timeline
+    );
+}
