@@ -130,7 +130,6 @@ pub fn spawn_entity_or<T: 'static, R: 'static>(
 }
 
 pub fn init(core: Arc<AppState>, cx: &mut App) {
-    debug_assert!(!cx.has_global::<AppLifetime>(), "kernel::init called twice");
     cx.set_global(Core(core));
     if !cx.has_global::<AppLifetime>() {
         let (alive, closed) = oneshot::channel();
@@ -266,13 +265,15 @@ mod tests {
         assert!(ran.get());
     }
 
-    #[cfg(debug_assertions)]
     #[gpui::test]
-    #[should_panic(expected = "kernel::init called twice")]
-    fn second_init_panics_in_debug(cx: &mut TestAppContext) {
+    fn a_second_init_keeps_tasks_spawned_before_it(cx: &mut TestAppContext) {
         let _dir = boot(cx);
+        let (tx, rx) = oneshot::channel::<u32>();
+        let task = cx.update(|cx| spawn_or(cx, || 0, async move |_| rx.await.unwrap_or(0)));
         let state = cx.read(|cx| core(cx).clone());
         cx.update(|cx| init(state, cx));
+        tx.send(7).unwrap();
+        assert_eq!(cx.foreground_executor().block_test(task), 7);
     }
 
     #[gpui::test]
