@@ -496,6 +496,10 @@ pub mod jira {
     pub fn avatar() -> Pixels {
         super::scale(px(20.))
     }
+
+    pub fn person_label() -> Pixels {
+        super::scale(px(92.))
+    }
 }
 
 pub mod usage {

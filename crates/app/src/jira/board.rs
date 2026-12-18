@@ -1484,29 +1484,20 @@ impl JiraView {
                                 )
                             })
                             .when_some(issue.assignee.clone(), |d, name| {
-                                let init = initials(&name);
                                 let tip = name.clone();
                                 d.child(
-                                    div()
-                                        .id(SharedString::from(format!(
+                                    self.render_avatar(
+                                        SharedString::from(format!(
                                             "jira.board.assignee.{}",
                                             issue.key
-                                        )))
-                                        .ml_auto()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(theme::jira::avatar())
-                                        .rounded_full()
-                                        .bg(t.card_inset)
-                                        .text_size(text::letter())
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.fg)
-                                        .tooltip(move |w, cx| {
-                                            Tooltip::new(tip.clone()).build(w, cx)
-                                        })
-                                        .child(init),
+                                        ))
+                                        .into(),
+                                        &name,
+                                        issue.assignee_avatar_url.as_deref(),
+                                        cx,
+                                    )
+                                    .ml_auto()
+                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
                                 )
                             }),
                     )
@@ -1720,7 +1711,7 @@ fn format_column_count(shown: usize, total: usize, min: Option<u32>, max: Option
     }
 }
 
-fn initials(name: &str) -> String {
+pub(super) fn initials(name: &str) -> String {
     let parts: Vec<&str> = name.split_whitespace().collect();
     match parts.as_slice() {
         [] => "?".into(),

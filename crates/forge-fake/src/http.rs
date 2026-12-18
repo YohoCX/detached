@@ -59,6 +59,15 @@ impl Reply {
             text: None,
         }
     }
+
+    pub fn bytes(status: u16, content_type: &str, bytes: Vec<u8>) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type", content_type.into())],
+            body: None,
+            text: Some(bytes),
+        }
+    }
 }
 
 pub(crate) fn decode(s: &str) -> String {
@@ -136,11 +145,15 @@ pub(crate) fn send(mut conn: &TcpStream, r: Reply) -> io::Result<()> {
             body.map(|v| v.to_string().into_bytes()).unwrap_or_default(),
         ),
     };
-    let mut head = format!(
-        "HTTP/1.1 {} \r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        r.status,
-        body.len()
-    );
+    let has_ct = r
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    let mut head = format!("HTTP/1.1 {} \r\n", r.status);
+    if !has_ct {
+        head += &format!("Content-Type: {kind}\r\n");
+    }
+    head += &format!("Content-Length: {}\r\nConnection: close\r\n", body.len());
     for (k, v) in r.headers {
         head += &format!("{k}: {v}\r\n");
     }

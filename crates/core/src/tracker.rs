@@ -13,8 +13,9 @@ use crate::state::AppState;
 use crate::types::VerifyResult;
 
 pub use crate::jira::{
-    Assignee, JiraComment as Comment, JiraIssue as Issue, JiraTransition as Transition,
-    StatusCategory, branch_name, extract_keys, issue_brief, resolve_transition,
+    Assignee, JiraAvatar as Avatar, JiraComment as Comment, JiraIssue as Issue,
+    JiraPerson as Person, JiraTransition as Transition, JiraUserField as UserField, StatusCategory,
+    branch_name, extract_keys, issue_brief, resolve_transition,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

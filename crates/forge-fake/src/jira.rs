@@ -93,6 +93,14 @@ pub struct JiraTransitionSeed {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct JiraUserFieldSeed {
+    pub id: String,
+    pub name: String,
+    pub users: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JiraIssueSeed {
     pub key: String,
     pub project: String,
@@ -106,6 +114,8 @@ pub struct JiraIssueSeed {
     pub priority: Option<String>,
     pub assignee: Option<String>,
     pub reporter: Option<String>,
+    #[serde(default)]
+    pub user_fields: Vec<JiraUserFieldSeed>,
     #[serde(default)]
     pub parent_key: Option<String>,
     pub description_wiki: String,
@@ -155,6 +165,11 @@ impl JiraSeed {
                     priority: Some("High".into()),
                     assignee: Some("Jane Dev".into()),
                     reporter: Some("Alex PM".into()),
+                    user_fields: vec![JiraUserFieldSeed {
+                        id: "customfield_10200".into(),
+                        name: "Tester".into(),
+                        users: vec!["Kate QA".into()],
+                    }],
                     parent_key: Some("DET-10".into()),
                     description_wiki:
                         "h2. Problem\n\nRequests *time out* after {{5s}} on slow links.\n\n* Raise timeout\n* Add [docs|https://example.com/docs]\n\n{code:rust}\nlet timeout = 30;\n{code}"
@@ -243,6 +258,7 @@ impl JiraSeed {
                     priority: Some("Medium".into()),
                     assignee: Some("Jane Dev".into()),
                     reporter: Some("Jane Dev".into()),
+                    user_fields: vec![],
                     parent_key: None,
                     description_wiki: "Allow jumping straight into the JQL bar.".into(),
                     description_adf: json!({
@@ -268,6 +284,7 @@ impl JiraSeed {
                     priority: Some("Low".into()),
                     assignee: Some("Sam Ops".into()),
                     reporter: Some("Sam Ops".into()),
+                    user_fields: vec![],
                     parent_key: None,
                     description_wiki: "Certificates rotated and verified.".into(),
                     description_adf: json!({
@@ -373,7 +390,13 @@ pub(crate) fn check_auth(seed: &JiraSeed, cloud: bool, req: &Req) -> bool {
     req.header("authorization") == Some(expected.as_str())
 }
 
-pub(crate) fn route(seed: &mut JiraSeed, cloud: bool, req: &Req, rest: &str) -> Reply {
+pub(crate) fn route(
+    seed: &mut JiraSeed,
+    origin: &str,
+    cloud: bool,
+    req: &Req,
+    rest: &str,
+) -> Reply {
     let segs: Vec<&str> = rest.trim_matches('/').split('/').collect();
     match (req.method.as_str(), segs.as_slice()) {
         ("GET", ["myself"]) => Reply::json(
@@ -444,10 +467,13 @@ pub(crate) fn route(seed: &mut JiraSeed, cloud: bool, req: &Req, rest: &str) -> 
             410,
             json!({ "errorMessages": ["The requested API has been removed. Use /rest/api/3/search/jql"] }),
         ),
-        ("GET", ["search"]) => search(seed, cloud, req),
-        ("GET", ["search", "jql"]) => search_jql(seed, cloud, req),
+        ("GET", ["search"]) => search(seed, origin, cloud, req),
+        ("GET", ["search", "jql"]) => search_jql(seed, origin, cloud, req),
         ("GET", ["issue", key]) => match seed.issues.iter().find(|i| i.key == *key) {
-            Some(issue) => Reply::json(200, issue_json(issue, cloud)),
+            Some(issue) => Reply::json(
+                200,
+                issue_json(origin, issue, cloud, req.param("expand").as_deref()),
+            ),
             None => Reply::json(
                 404,
                 json!({ "errorMessages": [format!("Issue {key} does not exist")] }),
@@ -715,6 +741,7 @@ fn create_issue(seed: &mut JiraSeed, cloud: bool, req: &Req) -> Reply {
         priority: Some("Medium".into()),
         assignee: None,
         reporter: Some(seed.user.clone()),
+        user_fields: vec![],
         parent_key: None,
         description_wiki,
         description_adf,
@@ -725,7 +752,36 @@ fn create_issue(seed: &mut JiraSeed, cloud: bool, req: &Req) -> Reply {
     Reply::json(201, json!({ "id": next.to_string(), "key": key }))
 }
 
-pub(crate) fn route_agile(seed: &mut JiraSeed, cloud: bool, req: &Req, rest: &str) -> Reply {
+pub(crate) fn route_avatar(req: &Req, rest: &str) -> Reply {
+    const PNG_1X1: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let file = rest.trim_matches('/');
+    if req.method != "GET" || file.is_empty() || file == "missing.png" {
+        return Reply::json(404, json!({ "errorMessages": ["Avatar not found"] }));
+    }
+    match file {
+        "empty.png" => Reply::bytes(200, "image/png", Vec::new()),
+        "svg-as-png.png" => Reply::bytes(
+            200,
+            "image/png",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"/>".to_vec(),
+        ),
+        _ => Reply::bytes(200, "image/png", PNG_1X1.to_vec()),
+    }
+}
+
+pub(crate) fn route_agile(
+    seed: &mut JiraSeed,
+    origin: &str,
+    cloud: bool,
+    req: &Req,
+    rest: &str,
+) -> Reply {
     if seed.agile_disabled {
         return Reply::json(
             404,
@@ -864,7 +920,7 @@ pub(crate) fn route_agile(seed: &mut JiraSeed, cloud: bool, req: &Req, rest: &st
                 return Reply::json(404, json!({ "errorMessages": ["Sprint not found"] }));
             };
             let issues = issues_by_keys(seed, &sprint.issue_keys);
-            paged_issues(seed, cloud, req, &issues)
+            paged_issues(seed, origin, cloud, req, &issues)
         }
         ("GET", ["board", id, "issue"]) => {
             let Some(board) = id
@@ -887,7 +943,7 @@ pub(crate) fn route_agile(seed: &mut JiraSeed, cloud: bool, req: &Req, rest: &st
                     })
                     .collect()
             };
-            paged_issues(seed, cloud, req, &issues)
+            paged_issues(seed, origin, cloud, req, &issues)
         }
         _ => Reply::json(404, json!({ "errorMessages": ["Not found"] })),
     }
@@ -905,7 +961,13 @@ fn issues_by_keys<'a>(seed: &'a JiraSeed, keys: &[String]) -> Vec<&'a JiraIssueS
         .collect()
 }
 
-fn paged_issues(seed: &JiraSeed, cloud: bool, req: &Req, list: &[&JiraIssueSeed]) -> Reply {
+fn paged_issues(
+    seed: &JiraSeed,
+    origin: &str,
+    cloud: bool,
+    req: &Req,
+    list: &[&JiraIssueSeed],
+) -> Reply {
     let jql = req.param("jql").unwrap_or_default();
     let start_at = param_usize(req, "startAt", 0);
     let max_results = param_usize(req, "maxResults", 50);
@@ -920,7 +982,7 @@ fn paged_issues(seed: &JiraSeed, cloud: bool, req: &Req, list: &[&JiraIssueSeed]
         .into_iter()
         .skip(start_at)
         .take(max_results)
-        .map(|issue| issue_json(issue, cloud))
+        .map(|issue| issue_json(origin, issue, cloud, None))
         .collect();
     Reply::json(
         200,
@@ -932,7 +994,7 @@ fn paged_issues(seed: &JiraSeed, cloud: bool, req: &Req, list: &[&JiraIssueSeed]
         }),
     )
 }
-fn search(seed: &JiraSeed, cloud: bool, req: &Req) -> Reply {
+fn search(seed: &JiraSeed, origin: &str, cloud: bool, req: &Req) -> Reply {
     let jql = req.param("jql").unwrap_or_default();
     let start_at: usize = req
         .param("startAt")
@@ -953,7 +1015,7 @@ fn search(seed: &JiraSeed, cloud: bool, req: &Req) -> Reply {
         .into_iter()
         .skip(start_at)
         .take(max_results)
-        .map(|issue| issue_json(issue, cloud))
+        .map(|issue| issue_json(origin, issue, cloud, None))
         .collect();
     Reply::json(
         200,
@@ -966,7 +1028,7 @@ fn search(seed: &JiraSeed, cloud: bool, req: &Req) -> Reply {
     )
 }
 
-fn search_jql(seed: &JiraSeed, cloud: bool, req: &Req) -> Reply {
+fn search_jql(seed: &JiraSeed, origin: &str, cloud: bool, req: &Req) -> Reply {
     if req.param("startAt").is_some() {
         return Reply::json(
             400,
@@ -993,7 +1055,7 @@ fn search_jql(seed: &JiraSeed, cloud: bool, req: &Req) -> Reply {
         .into_iter()
         .skip(offset)
         .take(max_results)
-        .map(|issue| issue_json(issue, cloud))
+        .map(|issue| issue_json(origin, issue, cloud, None))
         .collect();
     let next_offset = offset + page.len();
     let mut body = json!({
@@ -1109,7 +1171,35 @@ fn matches_category(cat: &str, want: &str) -> bool {
     }
 }
 
-fn issue_json(issue: &JiraIssueSeed, cloud: bool) -> Value {
+fn user_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "user".into()
+    } else {
+        slug.to_string()
+    }
+}
+
+fn user_json(origin: &str, cloud: bool, name: &str) -> Value {
+    let slug = user_slug(name);
+    let prefix = if cloud { "jira-cloud" } else { "jira-dc" };
+    let url = format!("{origin}/{prefix}/avatar/{slug}.png");
+    json!({
+        "accountId": slug,
+        "displayName": name,
+        "avatarUrls": { "48x48": url, "24x24": url },
+    })
+}
+
+fn issue_json(origin: &str, issue: &JiraIssueSeed, cloud: bool, expand: Option<&str>) -> Value {
     let desc = if cloud {
         issue.description_adf.clone()
     } else {
@@ -1121,7 +1211,7 @@ fn issue_json(issue: &JiraIssueSeed, cloud: bool) -> Value {
         .map(|c| {
             json!({
                 "id": c.id,
-                "author": { "displayName": c.author },
+                "author": user_json(origin, cloud, &c.author),
                 "body": if cloud { c.body_adf.clone() } else { Value::String(c.body_wiki.clone()) },
                 "created": c.created,
             })
@@ -1137,21 +1227,54 @@ fn issue_json(issue: &JiraIssueSeed, cloud: bool) -> Value {
         },
         "issuetype": { "name": issue.issue_type },
         "priority": issue.priority.as_ref().map(|p| json!({ "name": p })),
-        "assignee": issue.assignee.as_ref().map(|a| json!({ "displayName": a })),
-        "reporter": issue.reporter.as_ref().map(|r| json!({ "displayName": r })),
+        "assignee": issue.assignee.as_ref().map(|a| user_json(origin, cloud, a)),
+        "reporter": issue.reporter.as_ref().map(|r| user_json(origin, cloud, r)),
         "project": { "key": issue.project },
         "description": desc,
         "comment": { "comments": comments },
         "updated": issue.updated,
+        "customfield_10001": 5,
     });
     if let Some(parent) = &issue.parent_key {
         fields["parent"] = json!({ "key": parent });
         fields["epic"] = json!({ "key": parent });
     }
-    json!({
+    let mut names = serde_json::Map::new();
+    names.insert("assignee".into(), json!("Assignee"));
+    names.insert("reporter".into(), json!("Reporter"));
+    names.insert("customfield_10001".into(), json!("Story Points"));
+    let mut schema = serde_json::Map::new();
+    schema.insert("customfield_10001".into(), json!({ "type": "number" }));
+    for uf in &issue.user_fields {
+        names.insert(uf.id.clone(), json!(uf.name));
+        match uf.users.as_slice() {
+            [] => {}
+            [one] => {
+                fields[&uf.id] = user_json(origin, cloud, one);
+                schema.insert(uf.id.clone(), json!({ "type": "user" }));
+            }
+            many => {
+                fields[&uf.id] = json!(
+                    many.iter()
+                        .map(|u| user_json(origin, cloud, u))
+                        .collect::<Vec<_>>()
+                );
+                schema.insert(uf.id.clone(), json!({ "type": "array", "items": "user" }));
+            }
+        }
+    }
+    let mut out = json!({
         "key": issue.key,
         "fields": fields,
-    })
+    });
+    let has_expand = |k: &str| expand.unwrap_or_default().split(',').any(|e| e.trim() == k);
+    if has_expand("names") {
+        out["names"] = Value::Object(names);
+    }
+    if has_expand("schema") {
+        out["schema"] = Value::Object(schema);
+    }
+    out
 }
 
 fn base64_encode(input: &[u8]) -> String {

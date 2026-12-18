@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use detached_core::error::Result;
-use detached_core::jira::{self, JiraAccount, JiraAccountInput};
+use detached_core::jira::{self, JiraAccount, JiraAccountInput, JiraAvatar};
 use detached_core::state::AppState;
 use detached_core::tracker::{
     self, Board, BoardData, IssueDetail, SearchPage, TrackerInfo, TrackerSource, Transition,
@@ -54,6 +54,10 @@ pub enum JiraRead {
         board: Option<Board>,
         fallback_query: String,
     },
+    Avatar {
+        source: Option<TrackerSource>,
+        url: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +71,7 @@ pub enum JiraView {
     Transitions(Vec<Transition>),
     Boards(JiraBoards),
     BoardData(Box<BoardData>),
+    Avatar(JiraAvatar),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -181,6 +186,18 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
         } => {
             let provider = open_or_default(core, ws, source.as_ref())?;
             JiraView::BoardData(Box::new(provider.board(board.as_ref(), &fallback_query)?))
+        }
+        JiraRead::Avatar { source, url } => {
+            let account_id = match source.as_ref() {
+                Some(TrackerSource::Jira { account_id }) => Some(account_id.as_str()),
+                Some(TrackerSource::Plugin { .. }) => {
+                    return Err(detached_core::error::Error::Other(
+                        "Avatars are only fetched for Jira accounts".into(),
+                    ));
+                }
+                None => None,
+            };
+            JiraView::Avatar(jira::fetch_avatar(core, account_id, &url)?)
         }
     };
     Ok(Reply::JiraRead(Box::new(view)))
