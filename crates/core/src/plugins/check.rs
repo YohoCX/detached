@@ -304,7 +304,7 @@ pub fn check(dir: &Path) -> Vec<Problem> {
             }];
         }
     };
-    let (files, links) = match store::read_capped(&canon, MAX) {
+    let (files, links) = match store::read_source(&canon, MAX) {
         Ok(read) => read,
         Err(e) => {
             return vec![Problem {
@@ -1218,7 +1218,7 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
         ));
     }
     let dir = crate::os::canonical(dir)?;
-    let (files, links) = store::read_capped(&dir, MAX)?;
+    let (files, links) = store::read_source(&dir, MAX)?;
     let m = manifest(&files, &links)?;
     let mcp_def = m
         .mcp

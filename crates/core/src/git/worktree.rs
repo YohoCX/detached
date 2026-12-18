@@ -696,7 +696,7 @@ pub(crate) fn remove_with_provider(
     }
     if !force && !preview.clean() {
         return Err(Error::DirtyWorktree(format!(
-            "{} has changes or submodules. Remove anyway discards them.",
+            "{} has changes, submodules or ignored repositories. Remove anyway discards them.",
             path.display()
         )));
     }
@@ -777,6 +777,9 @@ pub struct Cleanup {
     pub changes: usize,
     pub untracked: usize,
     pub ignored: Vec<String>,
+    /// Ignored entries that are git repositories: a removal would delete their history.
+    #[serde(default)]
+    pub ignored_repos: Vec<String>,
     pub submodules: bool,
     pub locked: bool,
     pub detached: bool,
@@ -795,6 +798,7 @@ impl Cleanup {
         !self.locked
             && !self.detached
             && !self.submodules
+            && self.ignored_repos.is_empty()
             && self.changes == 0
             && self.untracked == 0
     }
@@ -868,10 +872,16 @@ pub(crate) fn cleanup_with_provider(
         provider = r.provider;
         r.teardown
     });
+    let ignored = ignored_paths(&env, path)?;
+    let ignored_repos = (ignored.iter())
+        .filter(|entry| path.join(entry).join(".git").exists())
+        .cloned()
+        .collect();
     Ok(Cleanup {
         changes: changes.len(),
         untracked: untracked.len(),
-        ignored: ignored_paths(&env, path)?,
+        ignored,
+        ignored_repos,
         submodules: git.join("modules").is_dir(),
         locked: git.join("locked").exists(),
         detached: out(&env, path, &["branch", "--show-current"], Kind::Read)?

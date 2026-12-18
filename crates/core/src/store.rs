@@ -501,21 +501,27 @@ pub(crate) fn no_links(path: &Path) -> Result<()> {
 
 /// The files and links under `path`; a link that leads out of it is refused unless `out`.
 pub(crate) fn read(path: &Path, out: bool) -> Result<(Files, Links)> {
-    walk_all(path, out, None)
+    walk_all(path, out, None, false)
 }
 
-/// `read` of a folder without its root `.git` or git-ignored paths, refused past `max` bytes.
+/// `read` of a folder without its root `.git`, refused past `max` bytes of files.
 pub(crate) fn read_capped(path: &Path, max: u64) -> Result<(Files, Links)> {
-    walk_all(path, false, Some(max))
+    walk_all(path, false, Some(max), false)
 }
 
-fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> {
+/// `read_capped` of a local source folder, also without the paths its git ignore files list.
+pub(crate) fn read_source(path: &Path, max: u64) -> Result<(Files, Links)> {
+    walk_all(path, false, Some(max), true)
+}
+
+fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result<(Files, Links)> {
     #[derive(Default)]
     struct Walk {
         files: Files,
         links: Links,
         total: u64,
         subfolders: BTreeMap<String, u64>,
+        unignored: bool,
         ignores: Vec<Gitignore>,
     }
 
@@ -529,6 +535,10 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> 
     }
 
     fn walk(root: &Path, path: &Path, out: bool, cap: Option<u64>, all: &mut Walk) -> Result<()> {
+        // Past the cap the walk only unwinds: the error names the subfolders seen so far.
+        if cap.is_some_and(|max| all.total > max) {
+            return Ok(());
+        }
         let meta = fs::symlink_metadata(path)?;
         let rel = path.strip_prefix(root).unwrap_or(path).to_path_buf();
         if cap.is_some()
@@ -537,9 +547,8 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> 
         {
             return Ok(());
         }
-        let over = cap.is_some_and(|max| all.total > max);
         if meta.is_dir() {
-            let pushed = cap.is_some() && {
+            let pushed = all.unignored && {
                 let gi = path.join(".gitignore");
                 if fs::symlink_metadata(&gi).is_ok_and(|m| m.is_file()) {
                     all.ignores.push(Gitignore::new(gi).0);
@@ -569,15 +578,10 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> 
                         .or_default() += len;
                 }
             }
-            if cap.is_some_and(|max| all.total > max) {
-                all.files.clear();
-            } else {
+            if !cap.is_some_and(|max| all.total > max) {
                 all.files.insert(rel, fs::read(path)?);
             }
         } else if meta.is_symlink() {
-            if over {
-                return Ok(());
-            }
             let target = fs::read_link(path)?;
             let inside = path.canonicalize().is_ok_and(|p| p.starts_with(root));
             // Only `..`s up to the root, then names: any other path may resolve elsewhere once the
@@ -593,7 +597,7 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> 
                 ));
             }
             all.links.insert(rel, target);
-        } else if !over {
+        } else {
             return Err(Error::Other("Items cannot contain special files".into()));
         }
         Ok(())
@@ -601,8 +605,11 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> 
 
     no_links(path)?;
     let root = path.canonicalize()?;
-    let mut all = Walk::default();
-    if cap.is_some() {
+    let mut all = Walk {
+        unignored,
+        ..Walk::default()
+    };
+    if unignored {
         let exclude = root.join(".git").join("info").join("exclude");
         if fs::symlink_metadata(&exclude).is_ok_and(|m| m.is_file()) {
             let mut b = GitignoreBuilder::new(&root);

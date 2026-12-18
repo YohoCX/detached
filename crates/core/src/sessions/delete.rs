@@ -52,6 +52,8 @@ fn dirty(c: &worktree::Cleanup) -> String {
         "detached HEAD".into()
     } else if c.submodules {
         "has submodules".into()
+    } else if !c.ignored_repos.is_empty() {
+        format!("ignored repositories ({})", c.ignored_repos.join(", "))
     } else if c.ignored.is_empty() {
         format!("{} changed files", c.changes + c.untracked)
     } else {

@@ -24,8 +24,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
   `Recipe`; an error while it is not accepted. `Recipe`: `base`, `copies`, `install`, `teardown`.
 - `preview(…)` → `Preview { path, decision, recipe, bases, new_branch }`; `check_branch`.
 - `create(state, repo, main, folder, branch, base, cancel, progress)` → the new path.
-- `cleanup(state, repo, path)` → `Cleanup` (changes, untracked, ignored, submodules, locked,
-  detached, teardown); `clean()`.
+- `cleanup(state, repo, path)` → `Cleanup` (changes, untracked, ignored, ignored_repos, submodules,
+  locked, detached, teardown); `clean()`.
 - `remove(state, repo, path, force, expected, cancel, progress)`; the branch stays.
 - `cancelled(cancel)`: the `Error::Cancelled` check other modules reuse.
 - Crate: `prepare`, `add`, `finish` with `Steps` (the session's record hook), `generation` /
@@ -47,7 +47,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
    with the login env, its lines to `progress`, the last 20 in the error.
 9. `create` turns a `finish` error into "<path> is created, but: …": the worktree stays.
 10. `cleanup`: the path must be a linked worktree (`.git` is a file, git dir ≠ common dir) of the
-    same common dir; it counts changes, untracked and ignored files, `modules/`, `locked`.
+    same common dir; it counts changes, untracked and ignored files, `modules/`, `locked`. An
+    ignored entry holding a `.git` is an ignored repo: `clean()` refuses it, as removal deletes it.
 11. `remove` refuses a different registration (git dir or generation vs `expected`), a detached
     HEAD or a lock always, and anything not `clean()` without `force`.
 12. Teardown runs in the worktree; a failure stops removal unless `force`, and a provider's always.

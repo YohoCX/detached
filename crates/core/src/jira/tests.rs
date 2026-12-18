@@ -917,3 +917,36 @@ fn avatar_sniffing_and_url_resolution() {
         Some("https://jira.example.com/secure/useravatar")
     );
 }
+
+#[test]
+fn credentials_go_only_under_the_base_url() {
+    let base = "https://corp.example/jira/";
+    assert!(under_base(
+        "https://corp.example/jira/secure/useravatar?id=1",
+        base
+    ));
+    assert!(under_base("https://corp.example:443/jira", base));
+    assert!(!under_base(
+        "https://corp.example/other-app/avatar.png",
+        base
+    ));
+    assert!(!under_base("https://corp.example/jira-other/a.png", base));
+    assert!(!under_base(
+        "https://corp.example/jira/../other-app/a.png",
+        base
+    ));
+    assert!(!under_base(
+        "https://corp.example/jira/%2E%2E/other-app/a.png",
+        base
+    ));
+    assert!(!under_base(
+        "https://corp.example/jira/..;/other-app/a.png",
+        base
+    ));
+    assert!(!under_base("http://corp.example/jira/a.png", base));
+    assert!(!under_base("https://evil.example/jira/a.png", base));
+    assert!(under_base(
+        "https://x.atlassian.net/secure/a.png",
+        "https://x.atlassian.net"
+    ));
+}

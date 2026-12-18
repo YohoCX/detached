@@ -695,6 +695,35 @@ mod tests {
     }
 
     #[test]
+    fn a_catalog_install_keeps_files_its_gitignore_lists() {
+        let sb = Sandbox::new();
+        let f = Fixture::new();
+        let toml = sample_toml("built", "0.1.0");
+        let entry = f.entry(
+            "built",
+            "Built",
+            "Built plugin",
+            "0.1.0",
+            &[
+                ("plugin.toml", toml.as_bytes()),
+                (".gitignore", b"dist/\n"),
+                ("dist/run.js", b"run"),
+            ],
+        );
+        f.publish(1, &[entry]);
+        fetch(&f.url(), &f.key, &sb.state.data_dir).unwrap();
+        let p = install(
+            &sb.state,
+            &Scope::Global,
+            "built",
+            &Version::new(0, 1, 0),
+            &Cancel::default(),
+        )
+        .unwrap();
+        assert!(p.dir.join("dist").join("run.js").is_file());
+    }
+
+    #[test]
     fn prebuilt_binary_is_downloaded_verified_and_reverified_before_spawn() {
         let sb = Sandbox::new();
         let f = Fixture::new();

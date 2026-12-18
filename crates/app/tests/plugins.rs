@@ -2387,3 +2387,26 @@ fn broken_plugin_offers_remove_and_open_only_and_keyless_catalog_is_muted(cx: &m
     });
     assert!(app.find("plugins.catalog.error").is_none());
 }
+
+#[gpui_kit::test]
+fn a_broken_plugin_with_a_source_keeps_its_update_actions(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let plugins = sb.path("config/plugins");
+        for id in ["from-git", "from-folder", "by-hand"] {
+            fs::create_dir_all(plugins.join(id)).unwrap();
+            fs::write(plugins.join(id).join("plugin.toml"), "not valid toml =").unwrap();
+        }
+        let git = json!({"url": "https://example.invalid/p.git", "rev": "v1", "commit": "abc"});
+        let global = json!({"from-git": {"source": git}, "from-folder": {"source": "/src/p"}});
+        sb.state
+            .set_block(detached_core::plugins::BLOCK, json!({ "global": global }))
+            .unwrap();
+    });
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| cx.find("plugins.remove.by-hand").is_some());
+    assert!(app.find("plugins.check.from-git").is_some());
+    assert!(app.find("plugins.update.from-folder").is_some());
+    assert!(app.find("plugins.update.by-hand").is_none());
+    assert!(app.find("plugins.disable.from-git").is_none());
+}

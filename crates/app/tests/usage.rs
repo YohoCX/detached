@@ -300,3 +300,43 @@ fn settings_lists_seen_models_with_builtin_prices_and_overrides_change_report_co
             .is_some_and(|e| e.value() == Some(""))
     });
 }
+
+#[gpui_kit::test]
+fn an_alias_row_shows_the_override_of_its_base_id(cx: &mut TestAppContext) {
+    let now = detached_core::os::now_ms() as i64;
+    let mut app = open_app_with(cx, |sb| {
+        let store = Store::open_global(&sb.state).unwrap();
+        for model in ["claude-opus-5-5", "opus"] {
+            let mut turn = seed_turn(model, "claude", now, 1_000, 100, None);
+            turn.metrics.model = Some(model.into());
+            store.save_turn(&turn).unwrap();
+        }
+        let rate = detached_core::usage::ModelPrice {
+            input: 3.0,
+            output: 4.0,
+            cache_read: 0.5,
+            cache_write: 0.5,
+        };
+        let models = [("claude-opus-5-5".to_string(), rate)].into();
+        (sb.state)
+            .set_usage_pricing(detached_core::usage::Pricing { models })
+            .unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.update(detached_app::usage::open_screen);
+    wait_until(&mut app, |app| app.find("usage.pricing").is_some());
+    app.click("usage.pricing");
+    wait_until(&mut app, |app| {
+        label(app, ("usage.price.row", 1usize)).as_deref() == Some("opus")
+    });
+    let desc = app
+        .find(("usage.price.row", 1usize))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        desc.contains("in $3.00") && desc.contains("overridden (claude-opus-5-5)"),
+        "{desc}"
+    );
+}

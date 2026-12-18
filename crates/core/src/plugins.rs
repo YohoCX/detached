@@ -465,6 +465,9 @@ pub struct Plugin {
     /// Installed or updated from the signed catalog.
     #[serde(default)]
     pub from_catalog: bool,
+    /// Its entry records the folder, Git repo or catalog it was installed from.
+    #[serde(default)]
+    pub has_source: bool,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
 }
@@ -567,6 +570,16 @@ pub(crate) struct Block {
 pub(crate) enum Source {
     Folder(String),
     Git(GitSource),
+}
+
+impl Source {
+    /// The plugin's files at `from`: a folder on this machine ships without the paths its git ignores.
+    fn read(&self, from: &Path) -> Result<(Files, Links)> {
+        match self {
+            Source::Folder(s) if s != catalog::CATALOG_SOURCE => store::read_source(from, MAX),
+            _ => store::read_capped(from, MAX),
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -807,7 +820,7 @@ pub(crate) fn install_from(
     source: Source,
 ) -> Result<Plugin> {
     let from = from.canonicalize()?;
-    let (files, links) = store::read_capped(&from, MAX)?;
+    let (files, links) = source.read(&from)?;
     let m = manifest(&files, &links)?;
     let settings = crate::sessions::lock(state)?;
     let root = root(state, scope)?;
@@ -836,7 +849,7 @@ pub(crate) fn install_from(
 pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     let root = root(state, scope)?;
     let from = crate::os::canonical(from)?;
-    let (files, links) = store::read_capped(&from, MAX)?;
+    let (files, links) = store::read_source(&from, MAX)?;
     let m = manifest(&files, &links)?;
     let hash = store::hash(&files, &links);
     if root.join(&m.id).try_exists()? {
@@ -884,6 +897,7 @@ pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
         git: None,
         dev: true,
         from_catalog: false,
+        has_source: false,
         settings: BTreeMap::new(),
     })
 }
@@ -949,6 +963,7 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
                         git: None,
                         dev: true,
                         from_catalog: false,
+                        has_source: false,
                         settings: prev.settings,
                     };
                     match mcp::test(state, &plugin, &Cancel::default()) {
@@ -999,7 +1014,7 @@ pub(crate) fn replace_from(
     }
     let dir = home(state, p)?;
     let from = from.canonicalize()?;
-    let (files, links) = store::read_capped(&from, MAX)?;
+    let (files, links) = source.read(&from)?;
     if manifest(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
@@ -1781,12 +1796,13 @@ fn dev_plugin(scope: &Scope, id: &str, entry: &DevEntry) -> Plugin {
         git: None,
         dev: true,
         from_catalog: false,
+        has_source: false,
         settings: entry.settings.clone(),
     }
 }
 
 fn load_dev(dir: &Path, expected_id: &str) -> Result<(Manifest, String)> {
-    let (files, links) = store::read_capped(dir, MAX)?;
+    let (files, links) = store::read_source(dir, MAX)?;
     let m = manifest(&files, &links)?;
     if m.id != expected_id {
         return Err(other(format!(
@@ -1830,6 +1846,7 @@ fn plugin(state: &AppState, scope: &Scope, root: &Path, name: &str) -> Plugin {
         },
         dev: false,
         from_catalog: matches!(&entry.source, Some(Source::Folder(s)) if s == catalog::CATALOG_SOURCE),
+        has_source: entry.source.is_some(),
         settings: setting_values(&entry.settings),
     }
 }
@@ -4387,11 +4404,27 @@ source = ["pg-dev", "env", "--values"]
     }
 
     #[test]
+    fn an_installed_plugin_hashes_its_ignored_files_too() {
+        let sb = sandbox();
+        let tab = "[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"pg-dev\", \"env\"]\n";
+        let src = folder(&sb, "kept", tab);
+        put(&src.join(".gitignore"), "dist/\n");
+        let p = ready(&sb, &src);
+        assert_eq!(p.state, State::On);
+        put(&p.dir.join("dist/run.js"), "changed");
+        assert_eq!(
+            find(&sb, None, &Scope::Global, "kept").state,
+            State::Consent
+        );
+    }
+
+    #[test]
     fn over_cap_error_names_the_three_biggest_subfolders() {
         let sb = sandbox();
         let heavy = folder(&sb, "heavy", "");
+        // Any order of the walk sees assets, vendor and dist before the total passes 8 MB.
         for (rel, len) in [
-            ("assets/a.bin", 5 << 20),
+            ("assets/a.bin", 4 << 20),
             ("vendor/v.bin", 3 << 20),
             ("dist/d.bin", 1 << 20),
             ("tiny/t.bin", 128 << 10),
@@ -4402,9 +4435,25 @@ source = ["pg-dev", "env", "--values"]
         }
         let msg = err(install(&sb.state, &heavy, &Scope::Global));
         assert!(msg.contains("more than 8 MB"), "{msg}");
-        assert!(msg.contains("assets: 5.0 MB"), "{msg}");
+        assert!(msg.contains("assets: 4.0 MB"), "{msg}");
         assert!(msg.contains("vendor: 3.0 MB"), "{msg}");
         assert!(msg.contains("dist: 1.0 MB"), "{msg}");
         assert!(!msg.contains("tiny"), "{msg}");
+    }
+
+    #[test]
+    fn the_size_cap_stops_the_walk() {
+        let sb = sandbox();
+        let heavy = folder(&sb, "huge", "");
+        for dir in ["a", "b"] {
+            fs::create_dir_all(heavy.join(dir)).unwrap();
+            fs::write(heavy.join(dir).join("big.bin"), vec![0u8; MAX as usize + 1]).unwrap();
+        }
+        let msg = err(install(&sb.state, &heavy, &Scope::Global));
+        assert!(msg.contains("more than 8 MB"), "{msg}");
+        assert!(
+            msg.contains("a: 8.0 MB") != msg.contains("b: 8.0 MB"),
+            "{msg}"
+        );
     }
 }

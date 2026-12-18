@@ -499,7 +499,7 @@ impl Client {
                 .method("GET")
                 .uri(&current)
                 .header("Accept", "image/*");
-            if same_origin(&current, &self.account.base_url) {
+            if under_base(&current, &self.account.base_url) {
                 req = req.header("Authorization", &self.auth);
             }
             let req = req
@@ -1526,8 +1526,22 @@ fn url_origin(url: &str) -> Option<(String, String, Option<u16>)> {
     Some((scheme, host, port))
 }
 
-fn same_origin(a: &str, b: &str) -> bool {
-    url_origin(a).is_some_and(|oa| url_origin(b) == Some(oa))
+/// Whether `url` is on `base`'s origin and under its path: only there may Jira's credentials go.
+fn under_base(url: &str, base: &str) -> bool {
+    let path = |u: &str| {
+        let uri: ureq::http::Uri = u.parse().ok()?;
+        Some(uri.path().trim_end_matches('/').to_string())
+    };
+    let (Some(p), Some(b)) = (path(url), path(base)) else {
+        return false;
+    };
+    url_origin(url).is_some_and(|o| url_origin(base) == Some(o))
+        && !(p.split('/')).any(|s| {
+            // Tomcat resolves `..;x` and path parameters, so neither may pass for a plain name.
+            let s = s.to_ascii_lowercase();
+            s.starts_with("..") || s.contains(';') || s.contains("%2e") || s.contains("%3b")
+        })
+        && (p == b || p.starts_with(&format!("{b}/")))
 }
 
 fn allowed_avatar_url(url: &str) -> bool {

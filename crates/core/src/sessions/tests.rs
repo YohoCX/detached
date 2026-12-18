@@ -1001,6 +1001,51 @@ fn ignored_only_members_are_clean_and_removed_without_force() {
 }
 
 #[test]
+fn an_ignored_nested_repository_keeps_the_worktree_unless_forced() {
+    let (sb, ws, repo, _) = setup();
+    sb.commit(&repo, ".gitignore", "third_party/lib/\n", "ignore");
+    let req = request(&repo, "feature/nested", None);
+    let set = begin(
+        &sb.state,
+        &ws,
+        "Nested",
+        &req.branch,
+        std::slice::from_ref(&req),
+    )
+    .unwrap();
+    let cancel = crate::state::Cancel::default();
+    let set = provision(&sb.state, job(&ws, &set.id, &req.repo, &cancel), None).unwrap();
+    let path = PathBuf::from(&set.members[0].path);
+    let lib = path.join("third_party").join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    sb.git(&lib, &["init", "-q"]);
+    archive(&sb.state, &ws, &set.id).unwrap();
+    let rows = cleanup_preview(&sb.state, &ws, &set.id).unwrap();
+    let preview = rows[0].1.as_ref().unwrap();
+    assert_eq!(preview.ignored_repos, ["third_party/lib/"]);
+    assert!(!preview.clean());
+    let plan = delete_preview(&sb.state, &ws, std::slice::from_ref(&set.id))
+        .unwrap()
+        .remove(0);
+    assert!(matches!(&plan.rows[0].tree, Tree::Kept(why) if why.contains("third_party/lib/")));
+    let kept = remove(
+        &sb.state,
+        job(&ws, &set.id, &req.repo, &cancel),
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(
+        kept.members[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("ignored repositories")
+    );
+    assert!(lib.join(".git").exists());
+}
+
+#[test]
 fn two_instances_cannot_provision_the_same_path_under_different_sessions() {
     let (sb, ws, repo, _) = setup();
     let stale = AppState::new(

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    MAX, Plugin, Scope, Source, entry, home, inside, install_from, manifest, other, plugin,
+    MAX, Plugin, Scope, Source, State, entry, home, inside, install_from, manifest, other, plugin,
     replace_from, root,
 };
 use crate::error::{Error, Result};
@@ -160,7 +160,11 @@ pub fn check_git_update(
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
     let files_changed = store::hash(&new_files, &new_links) != p.hash;
-    let (old_files, _) = store::read_capped(&home(state, p)?, MAX)?;
+    // A broken install diffs against nothing, so its update can still repair it.
+    let old_files = match p.state {
+        State::Broken(_) => Files::new(),
+        _ => store::read_capped(&home(state, p)?, MAX)?.0,
+    };
     let diff = diff_plugin(&old_files, &new_files)?;
     Ok(Some(GitUpdate {
         current_rev: git.rev,
@@ -563,7 +567,11 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
 }
 
 fn diff_plugin(old_files: &Files, new_files: &Files) -> Result<ManifestDiff> {
-    let old = parse_table(old_files)?;
+    let old = if old_files.is_empty() {
+        toml::Table::new()
+    } else {
+        parse_table(old_files)?
+    };
     let new = parse_table(new_files)?;
     let str_field = |t: &toml::Table, k: &str| {
         t.get(k)
@@ -801,7 +809,7 @@ fn diff_skills(
 mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
-    use crate::plugins::{BLOCK, Cmd, State, accept, list, set_on, spec};
+    use crate::plugins::{BLOCK, Cmd, accept, list, set_on, spec};
     use serde_json::{Value, json};
 
     fn put(path: &Path, text: &str) {
@@ -952,6 +960,82 @@ mod tests {
         accept(&sb.state, &updated).unwrap();
         let accepted = list(&sb.state, None).unwrap().pop().unwrap();
         assert_eq!(accepted.state, State::On);
+    }
+
+    #[test]
+    fn a_git_install_keeps_tracked_files_its_gitignore_lists() {
+        let sb = Sandbox::new();
+        let (bare, work) = bare_repo(&sb, "built");
+        put(
+            &work.join("plugin.toml"),
+            &plugin_toml("built", "0.1.0", "echo []"),
+        );
+        put(&work.join(".gitignore"), "dist/\n");
+        put(&work.join("dist/run.js"), "run");
+        sb.git(&work, &["add", "-f", "dist/run.js"]);
+        commit_all(&sb, &work, "v0.1.0");
+        let url = bare.display().to_string();
+        let p = install_git(
+            &sb.state,
+            &url,
+            "main",
+            None,
+            &Scope::Global,
+            &Cancel::default(),
+        )
+        .unwrap();
+        assert!(p.dir.join("dist").join("run.js").is_file());
+    }
+
+    #[test]
+    fn a_broken_git_install_repairs_through_its_update() {
+        let sb = Sandbox::new();
+        let (bare, work) = bare_repo(&sb, "fixme");
+        put(
+            &work.join("plugin.toml"),
+            &plugin_toml("fixme", "0.1.0", "echo []"),
+        );
+        commit_all(&sb, &work, "v0.1.0");
+        tag(&sb, &work, "v0.1.0");
+        let url = bare.display().to_string();
+        let p = install_git(
+            &sb.state,
+            &url,
+            "v0.1.0",
+            None,
+            &Scope::Global,
+            &Cancel::default(),
+        )
+        .unwrap();
+        put(&p.dir.join("plugin.toml"), "not = [toml");
+        let broken = list(&sb.state, None).unwrap().pop().unwrap();
+        assert!(matches!(broken.state, State::Broken(_)));
+
+        put(
+            &work.join("plugin.toml"),
+            &plugin_toml("fixme", "0.2.0", "echo []"),
+        );
+        commit_all(&sb, &work, "v0.2.0");
+        tag(&sb, &work, "v0.2.0");
+        let upd = check_git_update(&sb.state, &broken, &Cancel::default())
+            .unwrap()
+            .expect("update available");
+        assert_eq!(upd.diff.new_version, "0.2.0");
+        update_git(
+            &sb.state,
+            &broken,
+            &upd.next_rev,
+            Some(&upd.next_commit),
+            &Cancel::default(),
+        )
+        .unwrap();
+        let fixed = list(&sb.state, None).unwrap().pop().unwrap();
+        assert!(
+            !matches!(fixed.state, State::Broken(_)),
+            "{:?}",
+            fixed.state
+        );
+        assert_eq!(fixed.manifest.version, "0.2.0");
     }
 
     #[test]

@@ -360,12 +360,11 @@ impl Render for Page {
                 let overridden = self.pricing.models.get(&model).copied();
                 let desc = SharedString::from(match (overridden, builtin) {
                     (Some(p), _) => format!("{} · overridden", fmt_price_line(p)),
-                    (None, Some(b)) if b.id == model => {
-                        format!("{} · built-in", fmt_price_line(b.base))
-                    }
-                    (None, Some(b)) => {
-                        format!("{} · built-in ({})", fmt_price_line(b.base), b.id)
-                    }
+                    (None, Some(b)) => match self.pricing.models.get(b.id) {
+                        Some(p) => format!("{} · overridden ({})", fmt_price_line(*p), b.id),
+                        None if b.id == model => format!("{} · built-in", fmt_price_line(b.base)),
+                        None => format!("{} · built-in ({})", fmt_price_line(b.base), b.id),
+                    },
                     (None, None) => "Unpriced · no built-in price".into(),
                 });
                 let title =

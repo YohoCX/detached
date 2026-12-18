@@ -680,7 +680,17 @@ pub fn pick_repo(cx: &mut VisualTestContext, picker: &'static str, label: &str) 
 /// on a loaded machine, whose load average shows a burst only a minute late.
 #[track_caller]
 pub fn wait_until(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
-    wait_for(cx, Duration::from_secs(30), done);
+    wait_for(cx, Duration::from_secs(30), done, |_| String::new());
+}
+
+/// `wait_until` whose timeout also prints `why`: the state the wait saw last.
+#[track_caller]
+pub fn wait_until_or(
+    cx: &mut VisualTestContext,
+    done: impl FnMut(&mut VisualTestContext) -> bool,
+    why: impl FnMut(&mut VisualTestContext) -> String,
+) {
+    wait_for(cx, Duration::from_secs(30), done, why);
 }
 
 pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
@@ -757,7 +767,7 @@ pub fn approve_mission_fixture(cx: &mut TestApp, acts: &[serde_json::Value]) {
 /// `wait_until` for what the OS's file events deliver, which a loaded machine can hold back.
 #[track_caller]
 pub fn wait_watched(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
-    wait_for(cx, Duration::from_secs(60), done);
+    wait_for(cx, Duration::from_secs(60), done, |_| String::new());
 }
 
 #[track_caller]
@@ -765,6 +775,7 @@ fn wait_for(
     cx: &mut VisualTestContext,
     limit: Duration,
     mut done: impl FnMut(&mut VisualTestContext) -> bool,
+    mut why: impl FnMut(&mut VisualTestContext) -> String,
 ) {
     cx.executor().allow_parking();
     // The executor's clock follows real time while it parks, and a test can move it on.
@@ -772,10 +783,10 @@ fn wait_for(
     while !done(cx) {
         let waited = cx.executor().now() - start;
         let scaled = detached_core::testutil::scaled(limit);
-        assert!(
-            waited < scaled,
-            "wait_until timed out after {limit:?} ({scaled:?})"
-        );
+        if waited >= scaled {
+            let why = why(cx);
+            panic!("wait_until timed out after {limit:?} ({scaled:?}) {why}");
+        }
         let tick = cx.executor().timer(Duration::from_millis(10));
         cx.foreground_executor().block_test(tick);
     }

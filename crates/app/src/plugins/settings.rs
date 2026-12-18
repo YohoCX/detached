@@ -1624,6 +1624,8 @@ impl Page {
                     )
                     .into_any_element(),
                 );
+            }
+            if !broken || p.has_source {
                 if p.git.is_some() {
                     let p_check = p.clone();
                     actions.push(

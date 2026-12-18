@@ -856,7 +856,7 @@ fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result
         let clean = preview.clean();
         if !force && !clean {
             return Err(Error::DirtyWorktree(format!(
-                "{} has uncommitted or untracked changes. Commit or stash them, or call finish_session with force: true to discard them.",
+                "{} has uncommitted or untracked changes or ignored repositories. Commit or stash them, or call finish_session with force: true to discard them.",
                 m.path
             )));
         }

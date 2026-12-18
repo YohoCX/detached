@@ -1249,14 +1249,24 @@ pub(in crate::sessions) fn cleanup_text(p: &Cleanup) -> String {
     if p.submodules {
         parts.push("has submodules".into());
     }
+    if !p.ignored_repos.is_empty() {
+        parts.push(format!(
+            "ignored repositories ({})",
+            p.ignored_repos.join(", ")
+        ));
+    }
     if parts.is_empty() {
         parts.push("clean".into());
     }
-    if !p.ignored.is_empty() {
-        let n = p.ignored.len();
+    let ignored: Vec<&str> = (p.ignored.iter())
+        .filter(|e| !p.ignored_repos.contains(e))
+        .map(String::as_str)
+        .collect();
+    if !ignored.is_empty() {
+        let n = ignored.len();
         let unit = if n == 1 { "path" } else { "paths" };
         if n <= 3 {
-            parts.push(format!("{n} ignored {unit} ({})", p.ignored.join(", ")));
+            parts.push(format!("{n} ignored {unit} ({})", ignored.join(", ")));
         } else {
             parts.push(format!("{n} ignored {unit}"));
         }

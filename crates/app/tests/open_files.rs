@@ -4,7 +4,7 @@ use crate::common::*;
 use detached_app::{actions, dock, files, shell};
 use detached_core::os::canonical;
 use detached_core::sessions;
-use gpui_kit::base::test_support::texts;
+use gpui_kit::base::test_support::{snapshots, texts};
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
 use kernel::doc::Doc;
@@ -22,6 +22,19 @@ fn editor(cx: &mut VisualTestContext) -> Option<ElementSnapshot> {
 
 fn editor_text(cx: &mut VisualTestContext) -> Option<String> {
     editor(cx)?.value().map(String::from)
+}
+
+/// What a focus wait saw: the editor's (value, focused), the shown document, the focused element.
+fn focus(cx: &mut VisualTestContext) -> String {
+    let editor = editor(cx).map(|e| (e.value().map(String::from), e.focused()));
+    let shown = cx.workspace(|w, _| format!("{:?}", w.shown()));
+    let focused = cx.update(|w, _| {
+        (snapshots(w).into_iter())
+            .filter(|e| e.focused() == Some(true))
+            .map(|e| e.path().to_vec())
+            .max_by_key(Vec::len)
+    });
+    format!("editor {editor:?}, shown {shown}, focused {focused:?}")
 }
 
 fn open(cx: &mut VisualTestContext, file: &Path) {
@@ -342,9 +355,11 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
         open(app, path);
         wait_until(app, |cx| editor_text(cx).as_deref() == Some(initial));
         app.input("X");
-        wait_until(app, |cx| {
-            editor_text(cx).as_deref() == Some(&format!("X{initial}"))
-        });
+        wait_until_or(
+            app,
+            |cx| editor_text(cx).as_deref() == Some(&format!("X{initial}")),
+            focus,
+        );
     }
     let confirm = |cx: &mut VisualTestContext| {
         assert!(!cx.simulate_close());
@@ -374,11 +389,13 @@ fn closing_two_config_files_identifies_both_repositories_and_keeps_the_failed_dr
     assert_eq!(std::fs::read_to_string(&web).unwrap(), "external");
 
     open(app, &api);
-    wait_until(app, |cx| {
-        editor(cx).is_some_and(|e| e.focused() == Some(true) && e.value() == Some("Xapi"))
-    });
+    wait_until_or(
+        app,
+        |cx| editor(cx).is_some_and(|e| e.focused() == Some(true) && e.value() == Some("Xapi")),
+        focus,
+    );
     app.input("Y");
-    wait_until(app, |cx| editor_text(cx).as_deref() == Some("YXapi"));
+    wait_until_or(app, |cx| editor_text(cx).as_deref() == Some("YXapi"), focus);
     confirm(app);
     app.simulate_prompt_answer("Discard 2 files");
     wait_until(app, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
@@ -614,14 +631,18 @@ fn closing_second_editor_returns_keyboard_to_first_editor(cx: &mut TestAppContex
     cx.update(|w, cx| w.click_at("shell.center", e.bounds().center() - editor_origin, cx));
     assert_eq!(editor(cx).unwrap().focused(), Some(true));
     open(cx, &second);
-    wait_until(cx, |cx| {
-        editor_text(cx).as_deref() == Some("second local test file")
-    });
+    wait_until_or(
+        cx,
+        |cx| editor_text(cx).as_deref() == Some("second local test file"),
+        focus,
+    );
     assert_eq!(editor(cx).unwrap().focused(), Some(true));
     cx.press("secondary-w");
-    wait_until(cx, |cx| {
-        editor_text(cx).as_deref() == Some("first local test file")
-    });
+    wait_until_or(
+        cx,
+        |cx| editor_text(cx).as_deref() == Some("first local test file"),
+        focus,
+    );
     cx.input("typed after closing the neighboring editor");
     let first_editor = editor(cx).unwrap();
     println!(
@@ -666,12 +687,18 @@ fn closing_repository_file_tab_returns_keyboard_to_previous_editor(cx: &mut Test
     });
     cx.update(|w, cx| w.double_click("doc.file.alpha.txt", cx));
     open(cx, "beta.txt");
-    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("beta contents"));
+    wait_until_or(
+        cx,
+        |cx| editor_text(cx).as_deref() == Some("beta contents"),
+        focus,
+    );
     assert_eq!(editor(cx).unwrap().focused(), Some(true));
     cx.press("secondary-w");
-    wait_until(cx, |cx| {
-        editor_text(cx).as_deref() == Some("alpha contents")
-    });
+    wait_until_or(
+        cx,
+        |cx| editor_text(cx).as_deref() == Some("alpha contents"),
+        focus,
+    );
     cx.input("editing the previous repository file");
     assert!(
         editor_text(cx).is_some_and(|value| value.contains("editing the previous repository file"))

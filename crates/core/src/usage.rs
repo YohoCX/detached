@@ -203,7 +203,11 @@ impl Pricing {
         if let Some(&price) = self.models.get(model) {
             return Some(price);
         }
-        lookup_builtin(model).map(|b| b.price_for_prompt(prompt_tokens))
+        let builtin = lookup_builtin(model)?;
+        Some(match self.models.get(builtin.id) {
+            Some(&price) => price,
+            None => builtin.price_for_prompt(prompt_tokens),
+        })
     }
 
     pub fn estimate(&self, metrics: &Metrics) -> Option<f64> {
@@ -1212,6 +1216,26 @@ mod tests {
                 .input,
             8.0
         );
+    }
+
+    #[test]
+    fn an_override_of_a_base_id_prices_its_aliases_and_suffixed_ids() {
+        let rate = mp(1.0, 2.0, 0.5, 0.25);
+        let pricing = Pricing {
+            models: BTreeMap::from([("claude-opus-5-5".to_string(), rate)]),
+        };
+        for model in ["opus", "claude-opus-5-5-20261101", "claude-opus-5-5[1m]"] {
+            assert_eq!(
+                pricing.price_for(model, Some(1_000_000)),
+                Some(rate),
+                "{model}"
+            );
+        }
+        let own = mp(9.0, 9.0, 9.0, 9.0);
+        let pricing = Pricing {
+            models: BTreeMap::from([("claude-opus-5-5".to_string(), rate), ("opus".into(), own)]),
+        };
+        assert_eq!(pricing.price_for("opus", None), Some(own));
     }
 
     #[test]
