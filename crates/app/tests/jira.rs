@@ -1224,3 +1224,73 @@ fn jira_board_wheel_scrolls_one_axis_at_a_time(cx: &mut TestAppContext) {
         "horizontal wheel must not scroll column vertically: {card_y1:?} -> {card_y2:?}"
     );
 }
+
+#[gpui_kit::test]
+fn wiki_table_renders_and_comment_dates_parse_offsets_without_1970(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::texts;
+
+    let forge = Forge::start().unwrap();
+    let dc_url = forge.jira_dc();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    seed.issues[0].description_wiki = "\
+||Сценарий||Ожидание||
+|Свой токен, без ребёнка|Свои больничные|
+|{{mono}} и [док|https://example.com]|*жирный*|"
+        .into();
+    seed.issues[0].updated = String::new();
+    seed.issues[0].comments = vec![
+        detached_forge_fake::JiraCommentSeed {
+            id: "c-1".into(),
+            author: "Alex PM".into(),
+            body_wiki: "Dated comment".into(),
+            body_adf: serde_json::Value::Null,
+            created: "2026-10-01T15:00:00.000+0500".into(),
+        },
+        detached_forge_fake::JiraCommentSeed {
+            id: "c-2".into(),
+            author: "Jane Dev".into(),
+            body_wiki: "Undated comment".into(),
+            body_adf: serde_json::Value::Null,
+            created: String::new(),
+        },
+    ];
+    forge.seed_jira(seed);
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "app");
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::DataCenter,
+                base_url: dc_url.clone(),
+                email: String::new(),
+                label: "Corp DC".into(),
+                token: Some("jira-dc-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.key").as_deref() == Some("DET-101")
+    });
+    settle(cx);
+
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let all: Vec<String> = texts(w).into_iter().map(|t| t.text().to_string()).collect();
+        let joined = all.join("\n");
+        let expected_date = detached_app::util::ago(1_790_848_800, detached_app::util::now());
+        assert!(!expected_date.is_empty());
+        assert!(joined.contains("Сценарий"), "{joined}");
+        assert!(joined.contains("Свой токен, без ребёнка"), "{joined}");
+        assert!(joined.contains("Свои больничные"), "{joined}");
+        assert!(!joined.contains("||Сценарий||"), "{joined}");
+        assert!(!joined.contains("| --- |"), "{joined}");
+        assert!(joined.contains(&expected_date), "{joined}");
+        assert!(!joined.contains("1970"), "{joined}");
+    });
+}

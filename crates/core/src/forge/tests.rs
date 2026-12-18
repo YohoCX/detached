@@ -852,9 +852,49 @@ fn job_log_pages_use_raw_byte_offsets_and_keep_utf8_characters_whole() {
 fn times_parse_with_fractions_and_offsets() {
     assert_eq!(opt_time(&json!(T0)), Some(T0_SECS));
     assert_eq!(opt_time(&json!("2026-10-01T15:00:00+05:00")), Some(T0_SECS));
+    assert_eq!(
+        opt_time(&json!("2026-10-01T15:00:00.000+0500")),
+        Some(T0_SECS)
+    );
+    assert_eq!(opt_time(&json!("2026-10-01T05:00:00-05:00")), Some(T0_SECS));
+    assert_eq!(
+        opt_time(&json!("2026-10-01T05:30:00.123-0430")),
+        Some(T0_SECS)
+    );
+    assert_eq!(
+        opt_time(&json!("2026-10-01T10:00:00.000+0000")),
+        Some(T0_SECS)
+    );
+    assert_eq!(opt_time(&json!("2026-10-01T10:00:00z")), Some(T0_SECS));
     assert_eq!(opt_time(&json!("1970-01-01T00:00:00Z")), Some(0));
     assert_eq!(opt_time(&json!("2000-02-29T00:00:00Z")), Some(951_782_400));
+    assert_eq!(opt_time(&json!("2026-10-01T10:00:00+05")), None);
+    assert_eq!(opt_time(&json!("2026-10-01T10:00:00+050")), None);
+    assert_eq!(opt_time(&json!("2026-10-01T10:00:00bad")), None);
+    assert_eq!(opt_time(&json!("")), None);
     assert_eq!(opt_time(&Value::Null), None);
+
+    let p = Project {
+        host: "github.example".into(),
+        path: "owner/app".into(),
+    };
+    let done_no_time = github::pipeline(
+        &p,
+        &json!({
+            "id": 1,
+            "status": "completed",
+            "conclusion": "success",
+            "head_branch": "main",
+            "head_sha": "aaa",
+            "event": "push",
+            "created_at": null,
+            "run_started_at": null,
+            "updated_at": null,
+            "html_url": "https://github.example/runs/1"
+        }),
+    );
+    assert_eq!(done_no_time.created, 0);
+    assert_eq!(done_no_time.finished, None);
 }
 
 fn gh_repo(path: &str, push: bool) -> Value {

@@ -293,7 +293,9 @@ impl Thread {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(n.author.clone()),
                     )
-                    .child(div().text_color(t.muted).child(ago(n.time, now()))),
+                    .when(n.time > 0, |d| {
+                        d.child(div().text_color(t.muted).child(ago(n.time, now())))
+                    }),
             )
             .child(self.notes[k].clone())
     }

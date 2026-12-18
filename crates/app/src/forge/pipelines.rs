@@ -1804,13 +1804,13 @@ impl Pipelines {
         let sha = p.sha.get(..8).unwrap_or(&p.sha).to_string();
         let end = p.finished.unwrap_or_else(now);
         let dur_text = p.started.map(|s| took(Some((end - s).max(0) as u64)));
-        let dur = dur_text.as_deref().map(|d| format!(" · {d}"));
-        let meta = format!(
-            "{} · {}{}",
-            p.source,
-            util::when(p.created),
-            dur.unwrap_or_default()
-        );
+        let mut meta = p.source.clone();
+        if p.created > 0 {
+            meta.push_str(&format!(" · {}", util::when(p.created)));
+        }
+        if let Some(d) = dur_text.as_deref() {
+            meta.push_str(&format!(" · {d}"));
+        }
         let status_text = status_label(p);
         let subject = self
             .subjects

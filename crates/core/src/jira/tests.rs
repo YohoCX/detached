@@ -694,3 +694,93 @@ fn agile_boards_columns_scrum_kanban_and_404_fallback() {
         ["DET-101", "DET-102"]
     );
 }
+
+#[test]
+fn wiki_tables_convert_to_markdown_with_inline_markup_and_without_headers() {
+    let wiki = "\
+h2. Проверка
+||Сценарий||Ожидание||
+|Свой токен, без ребёнка|Свои больничные|
+|{{a | b}} и [док|https://example.com]|*важно* и {{x || y}}|
+Текст после таблицы";
+    let md = markup::wiki_to_markdown(wiki);
+    assert_eq!(
+        md,
+        "\
+## Проверка
+
+| Сценарий | Ожидание |
+| --- | --- |
+| Свой токен, без ребёнка | Свои больничные |
+| `a \\| b` и [док](https://example.com) | **важно** и `x \\|\\| y` |
+
+Текст после таблицы"
+    );
+
+    // Headerless rows (multi-row and single-row) still become Markdown tables.
+    assert_eq!(
+        markup::wiki_to_markdown("|A|B|\n|C|D|"),
+        "| A | B |\n| --- | --- |\n| C | D |"
+    );
+    assert_eq!(
+        markup::wiki_to_markdown("|only|row|"),
+        "| only | row |\n| --- | --- |"
+    );
+
+    // Uneven rows pad to the widest row; escaped pipes stay escaped; code blocks stay untouched.
+    assert_eq!(
+        markup::wiki_to_markdown("||H1||H2||\n|a\\|b|c|extra|"),
+        "| H1 | H2 |  |\n| --- | --- | --- |\n| a\\|b | c | extra |"
+    );
+    assert_eq!(
+        markup::wiki_to_markdown("{code}\n||raw||table||\n|1|2|\n{code}"),
+        "```\n||raw||table||\n|1|2|\n```"
+    );
+
+    // An existing Markdown table does not get a second separator row, and uneven ones pad with `---`.
+    let existing = "| A | B |\n| --- | ---: |\n| 1 | 2 |";
+    assert_eq!(markup::wiki_to_markdown(existing), existing);
+    assert_eq!(
+        markup::wiki_to_markdown("| A | B |\n| --- | --- |\n| 1 | 2 | 3 |"),
+        "| A | B |  |\n| --- | --- | --- |\n| 1 | 2 | 3 |"
+    );
+}
+
+#[test]
+fn jira_timestamps_parse_colonless_offsets_and_missing_dates() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    seed.issues[0].updated = "2026-12-18T10:00:00.000+0500".into();
+    seed.issues[0].comments = vec![
+        detached_forge_fake::JiraCommentSeed {
+            id: "c-offset".into(),
+            author: "Alex PM".into(),
+            body_wiki: "With +0500".into(),
+            body_adf: json!({}),
+            created: "2026-12-18T10:00:00.000+0500".into(),
+        },
+        detached_forge_fake::JiraCommentSeed {
+            id: "c-colon".into(),
+            author: "Alex PM".into(),
+            body_wiki: "With +05:00".into(),
+            body_adf: json!({}),
+            created: "2026-12-18T10:00:00.000+05:00".into(),
+        },
+        detached_forge_fake::JiraCommentSeed {
+            id: "c-missing".into(),
+            author: "Jane Dev".into(),
+            body_wiki: "No timestamp".into(),
+            body_adf: json!({}),
+            created: String::new(),
+        },
+    ];
+    forge.seed_jira(seed);
+    let dc = save_dc(&sb, &forge, "jira-dc-token");
+    let issue = get_issue(&sb.state, Some(&dc.id), "DET-101").unwrap();
+    let want = forge::opt_time(&json!("2026-12-18T05:00:00Z")).unwrap();
+    assert_eq!(issue.updated, want);
+    assert_eq!(issue.comments[0].created, want);
+    assert_eq!(issue.comments[1].created, want);
+    assert_eq!(issue.comments[2].created, 0);
+}

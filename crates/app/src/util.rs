@@ -72,8 +72,11 @@ fn short(s: i64) -> Option<String> {
     })
 }
 
-/// `short` before `now`, else the date.
+/// `short` before `now`, else the date; empty when `t <= 0`.
 pub fn ago(t: i64, now: i64) -> String {
+    if t <= 0 {
+        return String::new();
+    }
     short(now - t).unwrap_or_else(|| {
         when(t)
             .rsplit_once(", ")
@@ -81,8 +84,11 @@ pub fn ago(t: i64, now: i64) -> String {
     })
 }
 
-/// `ago` in a sentence: "3d ago", "just now", or the bare date.
+/// `ago` in a sentence: "3d ago", "just now", or the bare date; empty when `t <= 0`.
 pub fn ago_text(t: i64, now: i64) -> String {
+    if t <= 0 {
+        return String::new();
+    }
     match short(now - t) {
         Some(a) if a == "now" => "just now".into(),
         Some(a) => format!("{a} ago"),
@@ -603,6 +609,9 @@ mod tests {
             got[4],
             "no ago after a date"
         );
+        assert_eq!(ago(0, now), "");
+        assert_eq!(ago(-10, now), "");
+        assert_eq!(ago_text(0, now), "");
     }
 
     #[test]

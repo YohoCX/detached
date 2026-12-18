@@ -679,20 +679,29 @@ pub(crate) fn enc(s: &str) -> String {
         .collect()
 }
 
-/// Unix seconds of an ISO 8601 time such as `2024-01-15T10:20:30.123Z` or `…+05:00`.
+/// Unix seconds of an ISO 8601 time such as `2024-01-15T10:20:30.123Z`, `…+05:00` or `…+0500`.
 pub(crate) fn opt_time(v: &Value) -> Option<i64> {
     let t = v.as_str()?;
     let n = |a: usize, b: usize| t.get(a..b)?.parse::<i64>().ok();
     let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
     let secs = n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?;
     let tz = t[19..].trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
-    let off = match tz.chars().next() {
-        Some(c @ ('+' | '-')) => {
-            let o =
-                tz.get(1..3)?.parse::<i64>().ok()? * 3600 + tz.get(4..6)?.parse::<i64>().ok()? * 60;
-            if c == '-' { -o } else { o }
+    let off = match tz.as_bytes().first() {
+        Some(c @ (b'+' | b'-')) => {
+            let rest = &tz[1..];
+            let hh = rest.get(0..2)?.parse::<i64>().ok()?;
+            let mins = rest.get(2..).unwrap_or_default();
+            let mins = mins.strip_prefix(':').unwrap_or(mins);
+            if mins.len() != 2 {
+                return None;
+            }
+            let mm = mins.parse::<i64>().ok()?;
+            let o = hh * 3600 + mm * 60;
+            if *c == b'-' { -o } else { o }
         }
-        _ => 0,
+        Some(b'Z' | b'z') if tz.len() == 1 => 0,
+        None => 0,
+        _ => return None,
     };
     // Days from the civil date (Howard Hinnant's algorithm).
     let y = if m <= 2 { y - 1 } else { y };
