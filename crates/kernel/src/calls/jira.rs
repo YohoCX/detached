@@ -249,7 +249,7 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
     });
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = done.await;
             if result.is_ok() {

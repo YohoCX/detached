@@ -165,7 +165,7 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
                 .clone();
             return kernel::spawn_or(
                 cx,
-                || Err(Error::Cancelled),
+                || Err(kernel::app_closed()),
                 async move |cx| {
                     let (_, invitation) =
                         local_invitation(default_host_name(), None, workspace, cx).await?;
@@ -210,7 +210,7 @@ pub fn start(
     let serving = blocking::run(cx, move || owner::serve(&socket, tabs, handle));
     kernel::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(kernel::app_closed()),
         async move |cx| {
             let server = serving.await.inspect_err(|e| {
                 let message = match e {
@@ -372,7 +372,7 @@ pub fn show(display: DisplayEnv, cx: &mut App) -> Task<Result<()>> {
     };
     let task = kernel::spawn_or(
         cx,
-        || Err("App closed".into()),
+        || Err(kernel::app_closed().to_string()),
         async move |cx| {
             if let Some(prev) = prev {
                 let _ = prev.await;
@@ -426,7 +426,7 @@ pub fn go_headless(cx: &mut App) {
     };
     let task = kernel::spawn_or(
         cx,
-        || Ok(()),
+        || Err(kernel::app_closed().to_string()),
         async move |cx| {
             if let Some(prev) = prev {
                 let _ = prev.await;
@@ -481,7 +481,7 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
     let core = kernel::core(cx).clone();
     kernel::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(kernel::app_closed()),
         async move |cx| {
             allowed.await.map_err(|e| Error::Other(e.into()))?;
             let values = cx
@@ -748,5 +748,40 @@ mod tests {
         cx.foreground_executor().block_test(b).unwrap();
         assert_eq!(calls.get(), 1);
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[gpui_kit::test]
+    fn dropping_app_during_go_headless_resolves_transition_to_error(cx: &mut TestAppContext) {
+        let mut secondary = cx.new_app();
+        let (_dir, data) = boot_windowless(&mut secondary);
+        let bound = owner::bind(&owner::socket(&data)).unwrap();
+        secondary.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
+
+        let (_tx, rx) = oneshot::channel::<()>();
+        let rx = Rc::new(RefCell::new(Some(rx)));
+        secondary.update(|cx| {
+            cx.global_mut::<Owner>().windowing = Windowing {
+                environment: Rc::new(|_| Some(GraphicalEnvironment::default())),
+                request: Rc::new(move |_, cx| {
+                    let wait = rx.borrow_mut().take();
+                    cx.spawn(async move |_| {
+                        if let Some(wait) = wait {
+                            let _ = wait.await;
+                        }
+                        Ok(())
+                    })
+                }),
+            };
+        });
+
+        let transition = secondary.update(|cx| {
+            go_headless(cx);
+            cx.global::<Owner>().transition.clone().unwrap()
+        });
+        secondary.run_until_parked();
+        drop(secondary);
+
+        let err = cx.foreground_executor().block_test(transition).unwrap_err();
+        assert_eq!(err, kernel::app_closed().to_string());
     }
 }

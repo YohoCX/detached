@@ -401,7 +401,7 @@ impl Agents {
         });
         crate::spawn_entity_or(
             cx,
-            || Err(Error::Cancelled),
+            || Err(crate::app_closed()),
             async move |this, cx| {
                 let done: Result<(Scan, bool)> = done.await;
                 this.update(cx, |a, cx| {

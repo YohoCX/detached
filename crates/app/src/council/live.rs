@@ -679,7 +679,7 @@ pub(super) fn start(
     let session = Workspace::get(cx).session_id_in(&id).to_owned();
     kernel::spawn_or(
         cx,
-        || Err(detached_core::error::Error::Cancelled),
+        || Err(kernel::app_closed()),
         async move |cx| {
             let CouncilRef { repo, task, run } = started.await?;
             cx.update(|cx| {

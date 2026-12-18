@@ -1994,7 +1994,7 @@ fn branch_done(
     let repo = repo.to_string();
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             done.await?;
             cx.update(|cx| crate::invalidate::status(cx, &repo).detach());
@@ -2061,7 +2061,7 @@ pub(crate) fn append_in(
     });
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             let e = done.await?;
             if let Some(p) = local {
@@ -2155,7 +2155,7 @@ pub(crate) fn close_in(
     });
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             let state = done.await?;
             if !state.askers.is_empty() {

@@ -127,7 +127,7 @@ fn load_inline(
             let image = scope.inline_image(cx, root.clone(), rev.clone(), path.clone());
             kernel::spawn_or(
                 cx,
-                || Err(detached_core::error::Error::Cancelled),
+                || Err(kernel::app_closed()),
                 async move |cx| {
                     let Some(data) = image.await? else {
                         return Ok(None);

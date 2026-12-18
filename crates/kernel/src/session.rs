@@ -1003,7 +1003,7 @@ fn host_tools(
                             });
                             crate::spawn_or(
                                 cx,
-                                || Err(crate::calls::closed()),
+                                || Err(crate::app_closed()),
                                 async move |cx| {
                                     let name = done.await?;
                                     cx.update(|cx| crate::workset::publish(&scope, None, cx));
@@ -4026,7 +4026,7 @@ impl Session {
         cx.notify();
         crate::spawn_entity_or(
             cx,
-            || Err(Error::Cancelled),
+            || Err(crate::app_closed()),
             async move |this, cx| {
                 let done = done.await;
                 let result = match &done {
@@ -4686,7 +4686,7 @@ pub fn archive(id: String, archived: bool, cx: &App) -> Task<Result<()>> {
     let save = blocking::run(cx, move || chat_index::archive(&core, &id, archived));
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             save.await?;
             cx.update(history_changed);
@@ -4701,7 +4701,7 @@ pub fn retitle(id: String, title: String, cx: &App) -> Task<Result<String>> {
     let save = blocking::run(cx, move || chat_index::retitle(&core, &id, &title));
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             let title = save.await?;
             cx.update(history_changed);
@@ -4737,7 +4737,7 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     };
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             if scratch {
                 let deadline = cx.background_executor().now() + Duration::from_secs(10);

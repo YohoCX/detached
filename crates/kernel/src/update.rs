@@ -279,7 +279,7 @@ impl Update {
         });
         crate::spawn_entity_or(
             cx,
-            || Err(crate::calls::closed()),
+            || Err(crate::app_closed()),
             async move |this, cx| {
                 let result = done.await;
                 // A queued restart keeps the service busy until it exits.

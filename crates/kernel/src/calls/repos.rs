@@ -139,7 +139,7 @@ pub(super) fn edit_workspace(
     });
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let (id, list) = done.await?;
             cx.update(|cx| {
@@ -212,7 +212,7 @@ pub(super) fn edit_branch(
     };
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = done.await;
             let refreshed = cx.update(|cx| {

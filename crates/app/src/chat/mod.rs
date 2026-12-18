@@ -649,7 +649,7 @@ pub(crate) fn send_to_host_session(
     };
     kernel::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(kernel::app_closed()),
         async move |cx| {
             let id = start.await?;
             let wait = cx.update(|cx| projected(scope.id().clone(), id, cx));

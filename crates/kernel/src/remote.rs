@@ -310,7 +310,7 @@ impl Remote {
         let scope = self.scope.clone();
         crate::spawn_or(
             cx,
-            || WriteOutcome::Refused(closed()),
+            || WriteOutcome::Unknown,
             async move |cx| {
                 let mut pipe = match within(cx, DIAL, scope.open()).await {
                     Ok(pipe) => pipe,
@@ -2396,5 +2396,36 @@ mod tests {
         manage(cx, Command::SetEnabled(false)).unwrap();
         foreground.block_test(owner_lost);
         assert!(cx.update(|cx| admit_tcp(cx, "owner", 8080)).is_err());
+    }
+
+    #[gpui::test]
+    fn dropping_app_during_manage_resolves_to_unknown(cx: &mut TestAppContext) {
+        let mut host = cx.new_app();
+        let _host_dir = crate::boot(&mut host);
+        let mut client = cx.new_app();
+        let _client_dir = crate::boot(&mut client);
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let (tx, mut pipes) = mpsc::unbounded();
+        let remote = client.update(|cx| {
+            Remote::connect(
+                "host".into(),
+                workspace,
+                move || {
+                    let (c, h) = Pipe::pair();
+                    tx.unbounded_send(h).unwrap();
+                    std::future::ready(Ok(c))
+                },
+                cx,
+            )
+        });
+        let foreground = cx.foreground_executor();
+        let pipe = foreground.block_test(pipes.next()).unwrap();
+        let _feed = host.update(|cx| crate::calls::serve_local(cx, pipe));
+        client.run_until_parked();
+        let task = client.read(|cx| remote.read(cx).manage(Command::Invite, cx));
+        client.run_until_parked();
+        drop(remote);
+        drop(client);
+        assert!(matches!(foreground.block_test(task), WriteOutcome::Unknown));
     }
 }

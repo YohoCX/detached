@@ -93,7 +93,7 @@ pub(super) fn sync(repo: String, op: SyncOp, scope: &ScopeId, cx: &mut App) -> T
     });
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = done.await;
             cx.update(|cx| {
@@ -165,7 +165,7 @@ pub(super) fn edit_worktree(
     let scope = scope.clone();
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = done.await;
             cx.update(|cx| {

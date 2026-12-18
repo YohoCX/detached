@@ -1068,7 +1068,7 @@ impl Chat {
         cx.notify();
         crate::spawn_entity_or(
             cx,
-            || Err(Error::Cancelled),
+            || Err(crate::app_closed()),
             async move |this, cx| {
                 let saved = saved.await;
                 this.update(cx, |c, cx| {

@@ -1735,7 +1735,7 @@ fn listing(
             let list = scope.file_tree(cx, repo.clone(), rev.clone(), dir.clone());
             kernel::spawn_or(
                 cx,
-                || Err(detached_core::error::Error::Cancelled),
+                || Err(kernel::app_closed()),
                 async move |cx| {
                     let entries = list.await?;
                     Ok(cx

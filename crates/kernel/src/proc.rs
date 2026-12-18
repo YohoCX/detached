@@ -440,7 +440,7 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
             let repo = repo.clone();
             crate::spawn_or(
                 cx,
-                || Err(Error::Cancelled),
+                || Err(crate::app_closed()),
                 async move |cx| {
                     if let Some(stopped) = stopped {
                         stopped.await;
@@ -460,7 +460,7 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
     let scope = scope.clone();
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = work.await;
             cx.update(|cx| crate::invalidate::process_definitions_changed(cx, &scope, &repo));
@@ -511,7 +511,7 @@ fn start_with(
     let (repo, name) = (repo.to_string(), name.to_string());
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             if let Some(check) = check {
                 check.await?;
@@ -529,7 +529,7 @@ pub fn stop(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()
     let p = get(cx, repo, name);
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             if let Some(check) = check {
                 check.await?;
@@ -565,7 +565,7 @@ fn restart_with(
     let (repo, name) = (repo.to_string(), name.to_string());
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             if let Some(check) = check {
                 check.await?;
@@ -640,7 +640,7 @@ fn run(
     let p = p.clone();
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             let run = started.await;
             p.update(cx, |p, cx| {
@@ -786,7 +786,7 @@ pub(crate) fn act_in(
     let said = format!("An agent {verb} the process {name} in {}.", repo.name);
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             done.await?;
             let event = said.clone();

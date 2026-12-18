@@ -254,7 +254,7 @@ fn start(
     });
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = async {
                 let m = made.await?;
@@ -405,7 +405,7 @@ impl Fix {
         cx.notify();
         crate::spawn_entity_or(
             cx,
-            || Err(Error::Cancelled),
+            || Err(crate::app_closed()),
             async move |this, cx| {
                 let result = recorded.await;
                 if let Err(error) = &result {
@@ -493,7 +493,7 @@ pub(crate) fn action(
     });
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = async {
                 let s = read.await?;
@@ -643,7 +643,7 @@ fn change(
     let id = id.clone();
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             let event = done.await?;
             let recorded =

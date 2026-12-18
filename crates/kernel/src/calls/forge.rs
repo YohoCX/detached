@@ -216,7 +216,7 @@ impl Scope {
         let scope = self.clone();
         crate::spawn_or(
             cx,
-            || Err(Error::Cancelled),
+            || Err(crate::app_closed()),
             async move |cx| {
                 let mut head = mr.head_sha.clone();
                 if fetch_missing {
@@ -403,7 +403,7 @@ pub(super) fn create(
     });
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = done.await;
             cx.update(|cx| {
@@ -459,7 +459,7 @@ pub(super) fn edit(
     });
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = done.await;
             cx.update(|cx| {

@@ -620,7 +620,7 @@ pub(crate) fn change(
     };
     crate::spawn_or(
         cx,
-        || Err(crate::calls::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let reply = task.await;
             let dirs = plugins::dev_dirs(&core);
@@ -1088,7 +1088,7 @@ pub fn add_dev_local(cx: &mut App, scope: plugins::Scope, dir: PathBuf) -> Task<
     });
     crate::spawn_or(
         cx,
-        || Err(crate::calls::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let (plugin, dirs) = run.await?;
             cx.update(|cx| {

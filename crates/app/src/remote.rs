@@ -1413,7 +1413,7 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
     let state = core(cx).clone();
     kernel::spawn_or(
         cx,
-        || Err(Error::Other("app closed".into())),
+        || Err(kernel::app_closed()),
         async move |cx| {
             let mut link = link.lock().await;
             if let Some(link) = &*link {
@@ -1492,21 +1492,21 @@ pub fn connect(addr: EndpointAddr, workspace: String, cx: &mut App) -> Entity<Re
         workspace: workspace.clone(),
     };
     let app = cx.to_async();
-    let closed = kernel::app_closed(cx);
+    let life = kernel::Lifetime::of(cx);
     Remote::connect(
         id.clone(),
         workspace,
         move || {
-            let (app, closed, addr, id, scope) = (
+            let (app, life, addr, id, scope) = (
                 app.clone(),
-                closed.clone(),
+                life.clone(),
                 addr.clone(),
                 id.clone(),
                 scope.clone(),
             );
             async move {
-                if kernel::is_closed(&closed) {
-                    return Err(Error::Other("app closed".into()));
+                if life.is_closed() {
+                    return Err(kernel::app_closed());
                 }
                 let addr = app.update(|cx| {
                     let mut addr = cx

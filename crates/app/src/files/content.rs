@@ -67,7 +67,7 @@ pub(super) fn tab(
             });
             kernel::spawn_or(
                 cx,
-                || Err(detached_core::error::Error::Cancelled),
+                || Err(kernel::app_closed()),
                 async move |cx| {
                     let draft = match draft {
                         Some(draft) => draft.await,

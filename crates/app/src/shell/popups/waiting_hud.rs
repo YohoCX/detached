@@ -280,15 +280,12 @@ mod mac {
     impl ClickAway {
         pub(super) fn watch(window: AnyWindowHandle, cx: &App) -> Option<Self> {
             MainThreadMarker::new()?;
-            let closed = kernel::app_closed(cx);
+            let life = kernel::Lifetime::of(cx);
             let cx = cx.to_async();
             let handler = block2::RcBlock::new(move |_: NonNull<NSEvent>| {
-                if kernel::is_closed(&closed) {
-                    return;
-                }
-                let closed = closed.clone();
+                let life = life.clone();
                 cx.spawn(async move |cx| {
-                    if kernel::is_closed(&closed) {
+                    if life.is_closed() {
                         return;
                     }
                     cx.update(|cx| {

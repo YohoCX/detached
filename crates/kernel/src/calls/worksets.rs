@@ -449,7 +449,7 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
     let scope = scope.clone();
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let (set, dropped) = done.await?;
             cx.update(|cx| {
@@ -491,7 +491,7 @@ fn delete_sessions(scope: ScopeId, ids: Vec<String>, cx: &mut App) -> Task<Resul
     let core = crate::core(cx).clone();
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let mut failed = None;
             for id in ids {
@@ -628,7 +628,7 @@ pub(super) fn run(
     let scope = scope.clone();
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let outcome = done.await;
             cx.update(|cx| {

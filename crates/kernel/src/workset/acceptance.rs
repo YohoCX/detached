@@ -177,7 +177,7 @@ pub(crate) fn start_draft(
     });
     crate::spawn_or(
         cx,
-        || Err(crate::calls::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = done.await;
             cx.update(|cx| {
@@ -291,7 +291,7 @@ pub(crate) fn start(
     });
     crate::spawn_or(
         cx,
-        || Err(crate::calls::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let results = done.await;
             cx.update(|cx| {

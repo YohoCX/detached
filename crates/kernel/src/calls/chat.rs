@@ -470,7 +470,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
         });
         return crate::spawn_or(
             cx,
-            || Err(super::closed()),
+            || Err(crate::app_closed()),
             async move |cx| {
                 let (workspace, set, repo) = done.await?;
                 cx.update(|cx| {
@@ -487,7 +487,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
 
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let scope_for_job = scope.clone();
             let prepared = cx
@@ -878,7 +878,7 @@ pub(super) fn history_edit(
     });
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             if !checked.await? {
                 return Err(error(

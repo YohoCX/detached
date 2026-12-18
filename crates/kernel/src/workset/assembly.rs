@@ -136,7 +136,7 @@ pub(crate) fn apply(
     let (op, done) = run(scope.clone(), id, act, approved, cx);
     let done = crate::spawn_or(
         cx,
-        || Err(crate::calls::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let result = done.await.map(|(set, _)| set);
             cx.update(|cx| publish(&scope, result.as_ref().ok(), cx));

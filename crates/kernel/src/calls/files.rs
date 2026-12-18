@@ -252,7 +252,7 @@ pub(super) fn save(
     });
     crate::spawn_or(
         cx,
-        || Err(super::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let (file, repo, result) = write.await?;
             if matches!(result, diff::TextWrite::Saved(_)) {

@@ -47,7 +47,7 @@ pub fn edit(cx: &mut App, scope: Scope, session: String, edit: Edit) -> Task<Res
     let done = scope.edit_tasks(cx, session, edit);
     crate::spawn_or(
         cx,
-        || Err(crate::calls::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             done.await?;
             if !scope.id().is_local() {
@@ -70,7 +70,7 @@ pub(crate) fn apply(
     let done = blocking::run(cx, move || f(&core, &ws, &session));
     crate::spawn_or(
         cx,
-        || Err(crate::calls::closed()),
+        || Err(crate::app_closed()),
         async move |cx| {
             let tasks = done.await?;
             cx.update(|cx| invalidate::publish(cx, &scope, [On::Tasks].into()));

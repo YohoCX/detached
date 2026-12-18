@@ -720,10 +720,14 @@ impl HostUpdateTarget {
     pub fn confirm(&self, cx: &mut App, action: HostAction) -> Task<WriteOutcome<()>> {
         if self.scope.id.is_local() {
             let task = update::host_action(self.scope.id.clone(), action, cx);
-            return cx.spawn(async move |_| match task.await {
-                Ok(()) => WriteOutcome::Confirmed(()),
-                Err(error) => WriteOutcome::Refused(error),
-            });
+            return crate::spawn_or(
+                cx,
+                || WriteOutcome::Unknown,
+                async move |_| match task.await {
+                    Ok(()) => WriteOutcome::Confirmed(()),
+                    Err(error) => WriteOutcome::Refused(error),
+                },
+            );
         }
         if self
             .scope
@@ -1119,7 +1123,7 @@ impl Scope {
             let (op, replies) = dispatch(cx, &self.id, call, false);
             let task = crate::spawn_or(
                 cx,
-                || Err(closed()),
+                || Err(crate::app_closed()),
                 async move |cx| receive(cx, replies.map(Ok), chunk, on_batch).await,
             );
             return (op, task);
@@ -1130,7 +1134,7 @@ impl Scope {
         let (query, mut cancel) = QueryId::remote(id);
         let task = crate::spawn_or(
             cx,
-            || Err(closed()),
+            || Err(crate::app_closed()),
             async move |cx| {
                 let connection = connection?;
                 let run = async {
@@ -1230,7 +1234,7 @@ impl Scope {
             let id = pty.id;
             let serve = crate::spawn_or(
                 cx,
-                || Err(closed()),
+                || Err(crate::app_closed()),
                 async move |cx| {
                     pty::serve(server, workspace, id, offset, snapshot_version, true, cx).await
                 },
@@ -1288,7 +1292,7 @@ impl Scope {
             let scope = self.id.clone();
             return crate::spawn_or(
                 cx,
-                || WriteOutcome::Refused(closed()),
+                || WriteOutcome::Unknown,
                 async move |cx| {
                     let done = cx.update(|cx| dispatch_write(call, &scope, false, cx));
                     match done.await.and_then(result) {
@@ -1307,7 +1311,7 @@ impl Scope {
         let scope = self.clone();
         crate::spawn_or(
             cx,
-            || WriteOutcome::Refused(closed()),
+            || WriteOutcome::Unknown,
             async move |cx| {
                 let open = within(cx, OPEN_TIMEOUT, scope.open());
                 let mut pipe = match until_disconnect(Some(&connection), open)
@@ -1632,7 +1636,7 @@ pub fn serve_local(cx: &App, pipe: Pipe) -> Task<Result<()>> {
 fn serve_peer(cx: &App, pipe: Pipe, peer: Option<String>) -> Task<Result<()>> {
     crate::spawn_or(
         cx,
-        || Err(closed()),
+        || Err(crate::app_closed()),
         async move |cx| serve_request(cx, pipe, peer).await,
     )
 }
@@ -1880,7 +1884,7 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             let ws = scope.workspace.clone();
             crate::spawn_or(
                 cx,
-                || Err(closed()),
+                || Err(crate::app_closed()),
                 async move |cx| {
                     let record = done.await?;
                     if record.completed.is_some() {
@@ -1922,7 +1926,7 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             let scope = scope.clone();
             crate::spawn_or(
                 cx,
-                || Err(closed()),
+                || Err(crate::app_closed()),
                 async move |cx| {
                     let result = done.await;
                     if let Some(repo) = repo {
@@ -2803,6 +2807,122 @@ mod tests {
                     .is_empty()
             );
         });
+    }
+
+    #[gpui::test]
+    fn dropping_app_during_in_flight_writes_resolves_to_unknown(cx: &mut TestAppContext) {
+        let mut local = cx.new_app();
+        let _local_dir = crate::boot(&mut local);
+        let (release, wait) = sync::channel();
+        local.update(|cx| {
+            cx.set_global(TestWrite {
+                started: 0,
+                release: Some(wait),
+                cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            });
+        });
+        let local_write = local.read(|cx| {
+            let scope = Workspace::get(cx).scope().clone();
+            scope.write_call(cx, None, Call::TestWrite, written)
+        });
+        local.run_until_parked();
+        drop(local);
+        assert!(matches!(
+            cx.foreground_executor().block_test(local_write),
+            WriteOutcome::Unknown
+        ));
+        let _ = release.send(());
+
+        let mut host = cx.new_app();
+        let _host_dir = crate::boot(&mut host);
+        let mut client = cx.new_app();
+        let _client_dir = crate::boot(&mut client);
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let (tx, mut pipes) = mpsc::unbounded();
+        let remote = client.update(|cx| {
+            Remote::connect(
+                "host".into(),
+                workspace,
+                move || {
+                    let (c, h) = Pipe::pair();
+                    tx.unbounded_send(h).unwrap();
+                    std::future::ready(Ok(c))
+                },
+                cx,
+            )
+        });
+        let foreground = cx.foreground_executor();
+        let pipe = foreground.block_test(pipes.next()).unwrap();
+        let _feed = host.update(|cx| serve_local(cx, pipe));
+        client.run_until_parked();
+        let remote_write = client.read(|cx| {
+            let scope = remote.read(cx).scope().clone();
+            let boot = Activity::global(cx)
+                .read(cx)
+                .host_ops(scope.id())
+                .unwrap()
+                .0
+                .to_owned();
+            scope.write_call(cx, Some(&boot), Call::TestWrite, written)
+        });
+        client.run_until_parked();
+        drop(remote);
+        drop(client);
+        assert!(matches!(
+            foreground.block_test(remote_write),
+            WriteOutcome::Unknown
+        ));
+    }
+
+    #[gpui::test]
+    fn dropping_app_during_local_host_update_resolves_to_unknown(cx: &mut TestAppContext) {
+        struct HoldRestart {
+            started: std::sync::Mutex<Option<sync::Sender<()>>>,
+            release: std::sync::Mutex<Option<sync::Receiver<()>>>,
+        }
+        impl update::HostInstaller for HoldRestart {
+            fn install(&self, _: &str, _: &detached_core::state::Cancel) -> Result<()> {
+                Ok(())
+            }
+            fn restart(&self) -> Result<()> {
+                if let Some(tx) = self.started.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+                Ok(())
+            }
+        }
+
+        let mut local = cx.new_app();
+        let _dir = crate::boot(&mut local);
+        let (started_tx, started_rx) = sync::channel();
+        let (release_tx, release_rx) = sync::channel();
+        local.update(|cx| {
+            update::serve_host(
+                HoldRestart {
+                    started: std::sync::Mutex::new(Some(started_tx)),
+                    release: std::sync::Mutex::new(Some(release_rx)),
+                },
+                cx,
+            );
+        });
+        let target = local.read(|cx| HostUpdateTarget {
+            scope: Workspace::get(cx).scope().clone(),
+            boot: None,
+        });
+        let task = local.update(|cx| target.confirm(cx, HostAction::Restart));
+        local.run_until_parked();
+        started_rx
+            .recv_timeout(detached_core::testutil::scaled(Duration::from_secs(10)))
+            .unwrap();
+        drop(local);
+        assert!(matches!(
+            cx.foreground_executor().block_test(task),
+            WriteOutcome::Unknown
+        ));
+        let _ = release_tx.send(());
     }
 
     fn boot(cx: &mut TestAppContext, sb: Sandbox) -> tempfile::TempDir {

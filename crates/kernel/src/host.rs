@@ -258,7 +258,7 @@ pub(crate) fn query_in(
     let loaded = who.session.is_some().then(|| crate::inbox::ready(cx));
     crate::spawn_or(
         cx,
-        || Err(Error::Cancelled),
+        || Err(crate::app_closed()),
         async move |cx| {
             if let Some(loaded) = loaded {
                 loaded.await;

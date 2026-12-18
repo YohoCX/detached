@@ -28,7 +28,6 @@ pub mod usage;
 pub mod util;
 mod waiting;
 
-use futures::future::select;
 use gpui_kit::{App, AsyncWindowContext, Context, Global, Task, WeakEntity, Window};
 
 /// Registers what each feature adds to the window, before it opens. A zone lists its apps in
@@ -77,11 +76,8 @@ pub(crate) fn spawn_window(
     cx: &App,
     f: impl AsyncFnOnce(&mut AsyncWindowContext) + 'static,
 ) -> Task<()> {
-    let closed = kernel::app_closed(cx);
-    window.spawn(cx, async move |cx| match closed {
-        Some(closed) => _ = select(closed, Box::pin(f(cx))).await,
-        None => f(cx).await,
-    })
+    let life = kernel::Lifetime::of(cx);
+    window.spawn(cx, async move |cx| life.guard(f(cx), || ()).await)
 }
 
 /// Like `spawn_window`, for an entity `Context<T>`.
@@ -90,10 +86,9 @@ pub(crate) fn spawn_entity_in<T: 'static>(
     cx: &Context<T>,
     f: impl AsyncFnOnce(WeakEntity<T>, &mut AsyncWindowContext) + 'static,
 ) -> Task<()> {
-    let closed = kernel::app_closed(cx);
-    cx.spawn_in(window, async move |this, cx| match closed {
-        Some(closed) => _ = select(closed, Box::pin(f(this, cx))).await,
-        None => f(this, cx).await,
+    let life = kernel::Lifetime::of(cx);
+    cx.spawn_in(window, async move |this, cx| {
+        life.guard(f(this, cx), || ()).await
     })
 }
 

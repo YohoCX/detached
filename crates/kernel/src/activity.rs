@@ -541,10 +541,10 @@ impl Activity {
             },
         );
         let repo = repo.to_string();
-        let closed = crate::app_closed(cx);
+        let life = crate::Lifetime::of(cx);
         cx.spawn(async move |this, cx| {
             let r = done.await;
-            if !crate::is_closed(&closed) {
+            if !life.is_closed() {
                 this.update(cx, |a, cx| {
                     a.ops.retain(|o| o.id != id);
                     a.op_scopes.remove(&id);
