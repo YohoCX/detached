@@ -78,6 +78,18 @@ impl Metrics {
             .saturating_add(self.cache_write.unwrap_or(0))
     }
 
+    pub fn add_limit_share(&mut self, share: LimitShare) {
+        if let Some(total) = self
+            .limit_share
+            .iter_mut()
+            .find(|s| s.window == share.window && s.resets_at_ms == share.resets_at_ms)
+        {
+            total.percent += share.percent;
+        } else {
+            self.limit_share.push(share);
+        }
+    }
+
     pub fn add_turn(&mut self, turn: &Self) {
         if turn.model.is_some() {
             self.model.clone_from(&turn.model);
@@ -94,15 +106,7 @@ impl Metrics {
         }
         self.duration_ms = self.duration_ms.saturating_add(turn.duration_ms);
         for share in &turn.limit_share {
-            if let Some(total) = self
-                .limit_share
-                .iter_mut()
-                .find(|s| s.window == share.window && s.resets_at_ms == share.resets_at_ms)
-            {
-                total.percent += share.percent;
-            } else {
-                self.limit_share.push(share.clone());
-            }
+            self.add_limit_share(share.clone());
         }
     }
 }
@@ -156,6 +160,8 @@ pub struct TurnRecord {
     pub metrics: Metrics,
     pub outcome: TurnOutcome,
     pub cost: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_per_turn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +665,7 @@ mod tests {
             },
             outcome: TurnOutcome::Stopped(StopReason::EndTurn),
             cost: None,
+            cost_per_turn: true,
             scope: Some(scope),
             effort: Some("high".into()),
         };
@@ -744,6 +751,7 @@ mod tests {
             metrics: metrics.clone(),
             outcome: TurnOutcome::Stopped(StopReason::EndTurn),
             cost: Some(0.01),
+            cost_per_turn: true,
             scope: None,
             effort: None,
         };

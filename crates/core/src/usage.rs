@@ -324,31 +324,71 @@ impl GroupBy {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WindowShare {
+    /// Reset timestamp (ms) -> share percent used in that period, capped at 100.
+    pub periods: BTreeMap<u64, f64>,
+}
+
+impl WindowShare {
+    fn add(&mut self, resets_at_ms: u64, percent: f64) {
+        let entry = self.periods.entry(resets_at_ms).or_default();
+        *entry = (*entry + percent).min(100.0);
+    }
+
+    pub fn latest(&self) -> f64 {
+        self.periods.values().next_back().copied().unwrap_or(0.0)
+    }
+
+    pub fn max(&self) -> f64 {
+        self.periods.values().copied().fold(0.0_f64, f64::max)
+    }
+
+    pub fn count(&self) -> usize {
+        self.periods.len()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Totals {
     pub turns: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    #[serde(default)]
+    pub cache_unrecorded_turns: u64,
+    #[serde(default)]
+    pub input_includes_cache_turns: u64,
     pub duration_ms: u64,
     pub reported_cost: Option<f64>,
     pub estimated_cost: Option<f64>,
-    pub limit_share: BTreeMap<String, f64>,
+    pub limit_share: BTreeMap<String, WindowShare>,
 }
 
 impl Totals {
-    pub fn total_tokens(&self) -> u64 {
+    pub fn prompt_tokens(&self) -> u64 {
         self.input_tokens
-            .saturating_add(self.output_tokens)
             .saturating_add(self.cache_read_tokens)
             .saturating_add(self.cache_write_tokens)
     }
 
-    fn add(&mut self, record: &TurnRecord, estimated: Option<f64>) {
+    pub fn total_tokens(&self) -> u64 {
+        self.prompt_tokens().saturating_add(self.output_tokens)
+    }
+
+    fn add(&mut self, record: &TurnRecord, reported_cost: Option<f64>, estimated: Option<f64>) {
         self.turns = self.turns.saturating_add(1);
         if let Some((i, o)) = record.metrics.tokens {
             self.input_tokens = self.input_tokens.saturating_add(i);
             self.output_tokens = self.output_tokens.saturating_add(o);
+            if record.metrics.cache_read.is_none() && record.metrics.cache_write.is_none() {
+                if record.provider == "codex" {
+                    self.input_includes_cache_turns =
+                        self.input_includes_cache_turns.saturating_add(1);
+                } else {
+                    self.cache_unrecorded_turns = self.cache_unrecorded_turns.saturating_add(1);
+                }
+            }
         }
         if let Some(c) = record.metrics.cache_read {
             self.cache_read_tokens = self.cache_read_tokens.saturating_add(c);
@@ -357,14 +397,17 @@ impl Totals {
             self.cache_write_tokens = self.cache_write_tokens.saturating_add(c);
         }
         self.duration_ms = self.duration_ms.saturating_add(record.metrics.duration_ms);
-        if let Some(c) = record.cost.filter(|c| c.is_finite() && *c >= 0.0) {
+        if let Some(c) = reported_cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.reported_cost = Some(self.reported_cost.unwrap_or(0.0) + c);
         } else if let Some(c) = estimated.filter(|c| c.is_finite() && *c >= 0.0) {
             self.estimated_cost = Some(self.estimated_cost.unwrap_or(0.0) + c);
         }
         for share in &record.metrics.limit_share {
             if share.percent.is_finite() && share.percent >= 0.0 {
-                *self.limit_share.entry(share.window.clone()).or_default() += share.percent;
+                self.limit_share
+                    .entry(share.window.clone())
+                    .or_default()
+                    .add(share.resets_at_ms, share.percent);
             }
         }
     }
@@ -616,77 +659,102 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
     let mut days = BTreeMap::<String, DayRow>::new();
     let mut seen_turns = HashSet::<String>::new();
 
-    for src in sources(core)? {
+    let srcs = sources(core)?;
+    let mut loaded: Vec<(usize, TurnRecord)> = Vec::new();
+    for (src_idx, src) in srcs.iter().enumerate() {
         let mut records = Vec::new();
         core.usage.read_dir(&src.turns_dir, &mut records)?;
         for rec in records {
-            if let Some((start, end)) = bounds
-                && (rec.finished_at_ms < start || rec.finished_at_ms > end)
-            {
-                continue;
+            if seen_turns.insert(rec.id.clone()) {
+                loaded.push((src_idx, rec));
             }
-            if !seen_turns.insert(rec.id.clone()) {
-                continue;
-            }
-            let est = if rec.cost.is_some_and(|c| c.is_finite() && c >= 0.0) {
-                None
-            } else {
-                pricing.estimate(&rec.metrics)
-            };
-            report.totals.add(&rec, est);
-            providers
-                .entry(rec.provider.clone())
-                .or_default()
-                .add(&rec, est);
-            let model_key = rec.metrics.model.clone().unwrap_or_default();
-            models.entry(model_key).or_default().add(&rec, est);
-            repos
-                .entry(src.repo_key.clone())
-                .or_insert_with(|| (src.repo_label.clone(), Totals::default()))
-                .1
-                .add(&rec, est);
-            kinds.entry(rec.kind).or_default().add(&rec, est);
-
-            let day = day_key(rec.finished_at_ms);
-            let day_row = days.entry(day.clone()).or_insert_with(|| DayRow {
-                day,
-                by_provider: BTreeMap::new(),
-                totals: Totals::default(),
-            });
-            day_row.totals.add(&rec, est);
-            day_row
-                .by_provider
-                .entry(rec.provider.clone())
-                .or_default()
-                .add(&rec, est);
-
-            let entry = sessions.entry(rec.session.clone()).or_insert_with(|| {
-                let meta = index.get(&rec.session);
-                let title = meta
-                    .and_then(|e| {
-                        e.title
-                            .as_deref()
-                            .or_else(|| e.home.as_ref().and_then(|h| h.title.as_deref()))
-                    })
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| short_id(&rec.session));
-                let cwd = meta
-                    .and_then(|e| e.cwd.clone())
-                    .or_else(|| (!src.repo_key.is_empty()).then(|| src.repo_key.clone()));
-                SessionRow {
-                    id: rec.session.clone(),
-                    title,
-                    provider: rec.provider.clone(),
-                    repo: (!src.repo_key.is_empty()).then(|| src.repo_label.clone()),
-                    cwd,
-                    last_at_ms: rec.finished_at_ms,
-                    totals: Totals::default(),
-                }
-            });
-            entry.last_at_ms = entry.last_at_ms.max(rec.finished_at_ms);
-            entry.totals.add(&rec, est);
         }
+    }
+    loaded.sort_by(|(_, a), (_, b)| (a.finished_at_ms, &a.id).cmp(&(b.finished_at_ms, &b.id)));
+
+    let mut last_legacy_cost = HashMap::<String, f64>::new();
+    for (src_idx, rec) in loaded {
+        // Legacy Claude records stored cumulative session total_cost_usd; recover per-turn deltas.
+        let reported = if rec.provider == "claude" && !rec.cost_per_turn {
+            rec.cost
+                .filter(|c| c.is_finite() && *c >= 0.0)
+                .map(|total| {
+                    let prev = last_legacy_cost.insert(rec.session.clone(), total);
+                    match prev {
+                        Some(p) if total >= p => total - p,
+                        _ => total,
+                    }
+                })
+        } else {
+            rec.cost.filter(|c| c.is_finite() && *c >= 0.0)
+        };
+        if let Some((start, end)) = bounds
+            && (rec.finished_at_ms < start || rec.finished_at_ms > end)
+        {
+            continue;
+        }
+        let est = if reported.is_some() {
+            None
+        } else {
+            pricing.estimate(&rec.metrics)
+        };
+        let src = &srcs[src_idx];
+        report.totals.add(&rec, reported, est);
+        providers
+            .entry(rec.provider.clone())
+            .or_default()
+            .add(&rec, reported, est);
+        let model_key = rec.metrics.model.clone().unwrap_or_default();
+        models
+            .entry(model_key)
+            .or_default()
+            .add(&rec, reported, est);
+        repos
+            .entry(src.repo_key.clone())
+            .or_insert_with(|| (src.repo_label.clone(), Totals::default()))
+            .1
+            .add(&rec, reported, est);
+        kinds.entry(rec.kind).or_default().add(&rec, reported, est);
+
+        let day = day_key(rec.finished_at_ms);
+        let day_row = days.entry(day.clone()).or_insert_with(|| DayRow {
+            day,
+            by_provider: BTreeMap::new(),
+            totals: Totals::default(),
+        });
+        day_row.totals.add(&rec, reported, est);
+        day_row
+            .by_provider
+            .entry(rec.provider.clone())
+            .or_default()
+            .add(&rec, reported, est);
+
+        let entry = sessions.entry(rec.session.clone()).or_insert_with(|| {
+            let meta = index.get(&rec.session);
+            let title = meta
+                .and_then(|e| {
+                    e.title
+                        .as_deref()
+                        .or_else(|| e.home.as_ref().and_then(|h| h.title.as_deref()))
+                })
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| short_id(&rec.session));
+            let cwd = meta
+                .and_then(|e| e.cwd.clone())
+                .or_else(|| (!src.repo_key.is_empty()).then(|| src.repo_key.clone()));
+            SessionRow {
+                id: rec.session.clone(),
+                title,
+                provider: rec.provider.clone(),
+                repo: (!src.repo_key.is_empty()).then(|| src.repo_label.clone()),
+                cwd,
+                last_at_ms: rec.finished_at_ms,
+                totals: Totals::default(),
+            }
+        });
+        entry.last_at_ms = entry.last_at_ms.max(rec.finished_at_ms);
+        entry.totals.add(&rec, reported, est);
     }
 
     report.by_provider = providers
@@ -817,6 +885,7 @@ mod tests {
             },
             outcome: TurnOutcome::Stopped(StopReason::EndTurn),
             cost,
+            cost_per_turn: true,
             scope: None,
             effort: None,
         }
@@ -899,7 +968,10 @@ mod tests {
         assert_eq!(r_7d.totals.turns, 2);
         assert_eq!(r_7d.by_provider.len(), 2);
         assert_eq!(r_7d.by_day.len(), 2);
-        assert_eq!(r_7d.totals.limit_share.get("5h"), Some(&4.0));
+        assert_eq!(
+            r_7d.totals.limit_share.get("5h").map(WindowShare::latest),
+            Some(4.0)
+        );
 
         let r_30d = report_at(&sb.state, Period::Days30, now).unwrap();
         assert_eq!(r_30d.totals.turns, 3);
@@ -1317,5 +1389,149 @@ mod tests {
         let after = report_at(&sb.state, Period::All, at).unwrap();
         assert_eq!(after.totals.reported_cost, Some(1.50));
         assert!((after.totals.estimated_cost.unwrap() - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn repairs_legacy_claude_cumulative_costs_and_keeps_per_turn_records() {
+        let sb = Sandbox::new();
+        let dir = sb.state.data_dir.join("runs/turns");
+        fs::create_dir_all(&dir).unwrap();
+        let now = 1_765_000_000_000i64;
+        let today = day_start_ms(now) + 3_600_000;
+        let old = today - 10 * DAY_MS;
+
+        let write_legacy = |id: &str, session: &str, at: i64, cost: f64| {
+            let json = serde_json::json!({
+                "id": id,
+                "session": session,
+                "provider": "claude",
+                "finished_at_ms": at,
+                "metrics": { "model": "claude-opus-5-5", "tokens": [50, 20], "duration_ms": 100, "limit_share": [] },
+                "outcome": {"stopped": "end_turn"},
+                "cost": cost
+            });
+            fs::write(dir.join(format!("run-{id}.json")), json.to_string()).unwrap();
+        };
+
+        // Session A: monotonic cumulative cost -> sum must be max (90.66), not 201.77.
+        for (i, c) in [2.06, 9.10, 9.66, 90.29, 90.66].into_iter().enumerate() {
+            write_legacy(&format!("a{i}"), "sess-a", today + i as i64, c);
+        }
+        // Session B: counter drop to 0 then restart -> 1.25 + 0.0 + 1.11 + 0.39 = 2.75.
+        for (i, c) in [1.25, 0.0, 1.11, 1.50].into_iter().enumerate() {
+            write_legacy(&format!("b{i}"), "sess-b", today + 10 + i as i64, c);
+        }
+        // Session C: spans period boundary (10.0 ten days ago, 12.0 today -> today is 2.0).
+        write_legacy("c0", "sess-c", old, 10.0);
+        write_legacy("c1", "sess-c", today + 20, 12.0);
+
+        // Session D: new per-turn records (0.50 + 0.50 = 1.00).
+        let store = Store::open_global(&sb.state).unwrap();
+        for i in 0..2 {
+            let mut rec = turn(
+                &format!("d{i}"),
+                "claude",
+                TurnKind::Chat,
+                Some("claude-opus-5-5"),
+                today + 30 + i,
+                Some((50, 20)),
+                Some(0.50),
+            );
+            rec.session = "sess-d".into();
+            store.save_turn(&rec).unwrap();
+        }
+
+        let all = report_at(&sb.state, Period::All, now).unwrap();
+        let all_cost = all.totals.reported_cost.unwrap();
+        assert!(
+            (all_cost - (90.66 + 2.75 + 12.0 + 1.0)).abs() < 1e-6,
+            "got {all_cost}"
+        );
+
+        let rep_today = report_at(&sb.state, Period::Today, now).unwrap();
+        let today_cost = rep_today.totals.reported_cost.unwrap();
+        assert!(
+            (today_cost - (90.66 + 2.75 + 2.0 + 1.0)).abs() < 1e-6,
+            "got {today_cost}"
+        );
+    }
+
+    #[test]
+    fn groups_limit_shares_by_reset_period_and_caps_each_period_at_100() {
+        let sb = Sandbox::new();
+        let store = Store::open_global(&sb.state).unwrap();
+        let at = 1_765_000_000_000i64;
+        for (id, resets_at_ms, percent) in [
+            ("p1a", 1_000u64, 80.0),
+            ("p1b", 1_000, 50.0),
+            ("p2a", 2_000, 25.0),
+            ("p2b", 2_000, 16.0),
+        ] {
+            let mut rec = turn(id, "claude", TurnKind::Chat, None, at, Some((10, 5)), None);
+            rec.metrics.limit_share = vec![LimitShare {
+                window: "5h".into(),
+                percent,
+                resets_at_ms,
+            }];
+            store.save_turn(&rec).unwrap();
+        }
+        let rep = report_at(&sb.state, Period::All, at).unwrap();
+        let share = rep.totals.limit_share.get("5h").unwrap();
+        assert_eq!(share.count(), 2);
+        assert_eq!(share.latest(), 41.0);
+        assert_eq!(share.max(), 100.0);
+    }
+
+    #[test]
+    fn tracks_prompt_tokens_and_unrecorded_cache_by_provider() {
+        let sb = Sandbox::new();
+        let store = Store::open_global(&sb.state).unwrap();
+        let at = 1_765_000_000_000i64;
+
+        let mut claude_new = turn(
+            "c1",
+            "claude",
+            TurnKind::Chat,
+            None,
+            at,
+            Some((100, 50)),
+            None,
+        );
+        claude_new.metrics.cache_read = Some(9_000);
+        claude_new.metrics.cache_write = Some(900);
+        store.save_turn(&claude_new).unwrap();
+
+        let claude_old = turn(
+            "c2",
+            "claude",
+            TurnKind::Chat,
+            None,
+            at,
+            Some((200, 40)),
+            None,
+        );
+        store.save_turn(&claude_old).unwrap();
+
+        let codex_old = turn(
+            "x1",
+            "codex",
+            TurnKind::Chat,
+            None,
+            at,
+            Some((50_000, 1_000)),
+            None,
+        );
+        store.save_turn(&codex_old).unwrap();
+
+        let rep = report_at(&sb.state, Period::All, at).unwrap();
+        let claude = rep.by_provider.iter().find(|r| r.key == "claude").unwrap();
+        assert_eq!(claude.totals.prompt_tokens(), 10_200);
+        assert_eq!(claude.totals.cache_unrecorded_turns, 1);
+        assert_eq!(claude.totals.input_includes_cache_turns, 0);
+
+        let codex = rep.by_provider.iter().find(|r| r.key == "codex").unwrap();
+        assert_eq!(codex.totals.prompt_tokens(), 50_000);
+        assert_eq!(codex.totals.cache_unrecorded_turns, 0);
+        assert_eq!(codex.totals.input_includes_cache_turns, 1);
     }
 }

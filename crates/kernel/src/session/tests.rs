@@ -3561,6 +3561,20 @@ fn codex_uses_same_account_windows_for_turn_share_and_the_quota_resource(cx: &mu
 }
 
 #[gpui::test]
+fn codex_mid_turn_limit_update_is_kept_when_post_turn_reading_is_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_codex(cx);
+    let chat = open(&f, Kind::Chat, cx);
+    assert_eq!(turn(&chat, "mid-turn limits", cx), "updated");
+    chat.read_with(cx, |s, _| {
+        let shares = &s.last_run().unwrap().metrics.limit_share;
+        assert_eq!(shares.len(), 1);
+        assert_eq!((shares[0].window.as_str(), shares[0].percent), ("5h", 1.));
+    });
+}
+
+#[gpui::test]
 fn codex_steering_records_the_message_once_even_when_the_turn_ends_first(cx: &mut TestAppContext) {
     let f = boot_codex(cx);
     let chat = open(&f, Kind::Chat, cx);
@@ -5530,5 +5544,113 @@ fn council_and_draft_turns_persist_their_turn_kind(cx: &mut TestAppContext) {
         global_store
             .turns()
             .is_ok_and(|t| t.iter().any(|r| r.kind == TurnKind::Draft))
+    });
+}
+
+#[gpui::test]
+fn overlapping_turns_claim_non_overlapping_limit_shares(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let fake_json = f.dir.path().join("claude-config/fake.json");
+    let limit = |percent| {
+        json!({
+            "five_hour": {"utilization": percent, "resets_at": "2099-01-01T00:00:00Z"}
+        })
+    };
+    let write_fake = |before, after| {
+        std::fs::write(
+            &fake_json,
+            json!({
+                "rate_limits": limit(before),
+                "rate_limits_after": limit(after),
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+
+    write_fake(10., 15.);
+    let a = open(&f, Kind::Chat, cx);
+    write_fake(10., 17.);
+    let b = open(&f, Kind::Chat, cx);
+
+    let from_a = a.read_with(cx, |s, _| s.items.len());
+    let from_b = b.read_with(cx, |s, _| s.items.len());
+    a.update(cx, |s, cx| s.prompt("ask; say A".into(), cx));
+    b.update(cx, |s, cx| s.prompt("ask; say B".into(), cx));
+    wait_until(cx, |cx| {
+        asked(&a, from_a, cx).is_some() && asked(&b, from_b, cx).is_some()
+    });
+
+    let id_a = cx.read(|cx| asked(&a, from_a, cx).unwrap().0);
+    a.update(cx, |s, cx| s.answer(&id_a, Answer::Once, cx).unwrap());
+    wait_until(cx, |cx| a.read(cx).state == State::Idle);
+
+    let id_b = cx.read(|cx| asked(&b, from_b, cx).unwrap().0);
+    b.update(cx, |s, cx| s.answer(&id_b, Answer::Once, cx).unwrap());
+    wait_until(cx, |cx| b.read(cx).state == State::Idle);
+
+    let share_a = a.read_with(cx, |s, _| {
+        let run = s.last_run().unwrap();
+        assert!(run.cost_per_turn);
+        run.metrics.limit_share[0].percent
+    });
+    let share_b = b.read_with(cx, |s, _| {
+        let run = s.last_run().unwrap();
+        assert!(run.cost_per_turn);
+        run.metrics.limit_share[0].percent
+    });
+    assert!((share_a - 5.0).abs() < 1e-6, "got {share_a}");
+    assert!((share_b - 2.0).abs() < 1e-6, "got {share_b}");
+}
+
+#[gpui::test]
+fn antigravity_turn_records_limit_share_and_thought_tokens(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+    let f = boot_fake(cx, Fake::Acp);
+    let fake = detached_acp::testutil::fake().display().to_string();
+    let home = f.dir.path().join("agy-home");
+    std::fs::create_dir_all(&home).unwrap();
+    {
+        let mut env = f.core.env.write().unwrap();
+        env.vars.retain(|(k, _)| k != "HOME" && k != "USERPROFILE");
+        env.vars.push(("HOME".into(), home.display().to_string()));
+        env.vars
+            .push(("USERPROFILE".into(), home.display().to_string()));
+    }
+    let mut cfg: Config = f.core.get_settings().block(BLOCK).unwrap_or_default();
+    cfg.cli.insert(ANTIGRAVITY.id.into(), fake);
+    cfg.antigravity = true;
+    f.core.set_block(BLOCK, cfg).unwrap();
+
+    let mut spec = Spec::new(&ANTIGRAVITY, &f.repo, Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let s = open_spec(spec, None, cx);
+    wait_until(cx, |cx| s.read(cx).limits.is_some());
+
+    std::fs::write(
+        home.join("fake-usage.json"),
+        json!({
+            "status": "SUCCESS",
+            "groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [{
+                    "bucketId": "gemini-5h",
+                    "window": "5h",
+                    "remainingFraction": 0.60,
+                    "resetTime": "2099-01-01T00:00:00Z"
+                }]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    assert_eq!(turn(&s, "think-tokens 40; say reasoned", cx), "reasoned");
+    s.read_with(cx, |s, _| {
+        let run = s.last_run().unwrap();
+        assert_eq!(run.metrics.tokens, Some((100, 50)));
+        assert_eq!(run.metrics.limit_share.len(), 1);
+        assert_eq!(run.metrics.limit_share[0].window, "5h");
+        assert!((run.metrics.limit_share[0].percent - 9.0).abs() < 1e-6);
     });
 }

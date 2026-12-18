@@ -4,6 +4,7 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 
 | Issue | Where | Notes |
 | --- | --- | --- |
+| Usage report omits turn records of repos removed from the workspace | `core::usage::sources`, `core::run_record::Store` | Turn records live inside each repo's `.git/detached/runs/turns/` and `sources()` walks only repos currently in workspace folders plus the global store; turns for removed or deleted repos are skipped. |
 | A git repository nested deeper inside an ignored directory does not keep its worktree | `core::git::worktree` `Cleanup::ignored_repos` | Only an `ls-files --ignored --directory` entry that itself holds a `.git` counts; `--directory` lists `third_party/` for an ignored `third_party/` whose `lib/` is a repo, and removal deletes it. Finding it means walking ignored folders such as `node_modules`. |
 | A plugin installed from a local folder drops tracked files its `.gitignore` lists | `core::store::read_source` | The filter reads the ignore files, not git's index, so a `dist/` committed with `git add -f` is left out of an install from folder or a dev link. Git and catalog installs are not filtered. |
 | `detached-cli plugin check` rejects `[mcp] exposure` as an unknown key | `crates/core/src/plugins/check.rs` `check_unknown_keys` | `Manifest`'s `Mcp` struct accepts `exposure = "direct" \| "search"`, but `check_unknown_keys`'s `MCP` allowlist omits `"exposure"`. |

@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 
 use detached_core::adapters::PROVIDERS;
-use detached_core::usage::{self, DayRow, GroupBy, Period, Report, SessionRow, Totals};
+use detached_core::usage::{
+    self, DayRow, GroupBy, Period, Report, SessionRow, Totals, WindowShare,
+};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::input::{Enter as InputEnter, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -400,22 +402,27 @@ impl UsageView {
     fn header(&self, totals: &Totals, cx: &App) -> AnyElement {
         let t = theme(cx);
         let tokens_value = fmt_tokens(totals.total_tokens());
+        let prompt = totals.prompt_tokens();
         let cache = totals
             .cache_read_tokens
             .saturating_add(totals.cache_write_tokens);
         let tokens_sub = if cache > 0 {
+            let uncached = if totals.input_includes_cache_turns > 0 {
+                "uncached*"
+            } else {
+                "uncached"
+            };
             format!(
-                "{} in · {} out · {} cache ({} rd / {} wr)",
+                "{} in ({} {uncached}, {} cache) · {} out",
+                fmt_tokens(prompt),
                 fmt_tokens(totals.input_tokens),
-                fmt_tokens(totals.output_tokens),
                 fmt_tokens(cache),
-                fmt_tokens(totals.cache_read_tokens),
-                fmt_tokens(totals.cache_write_tokens),
+                fmt_tokens(totals.output_tokens),
             )
         } else {
             format!(
                 "{} in · {} out",
-                fmt_tokens(totals.input_tokens),
+                fmt_tokens(prompt),
                 fmt_tokens(totals.output_tokens),
             )
         };
@@ -619,7 +626,7 @@ impl UsageView {
                 r.totals
                     .limit_share
                     .iter()
-                    .map(move |(w, pct)| (name.clone(), w.clone(), *pct))
+                    .map(move |(w, share)| (name.clone(), w.clone(), share.clone()))
             })
             .collect();
         if items.is_empty() {
@@ -646,12 +653,23 @@ impl UsageView {
                         .text_color(t.muted)
                         .child("Limit share used"),
                 )
-                .children(items.into_iter().enumerate().map(|(i, (p, w, pct))| {
-                    let label = format!("{p} · {w}: {pct:.1}%");
+                .children(items.into_iter().enumerate().map(|(i, (p, w, share))| {
+                    let label = if share.count() > 1 {
+                        format!(
+                            "{p} · {w}: {:.1}% latest · {:.1}% max ({} periods)",
+                            share.latest(),
+                            share.max(),
+                            share.count()
+                        )
+                    } else {
+                        format!("{p} · {w}: {:.1}%", share.latest())
+                    };
+                    let tip = SharedString::from(limit_share_tooltip(&share));
                     div()
                         .id(("usage.limit", i))
                         .test_support()
                         .aria_label(label.clone())
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         .px(space::SM)
                         .py(space::XXS)
                         .rounded(radius::BADGE)
@@ -800,6 +818,16 @@ impl UsageView {
                 .child("No usage records for this period.")
         });
 
+        let footnote = cache_footnote(&report.totals).map(|note| {
+            div()
+                .id("usage.cache.note")
+                .test_support()
+                .aria_label(note.clone())
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(note)
+        });
+
         div()
             .flex()
             .flex_col()
@@ -818,6 +846,7 @@ impl UsageView {
                     .children(rows)
                     .children(empty),
             )
+            .children(footnote)
             .into_any_element()
     }
 }
@@ -939,15 +968,42 @@ fn table_row(
     cx: &App,
 ) -> ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
     let t = theme(cx);
+    let prompt = totals.prompt_tokens();
     let cache = totals
         .cache_read_tokens
         .saturating_add(totals.cache_write_tokens);
+    let unrecorded = totals.cache_unrecorded_turns + totals.input_includes_cache_turns;
+    let input_text = if unrecorded > 0 {
+        format!("{}*", fmt_tokens(prompt))
+    } else {
+        fmt_tokens(prompt)
+    };
+    let cache_text = if cache == 0 && unrecorded > 0 {
+        "—".into()
+    } else if unrecorded > 0 {
+        format!("{}*", fmt_tokens(cache))
+    } else {
+        fmt_tokens(cache)
+    };
     let cost = fmt_cost_inline(totals);
     let aria = format!(
         "{label} · {} turns · {} tokens · {cost}",
         totals.turns,
         fmt_tokens(totals.total_tokens())
     );
+    let caveat = cache_footnote(totals);
+    let desc = match &caveat {
+        Some(note) => format!(
+            "in {input_text} · out {} · cache {cache_text} · {note}",
+            fmt_tokens(totals.output_tokens)
+        ),
+        None => format!(
+            "in {input_text} · out {} · cache {cache_text}",
+            fmt_tokens(totals.output_tokens)
+        ),
+    };
+    let input_tip = input_tooltip(totals, cache);
+    let cache_tip = cache_tooltip(totals, cache);
     let num = |s: String, w: gpui_kit::Pixels| {
         div()
             .flex_none()
@@ -959,10 +1015,21 @@ fn table_row(
             .text_color(t.muted)
             .child(s)
     };
+    let num_tip = |cell_id: (&'static str, usize), s: String, tip: Option<String>| {
+        let base = num(s, tok::col_num()).id(cell_id);
+        match tip {
+            Some(text) => {
+                let tip = SharedString::from(text);
+                base.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            }
+            None => base,
+        }
+    };
     div()
         .id(id)
         .test_support()
         .aria_label(aria)
+        .aria_description(desc)
         .when(clickable, |d| d.role(Role::Button).cursor_pointer())
         .flex()
         .items_center()
@@ -995,9 +1062,9 @@ fn table_row(
                 })),
         )
         .child(num(totals.turns.to_string(), tok::col_turns()))
-        .child(num(fmt_tokens(totals.input_tokens), tok::col_num()))
+        .child(num_tip(("usage.row.in", id.1), input_text, input_tip))
         .child(num(fmt_tokens(totals.output_tokens), tok::col_num()))
-        .child(num(fmt_tokens(cache), tok::col_num()))
+        .child(num_tip(("usage.row.cache", id.1), cache_text, cache_tip))
         .child(num(fmt_duration(totals.duration_ms), tok::col_time()))
         .child(
             div()
@@ -1011,6 +1078,101 @@ fn table_row(
                 .truncate()
                 .child(cost),
         )
+}
+
+const MAX_LIMIT_TOOLTIP_PERIODS: usize = 10;
+
+fn limit_share_tooltip(share: &WindowShare) -> String {
+    let mut lines: Vec<String> = share
+        .periods
+        .iter()
+        .rev()
+        .take(MAX_LIMIT_TOOLTIP_PERIODS)
+        .map(|(&reset_ms, &pct)| {
+            format!(
+                "{:.1}% (reset {})",
+                pct,
+                detached_core::limits::reset_time(reset_ms)
+            )
+        })
+        .collect();
+    if let Some(rest) = share.periods.len().checked_sub(MAX_LIMIT_TOOLTIP_PERIODS)
+        && rest > 0
+    {
+        let noun = if rest == 1 { "period" } else { "periods" };
+        lines.push(format!("… and {rest} earlier {noun}"));
+    }
+    lines.join("\n")
+}
+
+fn cache_footnote(t: &Totals) -> Option<String> {
+    let mut parts = Vec::new();
+    if t.cache_unrecorded_turns > 0 {
+        parts.push(format!(
+            "Cache not recorded for {} turn(s).",
+            t.cache_unrecorded_turns
+        ));
+    }
+    if t.input_includes_cache_turns > 0 {
+        parts.push(format!(
+            "Input includes cache for {} older turn(s) (not recorded separately).",
+            t.input_includes_cache_turns
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("* {}", parts.join(" ")))
+}
+
+fn input_tooltip(t: &Totals, cache: u64) -> Option<String> {
+    let mut lines = Vec::new();
+    if cache > 0 {
+        let uncached = if t.input_includes_cache_turns > 0 {
+            "uncached*"
+        } else {
+            "uncached"
+        };
+        lines.push(format!(
+            "{} {uncached} + {} cache",
+            fmt_tokens(t.input_tokens),
+            fmt_tokens(cache)
+        ));
+    }
+    if t.cache_unrecorded_turns > 0 {
+        lines.push(format!(
+            "Cache not recorded for {} turn(s).",
+            t.cache_unrecorded_turns
+        ));
+    }
+    if t.input_includes_cache_turns > 0 {
+        lines.push(format!(
+            "Input includes cache for {} older turn(s).",
+            t.input_includes_cache_turns
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn cache_tooltip(t: &Totals, cache: u64) -> Option<String> {
+    let mut lines = Vec::new();
+    if cache > 0 {
+        lines.push(format!(
+            "{} read / {} write",
+            fmt_tokens(t.cache_read_tokens),
+            fmt_tokens(t.cache_write_tokens)
+        ));
+    }
+    if t.cache_unrecorded_turns > 0 {
+        lines.push(format!(
+            "Cache not recorded for {} turn(s).",
+            t.cache_unrecorded_turns
+        ));
+    }
+    if t.input_includes_cache_turns > 0 {
+        lines.push(format!(
+            "Input includes cache for {} older turn(s); not recorded separately.",
+            t.input_includes_cache_turns
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn provider_color(id: &str, fallback_index: usize, cx: &App) -> Hsla {
@@ -1040,7 +1202,7 @@ fn cmp_totals(
     let ord = match col {
         SortCol::Name => a_name.to_lowercase().cmp(&b_name.to_lowercase()),
         SortCol::Turns => a.turns.cmp(&b.turns),
-        SortCol::Input => a.input_tokens.cmp(&b.input_tokens),
+        SortCol::Input => a.prompt_tokens().cmp(&b.prompt_tokens()),
         SortCol::Output => a.output_tokens.cmp(&b.output_tokens),
         SortCol::Cache => (a.cache_read_tokens + a.cache_write_tokens)
             .cmp(&(b.cache_read_tokens + b.cache_write_tokens)),
@@ -1102,5 +1264,35 @@ fn fmt_duration(ms: u64) -> String {
         format!("{m}m {s}s")
     } else {
         format!("{s}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limit_share_tooltip_caps_to_recent_periods() {
+        let mut share = WindowShare::default();
+        for i in 1..=10u64 {
+            share.periods.insert(i * 1_000, i as f64);
+        }
+        assert_eq!(limit_share_tooltip(&share).lines().count(), 10);
+
+        share.periods.insert(11_000, 11.0);
+        assert_eq!(
+            limit_share_tooltip(&share).lines().last(),
+            Some("… and 1 earlier period")
+        );
+
+        for i in 12..=13u64 {
+            share.periods.insert(i * 1_000, i as f64);
+        }
+        let tip = limit_share_tooltip(&share);
+        let lines: Vec<&str> = tip.lines().collect();
+        assert_eq!(lines.len(), MAX_LIMIT_TOOLTIP_PERIODS + 1);
+        assert!(lines[0].starts_with("13.0%"), "{tip}");
+        assert!(lines[9].starts_with("4.0%"), "{tip}");
+        assert_eq!(lines[10], "… and 3 earlier periods");
     }
 }

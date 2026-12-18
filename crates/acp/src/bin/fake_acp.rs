@@ -466,6 +466,7 @@ fn main() {
                     sid.clone(),
                 );
                 let turn = std::thread::spawn(move || {
+                    let thought = AtomicU64::new(0);
                     let turn = Turn {
                         out: &out,
                         sid: &sid,
@@ -475,11 +476,20 @@ fn main() {
                         next: &next_rid,
                         rids: &rids_turn,
                         kinds,
+                        thought: &thought,
                     };
                     let result = text.split(';').try_for_each(|step| turn.step(step.trim()));
                     let response = match result {
-                        Ok(()) => json!({"result": {"stopReason": "end_turn",
-                            "usage": {"totalTokens": 110, "inputTokens": 100, "outputTokens": 10}}}),
+                        Ok(()) => {
+                            let mut usage =
+                                json!({"totalTokens": 110, "inputTokens": 100, "outputTokens": 10});
+                            let t = thought.load(Ordering::Relaxed);
+                            if t > 0 {
+                                usage["thoughtTokens"] = json!(t);
+                                usage["totalTokens"] = json!(110 + t);
+                            }
+                            json!({"result": {"stopReason": "end_turn", "usage": usage}})
+                        }
                         Err(Stop::Cancelled) => json!({"result": {"stopReason": "cancelled"}}),
                         Err(Stop::Error(e)) => json!({"error": {"code": -32603, "message": e}}),
                     };
@@ -596,6 +606,7 @@ struct Turn<'a> {
     next: &'a AtomicU64,
     rids: &'a Mutex<Vec<u64>>,
     kinds: String,
+    thought: &'a AtomicU64,
 }
 
 fn update(out: &Out, sid: &str, update: Value) {
@@ -653,6 +664,11 @@ impl Turn<'_> {
     fn step(&self, step: &str) -> Result<(), Stop> {
         let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
         match verb {
+            "think-tokens" => {
+                if let Ok(n) = rest.trim().parse::<u64>() {
+                    self.thought.fetch_add(n, Ordering::Relaxed);
+                }
+            }
             "say" => {
                 let words: Vec<&str> = rest.split_inclusive(' ').collect();
                 for chunk in words.chunks(words.len().div_ceil(3).max(1)) {

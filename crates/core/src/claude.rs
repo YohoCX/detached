@@ -797,6 +797,7 @@ struct State {
     turn_config: TurnConfig,
     before_limits: Option<String>,
     limit_reset: Option<u64>,
+    last_cost: Option<f64>,
     lacks: Vec<Piece>,
     /// Steered messages the CLI has not replayed yet, by uuid.
     steers: Vec<(String, SteerAck)>,
@@ -1503,12 +1504,23 @@ impl Client {
                 cache_write,
             })
         };
-        let cost = v["total_cost_usd"].as_f64();
+        let total_cost = v["total_cost_usd"].as_f64();
+        let turn_cost = total_cost
+            .filter(|c| c.is_finite() && *c >= 0.)
+            .map(|total| {
+                let mut st = self.state.lock().unwrap();
+                let delta = match st.last_cost {
+                    Some(prev) if total >= prev => total - prev,
+                    _ => total,
+                };
+                st.last_cost = Some(total);
+                delta
+            });
         self.update(Update::TurnUsage {
             tokens,
             cache_read,
             cache_write,
-            cost,
+            cost: turn_cost,
         });
         let done = Arc::new(Mutex::new(Some((turn, config))));
         let ended = Arc::new(move |c: &Arc<Client>, limits: bool| {
@@ -1547,7 +1559,7 @@ impl Client {
                     c.update(Update::Usage {
                         used: u["totalTokens"].as_u64().unwrap_or_default(),
                         size: u["maxTokens"].as_u64().unwrap_or_default(),
-                        cost,
+                        cost: total_cost,
                         parts: parts.collect(),
                     });
                 }

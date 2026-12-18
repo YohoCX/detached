@@ -1833,3 +1833,52 @@ fn acp_plan_update_scopes_plan_id_per_turn() {
     assert_eq!(turn2[1].id, "acp-plan-2");
     assert_eq!(turn2[1].title.as_deref(), Some("2/2 completed"));
 }
+
+#[test]
+fn antigravity_emits_turn_usage_with_thought_tokens_before_after_turn_limits() {
+    let (acp, sb) = (Acp::default(), antigravity());
+    let repo = sb.dir.path().display().to_string();
+    let mut spec = Spec::new(&ANTIGRAVITY, &repo, Kind::Chat);
+    (spec.trusted, spec.mode) = (true, Mode::Auto.as_str().into());
+    let (tx, rx) = mpsc::channel();
+    let open = acp
+        .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
+        .unwrap();
+    until(&rx, |e| {
+        matches!(
+            e,
+            backend::Event::Update(Update::Limits {
+                before_turn: true,
+                ..
+            })
+        )
+        .then_some(())
+    });
+
+    open.prompt(&"think-tokens 40; say reasoned".into())
+        .unwrap();
+    let mut order = Vec::new();
+    let mut turn_tokens = None;
+    let end_tokens = until(&rx, |e| match e {
+        backend::Event::Update(Update::TurnUsage { tokens, cost, .. }) => {
+            assert_eq!(cost, None);
+            turn_tokens = tokens;
+            order.push("turn_usage");
+            None
+        }
+        backend::Event::Update(Update::Limits {
+            before_turn: false, ..
+        }) => {
+            order.push("limits");
+            None
+        }
+        backend::Event::Ended(Ok(turn), _) => {
+            order.push("ended");
+            Some(turn.tokens)
+        }
+        _ => None,
+    });
+    assert_eq!(turn_tokens, Some((100, 50)));
+    assert_eq!(end_tokens, Some((100, 50)));
+    assert_eq!(order, ["turn_usage", "limits", "ended"]);
+}

@@ -46,6 +46,7 @@ fn seed_turn(
         },
         outcome: TurnOutcome::Stopped(StopReason::EndTurn),
         cost,
+        cost_per_turn: true,
         scope: None,
         effort: None,
     }
@@ -336,5 +337,125 @@ fn an_alias_row_shows_the_override_of_its_base_id(cx: &mut TestAppContext) {
     assert!(
         desc.contains("in $3.00") && desc.contains("overridden (claude-opus-5-5)"),
         "{desc}"
+    );
+}
+
+#[gpui_kit::test]
+fn usage_screen_shows_whole_prompt_cache_notes_and_per_period_limit_shares(
+    cx: &mut TestAppContext,
+) {
+    let now = detached_core::os::now_ms() as i64;
+    let mut app = open_app_with(cx, |sb| {
+        let store = Store::open_global(&sb.state).unwrap();
+
+        // New Claude turn with heavy cache: Input must show whole prompt (10.1k), Cache 10.0k.
+        let mut c_new = seed_turn("c-new", "claude", now - 1_000, 100, 50, Some(1.00));
+        c_new.metrics.cache_read = Some(9_000);
+        c_new.metrics.cache_write = Some(1_000);
+        c_new.metrics.limit_share = vec![LimitShare {
+            window: "5h".into(),
+            percent: 41.0,
+            resets_at_ms: 2_000,
+        }];
+        store.save_turn(&c_new).unwrap();
+
+        // Older Claude turn without cache fields + earlier limit period over 100% when summed.
+        let mut c_old = seed_turn("c-old", "claude", now - 2_000, 200, 40, Some(0.50));
+        c_old.metrics.cache_read = None;
+        c_old.metrics.cache_write = None;
+        c_old.metrics.limit_share = vec![
+            LimitShare {
+                window: "5h".into(),
+                percent: 80.0,
+                resets_at_ms: 1_000,
+            },
+            LimitShare {
+                window: "5h".into(),
+                percent: 50.0,
+                resets_at_ms: 1_000,
+            },
+        ];
+        store.save_turn(&c_old).unwrap();
+
+        // Older Codex turn whose input includes cache (cache_read/write omitted).
+        let mut x_old = seed_turn("x-old", "codex", now - 3_000, 50_000, 1_000, None);
+        x_old.metrics.cache_read = None;
+        x_old.metrics.cache_write = None;
+        x_old.metrics.limit_share = vec![];
+        store.save_turn(&x_old).unwrap();
+
+        // Antigravity turn without cache fields (cache == 0, cache_unrecorded_turns == 1).
+        let mut a_no_cache = seed_turn("a-nc", "antigravity", now - 4_000, 500, 100, None);
+        a_no_cache.metrics.cache_read = None;
+        a_no_cache.metrics.cache_write = None;
+        a_no_cache.metrics.limit_share = vec![];
+        store.save_turn(&a_no_cache).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.update(detached_app::usage::open_screen);
+    wait_until(&mut app, |app| {
+        label(app, "usage.total.turns").as_deref() == Some("Turns: 4")
+    });
+
+    // Tokens header marks uncached* when old Codex records are mixed in.
+    let tokens_desc = app
+        .find("usage.total.tokens")
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(tokens_desc.contains("uncached*"), "{tokens_desc}");
+
+    // Limit share shows per-period latest (41.0%) and capped max (100.0%), never 171%.
+    let limit = label(&mut app, ("usage.limit", 0usize)).unwrap();
+    assert!(
+        limit.contains("41.0% latest")
+            && limit.contains("100.0% max")
+            && limit.contains("2 periods"),
+        "{limit}"
+    );
+
+    // Row 0 is Codex (50.0k input includes cache, cache shown as "—").
+    let codex_desc = app
+        .find(("usage.row", 0usize))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        codex_desc.contains("in 50.0k*") && codex_desc.contains("cache —"),
+        "{codex_desc}"
+    );
+
+    // Row 1 is Claude Agent (whole prompt 10.3k*, cache 10.0k* due to unrecorded turn).
+    let claude_desc = app
+        .find(("usage.row", 1usize))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        claude_desc.contains("in 10.3k*") && claude_desc.contains("cache 10.0k*"),
+        "{claude_desc}"
+    );
+
+    // Row 2 is Antigravity (only unrecorded non-Codex cache -> input still marked with *).
+    let agy_desc = app
+        .find(("usage.row", 2usize))
+        .unwrap()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(
+        agy_desc.contains("in 500*") && agy_desc.contains("cache —"),
+        "{agy_desc}"
+    );
+
+    // Table footnote calls out both unrecorded cache (without "older") and old Codex input.
+    let note = label(&mut app, "usage.cache.note").unwrap();
+    assert!(
+        note.contains("Cache not recorded for 2 turn(s).")
+            && note.contains("Input includes cache for 1 older turn(s)"),
+        "{note}"
     );
 }

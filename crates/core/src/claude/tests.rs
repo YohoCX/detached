@@ -1283,3 +1283,42 @@ fn result_usage_extracts_cache_read_and_write_tokens() {
     );
     assert_eq!(result_usage(&json!({})), (None, None, None));
 }
+
+#[test]
+fn turn_usage_reports_per_turn_cost_increments_and_restarts_on_drop() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    let costs = |events: &[Event]| {
+        let turn_cost = events.iter().find_map(|e| match e {
+            Event::Update(Update::TurnUsage { cost, .. }) => *cost,
+            _ => None,
+        });
+        let total_cost = events.iter().find_map(|e| match e {
+            Event::Update(Update::Usage { cost, .. }) => *cost,
+            _ => None,
+        });
+        (turn_cost, total_cost)
+    };
+    for expected_total in [0.01, 0.02, 0.03] {
+        let (_, events) = turn(&s, "say ok");
+        let (per_turn, total) = costs(&events);
+        assert!((per_turn.unwrap() - 0.01).abs() < 1e-9, "{per_turn:?}");
+        assert!((total.unwrap() - expected_total).abs() < 1e-9, "{total:?}");
+    }
+    drop(s);
+
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        json!({"turn_costs": [1.25, 2.0, 0.0, 1.11, 1.50]}).to_string(),
+    )
+    .unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    for expected in [1.25, 0.75, 0.0, 1.11, 0.39] {
+        let (_, events) = turn(&s, "say ok");
+        let (per_turn, _) = costs(&events);
+        assert!(
+            (per_turn.unwrap() - expected).abs() < 1e-9,
+            "got {per_turn:?}, want {expected}"
+        );
+    }
+}

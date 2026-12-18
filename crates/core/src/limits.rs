@@ -82,10 +82,11 @@ pub fn record(
     provider: &str,
     account: Option<&Account>,
     windows: &[Limit],
-) -> Result<()> {
+) -> Result<Vec<Limit>> {
     if windows.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let mut previous = Vec::new();
     edit(core, |snapshot| {
         let saved = snapshot
             .0
@@ -94,8 +95,10 @@ pub fn record(
             .accounts
             .entry(key(account))
             .or_default();
+        previous = saved.clone();
         merge(saved, windows)
-    })
+    })?;
+    Ok(previous)
 }
 
 /// When the full windows reset: the latest reset, while each full one has one after `now`.
@@ -163,9 +166,11 @@ mod tests {
         record(core, "codex", Some(&one), std::slice::from_ref(&week)).unwrap();
 
         let next = sample("5h", 17., 300);
-        record(core, "claude", Some(&one), std::slice::from_ref(&next)).unwrap();
-        record(core, "claude", Some(&one), std::slice::from_ref(&hour)).unwrap();
-        record(core, "claude", Some(&one), &[]).unwrap();
+        let prev = record(core, "claude", Some(&one), std::slice::from_ref(&next)).unwrap();
+        assert_eq!(prev, [hour.clone(), week.clone()]);
+        let prev = record(core, "claude", Some(&one), std::slice::from_ref(&hour)).unwrap();
+        assert_eq!(prev, [next.clone(), week.clone()]);
+        assert!(record(core, "claude", Some(&one), &[]).unwrap().is_empty());
         let snapshot = Snapshot::load(core).unwrap();
         assert_eq!(snapshot.current("claude"), [hour]);
         assert_eq!(snapshot.windows("claude", Some(&one)), [next, week.clone()]);
