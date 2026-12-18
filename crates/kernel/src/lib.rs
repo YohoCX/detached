@@ -65,9 +65,12 @@ fn app_closed(cx: &App) -> Shared<oneshot::Receiver<()>> {
 }
 
 fn spawn(cx: &App, f: impl AsyncFnOnce(&mut AsyncApp) + 'static) -> Task<()> {
-    let closed = app_closed(cx);
-    cx.spawn(async move |cx| {
-        _ = select(closed, Box::pin(f(cx))).await;
+    let closed = cx
+        .try_global::<AppLifetime>()
+        .map(|life| life.closed.clone());
+    cx.spawn(async move |cx| match closed {
+        Some(closed) => _ = select(closed, Box::pin(f(cx))).await,
+        None => f(cx).await,
     })
 }
 

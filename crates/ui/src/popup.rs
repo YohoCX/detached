@@ -500,6 +500,7 @@ mod tests {
         };
         act(cx, &|w, cx| w.click("trigger", cx));
         let a = item(cx, 1).expect("open");
+        assert!(cx.update(|w, cx| menu_open(w, cx)));
         assert_eq!(a.checked(), Some(true));
         let (menu, trigger) = cx.update(|w, _| (w.find("menu"), w.find("trigger")));
         assert!(
@@ -510,11 +511,14 @@ mod tests {
         act(cx, &|w, cx| w.press("down", cx));
         act(cx, &|w, cx| w.press("enter", cx));
         assert!(item(cx, 1).is_none());
+        assert!(!cx.update(|w, cx| menu_open(w, cx)));
         assert_eq!(*ran.borrow(), [2], "Down skips the disabled item");
         act(cx, &|w, cx| w.press("down", cx));
         assert!(item(cx, 1).is_some(), "Down opens it");
+        assert!(cx.update(|w, cx| menu_open(w, cx)));
         act(cx, &|w, cx| w.press("escape", cx));
         assert!(item(cx, 1).is_none());
+        assert!(!cx.update(|w, cx| menu_open(w, cx)));
         act(cx, &|w, cx| w.press("enter", cx));
         act(cx, &|w, cx| w.press("enter", cx));
         assert_eq!(*ran.borrow(), [2, 0], "Enter twice takes the first item");

@@ -395,7 +395,7 @@ pub fn invite_status(cx: &App, code: &str) -> Result<InviteStatus> {
 pub(crate) fn execute(cx: &mut App, peer: Option<String>, command: Command) -> Task<Result<Reply>> {
     let serial = serial(cx);
     let (send, receive) = oneshot::channel();
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let guard = serial.lock().await;
         let result = async {
             load(cx, &guard).await?;
@@ -556,7 +556,7 @@ fn publish(cx: &mut App, change: Change, actor: Option<String>) {
 
 fn expire(cx: &mut App, code: String, deadline: Instant) {
     let serial = serial(cx);
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let executor = cx.background_executor();
         executor
             .timer(deadline.saturating_duration_since(executor.now()))
@@ -593,7 +593,7 @@ pub(super) fn knock(
     name: String,
 ) -> Task<Result<(Knock, oneshot::Receiver<Resolution>)>> {
     let (send, receive) = oneshot::channel();
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let serial = cx.update(serial);
         let guard = serial.lock().await;
         let result = async {

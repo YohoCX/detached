@@ -154,7 +154,7 @@ pub(crate) fn recover(cx: &mut App) {
         }
         (active, errors)
     });
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let (active, errors) = load.await;
         cx.update(|cx| {
             cx.global_mut::<Sessions>().recovering_plans = false;

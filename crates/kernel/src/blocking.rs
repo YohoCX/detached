@@ -75,6 +75,9 @@ pub fn stream<T: Send + 'static, R: Send + 'static>(
     mut on_batch: impl FnMut(Vec<T>, &mut App) + 'static,
 ) -> Task<R> {
     let (tx, mut rx) = chan::unbounded();
+    let closed = cx
+        .try_global::<crate::AppLifetime>()
+        .map(|life| life.closed.clone());
     let done = run(cx, move || {
         f(&move |item| {
             let _ = tx.unbounded_send(item);
@@ -82,6 +85,12 @@ pub fn stream<T: Send + 'static, R: Send + 'static>(
     });
     cx.spawn(async move |cx| {
         while let Some(first) = rx.next().await {
+            if closed
+                .as_ref()
+                .is_some_and(|closed| closed.clone().now_or_never().is_some())
+            {
+                break;
+            }
             let mut batch = vec![first];
             batch.extend(std::iter::from_fn(|| rx.try_recv().ok()));
             cx.update(|cx| on_batch(batch, cx));
@@ -230,5 +239,50 @@ mod tests {
         drop(query);
         assert!(cancelled(id));
         assert!(!cancelled(other.id));
+    }
+
+    #[gpui::test]
+    fn stream_stops_batches_after_app_lifetime_closes(cx: &mut TestAppContext) {
+        let (alive, closed) = oneshot::channel();
+        cx.update(|cx| {
+            cx.set_global(crate::AppLifetime {
+                _alive: alive,
+                closed: closed.shared(),
+            });
+        });
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel();
+        let seen = Rc::new(RefCell::new(0usize));
+        let count = seen.clone();
+        let task = cx.update(|cx| {
+            stream(
+                cx,
+                move |send| {
+                    let _ = ready_tx.send(());
+                    let _ = go_rx.recv();
+                    send(1);
+                    "done"
+                },
+                move |batch, _| *count.borrow_mut() += batch.len(),
+            )
+        });
+        ready_rx.recv().unwrap();
+        cx.update(|cx| cx.remove_global::<crate::AppLifetime>());
+        go_tx.send(()).unwrap();
+        assert_eq!(finish(cx, task), "done");
+        assert_eq!(*seen.borrow(), 0);
+    }
+
+    #[gpui::test]
+    fn spawn_runs_without_app_lifetime(cx: &mut TestAppContext) {
+        let ran = Rc::new(RefCell::new(false));
+        let flag = ran.clone();
+        let task = cx.update(|cx| {
+            crate::spawn(cx, async move |_| {
+                *flag.borrow_mut() = true;
+            })
+        });
+        finish(cx, task);
+        assert!(*ran.borrow());
     }
 }

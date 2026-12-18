@@ -171,7 +171,7 @@ pub(crate) fn init(cx: &mut App) {
 /// Checks now and then daily, an offer or not.
 pub fn start(cx: &mut App) {
     let update = Update::global(cx);
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         loop {
             update.update(cx, |u, cx| u.check(cx));
             cx.background_executor().timer(DAY).await;

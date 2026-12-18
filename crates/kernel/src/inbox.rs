@@ -124,7 +124,7 @@ pub(crate) fn init(cx: &mut App) {
         let store = Store::open(&core)?;
         Ok::<_, Error>((store.load()?, store))
     });
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let store = match load.await {
             Ok((saved, store)) => {
                 cx.update(|cx| {
@@ -137,7 +137,7 @@ pub(crate) fn init(cx: &mut App) {
                     for (worker, dispatch) in &saved.dispatches {
                         let (worker, dispatch) = (worker.clone(), dispatch.clone());
                         let core = crate::core(cx).clone();
-                        cx.spawn(async move |cx| {
+                        crate::spawn(cx, async move |cx| {
                             let conductor = dispatch.conductor.clone();
                             let text = cx.update(|cx| {
                                 let worker = worker.clone();

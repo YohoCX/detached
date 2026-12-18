@@ -13,7 +13,7 @@ const SEEN: &str = "crash.seen";
 pub fn check(cx: &mut App) -> Task<()> {
     let dir = crate::core(cx).config_dir.clone();
     let newest = blocking::run(cx, move || crash::newest(&dir));
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let Some(file) = newest.await else {
             return;
         };
