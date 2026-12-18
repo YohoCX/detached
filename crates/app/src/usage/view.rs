@@ -285,7 +285,12 @@ impl UsageView {
             .test_support()
             .role(Role::Button)
             .aria_label("Pricing settings")
-            .on_hint_click(|_, _, cx| settings::open(cx, "usage"));
+            .on_hint_click(cx.listener(|this, _, w, cx| {
+                if this.in_overlay {
+                    ui::overlay::close(w, cx);
+                }
+                settings::open(cx, "usage");
+            }));
         let refresh = ui::titled(
             ui::icon_button("usage.refresh", Icon::Refresh.size(control::ICON), cx),
             "Refresh",
@@ -1026,7 +1031,12 @@ fn cmp_totals(
     b: &Totals,
     (col, asc): (SortCol, bool),
 ) -> std::cmp::Ordering {
-    let cost_of = |t: &Totals| t.reported_cost.or(t.estimated_cost).unwrap_or(-1.0);
+    let cost_of = |t: &Totals| match (t.reported_cost, t.estimated_cost) {
+        (Some(r), Some(e)) => r + e,
+        (Some(r), None) => r,
+        (None, Some(e)) => e,
+        (None, None) => -1.0,
+    };
     let ord = match col {
         SortCol::Name => a_name.to_lowercase().cmp(&b_name.to_lowercase()),
         SortCol::Turns => a.turns.cmp(&b.turns),
