@@ -161,7 +161,6 @@ impl MrScreenState {
                 let mut row = Row::new(format!("{num} {title}"))
                     .id(format!("{section}\0{repo}\0{}", mr.number))
                     .detail(detail)
-                    .meta(ago(mr.updated, now))
                     .search(format!(
                         "{num} {} {} {} {}",
                         mr.title, mr.author, mr.source_branch, mr.target_branch
@@ -172,6 +171,9 @@ impl MrScreenState {
                         nav::visit(cx, &loc);
                         dock::open_companion(loc.into(), true, window, cx);
                     });
+                if mr.updated > 0 {
+                    row = row.meta(ago(mr.updated, now));
+                }
                 if let Some(key) = s
                     .jira
                     .detect_key([mr.source_branch.as_str(), mr.title.as_str()], cx)
@@ -270,8 +272,9 @@ fn mr_detail(
                 .child(state_text)
                 .child("·")
                 .child(mr.author.clone())
-                .child("·")
-                .child(ago(mr.updated, now())),
+                .when(mr.updated > 0, |d| {
+                    d.child("·").child(ago(mr.updated, now()))
+                }),
         )
         .child(
             div()
@@ -558,10 +561,9 @@ fn pipeline_rows(state: Entity<PipelinesScreenState>, filter: PipeFilter, cx: &A
             let drill_state = state.clone();
             let drill_repo = repo.clone();
             let drill_p = p.clone();
-            Row::new(format!("#{} {}", p.id, p.ref_))
+            let mut row = Row::new(format!("#{} {}", p.id, p.ref_))
                 .id(format!("{repo}\0{}", p.id))
                 .detail(detail)
-                .meta(ago(p.created, now))
                 .signal(pipeline_signal(Some(&p.status)))
                 .search(format!(
                     "#{} {} {} {}",
@@ -599,7 +601,11 @@ fn pipeline_rows(state: Entity<PipelinesScreenState>, filter: PipeFilter, cx: &A
                 .drill(move |_, cx| {
                     drill_state.update(cx, |s, cx| s.ensure_jobs(&drill_repo, &drill_p, cx));
                     pipeline_jobs_screen(drill_state.clone(), drill_repo.clone(), drill_p.clone())
-                })
+                });
+            if p.created > 0 {
+                row = row.meta(ago(p.created, now));
+            }
+            row
         })
         .collect()
 }

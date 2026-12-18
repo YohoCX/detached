@@ -224,7 +224,7 @@ impl MrList {
         };
         let branch = format!("{} → {}", m.source_branch, m.target_branch);
         let approvals = (!m.approved_by.is_empty()).then(|| format!("✓{}", m.approved_by.len()));
-        let when = ago(m.updated, now());
+        let when = (m.updated > 0).then(|| ago(m.updated, now()));
         let draft = m.draft.then_some("Draft");
         let opt = |s: Option<&str>| s.map(|s| format!(" {s}")).unwrap_or_default();
         let pipeline_status = m.pipeline.as_ref().map(|s| format!("CI {}", name(s)));
@@ -233,11 +233,12 @@ impl MrList {
             .map(|r| format!(" [{r}]"))
             .unwrap_or_default();
         let label = format!(
-            "{num} {title}{}{} {branch} {}{} {when}{}{chip_part}",
+            "{num} {title}{}{} {branch} {}{}{}{}{chip_part}",
             opt(draft),
             opt(state.map(|s| s.0)),
             m.author,
             opt(approvals.as_deref()),
+            opt(when.as_deref()),
             opt(pipeline_status.as_deref()),
         );
         let (repo, n) = (repo.to_string(), m.number);
@@ -324,13 +325,15 @@ impl MrList {
                     .tooltip(move |window, cx| Tooltip::new(approved.clone()).build(window, cx))
                     .child(a)
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(text::label())
-                    .text_color(t.muted)
-                    .child(when),
-            )
+            .when_some(when, |d, when| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(text::label())
+                        .text_color(t.muted)
+                        .child(when),
+                )
+            })
     }
 }
 

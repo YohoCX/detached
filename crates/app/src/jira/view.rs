@@ -815,14 +815,17 @@ impl JiraView {
                                 .text_color(ink)
                                 .child(issue.status.clone()),
                         )
-                        .child(
-                            div()
-                                .flex_none()
-                                .ml_auto()
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .child(ago(issue.updated, now())),
-                        ),
+                        .when(issue.updated > 0, |d| {
+                            let when = ago(issue.updated, now());
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .ml_auto()
+                                    .text_size(text::label())
+                                    .text_color(t.muted)
+                                    .child(when.clone().test_text(when)),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -1020,11 +1023,15 @@ impl JiraView {
             issue.web_url.clone(),
         );
         let desc_md = self.description_md.as_ref().map(|(_, md)| md.clone());
+        let now = now();
         let comment_views: Vec<_> = issue
             .comments
             .iter()
             .zip(self.comment_mds.iter())
-            .map(|(c, (_, md))| (c.author.clone(), ago(c.created, now()), md.clone()))
+            .map(|(c, (_, md))| {
+                let when = (c.created > 0).then(|| ago(c.created, now));
+                (c.author.clone(), when, md.clone())
+            })
             .collect();
 
         div()
@@ -1179,7 +1186,13 @@ impl JiraView {
                                                 .text_color(t.fg)
                                                 .child(author),
                                         )
-                                        .child(div().text_color(t.muted).child(when)),
+                                        .when_some(when, |d, when| {
+                                            d.child(
+                                                div()
+                                                    .text_color(t.muted)
+                                                    .child(when.clone().test_text(when)),
+                                            )
+                                        }),
                                 )
                                 .child(md)
                         })),

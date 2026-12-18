@@ -268,25 +268,32 @@ fn collect_plain_text(nodes: Option<&Vec<Value>>) -> String {
 
 /// Converts Jira Data Center / Server wiki markup to plain markdown-ish text.
 pub fn wiki_to_markdown(input: &str) -> String {
-    static LINK_NAMED: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"\[([^|\]]+)\|([^\]]+)\]").ok());
-    static MONO: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\{\{([^}]+)\}\}").ok());
-    static BOLD: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"(^|[\s(])\*([^*\n]+)\*([\s.,;:)!?]|$)").ok());
     static CODE_OPEN: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"^\{code(?::([a-zA-Z0-9_+-]+))?[^}]*\}$").ok());
 
     let mut out = Vec::new();
+    let mut table: Vec<Vec<String>> = Vec::new();
     let mut in_code = false;
     let mut in_quote = false;
+    let end_table =
+        |table: &mut Vec<Vec<String>>, out: &mut Vec<String>, in_quote: bool, next_blank: bool| {
+            if !table.is_empty() {
+                flush_wiki_table(table, out, in_quote);
+                if !next_blank {
+                    out.push(if in_quote { ">" } else { "" }.to_string());
+                }
+            }
+        };
     for raw in input.replace("\r\n", "\n").lines() {
         let trimmed = raw.trim();
         if trimmed == "{code}" || trimmed == "{noformat}" {
+            end_table(&mut table, &mut out, in_quote, false);
             in_code = !in_code;
             out.push("```".to_string());
             continue;
         }
         if !in_code && let Some(caps) = CODE_OPEN.as_ref().and_then(|re| re.captures(trimmed)) {
+            end_table(&mut table, &mut out, in_quote, false);
             in_code = true;
             let lang = caps.get(1).map_or("", |m| m.as_str());
             out.push(format!("```{lang}"));
@@ -297,10 +304,16 @@ pub fn wiki_to_markdown(input: &str) -> String {
             continue;
         }
         if trimmed == "{quote}" {
+            flush_wiki_table(&mut table, &mut out, in_quote);
             in_quote = !in_quote;
             continue;
         }
-        let mut line = if let Some(rest) = heading_rest(raw) {
+        if let Some(cells) = parse_wiki_table_row(trimmed) {
+            table.push(cells);
+            continue;
+        }
+        end_table(&mut table, &mut out, in_quote, trimmed.is_empty());
+        let line = if let Some(rest) = heading_rest(raw) {
             rest
         } else if let Some(rest) = raw.strip_prefix("bq. ") {
             format!("> {rest}")
@@ -311,22 +324,147 @@ pub fn wiki_to_markdown(input: &str) -> String {
         } else {
             raw.to_string()
         };
-        if let Some(re) = MONO.as_ref() {
-            line = re.replace_all(&line, "`$1`").into_owned();
-        }
-        if let Some(re) = LINK_NAMED.as_ref() {
-            line = re.replace_all(&line, "[$1]($2)").into_owned();
-        }
-        if let Some(re) = BOLD.as_ref() {
-            line = re.replace_all(&line, "$1**$2**$3").into_owned();
-        }
+        let line = wiki_inline(&line);
         if in_quote {
             out.push(format!("> {line}"));
         } else {
             out.push(line);
         }
     }
+    flush_wiki_table(&mut table, &mut out, in_quote);
     out.join("\n").trim().to_string()
+}
+
+fn wiki_inline(text: &str) -> String {
+    static LINK_NAMED: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"\[([^|\]]+)\|([^\]]+)\]").ok());
+    static MONO: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\{\{([^}]+)\}\}").ok());
+    static BOLD: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(^|[\s(])\*([^*\n]+)\*([\s.,;:)!?]|$)").ok());
+
+    let mut line = text.to_string();
+    if let Some(re) = MONO.as_ref() {
+        line = re.replace_all(&line, "`$1`").into_owned();
+    }
+    if let Some(re) = LINK_NAMED.as_ref() {
+        line = re.replace_all(&line, "[$1]($2)").into_owned();
+    }
+    if let Some(re) = BOLD.as_ref() {
+        line = re.replace_all(&line, "$1**$2**$3").into_owned();
+    }
+    line
+}
+
+fn parse_wiki_table_row(trimmed: &str) -> Option<Vec<String>> {
+    if !trimmed.starts_with('|')
+        || !trimmed.ends_with('|')
+        || trimmed.len() < 3
+        || !trimmed.bytes().any(|b| b != b'|')
+    {
+        return None;
+    }
+    let (inner, double_pipe) =
+        if trimmed.starts_with("||") && trimmed.ends_with("||") && trimmed.len() >= 5 {
+            (&trimmed[2..trimmed.len() - 2], true)
+        } else {
+            let body = trimmed
+                .strip_prefix("||")
+                .or_else(|| trimmed.strip_prefix('|'))?;
+            (body.strip_suffix('|')?, false)
+        };
+    Some(
+        split_wiki_cells(inner, double_pipe)
+            .into_iter()
+            .map(|cell| escape_table_pipes(&wiki_inline(cell.trim())))
+            .collect(),
+    )
+}
+
+fn split_wiki_cells(inner: &str, double_pipe: bool) -> Vec<&str> {
+    let bytes = inner.as_bytes();
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'|') {
+            i += 2;
+            continue;
+        }
+        // Keep pipes inside {{mono}} and [label|url] within the same cell.
+        if bytes[i..].starts_with(b"{{")
+            && let Some(end) = inner[i + 2..].find("}}")
+        {
+            i += end + 4;
+            continue;
+        }
+        if bytes[i] == b'['
+            && let Some(end) = inner[i + 1..].find(']')
+            && !inner[i + 1..i + 1 + end].contains('[')
+        {
+            i += end + 2;
+            continue;
+        }
+        if double_pipe && bytes[i..].starts_with(b"||") {
+            cells.push(&inner[start..i]);
+            i += 2;
+            start = i;
+            continue;
+        }
+        if !double_pipe && bytes[i] == b'|' {
+            cells.push(&inner[start..i]);
+            i += 1;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    cells.push(&inner[start..]);
+    cells
+}
+
+fn escape_table_pipes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_bs = false;
+    for ch in s.chars() {
+        if ch == '|' && !prev_bs {
+            out.push('\\');
+        }
+        out.push(ch);
+        prev_bs = ch == '\\' && !prev_bs;
+    }
+    out
+}
+
+fn is_md_separator(row: &[String]) -> bool {
+    !row.is_empty()
+        && row.iter().all(|c| {
+            let s = c.trim();
+            let s = s.strip_prefix(':').unwrap_or(s);
+            let s = s.strip_suffix(':').unwrap_or(s);
+            !s.is_empty() && s.bytes().all(|b| b == b'-')
+        })
+}
+
+fn flush_wiki_table(rows: &mut Vec<Vec<String>>, out: &mut Vec<String>, in_quote: bool) {
+    if rows.is_empty() {
+        return;
+    }
+    let prefix = if in_quote { "> " } else { "" };
+    let blank = if in_quote { ">" } else { "" };
+    if out.last().is_some_and(|l| l.trim() != blank) {
+        out.push(blank.to_string());
+    }
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let has_sep = rows.get(1).is_some_and(|r| is_md_separator(r));
+    for (idx, mut cells) in rows.drain(..).enumerate() {
+        let pad = if idx == 1 && has_sep { "---" } else { "" };
+        cells.resize(cols, pad.into());
+        out.push(format!("{prefix}| {} |", cells.join(" | ")));
+        if idx == 0 && !has_sep {
+            let sep = vec!["---"; cols];
+            out.push(format!("{prefix}| {} |", sep.join(" | ")));
+        }
+    }
 }
 
 fn heading_rest(line: &str) -> Option<String> {

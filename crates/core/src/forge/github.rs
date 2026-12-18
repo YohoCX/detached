@@ -39,7 +39,7 @@ fn status(v: &Value) -> PipelineStatus {
     }
 }
 
-fn pipeline(p: &Project, v: &Value) -> Pipeline {
+pub(super) fn pipeline(p: &Project, v: &Value) -> Pipeline {
     let done = v["status"] == "completed";
     Pipeline {
         id: v["id"].as_u64().unwrap_or_default(),
@@ -51,7 +51,7 @@ fn pipeline(p: &Project, v: &Value) -> Pipeline {
         source: s(&v["event"]),
         created: time(&v["created_at"]),
         started: opt_time(&v["run_started_at"]),
-        finished: done.then(|| time(&v["updated_at"])),
+        finished: done.then(|| opt_time(&v["updated_at"])).flatten(),
         web_url: s(&v["html_url"]),
         cancellable: !done,
         retryable: done,

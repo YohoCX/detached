@@ -773,9 +773,16 @@ impl MrPage {
             "" => format!("a deleted fork:{}", m.source_branch),
             p => format!("{p}:{}", m.source_branch),
         };
-        let updated = ago(m.updated, now());
-        let updated_tip = format!("Updated {}", when(m.updated));
-        let said = format!("{} · {source} → {} · {updated}", m.author, m.target_branch);
+        let updated = (m.updated > 0).then(|| {
+            (
+                ago(m.updated, now()),
+                format!("Updated {}", when(m.updated)),
+            )
+        });
+        let said = match &updated {
+            Some((u, _)) => format!("{} · {source} → {} · {u}", m.author, m.target_branch),
+            None => format!("{} · {source} → {}", m.author, m.target_branch),
+        };
         let branch = |id: &'static str, b: String| {
             let tip = b.clone();
             div()
@@ -822,15 +829,19 @@ impl MrPage {
                     .child(branch("mr.source", source))
                     .child(div().flex_none().text_color(t.muted).child("→"))
                     .child(branch("mr.target", m.target_branch.clone()))
-                    .child(div().flex_none().text_color(t.muted).child("·"))
-                    .child(
-                        div()
-                            .id("mr.updated")
-                            .flex_none()
-                            .text_color(t.muted)
-                            .tooltip(move |w, cx| Tooltip::new(updated_tip.clone()).build(w, cx))
-                            .child(updated),
-                    ),
+                    .when_some(updated, |d, (updated, updated_tip)| {
+                        d.child(div().flex_none().text_color(t.muted).child("·"))
+                            .child(
+                                div()
+                                    .id("mr.updated")
+                                    .flex_none()
+                                    .text_color(t.muted)
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(updated_tip.clone()).build(w, cx)
+                                    })
+                                    .child(updated),
+                            )
+                    }),
             )
             .child(
                 ui::titled(
