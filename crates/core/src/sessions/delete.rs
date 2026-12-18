@@ -18,6 +18,8 @@ pub struct Row {
     pub branch: Option<String>,
     pub tree: Tree,
     pub merged: bool,
+    #[serde(default)]
+    pub ignored: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +52,8 @@ fn dirty(c: &worktree::Cleanup) -> String {
         "detached HEAD".into()
     } else if c.submodules {
         "has submodules".into()
+    } else if c.ignored.is_empty() {
+        format!("{} changed files", c.changes + c.untracked)
     } else {
         format!(
             "{} changed files, {} ignored paths",
@@ -93,17 +97,21 @@ pub fn delete_preview(core: &AppState, ws: &str, ids: &[String]) -> Result<Vec<P
             let rows = set
                 .members
                 .iter()
-                .map(|m| Row {
-                    repo: m.repo.clone(),
-                    branch: m.branch.clone(),
-                    tree: match trees.remove(&m.repo) {
-                        None => Tree::Gone,
-                        Some(Ok(c)) if c.clean() => Tree::Clean,
-                        Some(Ok(c)) => Tree::Kept(dirty(&c)),
-                        Some(Err(_)) if checkout(core, m).is_none() => Tree::Gone,
-                        Some(Err(e)) => Tree::Kept(e.to_string()),
-                    },
-                    merged: m.branch.as_ref().is_some_and(|b| merged(core, &m.repo, b)),
+                .map(|m| {
+                    let (tree, ignored) = match trees.remove(&m.repo) {
+                        None => (Tree::Gone, 0),
+                        Some(Ok(c)) if c.clean() => (Tree::Clean, c.ignored.len()),
+                        Some(Ok(c)) => (Tree::Kept(dirty(&c)), c.ignored.len()),
+                        Some(Err(_)) if checkout(core, m).is_none() => (Tree::Gone, 0),
+                        Some(Err(e)) => (Tree::Kept(e.to_string()), 0),
+                    };
+                    Row {
+                        repo: m.repo.clone(),
+                        branch: m.branch.clone(),
+                        tree,
+                        merged: m.branch.as_ref().is_some_and(|b| merged(core, &m.repo, b)),
+                        ignored,
+                    }
                 })
                 .collect();
             Ok(Plan {

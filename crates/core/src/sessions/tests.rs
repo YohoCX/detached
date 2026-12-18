@@ -956,9 +956,9 @@ fn resume_recreates_a_legacy_worktree_and_keeps_its_recorded_base() {
 }
 
 #[test]
-fn ignored_only_members_require_an_explicit_removal() {
+fn ignored_only_members_are_clean_and_removed_without_force() {
     let (sb, ws, repo, _) = setup();
-    sb.commit(&repo, ".gitignore", ".env.local\n", "ignore");
+    sb.commit(&repo, ".gitignore", ".env.local\nnode_modules/\n", "ignore");
     let req = request(&repo, "feature/ignored", None);
     let set = begin(
         &sb.state,
@@ -972,39 +972,27 @@ fn ignored_only_members_require_an_explicit_removal() {
     let set = provision(&sb.state, job(&ws, &set.id, &req.repo, &cancel), None).unwrap();
     let path = PathBuf::from(&set.members[0].path);
     fs::write(path.join(".env.local"), "KEEP=1").unwrap();
+    fs::create_dir_all(path.join("node_modules/pkg")).unwrap();
+    fs::write(
+        path.join("node_modules/pkg/index.js"),
+        "module.exports = 1;\n",
+    )
+    .unwrap();
     archive(&sb.state, &ws, &set.id).unwrap();
     let rows = cleanup_preview(&sb.state, &ws, &set.id).unwrap();
     let preview = rows[0].1.as_ref().unwrap();
     assert_eq!((preview.changes, preview.untracked), (0, 0));
-    assert_eq!(preview.ignored, [".env.local"]);
-    assert!(!preview.clean());
-    let kept = remove(
-        &sb.state,
-        job(&ws, &set.id, &req.repo, &cancel),
-        false,
-        false,
-    )
-    .unwrap();
-    assert_eq!(kept.members[0].stage, Stage::Ready);
-    assert!(
-        kept.members[0]
-            .error
-            .as_deref()
-            .unwrap()
-            .contains(".env.local")
-    );
-    assert_eq!(
-        fs::read_to_string(path.join(".env.local")).unwrap(),
-        "KEEP=1"
-    );
+    assert_eq!(preview.ignored, [".env.local", "node_modules/"]);
+    assert!(preview.clean());
     let removed = remove(
         &sb.state,
         job(&ws, &set.id, &req.repo, &cancel),
-        true,
+        false,
         false,
     )
     .unwrap();
     assert_eq!(removed.members[0].stage, Stage::Removed);
+    assert!(removed.members[0].error.is_none());
     assert!(!path.exists());
     assert_eq!(
         sb.git(&repo, &["branch", "--list", &req.branch]),
@@ -1484,6 +1472,35 @@ fn deleting_a_session_keeps_a_dirty_worktree_its_branch_and_the_record() {
     assert!(branches(&sb, &api).contains("renewal"));
     assert!(delete_record(&sb.state, &ws, &set.id).is_err());
     assert!(get(&sb.state, &ws, &set.id).is_ok());
+}
+
+#[test]
+fn deleting_a_session_removes_a_worktree_with_only_ignored_files() {
+    let (sb, ws, api, _) = setup();
+    sb.commit(&api, ".gitignore", "node_modules/\ndist/\n", "ignore");
+    let tree = sb.path("ignored-tree").display().to_string();
+    sb.git(&api, &["worktree", "add", "-qb", "build-only", &tree]);
+    let set = adopt(&sb.state, &ws, "Build", std::slice::from_ref(&tree)).unwrap();
+    archive(&sb.state, &ws, &set.id).unwrap();
+    fs::create_dir_all(Path::new(&tree).join("node_modules/a")).unwrap();
+    fs::write(Path::new(&tree).join("node_modules/a/index.js"), "").unwrap();
+    fs::create_dir_all(Path::new(&tree).join("dist")).unwrap();
+    fs::write(Path::new(&tree).join("dist/app.js"), "").unwrap();
+
+    let plan = delete_preview(&sb.state, &ws, std::slice::from_ref(&set.id))
+        .unwrap()
+        .remove(0);
+    assert_eq!(plan.rows[0].tree, Tree::Clean);
+    assert_eq!(plan.rows[0].ignored, 2);
+    assert!(!plan.keeps_record());
+
+    let left = delete_checkouts(&sb.state, &ws, &set.id, &Default::default()).unwrap();
+    assert_eq!(left.rows[0].tree, Tree::Gone);
+    assert!(!left.keeps_record());
+    assert!(!Path::new(&tree).exists());
+
+    delete_record(&sb.state, &ws, &set.id).unwrap();
+    assert!(get(&sb.state, &ws, &set.id).is_err());
 }
 
 #[test]

@@ -2424,6 +2424,140 @@ fn archive_previews_then_deletes_a_session_keeping_a_dirty_one(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn archive_delete_all_removes_shown_sessions_including_ignored_only_worktrees(
+    cx: &mut TestAppContext,
+) {
+    let mut ids = vec![];
+    let mut trees = vec![];
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = workspace(sb);
+        for name in ["alpha", "beta", "gamma"] {
+            let tree = checkout(sb, name);
+            if name == "alpha" {
+                sb.commit(&tree, ".gitignore", "node_modules/\ndist/\n", "ignore");
+                std::fs::create_dir_all(tree.join("node_modules/pkg")).unwrap();
+                std::fs::write(tree.join("node_modules/pkg/index.js"), "").unwrap();
+                std::fs::create_dir_all(tree.join("dist")).unwrap();
+                std::fs::write(tree.join("dist/app.js"), "").unwrap();
+            }
+            let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
+            sessions::archive(&sb.state, &ws, &set.id).unwrap();
+            ids.push(set.id);
+            trees.push(tree);
+        }
+    });
+    let ws = workspace(&app.sb);
+    app.click("sessions.archive");
+    wait_until(app, |cx| {
+        cx.find("sessions.archive.deleteAll").is_some()
+            && cx.find(("sessions.archive.delete", 2usize)).is_some()
+    });
+
+    // Filtering narrows Delete all to the shown archived sessions.
+    app.update(|w, cx| w.within("archive.search").click("input-state", cx));
+    app.input("alpha");
+    settle(app);
+    app.click("sessions.archive.deleteAll");
+    wait_until(app, |cx| {
+        cx.find("sessions.archive.delete.confirm").is_some()
+    });
+    let lines: Vec<_> = (0usize..)
+        .map_while(|i| label(app, ("archive.sheet.line", i)))
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("2 ignored paths")),
+        "expected ignored count in confirmation: {lines:?}"
+    );
+    app.click("sessions.archive.delete.confirm");
+    wait_until(app, |cx| cx.find("sessions.archive.deleteAll").is_none());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_err());
+    assert!(!trees[0].exists());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[2]).is_ok());
+
+    // Clearing the filter lets Delete all remove every remaining archived session.
+    app.update(|w, cx| w.within("archive.search").click("input-state", cx));
+    app.press("escape");
+    wait_until(app, |cx| cx.find("sessions.archive.deleteAll").is_some());
+    app.click("sessions.archive.deleteAll");
+    wait_until(app, |cx| {
+        cx.find("sessions.archive.delete.confirm").is_some()
+    });
+    app.click("sessions.archive.delete.confirm");
+    wait_until(app, |cx| cx.find("sessions.archive.head").is_none());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_err());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[2]).is_err());
+    assert!(!trees[1].exists() && !trees[2].exists());
+}
+
+#[gpui_kit::test]
+fn archive_remove_all_worktrees_removes_clean_and_ignored_trees_and_keeps_sessions(
+    cx: &mut TestAppContext,
+) {
+    let mut ids = vec![];
+    let mut trees = vec![];
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = workspace(sb);
+        for name in ["web", "api"] {
+            let tree = checkout(sb, name);
+            if name == "web" {
+                sb.commit(&tree, ".gitignore", "node_modules/\n", "ignore");
+                std::fs::create_dir_all(tree.join("node_modules/pkg")).unwrap();
+                std::fs::write(tree.join("node_modules/pkg/index.js"), "").unwrap();
+            } else {
+                std::fs::write(tree.join("draft.txt"), "keep").unwrap();
+            }
+            let set = sessions::adopt(&sb.state, &ws, name, &[tree.display().to_string()]).unwrap();
+            sessions::archive(&sb.state, &ws, &set.id).unwrap();
+            ids.push(set.id);
+            trees.push(tree);
+        }
+    });
+    let ws = workspace(&app.sb);
+    app.click("sessions.archive");
+    wait_until(app, |cx| cx.find("sessions.archive.removeAll").is_some());
+    app.click("sessions.archive.removeAll");
+    wait_until(app, |cx| {
+        cx.find("sessions.archive.removeAll.confirm").is_some()
+    });
+    let lines: Vec<_> = (0usize..)
+        .map_while(|i| label(app, ("archive.sheet.line", i)))
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("1 ignored path")),
+        "expected ignored count in confirmation: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("worktree kept")),
+        "expected dirty worktree kept in confirmation: {lines:?}"
+    );
+    app.click("sessions.archive.removeAll.confirm");
+    wait_until(app, |_| !trees[0].exists());
+    assert!(trees[1].join("draft.txt").exists());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[0]).is_ok());
+    assert!(sessions::get(&app.sb.state, &ws, &ids[1]).is_ok());
+
+    // A per-member removal failure after preview still surfaces through Activity.
+    std::fs::remove_file(trees[1].join("draft.txt")).unwrap();
+    app.click("sessions.archive.removeAll");
+    wait_until(app, |cx| {
+        cx.find("sessions.archive.removeAll.confirm").is_some()
+    });
+    std::fs::write(trees[1].join("draft.txt"), "dirty again").unwrap();
+    app.click("sessions.archive.removeAll.confirm");
+    wait_until(app, |cx| {
+        cx.read(|cx| {
+            kernel::activity::Activity::global(cx)
+                .read(cx)
+                .message
+                .as_ref()
+                .is_some_and(|m| m.error && m.text.contains("has changes"))
+        })
+    });
+    assert!(trees[1].exists());
+}
+
+#[gpui_kit::test]
 fn checkouts_archive_and_provision_stay_bounded_with_long_names(cx: &mut TestAppContext) {
     use gpui_kit::{px, size};
     use ui::theme::control;
