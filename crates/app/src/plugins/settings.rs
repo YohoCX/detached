@@ -1211,6 +1211,19 @@ impl Page {
                     rows.push(item_actions(row, actions).into_any_element());
                 }
             }
+        } else {
+            rows.push(
+                item(
+                    labeled(
+                        "plugins.catalog.unavailable",
+                        "The plugins catalog is not available in this build",
+                    )
+                    .text_color(theme(cx).muted),
+                    None,
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
         rows.push(
             item(
@@ -1570,29 +1583,34 @@ impl Page {
                     .aria_label("Update available")
                     .test_support()
             }));
+            let broken = matches!(p.state, State::Broken(_));
             let mut actions: Vec<AnyElement> = Vec::new();
-            if let Some(next) = update {
-                let p = p.clone();
-                let version = next.version.clone();
-                actions.push(
-                    primary(
-                        id("catalog_update"),
-                        "Update",
-                        !self.busy,
-                        cx,
-                        move |page, w, cx| {
-                            page.change(Change::UpdateCatalog(p.clone(), version.clone()), w, cx);
-                        },
-                    )
-                    .into_any_element(),
-                );
-            }
-            let toggle: (_, _, fn(Plugin) -> Change) = match p.state {
-                State::Off => ("enable", "Turn on", Change::Enable),
-                State::Consent => ("review", "Review", Change::Review),
-                _ => ("disable", "Turn off", Change::Disable),
-            };
-            if !(toggle.0 == "disable" && matches!(p.state, State::Broken(_))) {
+            if !broken {
+                if let Some(next) = update {
+                    let p = p.clone();
+                    let version = next.version.clone();
+                    actions.push(
+                        primary(
+                            id("catalog_update"),
+                            "Update",
+                            !self.busy,
+                            cx,
+                            move |page, w, cx| {
+                                page.change(
+                                    Change::UpdateCatalog(p.clone(), version.clone()),
+                                    w,
+                                    cx,
+                                );
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                }
+                let toggle: (_, _, fn(Plugin) -> Change) = match p.state {
+                    State::Off => ("enable", "Turn on", Change::Enable),
+                    State::Consent => ("review", "Review", Change::Review),
+                    _ => ("disable", "Turn off", Change::Disable),
+                };
                 let p_act = p.clone();
                 actions.push(
                     button(
@@ -1606,35 +1624,35 @@ impl Page {
                     )
                     .into_any_element(),
                 );
-            }
-            if p.git.is_some() {
-                let p_check = p.clone();
-                actions.push(
-                    button(
-                        id("check"),
-                        "Check for update",
-                        !self.busy,
-                        cx,
-                        move |page, window, cx| {
-                            page.check_update(p_check.clone(), window, cx);
-                        },
-                    )
-                    .into_any_element(),
-                );
-            } else if !p.dev {
-                let p_upd = p.clone();
-                actions.push(
-                    button(
-                        id("update"),
-                        "Update from folder",
-                        !self.busy,
-                        cx,
-                        move |page, window, cx| {
-                            page.change(Change::Update(p_upd.clone()), window, cx);
-                        },
-                    )
-                    .into_any_element(),
-                );
+                if p.git.is_some() {
+                    let p_check = p.clone();
+                    actions.push(
+                        button(
+                            id("check"),
+                            "Check for update",
+                            !self.busy,
+                            cx,
+                            move |page, window, cx| {
+                                page.check_update(p_check.clone(), window, cx);
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                } else if !p.dev {
+                    let p_upd = p.clone();
+                    actions.push(
+                        button(
+                            id("update"),
+                            "Update from folder",
+                            !self.busy,
+                            cx,
+                            move |page, window, cx| {
+                                page.change(Change::Update(p_upd.clone()), window, cx);
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                }
             }
             {
                 let p_rm = p.clone();
@@ -1666,7 +1684,7 @@ impl Page {
                     .into_any_element(),
                 );
             }
-            if !p.manifest.secrets.is_empty() && !matches!(p.state, State::Broken(_)) {
+            if !p.manifest.secrets.is_empty() && !broken {
                 let p = p.clone();
                 actions.push(
                     button(
@@ -1690,7 +1708,7 @@ impl Page {
                     .into_any_element(),
                 );
             }
-            {
+            if !broken {
                 let p = p.clone();
                 actions.push(
                     button(id("logs"), "Logs", !self.busy, cx, move |_, window, cx| {
@@ -1769,7 +1787,7 @@ impl Page {
             {
                 entry = entry.child(self.update_panel(&id, view, cx));
             }
-            if !matches!(p.state, State::Broken(_)) {
+            if !broken {
                 for def in &p.manifest.settings {
                     entry = entry.child(self.setting_row(p, def, window, cx));
                 }

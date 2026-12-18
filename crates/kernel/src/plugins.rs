@@ -1196,6 +1196,9 @@ pub(crate) fn read(core: &AppState, workspace: &str) -> Result<Reply> {
 }
 
 pub(crate) fn read_catalog(core: &AppState, source: &CatalogSource, fetch: bool) -> Result<Reply> {
+    if source.key.is_empty() {
+        return Ok(Reply::PluginCatalog(None));
+    }
     if fetch {
         catalog::fetch(&source.url, &source.key, &core.data_dir)
             .map(|c| Reply::PluginCatalog(Some(c)))
@@ -2304,5 +2307,22 @@ run = ["pg-dev", "sleep"]
             .expect("catalog update re-enters consent");
         assert_eq!(re_consent.manifest.version, "0.2.0");
         assert_eq!(re_consent.state, State::Consent);
+    }
+
+    #[gpui::test]
+    fn keyless_catalog_returns_none_without_error(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        cx.update(|cx| {
+            cx.set_global(CatalogSource {
+                url: String::new(),
+                key: String::new(),
+            })
+        });
+        let scope = Scope::local(String::new());
+        let fg = cx.foreground_executor().clone();
+        let got = fg
+            .block_test(cx.update(|cx| scope.plugin_catalog(cx, true)))
+            .unwrap();
+        assert!(got.is_none());
     }
 }

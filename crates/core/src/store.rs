@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -503,33 +504,80 @@ pub(crate) fn read(path: &Path, out: bool) -> Result<(Files, Links)> {
     walk_all(path, out, None)
 }
 
-/// `read` of a folder without its root `.git`, refused past `max` bytes of files.
+/// `read` of a folder without its root `.git` or git-ignored paths, refused past `max` bytes.
 pub(crate) fn read_capped(path: &Path, max: u64) -> Result<(Files, Links)> {
     walk_all(path, false, Some(max))
 }
 
 fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> {
-    type All = (Files, Links, u64);
-    fn walk(root: &Path, path: &Path, out: bool, cap: Option<u64>, all: &mut All) -> Result<()> {
+    #[derive(Default)]
+    struct Walk {
+        files: Files,
+        links: Links,
+        total: u64,
+        subfolders: BTreeMap<String, u64>,
+        ignores: Vec<Gitignore>,
+    }
+
+    fn ignored(ignores: &[Gitignore], path: &Path, is_dir: bool) -> bool {
+        ignores
+            .iter()
+            .rev()
+            .map(|g| g.matched(path, is_dir))
+            .find(|m| !m.is_none())
+            .is_some_and(|m| m.is_ignore())
+    }
+
+    fn walk(root: &Path, path: &Path, out: bool, cap: Option<u64>, all: &mut Walk) -> Result<()> {
         let meta = fs::symlink_metadata(path)?;
-        let rel = path.strip_prefix(root).unwrap().to_path_buf();
-        if cap.is_some() && rel == Path::new(".git") {
+        let rel = path.strip_prefix(root).unwrap_or(path).to_path_buf();
+        if cap.is_some()
+            && !rel.as_os_str().is_empty()
+            && (rel == Path::new(".git") || ignored(&all.ignores, path, meta.is_dir()))
+        {
             return Ok(());
         }
+        let over = cap.is_some_and(|max| all.total > max);
         if meta.is_dir() {
-            for entry in fs::read_dir(path)? {
-                walk(root, &entry?.path(), out, cap, all)?;
+            let pushed = cap.is_some() && {
+                let gi = path.join(".gitignore");
+                if fs::symlink_metadata(&gi).is_ok_and(|m| m.is_file()) {
+                    all.ignores.push(Gitignore::new(gi).0);
+                    true
+                } else {
+                    false
+                }
+            };
+            let res = (|| -> Result<()> {
+                for entry in fs::read_dir(path)? {
+                    walk(root, &entry?.path(), out, cap, all)?;
+                }
+                Ok(())
+            })();
+            if pushed {
+                all.ignores.pop();
             }
+            res?;
         } else if meta.is_file() {
-            all.2 += meta.len();
-            if let Some(max) = cap.filter(|max| all.2 > *max) {
-                return Err(Error::Other(format!(
-                    "The folder holds more than {} MB",
-                    max >> 20
-                )));
+            let len = meta.len();
+            all.total = all.total.saturating_add(len);
+            if cap.is_some() {
+                let mut comps = rel.components();
+                if let (Some(Component::Normal(dir)), Some(_)) = (comps.next(), comps.next()) {
+                    *all.subfolders
+                        .entry(dir.to_string_lossy().into_owned())
+                        .or_default() += len;
+                }
             }
-            all.0.insert(rel, fs::read(path)?);
+            if cap.is_some_and(|max| all.total > max) {
+                all.files.clear();
+            } else {
+                all.files.insert(rel, fs::read(path)?);
+            }
         } else if meta.is_symlink() {
+            if over {
+                return Ok(());
+            }
             let target = fs::read_link(path)?;
             let inside = path.canonicalize().is_ok_and(|p| p.starts_with(root));
             // Only `..`s up to the root, then names: any other path may resolve elsewhere once the
@@ -544,16 +592,31 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> 
                     "A link in an item must lead inside its folder by a relative path".into(),
                 ));
             }
-            all.1.insert(rel, target);
-        } else {
+            all.links.insert(rel, target);
+        } else if !over {
             return Err(Error::Other("Items cannot contain special files".into()));
         }
         Ok(())
     }
+
     no_links(path)?;
-    let (root, mut all) = (path.canonicalize()?, Default::default());
+    let root = path.canonicalize()?;
+    let mut all = Walk::default();
+    if cap.is_some() {
+        let exclude = root.join(".git").join("info").join("exclude");
+        if fs::symlink_metadata(&exclude).is_ok_and(|m| m.is_file()) {
+            let mut b = GitignoreBuilder::new(&root);
+            b.add(&exclude);
+            if let Ok(g) = b.build() {
+                all.ignores.push(g);
+            }
+        }
+    }
     walk(&root, &root, out, cap, &mut all)?;
-    let all = (all.0, all.1);
+    if let Some(max) = cap.filter(|max| all.total > *max) {
+        return Err(Error::Other(over_cap_error(max, &all.subfolders)));
+    }
+    let all = (all.files, all.links);
     // A copy holds only the folders its files and links are in, so a link to another would dangle.
     let (files, links) = &all;
     let kept = |t: &Path| {
@@ -569,6 +632,30 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>) -> Result<(Files, Links)> 
         ));
     }
     Ok(all)
+}
+
+fn over_cap_error(max: u64, subfolders: &BTreeMap<String, u64>) -> String {
+    let mut top: Vec<_> = subfolders.iter().filter(|(_, bytes)| **bytes > 0).collect();
+    top.sort_by(|(a_name, a_sz), (b_name, b_sz)| b_sz.cmp(a_sz).then_with(|| a_name.cmp(b_name)));
+    top.truncate(3);
+    let base = format!("The folder holds more than {} MB", max >> 20);
+    if top.is_empty() {
+        return base;
+    }
+    let list = top
+        .into_iter()
+        .map(|(name, bytes)| format!("{name}: {}", format_size(*bytes)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{base} ({list})")
+}
+
+fn format_size(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{} KB", bytes / 1024),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.),
+    }
 }
 
 pub(crate) fn hash(files: &Files, links: &Links) -> String {

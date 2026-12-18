@@ -1,6 +1,6 @@
 //! Per-plugin 256 KB ring log in the cache directory, with secret redaction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,17 +13,25 @@ use crate::state::AppState;
 pub const MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Default)]
-pub(crate) struct Locks(Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>);
+pub(crate) struct Locks {
+    files: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    noted: Mutex<HashSet<PathBuf>>,
+}
 
 impl Locks {
     fn get(&self, path: &Path) -> Arc<Mutex<()>> {
-        self.0
+        self.files
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .entry(path.to_path_buf())
             .or_default()
             .clone()
     }
+}
+
+/// Path to the plugins scan log in the cache directory.
+pub fn scan_path(state: &AppState) -> PathBuf {
+    state.cache_dir.join("plugins").join("plugins.log")
 }
 
 /// Path to `(scope, id)`'s log file in the cache directory.
@@ -66,17 +74,33 @@ pub(crate) fn redactions(state: &AppState, scope: &Scope, id: &str) -> Vec<Strin
 
 pub(crate) fn line(state: &AppState, scope: &Scope, id: &str, text: &str, redact: &[String]) {
     let clean = crate::processes::redact_str(text, redact);
+    write_line(state, &path(state, scope, id), &clean);
+}
+
+pub(crate) fn note_once(state: &AppState, key: PathBuf, text: &str) {
+    if !state
+        .plugin_logs
+        .noted
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key)
+    {
+        return;
+    }
+    write_line(state, &scan_path(state), text);
+}
+
+fn write_line(state: &AppState, path: &Path, text: &str) {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     let ts = chrono::DateTime::from_timestamp(secs, 0)
         .unwrap_or_default()
         .format("%H:%M:%S");
-    let formatted = format!("[{ts}] {clean}\n");
-    let path = path(state, scope, id);
-    let lock = state.plugin_logs.get(&path);
-    let _guard = lock.lock().unwrap();
-    let _ = append_ring(&path, formatted.as_bytes(), MAX_BYTES);
+    let formatted = format!("[{ts}] {text}\n");
+    let lock = state.plugin_logs.get(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = append_ring(path, formatted.as_bytes(), MAX_BYTES);
 }
 
 pub(crate) fn append_plain(state: &AppState, scope: &Scope, id: &str, text: &str) -> Result<()> {

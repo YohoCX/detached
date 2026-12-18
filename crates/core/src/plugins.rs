@@ -1726,7 +1726,15 @@ fn scan(state: &AppState, scope: &Scope) -> Result<Vec<Plugin>> {
             // A dot is no id's: the staging and trash folders of installs and removes.
             names
                 .filter(|n| !n.starts_with('.'))
-                .map(|n| plugin(state, scope, &root, &n))
+                .filter_map(|n| {
+                    let dir = root.join(&n);
+                    if fs::symlink_metadata(dir.join("plugin.toml")).is_err() {
+                        let msg = format!("skipped {}: no plugin.toml", dir.display());
+                        log::note_once(state, dir, &msg);
+                        return None;
+                    }
+                    Some(plugin(state, scope, &root, &n))
+                })
                 .collect()
         }
     };
@@ -4315,5 +4323,88 @@ source = ["pg-dev", "env", "--values"]
             after["global"]["cfg"]["settings"]["future_list"],
             json!(["a", "b"])
         );
+    }
+
+    #[test]
+    fn a_stray_folder_without_plugin_toml_is_skipped_and_logged_once() {
+        let sb = sandbox();
+        let plugins_root = sb.path("config/plugins");
+        fs::create_dir_all(plugins_root.join("claude")).unwrap();
+        fs::write(
+            plugins_root.join("claude/blob"),
+            vec![0u8; MAX as usize + 1],
+        )
+        .unwrap();
+        put(&plugins_root.join("broken/plugin.toml"), "not valid toml =");
+
+        let first = list(&sb.state, None).unwrap();
+        let second = list(&sb.state, None).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(first[0].manifest.id, "broken");
+        assert!(matches!(first[0].state, State::Broken(_)));
+
+        let logged = fs::read_to_string(log::scan_path(&sb.state)).unwrap();
+        let lines: Vec<_> = logged.lines().collect();
+        assert_eq!(lines.len(), 1, "{logged}");
+        assert!(
+            lines[0].contains("claude") && lines[0].contains("no plugin.toml"),
+            "{logged}"
+        );
+    }
+
+    #[test]
+    fn gitignored_files_over_8_mb_do_not_block_install_update_or_dev_link() {
+        let sb = sandbox();
+        let src = folder(&sb, "slim", "");
+        put(&src.join(".gitignore"), "node_modules/\n");
+        fs::create_dir_all(src.join("node_modules/pkg")).unwrap();
+        fs::write(
+            src.join("node_modules/pkg/bundle.js"),
+            vec![b'x'; MAX as usize + 1024],
+        )
+        .unwrap();
+
+        let p = install(&sb.state, &src, &Scope::Global).unwrap();
+        assert!(!p.dir.join("node_modules").exists());
+        update(&sb.state, &p, &src).unwrap();
+        assert!(!p.dir.join("node_modules").exists());
+
+        let dev = folder(&sb, "slim-dev", "");
+        put(&dev.join(".gitignore"), "node_modules/\n");
+        put(&dev.join("sub/.gitignore"), "build/\n");
+        fs::create_dir_all(dev.join("node_modules")).unwrap();
+        fs::write(
+            dev.join("node_modules/big.bin"),
+            vec![0u8; MAX as usize + 1],
+        )
+        .unwrap();
+        fs::create_dir_all(dev.join("sub/build")).unwrap();
+        fs::write(dev.join("sub/build/out.bin"), vec![0u8; MAX as usize + 1]).unwrap();
+        let linked = add_dev(&sb.state, &dev, &Scope::Global).unwrap();
+        assert_eq!(linked.state, State::On);
+        assert_eq!(find(&sb, None, &Scope::Global, "slim-dev").state, State::On);
+    }
+
+    #[test]
+    fn over_cap_error_names_the_three_biggest_subfolders() {
+        let sb = sandbox();
+        let heavy = folder(&sb, "heavy", "");
+        for (rel, len) in [
+            ("assets/a.bin", 5 << 20),
+            ("vendor/v.bin", 3 << 20),
+            ("dist/d.bin", 1 << 20),
+            ("tiny/t.bin", 128 << 10),
+        ] {
+            let p = heavy.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, vec![0u8; len]).unwrap();
+        }
+        let msg = err(install(&sb.state, &heavy, &Scope::Global));
+        assert!(msg.contains("more than 8 MB"), "{msg}");
+        assert!(msg.contains("assets: 5.0 MB"), "{msg}");
+        assert!(msg.contains("vendor: 3.0 MB"), "{msg}");
+        assert!(msg.contains("dist: 1.0 MB"), "{msg}");
+        assert!(!msg.contains("tiny"), "{msg}");
     }
 }

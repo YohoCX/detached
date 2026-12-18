@@ -2348,3 +2348,42 @@ fn empty_plugin_sections_collapse_and_tab_uses_dense_rows_and_copy_icon(cx: &mut
         );
     });
 }
+
+#[gpui_kit::test]
+fn broken_plugin_offers_remove_and_open_only_and_keyless_catalog_is_muted(cx: &mut TestAppContext) {
+    use kernel::plugins::CatalogSource;
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "api");
+        let plugins = sb.path("config/plugins");
+        fs::create_dir_all(plugins.join("claude")).unwrap();
+        fs::write(plugins.join("claude/junk.txt"), "not a plugin").unwrap();
+        fs::create_dir_all(plugins.join("broken-plug")).unwrap();
+        fs::write(plugins.join("broken-plug/plugin.toml"), "not valid toml =").unwrap();
+    });
+    app.update(|_, cx| {
+        cx.set_global(CatalogSource {
+            url: String::new(),
+            key: String::new(),
+        });
+    });
+
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.remove.broken-plug").is_some()
+    });
+    assert!(app.find("plugins.remove.claude").is_none());
+    assert!(app.find("plugins.folder.broken-plug").is_some());
+    assert!(app.find("plugins.update.broken-plug").is_none());
+    assert!(app.find("plugins.logs.broken-plug").is_none());
+    assert!(app.find("plugins.enable.broken-plug").is_none());
+    assert!(app.find("plugins.disable.broken-plug").is_none());
+
+    app.click("plugins.catalog.browse");
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.catalog.unavailable").is_some_and(|e| {
+            e.label() == Some("The plugins catalog is not available in this build")
+        })
+    });
+    assert!(app.find("plugins.catalog.error").is_none());
+}
