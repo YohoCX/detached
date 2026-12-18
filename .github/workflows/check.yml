@@ -104,7 +104,7 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 150 || 120 }}
     defaults:
       run:
         shell: bash
