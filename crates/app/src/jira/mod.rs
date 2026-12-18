@@ -135,6 +135,7 @@ fn open_screen(
         },
         move |_, _| gpui_kit::IntoElement::into_any_element(body_view.clone()),
     )
+    .fixed()
     .watch(&view)
     .focus_with(move |cx| focus_view.read(cx).focus_handle());
     shell::open_overlay(layer, window, cx);
