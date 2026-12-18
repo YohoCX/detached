@@ -597,21 +597,13 @@ fn owned(core: &AppState, except: Option<&str>) -> Result<HashMap<PathBuf, Strin
 }
 
 pub(crate) fn require_free(core: &AppState, path: &Path) -> Result<()> {
-    use crate::git::runner::{Kind, out};
-
     let claims = owned(core, None)?;
     let owner = claims.get(&real(path)).or_else(|| {
         if !present(path) {
             return None;
         }
-        let git = out(
-            &core.env(),
-            path,
-            &["rev-parse", "--absolute-git-dir"],
-            Kind::Read,
-        )
-        .ok()?;
-        claims.get(&real(Path::new(git.trim())))
+        let git = crate::git::git_dir(&core.env(), path).ok()?;
+        claims.get(&real(&git))
     });
     if let Some(owner) = owner {
         return Err(Error::Other(format!(

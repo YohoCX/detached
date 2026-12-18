@@ -11,6 +11,18 @@ use crate::state::AppState;
 static GIT: LazyLock<PathBuf> =
     LazyLock::new(|| env::find_git(&std::env::var("PATH").unwrap()).unwrap());
 
+/// A cached template directory held under a shared file lock so runs share and prune it safely.
+pub struct Template {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl Template {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// Temp dir plus an `AppState` whose git runs with HOME and global config in the dir, no system config.
 pub struct Sandbox {
     pub dir: TempDir,
@@ -21,7 +33,11 @@ impl Sandbox {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Sandbox {
         let temp = crate::os::canonical(&std::env::temp_dir()).unwrap();
-        let dir = tempfile::tempdir_in(temp).unwrap();
+        Self::in_dir(&temp)
+    }
+
+    fn in_dir(parent: &Path) -> Sandbox {
+        let dir = tempfile::tempdir_in(parent).unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
         let global = home.join(".gitconfig");
@@ -82,15 +98,111 @@ impl Sandbox {
         self.git(repo, &["rev-parse", "HEAD"])
     }
 
+    /// Recursively copies `src` to `dst`, creating missing directories.
+    pub fn copy_tree(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let to = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                Self::copy_tree(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+
+    /// Replaces `from` with `to` in a UTF-8 file.
+    pub fn rewrite(path: &Path, from: &str, to: &str) {
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, text.replace(from, to)).unwrap();
+    }
+
+    /// Builds or reuses a lock-protected template under `target/fake/templates` so static caches
+    /// do not leak into `$TMPDIR`.
+    pub fn template(name: &str, build: impl Fn(&Sandbox)) -> Template {
+        let root = crate::testutil::fake_dir().join("templates");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::os::canonical(&root).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let at = std::fs::metadata(&exe)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let key = format!("{name}-{at}");
+        let dir = root.join(&key);
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(format!("{key}.lock")))
+            .unwrap();
+        loop {
+            lock.lock_shared().unwrap();
+            if dir.join(".ready").is_file() {
+                return Template {
+                    path: dir,
+                    _lock: lock,
+                };
+            }
+            lock.unlock().unwrap();
+            lock.lock().unwrap();
+            if !dir.join(".ready").is_file() {
+                _ = std::fs::remove_dir_all(&dir);
+                let built = {
+                    let sb = Self::in_dir(&root);
+                    build(&sb);
+                    sb.dir.keep()
+                };
+                std::fs::write(built.join(".ready"), b"").unwrap();
+                std::fs::rename(&built, &dir).unwrap();
+                prune_old_templates(&root, name, &key);
+            }
+            lock.unlock().unwrap();
+        }
+    }
+
     /// A bare `origin.git` and a clone `name` of it with one pushed commit on main.
     pub fn clone_pair(&self, name: &str) -> PathBuf {
+        static TEMPLATE: LazyLock<Template> = LazyLock::new(|| {
+            Sandbox::template("clone-pair", |sb| {
+                let root = sb.dir.path();
+                sb.git(root, &["init", "-q", "--bare", "origin.git"]);
+                sb.git(root, &["clone", "-q", "origin.git", "seed"]);
+                let seed = root.join("seed");
+                sb.commit(&seed, "f", "initial\n", "initial");
+                sb.git(&seed, &["push", "-q", "origin", "main"]);
+                sb.git(root, &["clone", "-q", "origin.git", "clone"]);
+                for dir in ["seed", "clone"] {
+                    sb.git(
+                        &root.join(dir),
+                        &["remote", "set-url", "origin", "__ORIGIN__"],
+                    );
+                }
+            })
+        });
         let root = self.dir.path();
         if !root.join("origin.git").exists() {
-            self.git(root, &["init", "-q", "--bare", "origin.git"]);
-            self.git(root, &["clone", "-q", "origin.git", "seed"]);
-            let seed = root.join("seed");
-            self.commit(&seed, "f", "initial\n", "initial");
-            self.git(&seed, &["push", "-q", "origin", "main"]);
+            let tpl = TEMPLATE.path();
+            let origin = root.join("origin.git").to_string_lossy().replace('\\', "/");
+            Self::copy_tree(&tpl.join("origin.git"), &root.join("origin.git"));
+            Self::copy_tree(&tpl.join("seed"), &root.join("seed"));
+            Self::rewrite(
+                &root.join("seed").join(".git").join("config"),
+                "__ORIGIN__",
+                &origin,
+            );
+            Self::copy_tree(&tpl.join("clone"), &root.join(name));
+            Self::rewrite(
+                &root.join(name).join(".git").join("config"),
+                "__ORIGIN__",
+                &origin,
+            );
+            return root.join(name);
         }
         self.git(root, &["clone", "-q", "origin.git", name]);
         root.join(name)
@@ -103,5 +215,31 @@ impl Sandbox {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn prune_old_templates(root: &Path, name: &str, keep: &str) {
+    let prefix = format!("{name}-");
+    for entry in std::fs::read_dir(root).unwrap().flatten() {
+        let file = entry.file_name();
+        let Some(s) = file.to_str() else { continue };
+        let Some(stem) = s.strip_suffix(".lock") else {
+            continue;
+        };
+        if !stem.starts_with(&prefix) || stem == keep {
+            continue;
+        }
+        let Ok(lock) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(entry.path())
+        else {
+            continue;
+        };
+        if lock.try_lock().is_ok() {
+            _ = std::fs::remove_dir_all(root.join(stem));
+            drop(lock);
+            _ = std::fs::remove_file(entry.path());
+        }
     }
 }

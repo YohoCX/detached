@@ -38,9 +38,10 @@ fn a_self_started_turn_accepts_gate_work_and_the_plan_actions(cx: &mut TestAppCo
         cx,
     );
     release(&f, "go");
+    // The spawned worker can wake the conductor for a third turn before Idle is observed.
     wait_until(cx, |cx| {
         let s = chat.read(cx);
-        s.state == State::Idle && ends(s) == 2
+        s.state == State::Idle && ends(s) >= 2
     });
     let text = said(&chat, 0, cx);
     assert!(text.contains(r#""passed":true"#), "{text}");

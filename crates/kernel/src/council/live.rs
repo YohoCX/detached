@@ -265,6 +265,7 @@ pub struct Council {
     probed: Instant,
     queue: Vec<WriteEvent>,
     flushing: bool,
+    releasing: bool,
     /// Set by a cancel while it prepares, which also ends a wait for the untrusted root.
     cancelled: Arc<AtomicBool>,
     /// Includes attempts that already closed or were retried.
@@ -418,6 +419,7 @@ impl Council {
             probed: Self::now(cx),
             queue: vec![],
             flushing: false,
+            releasing: false,
             cancelled: Arc::default(),
             exits: vec![],
             tasks: vec![],
@@ -589,6 +591,10 @@ impl Council {
                     let _ = ack.send(result);
                 }
                 p.flush(cx);
+                if p.releasing && !p.flushing && p.queue.is_empty() {
+                    p.releasing = false;
+                    p.prepared = None;
+                }
             })
             .ok();
         });
@@ -1776,7 +1782,7 @@ impl Council {
                     );
                 }
                 // Dropped last, after the record's writes: it holds the untrusted root's lock.
-                p.release(cx);
+                p.release();
             })
             .ok();
             // Outside the update: the others' scheduling reads this council.
@@ -1797,17 +1803,12 @@ impl Council {
     }
 
     /// Lets the prepared run go once its writes are out.
-    fn release(&mut self, cx: &mut Context<Self>) {
+    fn release(&mut self) {
         if self.flushing || !self.queue.is_empty() {
-            self.task(cx, async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                this.update(cx, |p, cx| p.release(cx)).ok();
-            });
-            return;
+            self.releasing = true;
+        } else {
+            self.prepared = None;
         }
-        self.prepared = None;
     }
 }
 

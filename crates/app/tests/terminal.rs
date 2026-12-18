@@ -16,7 +16,7 @@ fn plain_shell() {
 
 fn open(cx: &mut TestAppContext) -> TestApp {
     plain_shell();
-    let mut app = open_app_with(cx, layout);
+    let mut app = open_app_with(cx, solo_layout);
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
     open_tab(&mut app, "tab.repos");
@@ -312,7 +312,7 @@ fn leader_works_from_a_focused_terminal(cx: &mut TestAppContext) {
 fn terminal_shell_block_returns_a_chord_to_the_shell(cx: &mut TestAppContext) {
     plain_shell();
     let mut app = open_app_with(cx, |sb| {
-        layout(sb);
+        solo_layout(sb);
         std::fs::write(
             sb.state.config_dir.join("keymap.json"),
             r#"{"terminal": {"shell": ["session.switch"]}}"#,
@@ -351,7 +351,7 @@ fn tap_double_shift(cx: &mut VisualTestContext) {
 fn double_shift_and_custom_sequence_pass_from_terminal(cx: &mut TestAppContext) {
     plain_shell();
     let mut app = open_app_with(cx, |sb| {
-        layout(sb);
+        solo_layout(sb);
         std::fs::write(
             sb.state.config_dir.join("keymap.json"),
             r#"{"panel.review": "Cmd+Shift+Y R"}"#,
@@ -380,7 +380,7 @@ fn double_shift_and_custom_sequence_pass_from_terminal(cx: &mut TestAppContext) 
 fn double_shift_stops_in_terminal_when_blocked_by_terminal_shell(cx: &mut TestAppContext) {
     plain_shell();
     let mut app = open_app_with(cx, |sb| {
-        layout(sb);
+        solo_layout(sb);
         std::fs::write(
             sb.state.config_dir.join("keymap.json"),
             r#"{"terminal": {"shell": ["search.everywhere"]}}"#,

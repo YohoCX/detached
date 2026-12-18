@@ -50,11 +50,23 @@ impl Shutdown {
             member.signal(libc::SIGHUP);
             member.signal(libc::SIGCONT);
         }
-        std::thread::sleep(Duration::from_millis(75));
-        for pid in super::session_pids(sid) {
-            if let Some(member) = Member::read(pid, sid) {
-                member.signal(libc::SIGKILL);
+        let deadline = std::time::Instant::now() + Duration::from_millis(75);
+        loop {
+            let alive: Vec<_> = super::session_pids(sid)
+                .into_iter()
+                .filter_map(|pid| Member::read(pid, sid))
+                .collect();
+            if alive.is_empty() {
+                return;
             }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                for member in alive {
+                    member.signal(libc::SIGKILL);
+                }
+                return;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(5)));
         }
     }
 }

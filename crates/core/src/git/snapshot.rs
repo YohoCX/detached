@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::runner::{Kind, Opts, out, run};
-use crate::git::{arg, locked};
+use crate::git::{arg, git_common_dir, git_dir, locked};
 use crate::state::AppState;
 
 pub(crate) const REFS: &str = "refs/detached/turns/";
@@ -55,8 +55,7 @@ struct TempIndex(PathBuf);
 
 impl TempIndex {
     fn new(env: &Env, repo: &Path, seeded: bool) -> Result<TempIndex> {
-        let dir =
-            PathBuf::from(out(env, repo, &["rev-parse", "--absolute-git-dir"], Kind::Read)?.trim());
+        let dir = git_dir(env, repo)?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -147,17 +146,42 @@ fn take(env: &Env, repo: &Path) -> Result<String> {
         .as_millis();
     let name = format!("{REFS}{millis:013}-{}", &tree[..12]);
     out(env, repo, &["update-ref", &name, &tree], Kind::Write)?;
-    let refs = out(
-        env,
-        repo,
-        &["for-each-ref", "--format=%(refname)", REFS],
-        Kind::Read,
-    )?;
-    let refs: Vec<_> = refs.lines().collect();
-    for old in &refs[..refs.len().saturating_sub(KEEP)] {
-        out(env, repo, &["update-ref", "-d", old], Kind::Write)?;
+    if may_need_prune(env, repo) {
+        let refs = out(
+            env,
+            repo,
+            &["for-each-ref", "--format=%(refname)", REFS],
+            Kind::Read,
+        )?;
+        let refs: Vec<_> = refs.lines().collect();
+        for old in &refs[..refs.len().saturating_sub(KEEP)] {
+            out(env, repo, &["update-ref", "-d", old], Kind::Write)?;
+        }
     }
     Ok(tree)
+}
+
+fn may_need_prune(env: &Env, repo: &Path) -> bool {
+    let Ok(common) = git_common_dir(env, repo) else {
+        return true;
+    };
+    if common.join("reftable").is_dir() {
+        return true;
+    }
+    match fs::read_dir(common.join("refs").join("detached").join("turns")) {
+        Ok(dir) => {
+            if dir.take(KEEP + 1).count() > KEEP {
+                return true;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return true,
+    }
+    match fs::read(common.join("packed-refs")) {
+        Ok(bytes) => bytes.windows(REFS.len()).any(|w| w == REFS.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
 }
 
 /// What restoring the worktree to `to` changes, given `end`, the tree at the end of the turn.
@@ -471,15 +495,22 @@ mod tests {
         let sb = Sandbox::new();
         let r = repo(&sb);
         let env = sb.state.env();
-        for i in 0..KEEP + 2 {
-            out(
-                &env,
-                &r,
-                &["update-ref", &format!("{REFS}{i:013}-x"), "HEAD^{tree}"],
-                Kind::Write,
-            )
-            .unwrap();
-        }
+        let batch: String = (0..KEEP + 2)
+            .map(|i| format!("create {REFS}{i:013}-x HEAD^{{tree}}\n"))
+            .collect();
+        run(
+            &env,
+            &r,
+            &["update-ref", "--stdin"],
+            Kind::Write,
+            Opts {
+                input: Some(batch.into_bytes()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .ok()
+        .unwrap();
         snapshot(&sb.state, &r).unwrap();
         let refs = sb.git(&r, &["for-each-ref", "--format=%(refname)", REFS]);
         assert_eq!(refs.lines().count(), KEEP);
@@ -558,5 +589,18 @@ mod tests {
         assert!(snapshot_if_present(&sb.state, &tree).unwrap().is_some());
         sb.git(&main, &["worktree", "remove", tree.to_str().unwrap()]);
         assert_eq!(snapshot_if_present(&sb.state, &tree).unwrap(), None);
+    }
+
+    #[test]
+    fn may_need_prune_handles_non_utf8_packed_refs() {
+        let sb = Sandbox::new();
+        let r = repo(&sb);
+        let packed = r.join(".git").join("packed-refs");
+        let mut bytes = b"# pack-refs with: peeled fully-peeled sorted\n".to_vec();
+        bytes.extend_from_slice(b"0000000000000000000000000000000000000000 refs/heads/\xff\n");
+        bytes
+            .extend_from_slice(b"0000000000000000000000000000000000000000 refs/detached/turns/1\n");
+        fs::write(&packed, &bytes).unwrap();
+        assert!(may_need_prune(&sb.state.env(), &r));
     }
 }

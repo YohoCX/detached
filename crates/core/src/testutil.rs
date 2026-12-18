@@ -4,12 +4,13 @@ pub mod api;
 pub mod claude;
 pub mod codex;
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
 #[cfg(feature = "testutil")]
-use std::sync::{Mutex, mpsc};
+use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[cfg(feature = "testutil")]
@@ -51,15 +52,25 @@ pub(crate) fn wait_file_read(repo: &str, path: &str) {
     }
 }
 
+pub(crate) fn fake_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .join("fake")
+}
+
 /// Builds the binary `name` of `package` with the cargo that builds this crate, and returns a copy
 /// of its executable that no later build rewrites; other crates' tests cannot name a binary of
 /// another crate.
 pub fn bin(package: &str, name: &str) -> PathBuf {
+    static CACHE: Mutex<Option<HashMap<(String, String), PathBuf>>> = Mutex::new(None);
+    let key = (package.to_string(), name.to_string());
+    let mut cache = CACHE.lock().unwrap();
+    if let Some(path) = cache.get_or_insert_with(HashMap::new).get(&key) {
+        return path.clone();
+    }
     // A target dir of its own: the features of the crates under test would rebuild it each time.
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"))
-        .join("fake");
+    let target = fake_dir();
     fs::create_dir_all(&target).unwrap();
     // A cargo run, a no-op too, deletes and copies the executable again on macOS, so a test
     // process spawning it meanwhile finds nothing: builds take turns, and tests run a copy.
@@ -118,6 +129,7 @@ pub fn bin(package: &str, name: &str) -> PathBuf {
         fs::copy(&exe, &part).unwrap();
         fs::rename(&part, &copy).unwrap();
     }
+    cache.as_mut().unwrap().insert(key, copy.clone());
     copy
 }
 
@@ -191,53 +203,66 @@ pub fn check_agent_host_exit<G>(start: impl FnOnce() -> (G, Vec<u32>)) {
         let _ = std::io::stdin().read(&mut [0]);
         std::process::exit(0);
     }
+    let exe = std::env::current_exe().unwrap();
+    let test = std::thread::current().name().unwrap().to_owned();
     let dir = tempfile::tempdir().unwrap();
-    for crash in [false, true] {
-        let file = dir.path().join(crash.to_string());
-        let mut host = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", std::thread::current().name().unwrap()])
-            .env(FILE, &file)
-            .env("TMPDIR", dir.path())
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + scaled(Duration::from_secs(60));
-        let pids: Vec<u32> = loop {
-            if let Ok(bytes) = fs::read(&file) {
-                break serde_json::from_slice(&bytes).unwrap();
-            }
-            assert!(
-                host.try_wait().unwrap().is_none(),
-                "fixture host exited early"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "fixture host did not publish its PIDs"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        assert!(!pids.is_empty() && pids.iter().all(|&p| alive(p)));
-        let mut unrelated = Command::new("/bin/sleep").arg("300").spawn().unwrap();
-        if crash {
-            host.kill().unwrap();
-        } else {
-            drop(host.stdin.take());
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = [false, true]
+            .into_iter()
+            .map(|crash| {
+                let (exe, test, root) = (&exe, &test, dir.path());
+                scope.spawn(move || {
+                    let file = root.join(crash.to_string());
+                    let mut host = Command::new(exe)
+                        .args(["--exact", test.as_str()])
+                        .env(FILE, &file)
+                        .env("TMPDIR", root)
+                        .stdin(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    let deadline = Instant::now() + scaled(Duration::from_secs(60));
+                    let pids: Vec<u32> = loop {
+                        if let Ok(bytes) = fs::read(&file) {
+                            break serde_json::from_slice(&bytes).unwrap();
+                        }
+                        assert!(
+                            host.try_wait().unwrap().is_none(),
+                            "fixture host exited early"
+                        );
+                        assert!(
+                            Instant::now() < deadline,
+                            "fixture host did not publish its PIDs"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    };
+                    assert!(!pids.is_empty() && pids.iter().all(|&p| alive(p)));
+                    let mut unrelated = Command::new("/bin/sleep").arg("300").spawn().unwrap();
+                    if crash {
+                        host.kill().unwrap();
+                    } else {
+                        drop(host.stdin.take());
+                    }
+                    assert_eq!(host.wait().unwrap().success(), !crash);
+                    let deadline = Instant::now() + scaled(Duration::from_secs(15));
+                    for pid in pids {
+                        while alive(pid) {
+                            assert!(
+                                Instant::now() < deadline,
+                                "PID {pid} survived host exit (crash={crash})"
+                            );
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                    assert!(unrelated.try_wait().unwrap().is_none());
+                    unrelated.kill().unwrap();
+                    unrelated.wait().unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
         }
-        assert_eq!(host.wait().unwrap().success(), !crash);
-        let deadline = Instant::now() + scaled(Duration::from_secs(15));
-        for pid in pids {
-            while alive(pid) {
-                assert!(
-                    Instant::now() < deadline,
-                    "PID {pid} survived host exit (crash={crash})"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        assert!(unrelated.try_wait().unwrap().is_none());
-        unrelated.kill().unwrap();
-        unrelated.wait().unwrap();
-    }
+    });
 }
 
 /// `limit` stretched by how many times over the machine's cores are busy, for tests' waits.

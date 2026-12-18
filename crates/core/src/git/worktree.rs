@@ -575,13 +575,8 @@ pub(crate) fn finish(
     if !copied {
         steps.report("Worktree added")?;
         if !recipe.copies.is_empty() {
-            let git = out(
-                &state.env(),
-                path,
-                &["rev-parse", "--absolute-git-dir"],
-                Kind::Read,
-            )?;
-            let git = os::canonical(Path::new(git.trim()))?;
+            let git = crate::git::git_dir(&state.env(), path)?;
+            let git = os::canonical(&git)?;
             if git.starts_with(os::canonical(path)?) {
                 return Err(Error::Other(
                     "The worktree has no separate directory for private recipe staging".into(),
@@ -726,8 +721,8 @@ pub(crate) fn remove_with_provider(
     args.push(&to);
     // From the shared git dir: Windows cannot delete a folder that is git's cwd.
     locked(state, repo, || {
-        let current = out(&env, path, &["rev-parse", "--absolute-git-dir"], Kind::Read)?;
-        if os::canonical(Path::new(current.trim()))? != preview.git_dir
+        let current = crate::git::git_dir(&env, path)?;
+        if os::canonical(&current)? != preview.git_dir
             || expected.is_some_and(|(git, id)| generation(git).as_deref() != Some(id))
         {
             return Err(Error::Other(format!(
@@ -839,13 +834,8 @@ pub(crate) fn cleanup_with_provider(
             path.display()
         )));
     }
-    let expected = out(
-        &env,
-        repo,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        Kind::Read,
-    )?;
-    if os::canonical(common)? != os::canonical(Path::new(expected.trim()))? {
+    let expected = crate::git::git_common_dir(&env, repo)?;
+    if os::canonical(common)? != os::canonical(&expected)? {
         return Err(Error::Other(format!(
             "{} belongs to a different repository",
             path.display()

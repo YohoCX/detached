@@ -93,7 +93,12 @@ enum Chunk {
 pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Result<Output> {
     let mut cmd = Command::new(&env.git);
     // `-C` names the repo; these, inherited from a hook that runs us, would override it.
-    for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+    for k in [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+    ] {
         cmd.env_remove(k);
     }
     cmd.envs(env.vars.iter().map(|(k, v)| (k, v)));
@@ -188,12 +193,21 @@ pub fn run(env: &Env, repo: &Path, args: &[&str], kind: Kind, opts: Opts) -> Res
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) if draining => break,
-            // Both pipes closed: git is exiting, so poll it closely.
-            Err(RecvTimeoutError::Disconnected) => thread::sleep(if exit.is_some() {
-                TICK
-            } else {
-                Duration::from_millis(1)
-            }),
+            // Both pipes closed: reap immediately before polling.
+            Err(RecvTimeoutError::Disconnected) => {
+                if exit.is_none() {
+                    if let Some(s) = child.try_wait()? {
+                        exit = Some((s.code().unwrap_or(-1), Instant::now()));
+                        if !write_children.iter().any(|p| p.alive()) {
+                            break;
+                        }
+                        continue;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                } else {
+                    thread::sleep(TICK);
+                }
+            }
         }
         // A hook's background job can hold the pipes open long after git exits.
         if let Some((_, at)) = exit {

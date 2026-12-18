@@ -134,13 +134,7 @@ impl Prepared {
 
 /// `<git common dir>` of `repo`.
 pub fn common(core: &AppState, repo: &Path) -> Result<PathBuf> {
-    let c = out(
-        &core.env(),
-        repo,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        Kind::Read,
-    )?;
-    Ok(PathBuf::from(c.trim()))
+    crate::git::git_common_dir(&core.env(), repo)
 }
 
 /// A run's record folder.

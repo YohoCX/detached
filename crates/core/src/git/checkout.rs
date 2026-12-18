@@ -454,23 +454,23 @@ mod tests {
         let work = setup(&sb, "a\n", "b\n");
         let ticks = sb.path("ticks");
         let body = format!(
-            "( for i in $(seq 20); do echo \"tick $i\" >&2 && echo $i >> '{}'; sleep 0.5; done ) &",
+            "( for i in $(seq 20); do echo \"tick $i\" >&2 && echo $i >> '{}'; sleep 0.25; done ) &",
             ticks.display()
         );
         sb.hook(&work, "post-checkout", &body);
-        // git itself lingers a few seconds on the hook's output; the job runs 10 s.
+        // The job runs 5 s, well past `runner::DRAIN` (1 s) and the 3 s limit below.
         let start = Instant::now();
         assert_eq!(go(&sb, &work, "other"), Switched { warning: None });
         let took = start.elapsed();
         assert!(
-            took < crate::testutil::scaled(Duration::from_secs(7)),
+            took < crate::testutil::scaled(Duration::from_secs(3)),
             "{took:?}"
         );
         assert!(sb.state.locks.get(&work).try_lock().is_ok());
         let count = || std::fs::read_to_string(&ticks).map_or(0, |t| t.lines().count());
         let deadline = Instant::now() + Duration::from_secs(30);
         while count() < 20 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(25));
         }
         assert_eq!(count(), 20);
     }

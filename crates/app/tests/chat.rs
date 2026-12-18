@@ -11,7 +11,7 @@ use detached_core::backend::{Model, Tool};
 use detached_core::chat_settings::{self, Preset};
 use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
-use gpui_kit::test::{ElementSnapshot, TestWindowExt};
+use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat, Role,
     ScrollDelta, SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext,
@@ -189,7 +189,7 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
 
 fn open_bare(cx: &mut TestAppContext) -> TestApp {
     let mut app = open_app_with(cx, |sb| {
-        layout(sb);
+        solo_layout(sb);
         claude(sb, Path::new("/nowhere/claude"));
     });
     let solo = app.sb.solo().display().to_string();
@@ -204,6 +204,22 @@ fn open(cx: &mut TestAppContext) -> TestApp {
 
 /// The app on `fake_claude` once `seed` has filled the sandbox, with the solo repo's chat shown.
 fn open_seeded(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> TestApp {
+    let mut app = open_app_with(cx, |sb| {
+        solo_layout(sb);
+        claude(sb, &detached_core::testutil::claude::fake());
+        seed(sb);
+    });
+    let solo = app.sb.solo().display().to_string();
+    app.workspace(|w, cx| w.set_current(Some(solo), cx));
+    new_chat(&mut app);
+    app
+}
+
+fn open_layout(cx: &mut TestAppContext) -> TestApp {
+    open_seeded_layout(cx, |_| {})
+}
+
+fn open_seeded_layout(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> TestApp {
     let mut app = open_app_with(cx, |sb| {
         layout(sb);
         claude(sb, &detached_core::testutil::claude::fake());
@@ -306,14 +322,23 @@ fn id(cx: &mut TestApp, n: u32) -> String {
 fn items(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        let mut all: Vec<_> = (0usize..512)
-            .map(|i| {
-                w.try_find(("chat.item", i))
-                    .map(|e| e.label().unwrap_or_default().to_string())
-            })
-            .collect();
-        while all.last().is_some_and(Option::is_none) {
-            all.pop();
+        let mut max = None;
+        let mut found = Vec::new();
+        for e in w.elements() {
+            if let Some(gpui_kit::ElementId::NamedInteger(name, i)) = e.path().last()
+                && name.as_ref() == "chat.item"
+            {
+                let i = *i as usize;
+                max = Some(max.map_or(i, |m: usize| m.max(i)));
+                found.push((i, e.label().unwrap_or_default().to_string()));
+            }
+        }
+        let Some(max) = max else {
+            return vec![];
+        };
+        let mut all = vec![None; max + 1];
+        for (i, label) in found {
+            all[i].get_or_insert(label);
         }
         all.into_iter().map(Option::unwrap_or_default).collect()
     })
@@ -322,6 +347,18 @@ fn items(cx: &mut VisualTestContext) -> Vec<String> {
 fn say(cx: &mut VisualTestContext, text: &str) {
     cx.input(text);
     cx.press("enter");
+}
+
+/// Sends a large fake-agent script without simulating thousands of keystrokes.
+fn send_script(cx: &mut VisualTestContext, text: &str) {
+    cx.update(|_, cx| {
+        let Some(Doc::Chat { repo, n }) = kernel::workspace::Workspace::get(cx).shown() else {
+            panic!("no chat shown");
+        };
+        let chat = chat::find(repo, *n, cx).expect("shown chat");
+        chat.update(cx, |c, cx| assert!(c.send(text, cx)));
+    });
+    settle(cx);
 }
 
 fn composer(cx: &mut VisualTestContext) -> ElementSnapshot {
@@ -363,8 +400,12 @@ fn conductor_idle(cx: &mut VisualTestContext) {
 
 #[track_caller]
 fn index_of(cx: &mut VisualTestContext, wanted: &str) -> usize {
-    wait_for_item(cx, wanted);
-    items(cx).iter().position(|i| i.contains(wanted)).unwrap()
+    let mut found = None;
+    wait_until(cx, |cx| {
+        found = items(cx).iter().position(|i| i.contains(wanted));
+        found.is_some()
+    });
+    found.unwrap()
 }
 
 /// The open drawn menu's item `label`, by its place among the menu's rows.
@@ -400,7 +441,7 @@ fn new_chat(cx: &mut VisualTestContext) {
 }
 
 fn with_saved_chats(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> TestApp {
-    open_seeded(cx, |sb| {
+    open_seeded_layout(cx, |sb| {
         seed(sb);
         let mut layouts = json!({});
         for ws in sb.state.get_settings().workspaces {
@@ -962,7 +1003,7 @@ fn the_scrolled_transcript_stays_below_the_tab_strip(cx: &mut TestAppContext) {
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
-    say(cx, &format!("say {}last line", "line\n".repeat(60)));
+    send_script(cx, &format!("say {}last line", "line\n".repeat(60)));
     wait_for_item(cx, "last line");
     idle(cx);
 
@@ -3359,7 +3400,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
 
 #[gpui_kit::test]
 fn a_folder_s_chat_snapshots_each_repo_in_it_and_goes_back_in_each(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut open_layout(cx);
     let group = cx.sb.ws().join("group");
     let repo = group.display().to_string();
     cx.workspace(|w, cx| w.show(Doc::Chat { repo, n: 0 }, cx));
@@ -5098,7 +5139,7 @@ fn manual(sb: &Sandbox) {
 
 #[gpui_kit::test]
 fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut open_seeded_layout(cx, |sb| {
         councils_per(CouncilStart::Free)(sb);
         manual(sb);
     });
@@ -5183,7 +5224,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
 fn a_mission_approval_reads_as_a_folded_brief(cx: &mut TestAppContext) {
     use detached_core::council::marks;
 
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut open_seeded_layout(cx, |sb| {
         councils_per(CouncilStart::Ask)(sb);
         Preset::save(&sb.state, |p| {
             p.choices(CLAUDE.id).mode = Some("ask".into());
@@ -5246,7 +5287,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     use detached_core::council::marks;
     use detached_core::run_record::{LimitShare, Metrics, Scope, Store, TurnOutcome, TurnRecord};
 
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut open_seeded_layout(cx, |sb| {
         councils_per(CouncilStart::Ask)(sb);
         Preset::save(&sb.state, |p| {
             p.choices(CLAUDE.id).model = Some("sonnet".into());
@@ -5443,7 +5484,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition, gate};
 
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut open_seeded_layout(cx, |sb| {
         councils_per(CouncilStart::Free)(sb);
         manual(sb);
         let repo = sb.repo("app");
@@ -5568,7 +5609,7 @@ fn a_define_card_names_the_target_repo_and_records_the_owner_decision_before_sha
 ) {
     use detached_core::store::{Kind, RepoStore, Scope};
 
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut open_seeded_layout(cx, |sb| {
         RepoStore::open(&sb.state, &sb.repo("group/api"))
             .unwrap()
             .set_default(&sb.state, Kind::Processes, Scope::Shared)
@@ -6043,7 +6084,7 @@ fn thought_blocks_stream_tail_collapse_after_turn_and_toggle_on_click(cx: &mut T
 #[gpui_kit::test]
 fn scrolled_up_chat_shows_latest_pill_and_returns_to_bottom(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
-    say(cx, &format!("say {}last line", "line\n".repeat(60)));
+    send_script(cx, &format!("say {}last line", "line\n".repeat(60)));
     wait_for_item(cx, "last line");
     idle(cx);
     assert!(cx.find("chat.latest").is_none());
@@ -6721,7 +6762,7 @@ fn active_turn_typing_waiting_and_latest_pill_do_not_shift_composer_or_transcrip
 ) {
     let cx = &mut open(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
-    say(cx, &format!("say {}last", "line\n".repeat(60)));
+    send_script(cx, &format!("say {}last", "line\n".repeat(60)));
     wait_for_item(cx, "last");
     idle(cx);
 
@@ -6952,7 +6993,7 @@ fn narrow_approval_and_expanded_diff_stay_inside_card_and_keep_title_aligned(
         "old_string": old,
         "new_string": new,
     });
-    say(cx, &format!("ask Edit {input}"));
+    send_script(cx, &format!("ask Edit {input}"));
     wait_for_item(cx, "waiting");
     let i = index_of(cx, "waiting");
 
@@ -7766,7 +7807,7 @@ fn approval_with_200_line_command_question_card_and_composer_stay_reachable_at_7
         .collect::<Vec<_>>()
         .join("\n");
     let input = json!({"command": cmd});
-    say(cx, &format!("ask Bash {input}"));
+    send_script(cx, &format!("ask Bash {input}"));
     wait_for_item(cx, "waiting");
     let i = index_of(cx, "waiting");
     assert_reachable(cx, ("chat.item", i));
@@ -8077,7 +8118,7 @@ fn reveal_is_absent_in_a_remote_chat(cx: &mut TestAppContext) {
 fn idle_chat_omits_footer_gap_and_floats_working_inside_transcript(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
-    say(cx, &format!("say {}last", "line\n".repeat(60)));
+    send_script(cx, &format!("say {}last", "line\n".repeat(60)));
     wait_for_item(cx, "last");
     idle(cx);
 
