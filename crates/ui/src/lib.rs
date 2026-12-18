@@ -47,7 +47,7 @@ pub use grip::{Edge, pane};
 pub use icon::{Icon, spinner};
 pub use menu::Menu;
 pub use overlay::{Layer, Overlay, pinned};
-pub use popup::{DrawnMenu, popup};
+pub use popup::{DrawnMenu, menu_open, popup};
 pub use quota_meter::{QuotaLayout, quota_meter, quota_summary};
 pub use repo_picker::{RepoScope, repo_chip, repo_picker};
 pub use screen::{Row, Screen};

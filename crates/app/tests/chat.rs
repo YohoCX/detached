@@ -1315,6 +1315,7 @@ fn a_mode_picked_while_the_session_starts_is_the_one_it_runs_in(cx: &mut TestApp
     assert_eq!(mode.as_deref(), Some("Plan"));
     std::fs::write(cx.sb.path("claude/go"), "").unwrap();
     wait_for_item(cx, "default ");
+    idle(cx);
     assert!(
         items(cx).contains(&"default plan".into()),
         "{:?}",

@@ -3137,7 +3137,6 @@ fn changes_repo_picker_all_repos_and_open_compare_for_keep_current_repo(cx: &mut
 }
 
 #[gpui_kit::test]
-#[cfg(unix)] // The repo picker misses its items on Windows CI; see TECHDEBT.
 fn explorer_ref_picker_inline_reset_and_clicks_keep_current_repo(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let api = repo(sb, "api");
@@ -3170,6 +3169,9 @@ fn explorer_ref_picker_inline_reset_and_clicks_keep_current_repo(cx: &mut TestAp
         Some(api.clone())
     );
     click_row(cx, "extra.txt");
+    wait_until(cx, |cx| {
+        editor_text(cx).is_some_and(|text| text.contains("extra"))
+    });
     assert_eq!(
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(api.clone())
@@ -3204,6 +3206,61 @@ fn explorer_ref_picker_inline_reset_and_clicks_keep_current_repo(cx: &mut TestAp
         cx.workspace(|w, _| w.current().map(String::from)),
         Some(api)
     );
+}
+
+#[gpui_kit::test]
+fn late_file_load_keeps_open_repo_picker_menu_open(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let api = repo(sb, "api");
+        sb.commit(&api, "api.txt", "api\n", "api");
+        let web = repo(sb, "web");
+        sb.commit(&web, "extra.txt", "extra\n", "extra");
+    });
+    let api = cx.sb.path("repos").join("api").display().to_string();
+    let web = cx.sb.path("repos").join("web").display().to_string();
+    cx.workspace(|w, cx| w.set_current(Some(api), cx));
+    if cx.find("tree.files").is_none() {
+        cx.click("sessions.row.main");
+    }
+    cx.click("tree.files");
+    wait_until(cx, |cx| !tree(cx).is_empty());
+
+    let web_root = (0usize..4)
+        .find(|&i| {
+            cx.find(("tree.root", i))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .expect("web root");
+    cx.click(("tree.root", web_root));
+    wait_until(cx, |cx| tree(cx).contains(&"extra.txt".to_string()));
+
+    let (started, release) = detached_core::testutil::hold_file_read(&web, "extra.txt");
+    click_row(cx, "extra.txt");
+    wait_until(cx, |_| started.try_recv().is_ok());
+
+    cx.update(|w, _| w.activate_window());
+    cx.click("tree.browse");
+    wait_until(cx, |cx| cx.find("tree.repo").is_some());
+    cx.click("tree.repo");
+    assert!(
+        (0usize..16).any(|i| cx
+            .find(("menu.item", i))
+            .is_some_and(|e| e.label() == Some("web"))),
+        "repo picker menu should be open before file read completes"
+    );
+
+    release.send(()).unwrap();
+    wait_until(cx, |cx| {
+        editor_text(cx).is_some_and(|text| text.contains("extra"))
+    });
+    let web_item = (0usize..16)
+        .find(|&i| {
+            cx.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some("web"))
+        })
+        .expect("repo picker menu must stay open after late file load");
+    cx.click(("menu.item", web_item));
+    assert_eq!(cx.find("tree.repo").unwrap().label(), Some("web"));
 }
 
 #[gpui_kit::test]

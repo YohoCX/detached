@@ -6,10 +6,10 @@ use std::rc::Rc;
 use gpui_kit::base::{POPUP_PRIORITY, Popup, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, point,
-    prelude::FluentBuilder, px,
+    AnyElement, App, BorrowAppContext, ClickEvent, ElementId, FocusHandle, FontWeight, Global,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowId, anchored,
+    deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use super::key_hints::HintClick;
@@ -111,6 +111,21 @@ struct State {
     focus: FocusHandle,
     scroll: ScrollHandle,
     _blur: Subscription,
+}
+
+#[derive(Default)]
+struct OpenMenus(Vec<(WindowId, WeakEntity<State>)>);
+
+impl Global for OpenMenus {}
+
+/// Whether any `DrawnMenu` is currently open in `window`.
+pub fn menu_open(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    cx.try_global::<OpenMenus>().is_some_and(|open| {
+        open.0
+            .iter()
+            .any(|(w, s)| *w == id && s.upgrade().is_some_and(|s| s.read(cx).open))
+    })
 }
 
 impl DrawnMenu {
@@ -232,6 +247,7 @@ impl DrawnMenu {
         );
         let set = {
             let state = state.clone();
+            let window_id = window.window_handle().window_id();
             move |open: bool, at: Option<usize>, cx: &mut App| {
                 state.update(cx, |s, cx| {
                     (s.open, s.at) = (open, at);
@@ -239,7 +255,21 @@ impl DrawnMenu {
                         s.scroll.scroll_to_item(i);
                     }
                     cx.notify();
-                })
+                });
+                let weak = state.downgrade();
+                cx.update_default_global(|open_menus: &mut OpenMenus, cx| {
+                    open_menus
+                        .0
+                        .retain(|(_, s)| s.upgrade().is_some_and(|s| s.read(cx).open));
+                    if open
+                        && !open_menus
+                            .0
+                            .iter()
+                            .any(|(w, s)| *w == window_id && *s == weak)
+                    {
+                        open_menus.0.push((window_id, weak));
+                    }
+                });
             }
         };
         let pick = {
