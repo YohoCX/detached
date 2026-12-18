@@ -1179,7 +1179,7 @@ mod tests {
                             .w(px(170.))
                             .flex()
                             .flex_col()
-                            .children(quota_summary(&[(&CLAUDE, &limit)], cx)),
+                            .children(quota_summary(&CLAUDE, std::slice::from_ref(&limit), cx)),
                     )
                     .child(
                         div()
@@ -1237,7 +1237,7 @@ mod tests {
         let quota_menu = bounds(cx, "chat.limit.Weekly quota window");
         let quota_menu_age = bounds(cx, "chat.limit.Weekly quota window.age");
         let quota_rail_box = bounds(cx, "quota.rail.box");
-        let quota_rail = bounds(cx, "rail.limit.claude.Weekly quota window");
+        let quota_rail = bounds(cx, "rail.limit.claude");
         let inline_a = bounds(cx, "chat.limit.5h");
         let inline_next_a = bounds(cx, "inline.next");
 

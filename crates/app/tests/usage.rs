@@ -92,10 +92,8 @@ fn quota_line_opens_usage_screen_filters_periods_and_exports_csv(cx: &mut TestAp
     app.simulate_resize(size(px(1400.), px(900.)));
 
     // Clicking the left rail's quota line opens the Usage screen.
-    wait_until(&mut app, |app| {
-        label(app, "rail.limit.claude.Week").is_some()
-    });
-    app.click("rail.limit.claude.Week");
+    wait_until(&mut app, |app| label(app, "rail.limit.claude").is_some());
+    app.click("rail.limit.claude");
     wait_until(&mut app, |app| {
         label(app, "usage.total.turns").as_deref() == Some("Turns: 2")
     });

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use detached_core::adapters::PROVIDERS;
+use detached_core::adapters::{ANTIGRAVITY, CLAUDE, CODEX};
 use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
@@ -398,11 +398,11 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         })
         .child(ui::anchor("rail.settings"));
 
-    let quota_windows: Vec<_> = d
+    let quota_rows: Vec<_> = d
         .quota
         .into_iter()
         .flat_map(|snapshot| {
-            PROVIDERS
+            [&CLAUDE, &ANTIGRAVITY, &CODEX]
                 .into_iter()
                 .filter(|provider| {
                     kernel::session::limits::supported(
@@ -411,20 +411,18 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                         cx,
                     )
                 })
-                .flat_map(|provider| {
-                    snapshot
-                        .current(provider.id)
-                        .iter()
-                        .map(move |window| (provider, window))
+                .filter_map(|provider| {
+                    ui::quota_summary(provider, snapshot.current(provider.id), cx).map(|row| {
+                        row.role(Role::Button)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
+                    })
                 })
         })
         .collect();
-    let quota = ui::quota_summary(&quota_windows, cx).map(|row| {
-        row.role(Role::Button)
-            .cursor_pointer()
-            .hover(|s| s.bg(t.hover))
-            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.usage"))
-    });
+    let quota = (!quota_rows.is_empty())
+        .then(|| div().flex().flex_col().gap(space::XXS).children(quota_rows));
     let keyboard_summary = focused_summary.map(|(id, lines)| {
         div()
             .id(SharedString::from(format!("sessions.row.{id}.summary")))

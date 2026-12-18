@@ -4574,14 +4574,17 @@ fn antigravity_chat_shows_limits_plan_file_open_and_terminal_resume(cx: &mut Tes
     wait_for_item(cx, "ok");
     idle(cx);
     wait_until(cx, |cx| {
-        label(cx, "rail.limit.antigravity.Week").as_deref() == Some("Antigravity · Week 53% left")
+        label(cx, "rail.limit.antigravity").as_deref() == Some("Antigravity 69% left")
     });
     assert!(cx.find("chat.limit.Week").is_none());
     assert!(cx.find("chat.limit.5h").is_none());
-    assert!(cx.find("rail.limit.antigravity.5h").is_none());
-    let rail_tip = description(cx, "rail.limit.antigravity.Week").unwrap();
+    let rail_tip = description(cx, "rail.limit.antigravity").unwrap();
     assert!(
         rail_tip.contains("Antigravity · 5-hour, 69% left"),
+        "{rail_tip}"
+    );
+    assert!(
+        rail_tip.contains("Antigravity · Week, 53% left"),
         "{rail_tip}"
     );
     assert!(

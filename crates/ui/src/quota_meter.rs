@@ -1,6 +1,6 @@
 use detached_core::adapters::Provider;
 use detached_core::backend::Limit;
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::{ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
@@ -17,6 +17,13 @@ pub enum QuotaLayout {
     Menu { shown_inline: bool },
 }
 
+fn short_name(provider: &Provider) -> &'static str {
+    match provider.id {
+        "claude" => "Claude",
+        _ => provider.name,
+    }
+}
+
 fn window_name(limit: &Limit) -> &str {
     if limit.name == "5h" {
         "5-hour"
@@ -25,35 +32,47 @@ fn window_name(limit: &Limit) -> &str {
     }
 }
 
-fn window_meta(limit: &Limit, now: i64) -> (f64, bool, Option<String>, Option<String>) {
+fn window_meta(limit: &Limit, now: i64) -> (f64, bool, bool, Option<String>, Option<String>) {
     let (used, low, age) = measurement(limit, now);
+    let mut expired = false;
     let resets = limit.resets.map(|r| {
         let seconds = r as i64 / 1000 - now;
         if seconds <= 0 {
+            expired = true;
             "Reset time passed".into()
         } else {
             format!("Resets in {}", span(seconds))
         }
     });
-    let stale = age.map(|age| format!("Data from {} ago", span(age)));
-    (used, low, resets, stale)
+    let old = age.map(|age| format!("Data from {} ago", span(age)));
+    (used, low, expired, resets, old)
 }
 
-fn tip_line(label: &str, used: f64, resets: Option<&str>, stale: Option<&str>) -> String {
+fn tip_line(
+    label: &str,
+    used: f64,
+    expired: bool,
+    resets: Option<&str>,
+    old: Option<&str>,
+) -> String {
     let left = 100. - used;
-    let mut tip = format!("{label}, {left:.0}% left · {used:.0}% used");
+    let mut tip = if expired {
+        format!("{label}, stale · {left:.0}% left · {used:.0}% used")
+    } else {
+        format!("{label}, {left:.0}% left · {used:.0}% used")
+    };
     if let Some(reset) = resets {
         tip += &format!(" · {reset}");
     }
-    if let Some(stale) = stale {
-        tip += &format!(" · {stale}");
+    if let Some(old) = old {
+        tip += &format!(" · {old}");
     }
     tip
 }
 
-fn tightest<'a>(windows: &[(&'a Provider, &'a Limit)]) -> Option<(&'a Provider, &'a Limit)> {
-    windows.iter().copied().reduce(|best, next| {
-        if next.1.used.clamp(0., 100.) > best.1.used.clamp(0., 100.) {
+fn most_used<'a>(windows: impl Iterator<Item = &'a Limit>) -> Option<&'a Limit> {
+    windows.reduce(|best, next| {
+        if next.used.clamp(0., 100.) > best.used.clamp(0., 100.) {
             next
         } else {
             best
@@ -61,50 +80,92 @@ fn tightest<'a>(windows: &[(&'a Provider, &'a Limit)]) -> Option<(&'a Provider, 
     })
 }
 
+fn pick_window(windows: &[Limit]) -> Option<&Limit> {
+    most_used(windows.iter().filter(|l| l.name.ends_with("5h")))
+        .or_else(|| most_used(windows.iter().filter(|l| l.name == "Week")))
+        .or_else(|| most_used(windows.iter()))
+}
+
 pub fn quota_summary(
-    windows: &[(&Provider, &Limit)],
+    provider: &Provider,
+    windows: &[Limit],
     cx: &App,
 ) -> Option<ObservedElement<Stateful<Div>>> {
-    let (provider, limit) = tightest(windows)?;
+    let limit = pick_window(windows)?;
     let t = theme(cx);
     let now = now();
-    let (used, low, _) = measurement(limit, now);
+    let (used, low, expired, _, old) = window_meta(limit, now);
     let left = 100. - used;
-    let name = window_name(limit);
-    let multi_provider = windows.iter().any(|(p, _)| p.id != provider.id);
-    let shown = if multi_provider {
-        format!("{} · {name}", provider.name)
-    } else {
-        name.to_owned()
-    };
-    let tip = windows
+    let short = short_name(provider);
+    let lines: Vec<SharedString> = windows
         .iter()
-        .map(|(p, l)| {
-            let (u, _, resets, stale) = window_meta(l, now);
-            tip_line(
-                &format!("{} · {}", p.name, window_name(l)),
+        .map(|l| {
+            let (u, _, exp, resets, old) = window_meta(l, now);
+            SharedString::from(tip_line(
+                &format!("{short} · {}", window_name(l)),
                 u,
+                exp,
                 resets.as_deref(),
-                stale.as_deref(),
-            )
+                old.as_deref(),
+            ))
         })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let id = format!("rail.limit.{}.{}", provider.id, limit.name);
-    let aria_label = format!("{} · {name} {left:.0}% left", provider.name);
-    let fill = div()
-        .id("rail.meter.fill")
-        .test_support()
-        .h_full()
-        .w(relative(left as f32 / 100.))
-        .rounded(radius::PILL)
-        .bg(if low { t.wait_dot } else { t.fg.opacity(0.72) });
+        .collect();
+    let tip = SharedString::from(
+        lines
+            .iter()
+            .map(SharedString::as_ref)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let id = format!("rail.limit.{}", provider.id);
+    let value = if expired {
+        "stale".to_owned()
+    } else {
+        format!("{left:.0}% left")
+    };
+    let aria_label = format!("{short} {value}");
+    let track = (!expired).then(|| {
+        let fill = div()
+            .id(SharedString::from(format!(
+                "rail.meter.fill.{}",
+                provider.id
+            )))
+            .test_support()
+            .h_full()
+            .w(relative(left as f32 / 100.))
+            .rounded(radius::PILL)
+            .bg(if old.is_some() {
+                t.muted.opacity(0.5)
+            } else if low {
+                t.wait_dot
+            } else {
+                t.fg.opacity(0.72)
+            });
+        div()
+            .flex_none()
+            .w(quota::WIDTH)
+            .h(quota::HEIGHT)
+            .rounded(radius::PILL)
+            .bg(t.line)
+            .overflow_hidden()
+            .child(fill)
+    });
     Some(
         pressable(SharedString::from(id))
             .test_support()
             .aria_label(SharedString::from(aria_label))
-            .aria_description(SharedString::from(tip.clone()))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .aria_description(tip)
+            .tooltip(move |window, cx| {
+                let lines = lines.clone();
+                Tooltip::element(move |_, _| {
+                    div().flex().flex_col().gap(space::XXS).children(
+                        lines
+                            .iter()
+                            .map(|line| div().child(line.clone().test_text(line.clone()))),
+                    )
+                })
+                .build(window, cx)
+            })
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -114,38 +175,40 @@ pub fn quota_summary(
             .rounded(radius::ITEM)
             .text_size(text::label())
             .text_color(t.muted)
-            .child(div().flex_1().min_w_0().truncate().child(shown))
-            .child(
-                div()
-                    .flex_none()
-                    .w(quota::WIDTH)
-                    .h(quota::HEIGHT)
-                    .rounded(radius::PILL)
-                    .bg(t.line)
-                    .overflow_hidden()
-                    .child(fill),
-            )
+            .when(expired, |r| r.opacity(0.6))
+            .child(div().flex_1().min_w_0().truncate().child(short))
+            .children(track)
             .child(
                 div()
                     .flex_none()
                     .font_family(mono(cx))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if low { t.wait } else { t.fg })
-                    .child(format!("{left:.0}% left")),
+                    .font_weight(if expired {
+                        FontWeight::NORMAL
+                    } else {
+                        FontWeight::SEMIBOLD
+                    })
+                    .text_color(if expired || old.is_some() {
+                        t.muted
+                    } else if low {
+                        t.wait
+                    } else {
+                        t.fg
+                    })
+                    .child(value),
             ),
     )
 }
 
 pub fn quota_meter(limit: &Limit, layout: QuotaLayout, cx: &App) -> impl IntoElement + use<> {
     let t = theme(cx);
-    let (used, low, resets, stale) = window_meta(limit, now());
+    let (used, low, expired, resets, stale) = window_meta(limit, now());
     let left = 100. - used;
     let name = window_name(limit);
     let id = match layout {
         QuotaLayout::Menu { shown_inline: true } => format!("chat.more.limit.{}", limit.name),
         _ => format!("chat.limit.{}", limit.name),
     };
-    let tip = tip_line(name, used, resets.as_deref(), stale.as_deref());
+    let tip = tip_line(name, used, expired, resets.as_deref(), stale.as_deref());
     let age_id = SharedString::from(format!("{id}.age"));
     let data_age = |cx: &App| {
         stale.clone().map(|label| {
@@ -281,40 +344,51 @@ mod tests {
     }
 
     #[test]
-    fn tightest_picks_lowest_remaining_and_keeps_first_on_tie() {
-        use detached_core::adapters::{ANTIGRAVITY, CLAUDE};
-        let a = Limit {
-            name: "5h".into(),
-            used: 31.,
+    fn pick_window_prefers_most_used_5h_then_week_then_most_used() {
+        use detached_core::adapters::{ANTIGRAVITY, CLAUDE, CODEX};
+        let win = |name: &str, used| Limit {
+            name: name.into(),
+            used,
             resets: None,
             read_at: 1_000_000,
         };
-        let b = Limit {
-            name: "Week".into(),
-            used: 47.,
-            resets: None,
-            read_at: 1_000_000,
-        };
-        let c = Limit {
-            name: "Week".into(),
-            used: 47.,
-            resets: None,
-            read_at: 1_000_000,
-        };
-        assert!(tightest(&[]).is_none());
-        let (p, l) = tightest(&[(&ANTIGRAVITY, &a), (&ANTIGRAVITY, &b), (&CLAUDE, &c)]).unwrap();
-        assert_eq!((p.id, l.name.as_str()), (ANTIGRAVITY.id, "Week"));
-        let over = Limit {
-            name: "5h".into(),
-            used: 120.,
-            resets: None,
-            read_at: 1_000_000,
-        };
-        let (p, l) = tightest(&[(&ANTIGRAVITY, &b), (&CLAUDE, &over)]).unwrap();
-        assert_eq!((p.id, l.name.as_str()), (CLAUDE.id, "5h"));
+        assert!(pick_window(&[]).is_none());
+
+        let claude = [win("5h", 41.), win("Week", 83.), win("Fable", 34.)];
+        assert_eq!(pick_window(&claude).unwrap().name, "5h");
+
+        let agy = [
+            win("Week", 0.),
+            win("5h", 0.),
+            win("Claude and GPT models", 40.84),
+            win("Claude and GPT models 5h", 81.69),
+        ];
+        assert_eq!(pick_window(&agy).unwrap().name, "Claude and GPT models 5h");
+
+        let week_only = [win("Fable", 95.), win("Week", 40.)];
+        assert_eq!(pick_window(&week_only).unwrap().name, "Week");
+
+        let other = [win("Alpha", 47.), win("Beta", 47.), win("Gamma", 12.)];
+        assert_eq!(pick_window(&other).unwrap().name, "Alpha");
+        let over = [win("Alpha", 47.), win("Beta", 120.)];
+        assert_eq!(pick_window(&over).unwrap().name, "Beta");
+
+        assert_eq!(short_name(&CLAUDE), "Claude");
+        assert_eq!(short_name(&ANTIGRAVITY), "Antigravity");
+        assert_eq!(short_name(&CODEX), "Codex");
         assert_eq!(
-            tip_line("Claude Agent · Week", 90., Some("Resets in 1h"), None),
-            "Claude Agent · Week, 10% left · 90% used · Resets in 1h"
+            tip_line("Claude · Week", 90., false, Some("Resets in 1h"), None),
+            "Claude · Week, 10% left · 90% used · Resets in 1h"
+        );
+        assert_eq!(
+            tip_line(
+                "Codex · Week",
+                88.,
+                true,
+                Some("Reset time passed"),
+                Some("Data from 14 d 0 h ago")
+            ),
+            "Codex · Week, stale · 12% left · 88% used · Reset time passed · Data from 14 d 0 h ago"
         );
     }
 }

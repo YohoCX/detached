@@ -48,24 +48,27 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
         assert_eq!(saved.current(provider), std::slice::from_ref(&window));
     }
     app.simulate_resize(size(px(1400.), px(900.)));
-    wait_until(app, |app| label(app, "rail.limit.claude.Week").is_some());
+    wait_until(app, |app| label(app, "rail.limit.claude").is_some());
     assert_eq!(
-        label(app, "rail.limit.claude.Week").as_deref(),
-        Some("Claude Agent · Week 10% left")
+        label(app, "rail.limit.claude").as_deref(),
+        Some("Claude 10% left")
     );
     assert!(
-        app.find("rail.limit.claude.Week")
+        app.find("rail.limit.claude")
             .unwrap()
             .description()
             .unwrap()
             .contains("Data from 35 min ago")
     );
-    assert!(app.find("rail.limit.codex.Week").is_none());
-    assert!(app.find("rail.limit.claude.Week.age").is_none());
-    assert!(app.find("rail.meter.fill").is_some_and(|e| e.visible()));
+    assert!(app.find("rail.limit.codex").is_none());
+    assert!(app.find("rail.limit.claude.age").is_none());
+    assert!(
+        app.find("rail.meter.fill.claude")
+            .is_some_and(|e| e.visible())
+    );
     for mode in [ui::theme::Mode::Light, ui::theme::Mode::Dark] {
         app.update(|w, cx| ui::theme::set_mode(mode, w, cx));
-        let limit = app.find("rail.limit.claude.Week").unwrap();
+        let limit = app.find("rail.limit.claude").unwrap();
         assert!(limit.visible());
         assert!(
             limit.bounds().size.height <= rail::meta_row() + px(1.),
@@ -76,7 +79,7 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
         assert!(tip.contains("Data from 35 min ago"), "{tip}");
         assert!(tip.contains("Resets in"), "{tip}");
     }
-    app.click("rail.limit.claude.Week");
+    app.click("rail.limit.claude");
     assert!(app.find("usage").is_some_and(|e| e.visible()));
     app.press("escape");
     app.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
@@ -107,19 +110,12 @@ fn the_rail_shows_antigravity_limits_after_agents_scan(cx: &mut TestAppContext) 
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.update(|_, cx| detached_app::settings::open(cx, "agents"));
-    wait_until(app, |app| {
-        label(app, "rail.limit.antigravity.Week").is_some()
-    });
+    wait_until(app, |app| label(app, "rail.limit.antigravity").is_some());
     assert_eq!(
-        label(app, "rail.limit.antigravity.Week").as_deref(),
-        Some("Antigravity · Week 53% left")
+        label(app, "rail.limit.antigravity").as_deref(),
+        Some("Antigravity 69% left")
     );
-    assert!(app.find("rail.limit.antigravity.5h").is_none());
-    assert!(
-        app.find("rail.limit.antigravity.Claude and GPT models")
-            .is_none()
-    );
-    let summary = app.find("rail.limit.antigravity.Week").unwrap();
+    let summary = app.find("rail.limit.antigravity").unwrap();
     assert!(
         summary.bounds().size.height <= rail::meta_row() + px(1.),
         "quota summary stays one line: {:?}",
@@ -132,7 +128,212 @@ fn the_rail_shows_antigravity_limits_after_agents_scan(cx: &mut TestAppContext) 
         tip.contains("Antigravity · Claude and GPT models, 75% left"),
         "{tip}"
     );
-    assert!(app.find("rail.limit.codex.Week").is_none());
+    assert!(app.find("rail.limit.codex").is_none());
+}
+
+#[gpui_kit::test]
+fn the_rail_shows_one_row_per_provider_in_order_with_hover_and_stale(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+    let now = detached_core::os::now() as u64 * 1000;
+    let fresh = |name: &str, used, reset_h: u64| Limit {
+        name: name.into(),
+        used,
+        resets: Some(now + reset_h * 3_600_000),
+        read_at: now,
+    };
+    let app = &mut open_app_with(cx, |sb| {
+        limits::record(
+            &sb.state,
+            CLAUDE.id,
+            None,
+            &[
+                fresh("5h", 41., 2),
+                fresh("Week", 83., 72),
+                fresh("Fable", 34., 72),
+            ],
+        )
+        .unwrap();
+        limits::record(
+            &sb.state,
+            ANTIGRAVITY.id,
+            None,
+            &[
+                fresh("Week", 0., 72),
+                fresh("5h", 0., 4),
+                fresh("Claude and GPT models", 40.84, 72),
+                fresh("Claude and GPT models 5h", 81.69, 3),
+            ],
+        )
+        .unwrap();
+        limits::record(
+            &sb.state,
+            CODEX.id,
+            None,
+            &[Limit {
+                name: "Week".into(),
+                used: 88.,
+                resets: Some(now - 7 * 86_400_000),
+                read_at: now - 14 * 86_400_000,
+            }],
+        )
+        .unwrap();
+        let config = Config {
+            claude: true,
+            codex: true,
+            codex_acp: false,
+            antigravity: true,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| {
+        label(app, "rail.limit.claude").is_some()
+            && label(app, "rail.limit.antigravity").is_some()
+            && label(app, "rail.limit.codex").is_some()
+    });
+
+    assert_eq!(
+        label(app, "rail.limit.claude").as_deref(),
+        Some("Claude 59% left")
+    );
+    assert_eq!(
+        label(app, "rail.limit.antigravity").as_deref(),
+        Some("Antigravity 18% left")
+    );
+    assert_eq!(
+        label(app, "rail.limit.codex").as_deref(),
+        Some("Codex stale")
+    );
+
+    let claude_el = app.find("rail.limit.claude").unwrap();
+    let agy_el = app.find("rail.limit.antigravity").unwrap();
+    let codex_el = app.find("rail.limit.codex").unwrap();
+    assert!(
+        claude_el.bounds().top() < agy_el.bounds().top()
+            && agy_el.bounds().top() < codex_el.bounds().top(),
+        "expected Claude, Antigravity, Codex order: {:?} / {:?} / {:?}",
+        claude_el.bounds(),
+        agy_el.bounds(),
+        codex_el.bounds()
+    );
+    assert!(
+        app.find("rail.meter.fill.claude")
+            .is_some_and(|e| e.visible())
+    );
+    assert!(
+        app.find("rail.meter.fill.antigravity")
+            .is_some_and(|e| e.visible())
+    );
+    assert!(app.find("rail.meter.fill.codex").is_none());
+
+    let hover_tip = |app: &mut VisualTestContext, id: &'static str| -> String {
+        app.update(|w, cx| w.hover("rail.settings", cx));
+        settle(app);
+        app.update(|w, cx| w.hover(id, cx));
+        settle(app);
+        app.executor().advance_clock(Duration::from_secs(1));
+        settle(app);
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .into_iter()
+                .filter(|t| t.visible())
+                .map(|t| t.text().to_owned())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    };
+
+    let claude_tip = hover_tip(app, "rail.limit.claude");
+    assert!(
+        claude_tip.contains("Claude · 5-hour, 59% left"),
+        "{claude_tip}"
+    );
+    assert!(
+        claude_tip.contains("Claude · Week, 17% left"),
+        "{claude_tip}"
+    );
+    assert!(
+        claude_tip.contains("Claude · Fable, 66% left"),
+        "{claude_tip}"
+    );
+    assert!(!claude_tip.contains("Antigravity · "), "{claude_tip}");
+
+    let agy_tip = hover_tip(app, "rail.limit.antigravity");
+    assert!(
+        agy_tip.contains("Antigravity · Week, 100% left"),
+        "{agy_tip}"
+    );
+    assert!(
+        agy_tip.contains("Antigravity · 5-hour, 100% left"),
+        "{agy_tip}"
+    );
+    assert!(
+        agy_tip.contains("Antigravity · Claude and GPT models, 59% left"),
+        "{agy_tip}"
+    );
+    assert!(
+        agy_tip.contains("Antigravity · Claude and GPT models 5h, 18% left"),
+        "{agy_tip}"
+    );
+
+    let codex_tip = hover_tip(app, "rail.limit.codex");
+    assert!(
+        codex_tip.contains("Codex · Week, stale · 12% left · 88% used"),
+        "{codex_tip}"
+    );
+    assert!(codex_tip.contains("Reset time passed"), "{codex_tip}");
+    assert!(codex_tip.contains("Data from 14 d"), "{codex_tip}");
+
+    app.click("rail.limit.antigravity");
+    assert!(app.find("usage").is_some_and(|e| e.visible()));
+}
+
+#[gpui_kit::test]
+fn the_rail_falls_back_to_week_when_provider_has_no_5h_window(cx: &mut TestAppContext) {
+    let now = detached_core::os::now() as u64 * 1000;
+    let fresh = |name: &str, used| Limit {
+        name: name.into(),
+        used,
+        resets: Some(now + 72 * 3_600_000),
+        read_at: now,
+    };
+    let app = &mut open_app_with(cx, |sb| {
+        limits::record(
+            &sb.state,
+            CLAUDE.id,
+            None,
+            &[fresh("Fable", 92.), fresh("Week", 35.)],
+        )
+        .unwrap();
+        limits::record(
+            &sb.state,
+            CODEX.id,
+            None,
+            &[fresh("Alpha", 20.), fresh("Beta", 60.)],
+        )
+        .unwrap();
+        let config = Config {
+            claude: true,
+            codex: true,
+            codex_acp: false,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| {
+        label(app, "rail.limit.claude").is_some() && label(app, "rail.limit.codex").is_some()
+    });
+    assert_eq!(
+        label(app, "rail.limit.claude").as_deref(),
+        Some("Claude 65% left")
+    );
+    assert_eq!(
+        label(app, "rail.limit.codex").as_deref(),
+        Some("Codex 40% left")
+    );
 }
 
 fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
