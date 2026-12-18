@@ -167,7 +167,7 @@ fn open_hosted_at(
 ) {
     let workset = Workspace::get(cx).session_id().to_owned();
     let window = window.window_handle();
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let result = async {
             let cwd = match cwd {
                 Some(cwd) => cwd,

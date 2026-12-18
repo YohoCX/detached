@@ -79,7 +79,7 @@ impl ChatView {
         };
         self.queue_removed.push(removed);
         let timeout = cx.background_executor().timer(Duration::from_secs(10));
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             timeout.await;
             _ = this.update(cx, |this, cx| {
                 this.queue_removed.retain(|row| row.queue_key != key);

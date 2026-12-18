@@ -37,7 +37,7 @@ pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     let ws = Workspace::get(cx).id().map(str::to_owned);
     cx.new(|cx| {
         let stored = scope.plugin_catalog(cx, false);
-        cx.spawn(async move |page, cx| {
+        kernel::spawn_entity(cx, async move |page, cx| {
             if let Ok(Some(cat)) = stored.await {
                 let _ = page.update(cx, |p: &mut Page, cx| {
                     if p.catalog.is_none() && !p.catalog_loading {
@@ -239,7 +239,7 @@ impl Page {
         self.busy = true;
         self.error = None;
         let scope = self.scope.clone();
-        cx.spawn_in(window, async move |page, cx| {
+        crate::spawn_entity_in(window, cx, async move |page, cx| {
             let result: Result<()> = async {
                 let task = page
                     .update(cx, |_, cx| scope.edit_plugin(cx, edit))
@@ -284,7 +284,7 @@ impl Page {
         self.update = None;
         let scope = self.scope.clone();
         let target = (&plugin).into();
-        cx.spawn_in(window, async move |page, cx| {
+        crate::spawn_entity_in(window, cx, async move |page, cx| {
             let result: Result<Option<GitUpdate>> = async {
                 let task = page
                     .update(cx, |_, cx| scope.check_plugin_update(cx, target))
@@ -373,7 +373,7 @@ impl Page {
             }
             _ => None,
         };
-        cx.spawn_in(window, async move |page, cx| {
+        crate::spawn_entity_in(window, cx, async move |page, cx| {
             let result: Result<bool> = async {
                 let pick = folder.is_none()
                     && matches!(
@@ -600,7 +600,7 @@ impl Page {
         self.busy = true;
         self.error = None;
         let scope = self.scope.clone();
-        cx.spawn_in(window, async move |page, cx| {
+        crate::spawn_entity_in(window, cx, async move |page, cx| {
             let Ok(task) = page.update(cx, |_, cx| {
                 scope.plugin_secrets(cx, p.scope.clone(), p.manifest.id.clone())
             }) else {
@@ -690,7 +690,7 @@ impl Page {
         self.busy = true;
         self.error = None;
         let task = self.scope.save_plugin_secrets(cx, plugin_scope, id, vars);
-        cx.spawn(async move |page, cx| {
+        kernel::spawn_entity(cx, async move |page, cx| {
             let done = task.await;
             let _ = page.update(cx, |page, cx| {
                 page.busy = false;
@@ -720,7 +720,7 @@ impl Page {
         let plugin_id = p.manifest.id.clone();
         let plugin_name = plugin_title(&p).to_owned();
         let task = self.scope.test_plugin_mcp(cx, (&p).into());
-        cx.spawn(async move |page, cx| {
+        kernel::spawn_entity(cx, async move |page, cx| {
             let done = task.await;
             let _ = page.update(cx, |page, cx| {
                 page.busy = false;
@@ -1108,7 +1108,7 @@ impl Page {
         self.catalog_loading = true;
         self.catalog_error = None;
         let task = self.scope.plugin_catalog(cx, true);
-        cx.spawn(async move |page, cx| {
+        kernel::spawn_entity(cx, async move |page, cx| {
             let done = task.await;
             let _ = page.update(cx, |p, cx| {
                 p.catalog_loading = false;
@@ -1416,7 +1416,7 @@ impl Page {
         let task = self
             .scope
             .edit_plugin(cx, Edit::SetSetting((&plugin).into(), key.2.clone(), value));
-        cx.spawn(async move |page, cx| {
+        kernel::spawn_entity(cx, async move |page, cx| {
             let result = task.await;
             let _ = page.update(cx, |p, cx| {
                 if let Some(control) = p.controls.get_mut(&key) {
@@ -1732,7 +1732,7 @@ impl Page {
                             let task = blocking::run(cx, move || {
                                 detached_core::api::open_folder(&dir.to_string_lossy())
                             });
-                            cx.spawn(async move |_, cx| {
+                            kernel::spawn(cx, async move |cx| {
                                 if let Err(e) = task.await {
                                     cx.update(|cx| super::say(e.to_string(), true, cx));
                                 }

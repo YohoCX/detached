@@ -583,7 +583,7 @@ impl ChatView {
                     .collect())
             })
         };
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let found = match job.await {
                 Ok(found) => found,
                 Err(e) => (0..ids.len()).map(|_| Err(e.to_string())).collect(),

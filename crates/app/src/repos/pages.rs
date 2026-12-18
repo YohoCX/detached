@@ -535,7 +535,7 @@ impl Model {
             self.error = None;
         }
         let done = self.scope.edit_settings(cx, edit);
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
                 this.writing = false;
@@ -647,7 +647,7 @@ impl Model {
     fn check(&mut self, id: String, cx: &mut Context<Self>) {
         self.checks.insert(id.clone(), None);
         let done = self.scope.verify_account(cx, id.clone());
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let r = done.await.unwrap_or_else(|e| VerifyResult::Failed {
                 status: None,
                 error: e.to_string(),
@@ -750,7 +750,7 @@ impl Model {
     fn jira_check(&mut self, id: String, cx: &mut Context<Self>) {
         self.jira_checks.insert(id.clone(), None);
         let done = self.scope.verify_jira_account(cx, id.clone());
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let r = done.await.unwrap_or_else(|e| VerifyResult::Failed {
                 status: None,
                 error: e.to_string(),
@@ -830,7 +830,7 @@ impl Model {
         self.writing = true;
         self.jira_error = None;
         let done = self.scope.save_jira_account(cx, input);
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
                 this.writing = false;
@@ -862,7 +862,7 @@ impl Model {
         let done = self
             .scope
             .edit_jira(cx, JiraEdit::RemoveAccount(id.clone()));
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
                 this.writing = false;

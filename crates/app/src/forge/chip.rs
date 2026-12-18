@@ -242,7 +242,7 @@ impl MrChip {
                 ForgeView::NewMr(new) => Some(new),
                 _ => None,
             });
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let new = new.await;
             this.update_in(cx, |this, window, cx| {
                 if this.scope.id() != &scope || this.form_seq != seq {
@@ -367,7 +367,7 @@ impl MrChip {
             .create_mr(cx, repo.clone(), input.clone(), f.new.clone());
         (f.pending, f.error) = (Some(input), None);
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
             cx.update(|_, cx| match &done {
                 Ok(mr) => {

@@ -206,7 +206,7 @@ fn main() {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(mut signals) = signals {
             use futures::StreamExt;
-            cx.spawn(async move |cx| {
+            kernel::spawn(cx, async move |cx| {
                 if signals.next().await.is_some() {
                     cx.update(|cx| cx.quit());
                 }
@@ -225,7 +225,7 @@ fn main() {
         if smoke {
             // Opening the window drew its first frame. Presenting it is not awaited: a hidden
             // or occluded window gets no frames. Linux's event loop drops a quit made before it runs.
-            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+            kernel::spawn(cx, async |cx| cx.update(|cx| cx.quit())).detach();
         } else {
             kernel::update::start(cx);
             kernel::agents::start(cx);
@@ -370,7 +370,7 @@ mod mac {
         })
         .detach();
         // Menus show the chords bound when they are built.
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             keys.await;
             cx.update(menus);
         })

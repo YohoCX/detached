@@ -96,7 +96,7 @@ pub(super) fn refresh(cx: &App) {
         let hold = hold.clone();
         move || hold.reconcile()
     });
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         if let Err(e) = apply.await
             && hold.wanted.load(Ordering::Relaxed)
         {

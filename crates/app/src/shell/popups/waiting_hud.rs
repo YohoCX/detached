@@ -220,7 +220,7 @@ pub(super) fn open_sheet(key: Option<String>, cx: &mut App) {
     cx.defer(move |cx| {
         dismiss(cx);
         let shown = owner::show(owner::current_display(), cx);
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             let result = shown.await;
             cx.update(|cx| match result {
                 Ok(()) => {
@@ -280,9 +280,17 @@ mod mac {
     impl ClickAway {
         pub(super) fn watch(window: AnyWindowHandle, cx: &App) -> Option<Self> {
             MainThreadMarker::new()?;
+            let closed = kernel::app_closed(cx);
             let cx = cx.to_async();
             let handler = block2::RcBlock::new(move |_: NonNull<NSEvent>| {
+                if kernel::is_closed(&closed) {
+                    return;
+                }
+                let closed = closed.clone();
                 cx.spawn(async move |cx| {
+                    if kernel::is_closed(&closed) {
+                        return;
+                    }
                     cx.update(|cx| {
                         if cx.global::<Desktop>().window == Some(window) {
                             dismiss(cx);

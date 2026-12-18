@@ -247,24 +247,28 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
                 .map(|()| Reply::Written),
         }
     });
-    cx.spawn(async move |cx| {
-        let result = done.await;
-        if result.is_ok() {
-            cx.update(|cx| {
-                if let Some((account_id, key, transition_id)) = transitioned {
-                    crate::hooks::issue_transitioned(
-                        &scope.workspace,
-                        &key,
-                        &transition_id,
-                        account_id.as_deref(),
-                        cx,
-                    );
-                }
-                if !invalidations.is_empty() {
-                    invalidate::publish(cx, &scope, invalidations.into_iter().collect());
-                }
-            });
-        }
-        result
-    })
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let result = done.await;
+            if result.is_ok() {
+                cx.update(|cx| {
+                    if let Some((account_id, key, transition_id)) = transitioned {
+                        crate::hooks::issue_transitioned(
+                            &scope.workspace,
+                            &key,
+                            &transition_id,
+                            account_id.as_deref(),
+                            cx,
+                        );
+                    }
+                    if !invalidations.is_empty() {
+                        invalidate::publish(cx, &scope, invalidations.into_iter().collect());
+                    }
+                });
+            }
+            result
+        },
+    )
 }

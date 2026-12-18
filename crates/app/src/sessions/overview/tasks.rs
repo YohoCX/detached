@@ -121,7 +121,7 @@ impl TaskList {
         };
         let saved = self.edit(vec![add], vec![], cx);
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let saved = saved.await;
             _ = this.update(cx, |this, cx| {
                 if let Some(named) = this.named.as_mut() {
@@ -150,13 +150,17 @@ impl TaskList {
     ) -> Job<bool> {
         let edit = Edit { items, remove };
         let done = tasks::edit(cx, self.scope.clone(), self.session.clone(), edit);
-        cx.spawn(async move |_, cx| match done.await {
-            Ok(()) => true,
-            Err(e) => {
-                cx.update(|cx| chat::say(e, cx));
-                false
-            }
-        })
+        kernel::spawn_or(
+            cx,
+            || false,
+            async move |cx| match done.await {
+                Ok(()) => true,
+                Err(e) => {
+                    cx.update(|cx| chat::say(e, cx));
+                    false
+                }
+            },
+        )
     }
 
     pub(super) fn render(

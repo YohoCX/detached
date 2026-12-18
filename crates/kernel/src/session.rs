@@ -701,7 +701,7 @@ fn host_tools(
                         return;
                     }
                     let done = crate::proc::act_in(cx, &scope, &who, Some(&defaults), &mut p);
-                    cx.spawn(async move |cx| {
+                    crate::spawn(cx, async move |cx| {
                         let done = done.await;
                         if done.is_ok() {
                             me.update(cx, |s, cx| s.acted(Act::Proc(p), cx)).ok();
@@ -786,7 +786,7 @@ fn host_tools(
                     let (core, run_repo) = (crate::core(cx).clone(), repo.clone());
                     let done =
                         blocking::run(cx, move || gate::run(&core, Path::new(&run_repo), id));
-                    cx.spawn(async move |cx| {
+                    crate::spawn(cx, async move |cx| {
                         let done = done.await;
                         cx.update(|cx| crate::invalidate::checked(cx, &scope, &repo));
                         me.update(cx, |s, cx| {
@@ -1001,15 +1001,19 @@ fn host_tools(
                             let done = blocking::run(cx, move || {
                                 sessions::name_mission(&core, &ws, &id, &name)
                             });
-                            cx.spawn(async move |cx| {
-                                let name = done.await?;
-                                cx.update(|cx| crate::workset::publish(&scope, None, cx));
-                                Ok(serde_json::json!(name))
-                            })
+                            crate::spawn_or(
+                                cx,
+                                || Err(crate::calls::closed()),
+                                async move |cx| {
+                                    let name = done.await?;
+                                    cx.update(|cx| crate::workset::publish(&scope, None, cx));
+                                    Ok(serde_json::json!(name))
+                                },
+                            )
                         }
                         _ => unreachable!("matched above"),
                     };
-                    cx.spawn(async move |cx| {
+                    crate::spawn(cx, async move |cx| {
                         let done = done.await;
                         if done.is_ok() && !read {
                             me.update(cx, |s, cx| s.acted(act, cx)).ok();
@@ -1042,7 +1046,7 @@ fn host_tools(
                         Act::Title(t) => retitle(id, t.title.clone(), cx),
                         _ => unreachable!("matched above"),
                     };
-                    cx.spawn(async move |cx| {
+                    crate::spawn(cx, async move |cx| {
                         let done = done.await;
                         if done.is_ok() {
                             me.update(cx, |s, cx| s.acted(act, cx)).ok();
@@ -2139,7 +2143,7 @@ impl Session {
         if !self.hidden || self.state != State::Idle || self.id.is_none() || !self.quiet() {
             self.hibernation = None;
         } else if self.hibernation.is_none() {
-            self.hibernation = Some(cx.spawn(async |this, cx| {
+            self.hibernation = Some(crate::spawn_entity(cx, async |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_secs(30 * 60))
                     .await;
@@ -2696,7 +2700,7 @@ impl Session {
             .filter(|id| retry && inbox::pending_report(cx, id))
         {
             self.wake_retries += 1;
-            self.wake_retry = Some(cx.spawn(async move |this, cx| {
+            self.wake_retry = Some(crate::spawn_entity(cx, async move |this, cx| {
                 cx.background_executor().timer(WAKE_RETRY).await;
                 this.update(cx, |s, cx| {
                     s.wake_retry = None;
@@ -3431,7 +3435,7 @@ impl Session {
                 let saved = blocking::run(cx, move || {
                     Preset::remember(&core, id, models, efforts, account)
                 });
-                cx.spawn(async move |_, cx| {
+                crate::spawn(cx, async move |cx| {
                     if let Err(e) = saved.await {
                         cx.update(|cx| {
                             Activity::global(cx).update(cx, |a, cx| {
@@ -4020,30 +4024,36 @@ impl Session {
         });
         let id = id.to_owned();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let done = done.await;
-            let result = match &done {
-                Ok(Back::Planned { .. }) if confirmed => Err(Error::Other(RESTORE_STALE.into())),
-                Err(e) => Err(Error::Other(e.to_string())),
-                _ => Ok(()),
-            };
-            this.update(cx, |s, cx| {
-                if confirmed && matches!(done, Ok(Back::Planned { .. })) {
-                    s.note(RESTORE_STALE.into());
-                }
-                if let Some(Item::Changes { back, repo, .. }) = s
-                    .items
-                    .iter_mut()
-                    .find(|i| matches!(i, Item::Changes { id: at, .. } if at == &id))
-                {
-                    *back = done.unwrap_or_else(|e| Back::Failed(e.to_string()));
-                    crate::invalidate::status_in(cx, &s.workspace, repo).detach();
-                }
-                cx.notify();
-            })
-            .ok();
-            result
-        })
+        crate::spawn_entity_or(
+            cx,
+            || Err(Error::Cancelled),
+            async move |this, cx| {
+                let done = done.await;
+                let result = match &done {
+                    Ok(Back::Planned { .. }) if confirmed => {
+                        Err(Error::Other(RESTORE_STALE.into()))
+                    }
+                    Err(e) => Err(Error::Other(e.to_string())),
+                    _ => Ok(()),
+                };
+                this.update(cx, |s, cx| {
+                    if confirmed && matches!(done, Ok(Back::Planned { .. })) {
+                        s.note(RESTORE_STALE.into());
+                    }
+                    if let Some(Item::Changes { back, repo, .. }) = s
+                        .items
+                        .iter_mut()
+                        .find(|i| matches!(i, Item::Changes { id: at, .. } if at == &id))
+                    {
+                        *back = done.unwrap_or_else(|e| Back::Failed(e.to_string()));
+                        crate::invalidate::status_in(cx, &s.workspace, repo).detach();
+                    }
+                    cx.notify();
+                })
+                .ok();
+                result
+            },
+        )
     }
 
     pub(crate) fn acted(&mut self, act: Act, cx: &mut Context<Self>) {
@@ -4109,7 +4119,7 @@ impl Session {
         f: impl AsyncFnOnce(WeakEntity<Self>, &mut gpui::AsyncApp) + 'static,
     ) {
         self._tasks.retain(|t| !t.is_ready());
-        self._tasks.push(cx.spawn(f));
+        self._tasks.push(crate::spawn_entity(cx, f));
     }
 }
 
@@ -4674,22 +4684,30 @@ pub fn owned(provider: &'static Provider, id: String, cx: &App) -> Task<bool> {
 pub fn archive(id: String, archived: bool, cx: &App) -> Task<Result<()>> {
     let core = crate::core(cx).clone();
     let save = blocking::run(cx, move || chat_index::archive(&core, &id, archived));
-    cx.spawn(async move |cx| {
-        save.await?;
-        cx.update(history_changed);
-        Ok(())
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            save.await?;
+            cx.update(history_changed);
+            Ok(())
+        },
+    )
 }
 
 /// Titles conversation `id`, for its owner or its agent.
 pub fn retitle(id: String, title: String, cx: &App) -> Task<Result<String>> {
     let core = crate::core(cx).clone();
     let save = blocking::run(cx, move || chat_index::retitle(&core, &id, &title));
-    cx.spawn(async move |cx| {
-        let title = save.await?;
-        cx.update(history_changed);
-        Ok(title)
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            let title = save.await?;
+            cx.update(history_changed);
+            Ok(title)
+        },
+    )
 }
 
 /// Deletes an owned conversation and records its provider’s deletion.
@@ -4717,34 +4735,38 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
         }
         Ok(())
     };
-    cx.spawn(async move |cx| {
-        if scratch {
-            let deadline = cx.background_executor().now() + Duration::from_secs(10);
-            while cx.update(|cx| {
-                let sessions = cx.global::<Sessions>();
-                sessions.loading.contains(&gone) || sessions.open.contains(&gone)
-            }) {
-                if cx.background_executor().now() >= deadline {
-                    return Err(Error::Other("The agent is still closing this chat.".into()));
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            if scratch {
+                let deadline = cx.background_executor().now() + Duration::from_secs(10);
+                while cx.update(|cx| {
+                    let sessions = cx.global::<Sessions>();
+                    sessions.loading.contains(&gone) || sessions.open.contains(&gone)
+                }) {
+                    if cx.background_executor().now() >= deadline {
+                        return Err(Error::Other("The agent is still closing this chat.".into()));
+                    }
+                    cx.background_executor().timer(FRAME).await;
                 }
-                cx.background_executor().timer(FRAME).await;
             }
-        }
-        let delete = cx.update(|cx| {
-            if cx.global::<Sessions>().terminal.contains_key(&gone) {
-                return Err(Error::Other(
-                    "Close the terminal before deleting this chat.".into(),
-                ));
-            }
-            Ok(blocking::run(cx, delete))
-        })?;
-        delete.await?;
-        cx.update(|cx| {
-            history_changed(cx);
-            inbox::forget(cx, gone)
-        })
-        .await
-    })
+            let delete = cx.update(|cx| {
+                if cx.global::<Sessions>().terminal.contains_key(&gone) {
+                    return Err(Error::Other(
+                        "Close the terminal before deleting this chat.".into(),
+                    ));
+                }
+                Ok(blocking::run(cx, delete))
+            })?;
+            delete.await?;
+            cx.update(|cx| {
+                history_changed(cx);
+                inbox::forget(cx, gone)
+            })
+            .await
+        },
+    )
 }
 
 pub(crate) fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn Backend {

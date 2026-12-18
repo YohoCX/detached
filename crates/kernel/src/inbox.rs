@@ -297,7 +297,7 @@ pub(crate) fn ready(cx: &App) -> Task<()> {
 }
 
 fn save_in_background(cx: &App, done: Task<Result<()>>) {
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         if let Err(e) = done.await {
             cx.update(|cx| problem(cx, &format!("Could not save messages: {e}")));
         }
@@ -881,7 +881,7 @@ pub(crate) fn council_msg(cx: &App, to: &str, id: String, text: String) {
 
 pub(crate) fn deliver_council(cx: &App, to: &str, run: &str, text: String) -> Task<()> {
     let done = report_as(cx, DETACHED, to, format!("council:{run}"), text);
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         if let Err(e) = done.await {
             cx.update(|cx| problem(cx, &e.to_string()));
         }
@@ -1090,7 +1090,7 @@ pub(crate) fn open_conductor(cx: &App, id: String) {
             .max();
         Some((ws, set, cwd, provider, repos, home, reserved))
     });
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let Some((ws, set, cwd, provider, repos, home, reserved)) = found.await else {
             return;
         };
@@ -1448,7 +1448,7 @@ pub(crate) fn watch_in(
     let held = Rc::new(Interest::new(r.clone(), cx));
     // A new pipeline appears only on a reload, which nothing else asks for while none runs.
     let reload = held.clone();
-    let poll = cx.spawn(async move |cx| {
+    let poll = crate::spawn(cx, async move |cx| {
         loop {
             cx.background_executor().timer(POLL).await;
             cx.update(|cx| reload.refresh(cx));

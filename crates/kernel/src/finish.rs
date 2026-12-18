@@ -157,99 +157,105 @@ pub(crate) fn finish_session(
     let preview = blocking::run(cx, move || {
         sessions::finish_preview(&core, &ws_pre, &id_pre, act.force)
     });
-    cx.spawn(async move |cx| {
-        let plan = preview.await.map_err(|e| e.to_string())?;
-        let (said, answer) = oneshot::channel();
-        cx.update(|cx| {
-            check(cx, &me, Some(&plan.set))?;
-            let tool = card(&plan, act.force);
-            let reply = Reply::new(move |a| _ = said.send(a));
-            me.update(cx, |s, cx| {
-                if act.force {
-                    s.ask_user(tool, None, reply, cx);
-                } else {
-                    s.ask_action(tool, None, reply, cx);
-                }
-            });
-            Ok::<_, String>(())
-        })?;
-        match answer.await {
-            Ok(ReplyAnswer::Allow) => {}
-            Ok(ReplyAnswer::Reject) => return Err("Declined by the user.".into()),
-            _ => return Err(CANCELLED.into()),
-        }
-        let op_task = cx.update(|cx| {
-            let repo = check(cx, &me, Some(&plan.set))?;
-            me.update(cx, |s, _| s.set_finishing(true));
-            let (ws, id, scope) = (ws.clone(), id.clone(), scope.clone());
-            Ok::<_, String>(Activity::global(cx).update(cx, |a, cx| {
-                a.run_op_in(
-                    scope,
-                    &repo,
-                    &format!("Finish session {}", plan.set.name),
-                    move |core, op, progress| {
-                        core.op(op, |cancel| {
-                            sessions::finish_session(core, &ws, &id, act.force, cancel, progress)
-                        })
-                    },
-                    cx,
-                )
-            }))
-        })?;
-        let outcome = match op_task.await {
-            Ok(outcome) => outcome,
-            Err(e) => {
-                cx.update(|cx| {
-                    me.update(cx, |s, _| s.set_finishing(false));
-                    crate::invalidate::rescan(cx);
+    crate::spawn_or(
+        cx,
+        || Err(CANCELLED.into()),
+        async move |cx| {
+            let plan = preview.await.map_err(|e| e.to_string())?;
+            let (said, answer) = oneshot::channel();
+            cx.update(|cx| {
+                check(cx, &me, Some(&plan.set))?;
+                let tool = card(&plan, act.force);
+                let reply = Reply::new(move |a| _ = said.send(a));
+                me.update(cx, |s, cx| {
+                    if act.force {
+                        s.ask_user(tool, None, reply, cx);
+                    } else {
+                        s.ask_action(tool, None, reply, cx);
+                    }
                 });
-                return Err(e.to_string());
+                Ok::<_, String>(())
+            })?;
+            match answer.await {
+                Ok(ReplyAnswer::Allow) => {}
+                Ok(ReplyAnswer::Reject) => return Err("Declined by the user.".into()),
+                _ => return Err(CANCELLED.into()),
             }
-        };
-        cx.update(|cx| {
-            let repo = outcome.set.members.first().map(|m| m.repo.as_str());
-            let session_id = me.read(cx).id.clone();
-            crate::hooks::session_finished(
-                &ws,
-                repo,
-                session_id.as_deref(),
-                Some(&outcome.set.id),
-                Some("finished"),
-                None,
-                cx,
-            );
-            me.update(cx, |s, cx| s.end_after_turn(cx));
-            workset::publish(&scope, Some(&outcome.set), cx);
-            let ended = matches!(me.read(cx).state, State::Ended(_));
-            let chats: Vec<_> = chat::all(&scope, cx)
-                .filter(|c| c.read(cx).owned_by(&ws, &id))
-                .cloned()
-                .collect();
-            for c in chats {
-                if !ended && c.read(cx).sessions.iter().any(|s| s.entity_id() == me_id) {
-                    let weak = c.downgrade();
-                    cx.observe(&me, move |s, cx| {
-                        if matches!(s.read(cx).state, State::Ended(_))
-                            && let Some(c) = weak.upgrade()
-                        {
-                            chat::close(&c, cx);
-                            crate::session::history_changed(cx);
-                        }
-                    })
-                    .detach();
-                } else {
-                    chat::close(&c, cx);
+            let op_task = cx.update(|cx| {
+                let repo = check(cx, &me, Some(&plan.set))?;
+                me.update(cx, |s, _| s.set_finishing(true));
+                let (ws, id, scope) = (ws.clone(), id.clone(), scope.clone());
+                Ok::<_, String>(Activity::global(cx).update(cx, |a, cx| {
+                    a.run_op_in(
+                        scope,
+                        &repo,
+                        &format!("Finish session {}", plan.set.name),
+                        move |core, op, progress| {
+                            core.op(op, |cancel| {
+                                sessions::finish_session(
+                                    core, &ws, &id, act.force, cancel, progress,
+                                )
+                            })
+                        },
+                        cx,
+                    )
+                }))
+            })?;
+            let outcome = match op_task.await {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    cx.update(|cx| {
+                        me.update(cx, |s, _| s.set_finishing(false));
+                        crate::invalidate::rescan(cx);
+                    });
+                    return Err(e.to_string());
                 }
-            }
-            crate::session::history_changed(cx);
-        });
-        Ok(json!({
-            "session": outcome.set.id,
-            "archived": true,
-            "removed": outcome.removed,
-            "alreadyGone": outcome.already_gone,
-        }))
-    })
+            };
+            cx.update(|cx| {
+                let repo = outcome.set.members.first().map(|m| m.repo.as_str());
+                let session_id = me.read(cx).id.clone();
+                crate::hooks::session_finished(
+                    &ws,
+                    repo,
+                    session_id.as_deref(),
+                    Some(&outcome.set.id),
+                    Some("finished"),
+                    None,
+                    cx,
+                );
+                me.update(cx, |s, cx| s.end_after_turn(cx));
+                workset::publish(&scope, Some(&outcome.set), cx);
+                let ended = matches!(me.read(cx).state, State::Ended(_));
+                let chats: Vec<_> = chat::all(&scope, cx)
+                    .filter(|c| c.read(cx).owned_by(&ws, &id))
+                    .cloned()
+                    .collect();
+                for c in chats {
+                    if !ended && c.read(cx).sessions.iter().any(|s| s.entity_id() == me_id) {
+                        let weak = c.downgrade();
+                        cx.observe(&me, move |s, cx| {
+                            if matches!(s.read(cx).state, State::Ended(_))
+                                && let Some(c) = weak.upgrade()
+                            {
+                                chat::close(&c, cx);
+                                crate::session::history_changed(cx);
+                            }
+                        })
+                        .detach();
+                    } else {
+                        chat::close(&c, cx);
+                    }
+                }
+                crate::session::history_changed(cx);
+            });
+            Ok(json!({
+                "session": outcome.set.id,
+                "archived": true,
+                "removed": outcome.removed,
+                "alreadyGone": outcome.already_gone,
+            }))
+        },
+    )
 }
 
 fn card(plan: &sessions::FinishPreview, force: bool) -> Tool {

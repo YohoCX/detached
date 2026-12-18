@@ -1044,7 +1044,7 @@ pub fn open_sheet(window: &mut Window, cx: &mut App) {
 /// Reads `keymap.json` on the pool, then binds; menus showing chords are built once it resolves.
 pub fn load(core: Arc<AppState>, cx: &mut App) -> Task<()> {
     let keymap = blocking::run(cx, move || core.read_keymap());
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let keymap = keymap.await;
         cx.update(|cx| match keymap {
             Ok(keymap) => bind_config(&keymap, cx),
@@ -1373,7 +1373,7 @@ impl Page {
         self.error = None;
         cx.notify();
         let window = window.window_handle();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = saved.await;
             cx.update(|cx| {
                 if let Ok(keymap) = &result {
@@ -1410,7 +1410,7 @@ impl Page {
         self.error = None;
         cx.notify();
         let window = window.window_handle();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = saved.await;
             cx.update(|cx| {
                 if let Ok(keymap) = &result {
@@ -1521,7 +1521,7 @@ impl Page {
         let loaded = blocking::run(cx, move || core.read_keymap());
         self.saving = true;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = loaded.await;
             if let Ok(keymap) = &result {
                 cx.update(|cx| bind_config(keymap, cx));

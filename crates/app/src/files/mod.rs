@@ -95,7 +95,7 @@ pub(super) fn reveal_error(err: detached_core::error::Error, cx: &mut App) {
 
 pub(crate) fn reveal_path(path: PathBuf, cx: &mut App) {
     let job = run_reveal(path, cx);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(err) = job.await {
             cx.update(|cx| reveal_error(err, cx));
         }

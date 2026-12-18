@@ -736,16 +736,15 @@ fn preview_pull(repo: &str, window: &mut Window, cx: &mut App) {
         &["Pull", "Cancel"],
         cx,
     );
-    window
-        .spawn(cx, async move |cx| {
-            if !matches!(prompt.await, Ok(0)) {
-                return;
+    crate::spawn_window(window, cx, async move |cx| {
+        if !matches!(prompt.await, Ok(0)) {
+            return;
+        }
+        let _ = cx.update(|_, cx| {
+            if Workspace::get(cx).scope().id() == scope.id() && pull_context(&repo, cx) {
+                repos::pull_repo(scope, repo, shown, cx);
             }
-            let _ = cx.update(|_, cx| {
-                if Workspace::get(cx).scope().id() == scope.id() && pull_context(&repo, cx) {
-                    repos::pull_repo(scope, repo, shown, cx);
-                }
-            });
-        })
-        .detach();
+        });
+    })
+    .detach();
 }

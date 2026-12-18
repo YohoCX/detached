@@ -237,93 +237,96 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             (_, c) => Ok(c),
         }
     };
-    cx.spawn(async move |cx| {
-        let (mut s, seats) = made.await.map_err(|e| e.to_string())?;
-        s.codex = codex;
-        let pv = cx.update(|cx| live::preview_in(scope.clone(), s.clone(), cx));
-        let pv = pv.await.map_err(|e| e.to_string())?;
-        s.head = Some(pv.subject.head_sha.clone());
-        let task = run::task_of(&s);
-        if let Some((id, result)) = cx.update(|cx| {
-            check(cx)?;
-            let sid = me.read(cx).id.clone();
-            let want = Want {
-                start: &s,
-                subject: &pv.subject,
-                seats: &seats,
-            };
-            reuse_live(cx, &want, &task, sid.as_ref())
-        })? {
-            return Ok(reused_reply(&s, id, result, true));
-        }
-        let (repo_path, task_key) = (s.repo.clone(), task.clone());
-        let recorded = cx.update(|cx| {
-            let core = crate::core(cx).clone();
-            blocking::run(cx, move || {
-                track::rounds(&core, Path::new(&repo_path), &task_key)
-            })
-        });
-        if let Ok(recorded) = recorded.await {
-            let want = Want {
-                start: &s,
-                subject: &pv.subject,
-                seats: &seats,
-            };
-            if let Some((run, st)) = recorded.iter().rev().find(|(_, st)| {
-                healthy_done(st)
-                    && st.started.as_ref().is_some_and(|x| {
-                        let got: Vec<String> = x.seats.iter().map(|s| s.role.clone()).collect();
-                        same(&want, &x.mode, x.depth, &got, x.ask.as_ref(), &x.subject)
-                    })
-            }) {
-                cx.update(&check)?;
-                let result = live::summary(run, &live::title(&s), st, None, false);
-                return Ok(reused_reply(&s, run.clone(), Some(result), false));
+    crate::spawn_or(
+        cx,
+        || Err(CANCELLED.into()),
+        async move |cx| {
+            let (mut s, seats) = made.await.map_err(|e| e.to_string())?;
+            s.codex = codex;
+            let pv = cx.update(|cx| live::preview_in(scope.clone(), s.clone(), cx));
+            let pv = pv.await.map_err(|e| e.to_string())?;
+            s.head = Some(pv.subject.head_sha.clone());
+            let task = run::task_of(&s);
+            if let Some((id, result)) = cx.update(|cx| {
+                check(cx)?;
+                let sid = me.read(cx).id.clone();
+                let want = Want {
+                    start: &s,
+                    subject: &pv.subject,
+                    seats: &seats,
+                };
+                reuse_live(cx, &want, &task, sid.as_ref())
+            })? {
+                return Ok(reused_reply(&s, id, result, true));
             }
-        }
-        let unaccepted = !pv.accepted && !pv.items.is_empty();
-        let blocked = unaccepted && pv.trust.trusted;
-        if cx.update(&check)? == CouncilStart::Ask || blocked {
-            let until = cx.background_executor().now() + WAIT;
-            while !cx.update(|cx| rounds.loaded(cx).is_some())
-                && cx.background_executor().now() < until
-            {
-                cx.background_executor().timer(FRAME).await;
-            }
-            let estimate = cx.update(|cx| {
-                let r = rounds.read(cx).value.as_ref();
-                r.and_then(|r| r.estimate(&s.mode))
-            });
-            let tool = Tool {
-                id: KIND.into(),
-                kind: Some(KIND.into()),
-                title: Some(live::title(&s)),
-                input: Some(
-                    json!({"repo": name, "subject": subject(&s), "budget": s.budget,
-                    "estimate": estimate, "trusted": pv.trust.trusted, "why": pv.trust.why,
-                    "unaccepted": unaccepted, "blocked": blocked}),
-                ),
-                ..Default::default()
-            };
-            let (said, answer) = oneshot::channel();
-            let reply = backend::Reply::new(move |a| _ = said.send(a));
-            let always = (!blocked)
-                .then(|| "agents to start a Council without asking (Settings › Agents)".into());
-            cx.update(|cx| {
-                me.update(cx, |m, cx| match blocked {
-                    true => m.ask_user(tool, always, reply, cx),
-                    false => m.ask_action(tool, always, reply, cx),
+            let (repo_path, task_key) = (s.repo.clone(), task.clone());
+            let recorded = cx.update(|cx| {
+                let core = crate::core(cx).clone();
+                blocking::run(cx, move || {
+                    track::rounds(&core, Path::new(&repo_path), &task_key)
                 })
             });
-            match answer.await {
-                Ok(backend::Answer::Allow) if blocked => return Err(UNACCEPTED.into()),
-                Ok(backend::Answer::Allow) => {}
-                Ok(backend::Answer::Reject) if blocked => return Err(UNACCEPTED.into()),
-                Ok(backend::Answer::Reject) => return Err("Declined by the user.".into()),
-                _ => return Err("The turn ended before the user answered.".into()),
+            if let Ok(recorded) = recorded.await {
+                let want = Want {
+                    start: &s,
+                    subject: &pv.subject,
+                    seats: &seats,
+                };
+                if let Some((run, st)) = recorded.iter().rev().find(|(_, st)| {
+                    healthy_done(st)
+                        && st.started.as_ref().is_some_and(|x| {
+                            let got: Vec<String> = x.seats.iter().map(|s| s.role.clone()).collect();
+                            same(&want, &x.mode, x.depth, &got, x.ask.as_ref(), &x.subject)
+                        })
+                }) {
+                    cx.update(&check)?;
+                    let result = live::summary(run, &live::title(&s), st, None, false);
+                    return Ok(reused_reply(&s, run.clone(), Some(result), false));
+                }
             }
-        }
-        cx.update(|cx| {
+            let unaccepted = !pv.accepted && !pv.items.is_empty();
+            let blocked = unaccepted && pv.trust.trusted;
+            if cx.update(&check)? == CouncilStart::Ask || blocked {
+                let until = cx.background_executor().now() + WAIT;
+                while !cx.update(|cx| rounds.loaded(cx).is_some())
+                    && cx.background_executor().now() < until
+                {
+                    cx.background_executor().timer(FRAME).await;
+                }
+                let estimate = cx.update(|cx| {
+                    let r = rounds.read(cx).value.as_ref();
+                    r.and_then(|r| r.estimate(&s.mode))
+                });
+                let tool = Tool {
+                    id: KIND.into(),
+                    kind: Some(KIND.into()),
+                    title: Some(live::title(&s)),
+                    input: Some(
+                        json!({"repo": name, "subject": subject(&s), "budget": s.budget,
+                    "estimate": estimate, "trusted": pv.trust.trusted, "why": pv.trust.why,
+                    "unaccepted": unaccepted, "blocked": blocked}),
+                    ),
+                    ..Default::default()
+                };
+                let (said, answer) = oneshot::channel();
+                let reply = backend::Reply::new(move |a| _ = said.send(a));
+                let always = (!blocked)
+                    .then(|| "agents to start a Council without asking (Settings › Agents)".into());
+                cx.update(|cx| {
+                    me.update(cx, |m, cx| match blocked {
+                        true => m.ask_user(tool, always, reply, cx),
+                        false => m.ask_action(tool, always, reply, cx),
+                    })
+                });
+                match answer.await {
+                    Ok(backend::Answer::Allow) if blocked => return Err(UNACCEPTED.into()),
+                    Ok(backend::Answer::Allow) => {}
+                    Ok(backend::Answer::Reject) if blocked => return Err(UNACCEPTED.into()),
+                    Ok(backend::Answer::Reject) => return Err("Declined by the user.".into()),
+                    _ => return Err("The turn ended before the user answered.".into()),
+                }
+            }
+            cx.update(|cx| {
             check(cx)?;
             let sid = me.read(cx).id.clone();
             let want = Want {
@@ -368,5 +371,6 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             Ok(json!({"started": title, "repo": repo, "task": task, "run": run,
                 "next": "Its result arrives in your inbox when the run ends. Do not poll `councils`."}))
         })
-    })
+        },
+    )
 }

@@ -447,29 +447,33 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
         Ok((Some(set), dropped))
     });
     let scope = scope.clone();
-    cx.spawn(async move |cx| {
-        let (set, dropped) = done.await?;
-        cx.update(|cx| {
-            workset::publish(&scope, set.as_ref(), cx);
-            if let Some(id) = archived {
-                // Its chats end, so their conversations move to the past ones.
-                let chats: Vec<_> = chat::all(&scope, cx)
-                    .filter(|c| c.read(cx).owned_by(&scope.workspace, &id))
-                    .cloned()
-                    .collect();
-                for c in &chats {
-                    chat::close(c, cx);
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let (set, dropped) = done.await?;
+            cx.update(|cx| {
+                workset::publish(&scope, set.as_ref(), cx);
+                if let Some(id) = archived {
+                    // Its chats end, so their conversations move to the past ones.
+                    let chats: Vec<_> = chat::all(&scope, cx)
+                        .filter(|c| c.read(cx).owned_by(&scope.workspace, &id))
+                        .cloned()
+                        .collect();
+                    for c in &chats {
+                        chat::close(c, cx);
+                    }
+                    session::history_changed(cx);
+                } else if let Some(root) = dropped {
+                    chat::close_under(&scope, vec![root], cx);
+                    session::history_changed(cx);
+                } else if resumed {
+                    session::history_changed(cx);
                 }
-                session::history_changed(cx);
-            } else if let Some(root) = dropped {
-                chat::close_under(&scope, vec![root], cx);
-                session::history_changed(cx);
-            } else if resumed {
-                session::history_changed(cx);
-            }
-        });
-        Ok(Reply::Workset(WorksetReply::Saved(set)))
-    })
+            });
+            Ok(Reply::Workset(WorksetReply::Saved(set)))
+        },
+    )
 }
 
 /// A host that predates the call drops the pipe on a request it cannot decode.
@@ -485,43 +489,47 @@ fn older_host(error: Error, remote: bool) -> Error {
 /// Each session in turn: its clean worktrees and merged branches, then, if no worktree stays, its chats and record.
 fn delete_sessions(scope: ScopeId, ids: Vec<String>, cx: &mut App) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
-    cx.spawn(async move |cx| {
-        let mut failed = None;
-        for id in ids {
-            let (ws, core) = (scope.workspace.clone(), core.clone());
-            let step = async {
-                let (w, c, i) = (ws.clone(), core.clone(), id.clone());
-                let left = cx
-                    .update(|cx| {
-                        crate::blocking::run(cx, move || {
-                            sessions::delete_checkouts(&c, &w, &i, &Cancel::default())
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let mut failed = None;
+            for id in ids {
+                let (ws, core) = (scope.workspace.clone(), core.clone());
+                let step = async {
+                    let (w, c, i) = (ws.clone(), core.clone(), id.clone());
+                    let left = cx
+                        .update(|cx| {
+                            crate::blocking::run(cx, move || {
+                                sessions::delete_checkouts(&c, &w, &i, &Cancel::default())
+                            })
                         })
+                        .await?;
+                    if left.keeps_record() {
+                        return Ok(());
+                    }
+                    let chats = cx.update(|cx| chat::owned_by(&ws, &id, cx));
+                    for (chat_id, provider, cwd) in chats {
+                        let spec = Spec::new(provider, &cwd, Kind::Chat);
+                        cx.update(|cx| session::delete(spec, chat_id, cx)).await?;
+                    }
+                    let (w, i) = (ws.clone(), id.clone());
+                    cx.update(|cx| {
+                        crate::blocking::run(cx, move || sessions::delete_record(&core, &w, &i))
                     })
-                    .await?;
-                if left.keeps_record() {
-                    return Ok(());
+                    .await
+                };
+                if let Err(e) = step.await {
+                    failed.get_or_insert(e);
                 }
-                let chats = cx.update(|cx| chat::owned_by(&ws, &id, cx));
-                for (chat_id, provider, cwd) in chats {
-                    let spec = Spec::new(provider, &cwd, Kind::Chat);
-                    cx.update(|cx| session::delete(spec, chat_id, cx)).await?;
-                }
-                let (w, i) = (ws.clone(), id.clone());
-                cx.update(|cx| {
-                    crate::blocking::run(cx, move || sessions::delete_record(&core, &w, &i))
-                })
-                .await
-            };
-            if let Err(e) = step.await {
-                failed.get_or_insert(e);
             }
-        }
-        cx.update(|cx| {
-            workset::publish(&scope, None, cx);
-            session::history_changed(cx);
-        });
-        failed.map_or(Ok(Reply::Workset(WorksetReply::Saved(None))), Err)
-    })
+            cx.update(|cx| {
+                workset::publish(&scope, None, cx);
+                session::history_changed(cx);
+            });
+            failed.map_or(Ok(Reply::Workset(WorksetReply::Saved(None))), Err)
+        },
+    )
 }
 
 fn check_idle(scope: &ScopeId, id: &str, repos: Option<&[String]>, cx: &App) -> Result<()> {
@@ -618,21 +626,25 @@ pub(super) fn run(
         )
     });
     let scope = scope.clone();
-    cx.spawn(async move |cx| {
-        let outcome = done.await;
-        cx.update(|cx| {
-            let saved = outcome.as_ref().ok().filter(|(r, _)| !r.discarded);
-            workset::publish(&scope, saved.map(|(r, _)| &r.set), cx);
-            if let Ok((_, removed)) = &outcome {
-                let refresh_history = !removed.is_empty() || is_resume;
-                chat::close_under(&scope, removed.clone(), cx);
-                if refresh_history {
-                    session::history_changed(cx);
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let outcome = done.await;
+            cx.update(|cx| {
+                let saved = outcome.as_ref().ok().filter(|(r, _)| !r.discarded);
+                workset::publish(&scope, saved.map(|(r, _)| &r.set), cx);
+                if let Ok((_, removed)) = &outcome {
+                    let refresh_history = !removed.is_empty() || is_resume;
+                    chat::close_under(&scope, removed.clone(), cx);
+                    if refresh_history {
+                        session::history_changed(cx);
+                    }
                 }
-            }
-        });
-        outcome.map(|(outcome, _)| Reply::Workset(WorksetReply::Ran(outcome)))
-    })
+            });
+            outcome.map(|(outcome, _)| Reply::Workset(WorksetReply::Ran(outcome)))
+        },
+    )
 }
 
 fn run_job(

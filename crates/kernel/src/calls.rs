@@ -1117,45 +1117,52 @@ impl Scope {
     ) -> (QueryId, Task<Result<Reply>>) {
         if self.id.is_local() {
             let (op, replies) = dispatch(cx, &self.id, call, false);
-            let task =
-                cx.spawn(async move |cx| receive(cx, replies.map(Ok), chunk, on_batch).await);
+            let task = crate::spawn_or(
+                cx,
+                || Err(closed()),
+                async move |cx| receive(cx, replies.map(Ok), chunk, on_batch).await,
+            );
             return (op, task);
         }
         let scope = self.clone();
         let connection = self.connection();
         let id = request_id();
         let (query, mut cancel) = QueryId::remote(id);
-        let task = cx.spawn(async move |cx| {
-            let connection = connection?;
-            let run = async {
-                let mut pipe = within(cx, OPEN_TIMEOUT, scope.open()).await?;
-                let cancelled = matches!(cancel.try_recv(), Ok(Some(())));
-                let transcript = matches!(call, Call::ChatQuery(ChatQuery::Transcript { .. }));
-                let request = scope.request(id, call, cancelled, connection.as_ref());
-                within(cx, OPEN_TIMEOUT, pipe.send(&request)).await?;
-                let Pipe { mut tx, rx } = pipe;
-                let control = async move {
-                    if !cancelled && cancel.await.is_ok() {
-                        let _ = tx.send(encode(&Request::Cancel { id })?).await;
-                    }
-                    pending().await
-                };
-                let cx = &*cx;
-                let replies = stream::unfold(rx, |mut rx| async move {
-                    let frame = rx.next().await?;
-                    let reply = if transcript {
-                        pages::read(frame, &mut rx, cx).await
-                    } else {
-                        decode(&frame)
+        let task = crate::spawn_or(
+            cx,
+            || Err(closed()),
+            async move |cx| {
+                let connection = connection?;
+                let run = async {
+                    let mut pipe = within(cx, OPEN_TIMEOUT, scope.open()).await?;
+                    let cancelled = matches!(cancel.try_recv(), Ok(Some(())));
+                    let transcript = matches!(call, Call::ChatQuery(ChatQuery::Transcript { .. }));
+                    let request = scope.request(id, call, cancelled, connection.as_ref());
+                    within(cx, OPEN_TIMEOUT, pipe.send(&request)).await?;
+                    let Pipe { mut tx, rx } = pipe;
+                    let control = async move {
+                        if !cancelled && cancel.await.is_ok() {
+                            let _ = tx.send(encode(&Request::Cancel { id })?).await;
+                        }
+                        pending().await
                     };
-                    Some((reply.and_then(|r| response(id, r)), rx))
-                });
-                let read = receive(cx, replies, chunk, on_batch);
-                pin_mut!(read, control);
-                select(read, control).await.factor_first().0
-            };
-            until_disconnect(connection.as_ref(), run).await?
-        });
+                    let cx = &*cx;
+                    let replies = stream::unfold(rx, |mut rx| async move {
+                        let frame = rx.next().await?;
+                        let reply = if transcript {
+                            pages::read(frame, &mut rx, cx).await
+                        } else {
+                            decode(&frame)
+                        };
+                        Some((reply.and_then(|r| response(id, r)), rx))
+                    });
+                    let read = receive(cx, replies, chunk, on_batch);
+                    pin_mut!(read, control);
+                    select(read, control).await.factor_first().0
+                };
+                until_disconnect(connection.as_ref(), run).await?
+            },
+        );
         (query, task)
     }
 
@@ -1221,12 +1228,18 @@ impl Scope {
             let (client, server) = Pipe::pair();
             let workspace = self.id.workspace.clone();
             let id = pty.id;
-            let serve = cx.spawn(async move |cx| {
-                pty::serve(server, workspace, id, offset, snapshot_version, true, cx).await
-            });
-            return cx.spawn(async move |cx| {
-                PtyLink::attach(client, None, Some(serve), offset, cx).await
-            });
+            let serve = crate::spawn_or(
+                cx,
+                || Err(closed()),
+                async move |cx| {
+                    pty::serve(server, workspace, id, offset, snapshot_version, true, cx).await
+                },
+            );
+            return crate::spawn_or(
+                cx,
+                || Err(AttachError::Disconnected),
+                async move |cx| PtyLink::attach(client, None, Some(serve), offset, cx).await,
+            );
         }
         let Ok(Some(connection)) = self.connection() else {
             return Task::ready(Err(AttachError::Disconnected));
@@ -1246,18 +1259,22 @@ impl Scope {
             snapshot_version,
             controls: true,
         };
-        cx.spawn(async move |cx| {
-            let open = within(cx, OPEN_TIMEOUT, async {
-                let mut pipe = scope.open().await?;
-                pipe.send(&request).await?;
-                Ok(pipe)
-            });
-            let pipe = until_disconnect(Some(&connection), open)
-                .await
-                .and_then(std::convert::identity)
-                .map_err(|_| AttachError::Disconnected)?;
-            PtyLink::attach(pipe, Some(connection), None, offset, cx).await
-        })
+        crate::spawn_or(
+            cx,
+            || Err(AttachError::Disconnected),
+            async move |cx| {
+                let open = within(cx, OPEN_TIMEOUT, async {
+                    let mut pipe = scope.open().await?;
+                    pipe.send(&request).await?;
+                    Ok(pipe)
+                });
+                let pipe = until_disconnect(Some(&connection), open)
+                    .await
+                    .and_then(std::convert::identity)
+                    .map_err(|_| AttachError::Disconnected)?;
+                PtyLink::attach(pipe, Some(connection), None, offset, cx).await
+            },
+        )
     }
 
     fn write_call<T: 'static>(
@@ -1269,13 +1286,17 @@ impl Scope {
     ) -> Task<WriteOutcome<T>> {
         if self.id.is_local() && boot.is_none() {
             let scope = self.id.clone();
-            return cx.spawn(async move |cx| {
-                let done = cx.update(|cx| dispatch_write(call, &scope, false, cx));
-                match done.await.and_then(result) {
-                    Ok(value) => WriteOutcome::Confirmed(value),
-                    Err(error) => WriteOutcome::Refused(error),
-                }
-            });
+            return crate::spawn_or(
+                cx,
+                || WriteOutcome::Refused(closed()),
+                async move |cx| {
+                    let done = cx.update(|cx| dispatch_write(call, &scope, false, cx));
+                    match done.await.and_then(result) {
+                        Ok(value) => WriteOutcome::Confirmed(value),
+                        Err(error) => WriteOutcome::Refused(error),
+                    }
+                },
+            );
         }
         let connection = match self.connection() {
             Ok(Some(connection)) if boot.is_none_or(|boot| connection.ticket.boot == boot) => {
@@ -1284,50 +1305,54 @@ impl Scope {
             _ => return Task::ready(WriteOutcome::Refused(offline())),
         };
         let scope = self.clone();
-        cx.spawn(async move |cx| {
-            let open = within(cx, OPEN_TIMEOUT, scope.open());
-            let mut pipe = match until_disconnect(Some(&connection), open)
-                .await
-                .and_then(|r| r)
-            {
-                Ok(pipe) => pipe,
-                Err(error) => return WriteOutcome::Refused(error),
-            };
-            let id = request_id();
-            let request = scope.request(id, call, false, Some(&connection));
-            let frame = match encode(&request) {
-                Ok(frame) => frame,
-                Err(error) => return WriteOutcome::Refused(error),
-            };
-            let run = async {
-                let first = within(cx, ACK_TIMEOUT, async {
-                    pipe.tx.send(frame).await.map_err(|_| closed())?;
-                    response(id, pipe.recv().await?)
-                })
-                .await?;
-                match first {
-                    Reply::Accepted => response(id, pipe.recv().await?),
-                    reply => Ok(reply),
+        crate::spawn_or(
+            cx,
+            || WriteOutcome::Refused(closed()),
+            async move |cx| {
+                let open = within(cx, OPEN_TIMEOUT, scope.open());
+                let mut pipe = match until_disconnect(Some(&connection), open)
+                    .await
+                    .and_then(|r| r)
+                {
+                    Ok(pipe) => pipe,
+                    Err(error) => return WriteOutcome::Refused(error),
+                };
+                let id = request_id();
+                let request = scope.request(id, call, false, Some(&connection));
+                let frame = match encode(&request) {
+                    Ok(frame) => frame,
+                    Err(error) => return WriteOutcome::Refused(error),
+                };
+                let run = async {
+                    let first = within(cx, ACK_TIMEOUT, async {
+                        pipe.tx.send(frame).await.map_err(|_| closed())?;
+                        response(id, pipe.recv().await?)
+                    })
+                    .await?;
+                    match first {
+                        Reply::Accepted => response(id, pipe.recv().await?),
+                        reply => Ok(reply),
+                    }
+                };
+                match until_disconnect(Some(&connection), run).await {
+                    Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
+                    Ok(Ok(Reply::ProcessExists(name))) => {
+                        WriteOutcome::Refused(Error::ProcessExists(name))
+                    }
+                    Ok(Ok(Reply::DirtyWorktree(error))) => {
+                        WriteOutcome::Refused(Error::DirtyWorktree(error))
+                    }
+                    Ok(Ok(Reply::PartialWorktreeRemoval(error))) => {
+                        WriteOutcome::Refused(Error::PartialWorktreeRemoval(error))
+                    }
+                    Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
+                    Ok(Ok(reply)) => {
+                        result(reply).map_or(WriteOutcome::Unknown, WriteOutcome::Confirmed)
+                    }
+                    _ => WriteOutcome::Unknown,
                 }
-            };
-            match until_disconnect(Some(&connection), run).await {
-                Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
-                Ok(Ok(Reply::ProcessExists(name))) => {
-                    WriteOutcome::Refused(Error::ProcessExists(name))
-                }
-                Ok(Ok(Reply::DirtyWorktree(error))) => {
-                    WriteOutcome::Refused(Error::DirtyWorktree(error))
-                }
-                Ok(Ok(Reply::PartialWorktreeRemoval(error))) => {
-                    WriteOutcome::Refused(Error::PartialWorktreeRemoval(error))
-                }
-                Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
-                Ok(Ok(reply)) => {
-                    result(reply).map_or(WriteOutcome::Unknown, WriteOutcome::Confirmed)
-                }
-                _ => WriteOutcome::Unknown,
-            }
-        })
+            },
+        )
     }
 
     pub(crate) fn edit<T: 'static>(
@@ -1605,12 +1630,10 @@ pub fn serve_local(cx: &App, pipe: Pipe) -> Task<Result<()>> {
 }
 
 fn serve_peer(cx: &App, pipe: Pipe, peer: Option<String>) -> Task<Result<()>> {
-    let stopped = crate::app_closed(cx);
-    cx.spawn(
-        async move |cx| match select(stopped, Box::pin(serve_request(cx, pipe, peer))).await {
-            Either::Left(_) => Err(closed()),
-            Either::Right((result, _)) => result,
-        },
+    crate::spawn_or(
+        cx,
+        || Err(closed()),
+        async move |cx| serve_request(cx, pipe, peer).await,
     )
 }
 
@@ -1855,13 +1878,17 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
                 detached_core::sessions::finish::edit(&core, &workspace, edit)
             });
             let ws = scope.workspace.clone();
-            cx.spawn(async move |cx| {
-                let record = done.await?;
-                if record.completed.is_some() {
-                    cx.update(|cx| crate::hooks::finish_completed(&ws, &record, cx));
-                }
-                Ok(Reply::FinishRecord(record))
-            })
+            crate::spawn_or(
+                cx,
+                || Err(closed()),
+                async move |cx| {
+                    let record = done.await?;
+                    if record.completed.is_some() {
+                        cx.update(|cx| crate::hooks::finish_completed(&ws, &record, cx));
+                    }
+                    Ok(Reply::FinishRecord(record))
+                },
+            )
         }
         Call::StopFinishAgent {
             session: workset,
@@ -1893,13 +1920,17 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             let core = crate::core(cx).clone();
             let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
             let scope = scope.clone();
-            cx.spawn(async move |cx| {
-                let result = done.await;
-                if let Some(repo) = repo {
-                    cx.update(|cx| crate::invalidate::status_in(cx, &scope, &repo).detach());
-                }
-                result.map(|()| Reply::Written)
-            })
+            crate::spawn_or(
+                cx,
+                || Err(closed()),
+                async move |cx| {
+                    let result = done.await;
+                    if let Some(repo) = repo {
+                        cx.update(|cx| crate::invalidate::status_in(cx, &scope, &repo).detach());
+                    }
+                    result.map(|()| Reply::Written)
+                },
+            )
         }
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
@@ -2260,15 +2291,19 @@ fn dispatch(
         }
     });
     let done = if let Some((repo, filter)) = forge_obs {
-        cx.spawn(async move |cx| {
-            let reply = done.await;
-            if let Reply::Forge(view) = &reply {
-                cx.update(|cx| {
-                    crate::hooks::observe_forge(&forge_ws, &repo, filter.as_ref(), view, cx)
-                });
-            }
-            reply
-        })
+        crate::spawn_or(
+            cx,
+            || Reply::Cancelled,
+            async move |cx| {
+                let reply = done.await;
+                if let Reply::Forge(view) = &reply {
+                    cx.update(|cx| {
+                        crate::hooks::observe_forge(&forge_ws, &repo, filter.as_ref(), view, cx)
+                    });
+                }
+                reply
+            },
+        )
     } else {
         done
     };

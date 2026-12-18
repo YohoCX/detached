@@ -28,7 +28,8 @@ pub mod usage;
 pub mod util;
 mod waiting;
 
-use gpui_kit::{App, Global};
+use futures::future::select;
+use gpui_kit::{App, AsyncWindowContext, Context, Global, Task, WeakEntity, Window};
 
 /// Registers what each feature adds to the window, before it opens. A zone lists its apps in
 /// this order.
@@ -69,6 +70,32 @@ struct Kept {
 }
 
 impl Global for Kept {}
+
+/// Runs `f` on the window's foreground executor, stopping cleanly if the app is dropped first.
+pub(crate) fn spawn_window(
+    window: &Window,
+    cx: &App,
+    f: impl AsyncFnOnce(&mut AsyncWindowContext) + 'static,
+) -> Task<()> {
+    let closed = kernel::app_closed(cx);
+    window.spawn(cx, async move |cx| match closed {
+        Some(closed) => _ = select(closed, Box::pin(f(cx))).await,
+        None => f(cx).await,
+    })
+}
+
+/// Like `spawn_window`, for an entity `Context<T>`.
+pub(crate) fn spawn_entity_in<T: 'static>(
+    window: &Window,
+    cx: &Context<T>,
+    f: impl AsyncFnOnce(WeakEntity<T>, &mut AsyncWindowContext) + 'static,
+) -> Task<()> {
+    let closed = kernel::app_closed(cx);
+    cx.spawn_in(window, async move |this, cx| match closed {
+        Some(closed) => _ = select(closed, Box::pin(f(this, cx))).await,
+        None => f(this, cx).await,
+    })
+}
 
 #[cfg(test)]
 mod tests {

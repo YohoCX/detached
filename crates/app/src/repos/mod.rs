@@ -364,7 +364,7 @@ fn add_folders(read_only: bool, window: &mut Window, cx: &mut App) {
         multiple: true,
         prompt: None,
     });
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let mut scope = scope;
         let paths = match picked.await {
             Ok(Ok(Some(paths))) => paths,
@@ -396,7 +396,7 @@ pub(crate) fn workspace_then(
     then: impl FnOnce(Option<String>, &mut App) + 'static,
 ) -> Task<()> {
     let done = scope.edit_workspace(cx, edit);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let result = done.await;
         cx.update(|cx| match result {
             Ok(id) => then(id, cx),

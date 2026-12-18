@@ -175,30 +175,34 @@ pub(crate) fn start_draft(
             )
         })
     });
-    cx.spawn(async move |cx| {
-        let result = done.await;
-        cx.update(|cx| {
-            let result = run.update(cx, |r, cx| {
-                if !matches!(r.drafts.get(&checkout), Some(Draft::Running(id)) if *id == op) {
-                    return Ok(());
-                }
-                match result {
-                    Ok(message) => {
-                        r.drafts.insert(checkout, Draft::Ready(message));
+    crate::spawn_or(
+        cx,
+        || Err(crate::calls::closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| {
+                let result = run.update(cx, |r, cx| {
+                    if !matches!(r.drafts.get(&checkout), Some(Draft::Running(id)) if *id == op) {
+                        return Ok(());
                     }
-                    Err(error) => {
-                        r.drafts.remove(&checkout);
-                        cx.notify();
-                        return Err(error);
+                    match result {
+                        Ok(message) => {
+                            r.drafts.insert(checkout, Draft::Ready(message));
+                        }
+                        Err(error) => {
+                            r.drafts.remove(&checkout);
+                            cx.notify();
+                            return Err(error);
+                        }
                     }
-                }
-                cx.notify();
-                Ok(())
-            });
-            cx.global_mut::<Runs>();
-            result
-        })
-    })
+                    cx.notify();
+                    Ok(())
+                });
+                cx.global_mut::<Runs>();
+                result
+            })
+        },
+    )
 }
 
 pub(crate) fn cancel_draft(cx: &mut App, scope: &ScopeId, id: &str, checkout: &str, op: u64) {
@@ -285,68 +289,73 @@ pub(crate) fn start(
             cx,
         )
     });
-    cx.spawn(async move |cx| {
-        let results = done.await;
-        cx.update(|cx| {
-            for (row, action, outcome) in &results {
-                invalidate::status_in(cx, &scope, &row.checkout).detach();
-                if matches!(action, Action::Check) {
-                    invalidate::checked(cx, &scope, &row.checkout);
-                }
-                if matches!(action, Action::Merge | Action::Rebase) {
-                    invalidate::status_in(cx, &scope, &row.repo).detach();
-                    if let Some(target) = row.target_checkout().filter(|p| *p != row.repo.as_str())
-                    {
-                        invalidate::status_in(cx, &scope, target).detach();
+    crate::spawn_or(
+        cx,
+        || Err(crate::calls::closed()),
+        async move |cx| {
+            let results = done.await;
+            cx.update(|cx| {
+                for (row, action, outcome) in &results {
+                    invalidate::status_in(cx, &scope, &row.checkout).detach();
+                    if matches!(action, Action::Check) {
+                        invalidate::checked(cx, &scope, &row.checkout);
+                    }
+                    if matches!(action, Action::Merge | Action::Rebase) {
+                        invalidate::status_in(cx, &scope, &row.repo).detach();
+                        if let Some(target) =
+                            row.target_checkout().filter(|p| *p != row.repo.as_str())
+                        {
+                            invalidate::status_in(cx, &scope, target).detach();
+                        }
+                    }
+                    if matches!(outcome, Outcome::Published(_)) {
+                        resource::input(
+                            cx,
+                            Input::Scoped(
+                                &scope,
+                                &BTreeSet::from([On::MrRemote(row.checkout.clone())]),
+                            ),
+                        );
+                    }
+                    if let Outcome::Failed(e) | Outcome::Published(Err(e)) = outcome {
+                        let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
+                        let name = if name == row.repo {
+                            name.rsplit(['/', '\\']).next().unwrap_or(name)
+                        } else {
+                            name
+                        };
+                        let title = format!("{label} failed for {name}");
+                        Activity::global(cx).update(cx, |a, cx| {
+                            a.notify_with_details(
+                                Notice {
+                                    level: Level::Error,
+                                    title,
+                                    body: Some(detached_core::git::error_summary(e)),
+                                    repo: Some(row.checkout.clone()),
+                                    ..Notice::default()
+                                },
+                                Some(e.clone()),
+                                cx,
+                            )
+                        });
                     }
                 }
-                if matches!(outcome, Outcome::Published(_)) {
-                    resource::input(
-                        cx,
-                        Input::Scoped(
-                            &scope,
-                            &BTreeSet::from([On::MrRemote(row.checkout.clone())]),
-                        ),
-                    );
-                }
-                if let Outcome::Failed(e) | Outcome::Published(Err(e)) = outcome {
-                    let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
-                    let name = if name == row.repo {
-                        name.rsplit(['/', '\\']).next().unwrap_or(name)
-                    } else {
-                        name
-                    };
-                    let title = format!("{label} failed for {name}");
-                    Activity::global(cx).update(cx, |a, cx| {
-                        a.notify_with_details(
-                            Notice {
-                                level: Level::Error,
-                                title,
-                                body: Some(detached_core::git::error_summary(e)),
-                                repo: Some(row.checkout.clone()),
-                                ..Notice::default()
-                            },
-                            Some(e.clone()),
-                            cx,
-                        )
-                    });
-                }
-            }
-            run.update(cx, |r, cx| {
-                for (row, action, outcome) in results {
-                    r.results.retain(|(old, kind, _)| {
-                        old.checkout != row.checkout
-                            || std::mem::discriminant(kind) != std::mem::discriminant(&action)
-                    });
-                    r.results.push((row, action, outcome));
-                }
-                r.running = false;
-                cx.notify();
+                run.update(cx, |r, cx| {
+                    for (row, action, outcome) in results {
+                        r.results.retain(|(old, kind, _)| {
+                            old.checkout != row.checkout
+                                || std::mem::discriminant(kind) != std::mem::discriminant(&action)
+                        });
+                        r.results.push((row, action, outcome));
+                    }
+                    r.running = false;
+                    cx.notify();
+                });
+                cx.global_mut::<Runs>();
             });
-            cx.global_mut::<Runs>();
-        });
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]

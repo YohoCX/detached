@@ -87,7 +87,7 @@ pub fn run(core: Arc<AppState>, args: &[String]) -> ! {
             .detach();
         } else if let Some(id) = run.resume.clone() {
             let owned = session::owned(spec.provider, id.clone(), cx);
-            cx.spawn(async move |cx| {
+            kernel::spawn(cx, async move |cx| {
                 if owned.await {
                     cx.update(|cx| chat(spec, run, cx));
                     return;
@@ -140,7 +140,7 @@ fn chat(spec: Spec, run: Run, cx: &mut App) {
     let (mut prompt, mut feed) = (run.prompt, Feed::default());
     let (mut lines, mut eof, mut opened, mut due) = (VecDeque::new(), false, false, false);
     let (mut config, mut tasks) = (vec![], vec![]);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         while let Some(input) = rx.next().await {
             match input {
                 Input::Line(Some(l)) => lines.push_back(l),

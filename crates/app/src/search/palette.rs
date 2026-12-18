@@ -1043,7 +1043,7 @@ impl Palette {
                 let session = w.session_id().to_owned();
                 let scope = self.scope.clone();
                 let ready = w.scope().available_files(cx, vec![loc.clone()]);
-                cx.spawn(async move |_, cx| {
+                kernel::spawn(cx, async move |cx| {
                     let ready = ready.await;
                     cx.update(|cx| {
                         let w = Workspace::get(cx);

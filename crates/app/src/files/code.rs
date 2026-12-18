@@ -144,47 +144,51 @@ impl Code {
         let base = self.disk.as_deref().map(text_version);
         let write = scope.save_file(cx, source, text.clone(), base);
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = write.await;
-            let update = this.update(cx, |c, cx| {
-                if matches!(&result, WriteOutcome::Confirmed(_)) {
-                    resource.update(cx, |r, cx| {
-                        // A read started before the save can still report the old version.
-                        if r.loading() {
-                            r.refresh(cx);
+        kernel::spawn_entity_or(
+            cx,
+            || false,
+            async move |this, cx| {
+                let result = write.await;
+                let update = this.update(cx, |c, cx| {
+                    if matches!(&result, WriteOutcome::Confirmed(_)) {
+                        resource.update(cx, |r, cx| {
+                            // A read started before the save can still report the old version.
+                            if r.loading() {
+                                r.refresh(cx);
+                            }
+                        });
+                    }
+                    c.saving = false;
+                    let result = match result {
+                        WriteOutcome::Confirmed(TextWrite::Saved(written)) => {
+                            let current = c.text(cx);
+                            c.dirty = current != text && current != written;
+                            c.disk = Some(written);
+                            c.external = None;
+                            c.compare = None;
+                            Ok(())
                         }
-                    });
-                }
-                c.saving = false;
-                let result = match result {
-                    WriteOutcome::Confirmed(TextWrite::Saved(written)) => {
-                        let current = c.text(cx);
-                        c.dirty = current != text && current != written;
-                        c.disk = Some(written);
-                        c.external = None;
-                        c.compare = None;
-                        Ok(())
+                        WriteOutcome::Confirmed(TextWrite::Conflict(current)) => {
+                            c.dirty = true;
+                            c.external = Some(current);
+                            Err(SAVE_CONFLICT.into())
+                        }
+                        WriteOutcome::Refused(e) => Err(e.to_string()),
+                        WriteOutcome::Unknown => Err("The host did not confirm the save.".into()),
+                    };
+                    if let Err(e) = &result {
+                        say_save_error(e, cx);
                     }
-                    WriteOutcome::Confirmed(TextWrite::Conflict(current)) => {
-                        c.dirty = true;
-                        c.external = Some(current);
-                        Err(SAVE_CONFLICT.into())
-                    }
-                    WriteOutcome::Refused(e) => Err(e.to_string()),
-                    WriteOutcome::Unknown => Err("The host did not confirm the save.".into()),
-                };
-                if let Err(e) = &result {
-                    say_save_error(e, cx);
+                    cx.notify();
+                    (result.is_ok() && !c.dirty).then(|| c.remove_draft(cx))
+                });
+                if let Ok(Some(remove)) = update {
+                    remove.await;
+                    return this.read_with(cx, |c, _| !c.unsaved()).unwrap_or(false);
                 }
-                cx.notify();
-                (result.is_ok() && !c.dirty).then(|| c.remove_draft(cx))
-            });
-            if let Ok(Some(remove)) = update {
-                remove.await;
-                return this.read_with(cx, |c, _| !c.unsaved()).unwrap_or(false);
-            }
-            false
-        })
+                false
+            },
+        )
     }
 
     pub(super) fn tab_value(

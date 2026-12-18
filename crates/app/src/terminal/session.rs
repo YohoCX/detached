@@ -210,7 +210,7 @@ impl Session {
             }
             let term = screen.term.clone();
             let (route, terminal) = (scope.clone(), pty.clone());
-            let lifecycle = cx.spawn(async move |this, cx| {
+            let lifecycle = kernel::spawn_entity(cx, async move |this, cx| {
                 follow_host(this, term, route, terminal, cx).await;
             });
             let mut session = Self::with_screen(screen, cwd, None, None, lifecycle, cx);
@@ -622,7 +622,7 @@ async fn follow_host(
 }
 
 fn lifecycle(launch: Task<io::Result<Launch>>, cx: &mut Context<Session>) -> Task<()> {
-    cx.spawn(async move |this, cx| {
+    kernel::spawn_entity(cx, async move |this, cx| {
         match launch.await {
             Ok((run, exited, shell)) => {
                 let attached = this.update(cx, |s, cx| {
@@ -648,7 +648,7 @@ fn lifecycle(launch: Task<io::Result<Launch>>, cx: &mut Context<Session>) -> Tas
 }
 
 fn exit_task(exited: Exit, cx: &mut Context<Session>) -> Task<()> {
-    cx.spawn(async move |this, cx| {
+    kernel::spawn_entity(cx, async move |this, cx| {
         let _ = exited.await;
         let _ = this.update(cx, Session::exited);
     })
@@ -656,7 +656,7 @@ fn exit_task(exited: Exit, cx: &mut Context<Session>) -> Task<()> {
 
 /// Coalesces what arrived since the last frame into one update.
 fn events(mut rx: mpsc::UnboundedReceiver<Event>, cx: &mut Context<Session>) -> Task<()> {
-    cx.spawn(async move |this, cx| {
+    kernel::spawn_entity(cx, async move |this, cx| {
         while let Some(e) = rx.next().await {
             let mut batch = vec![e];
             while let Ok(e) = rx.try_recv() {
@@ -675,7 +675,7 @@ fn events(mut rx: mpsc::UnboundedReceiver<Event>, cx: &mut Context<Session>) -> 
 }
 
 fn memory(session: Arc<os::Session>, cx: &mut Context<Session>) -> Task<()> {
-    cx.spawn(async move |this, cx| {
+    kernel::spawn_entity(cx, async move |this, cx| {
         loop {
             let s = session.clone();
             let bytes = cx.update(|cx| blocking::run(cx, move || s.memory())).await;

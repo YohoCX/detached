@@ -256,34 +256,38 @@ pub(crate) fn query_in(
 ) -> Task<Result<Value>> {
     let (who, query) = (who.clone(), query.to_string());
     let loaded = who.session.is_some().then(|| crate::inbox::ready(cx));
-    cx.spawn(async move |cx| {
-        if let Some(loaded) = loaded {
-            loaded.await;
-        }
-        let q = query.clone();
-        let first = cx.update(|cx| {
-            let snap = snapshot(cx, &scope, &who, &Held::default());
-            blocking::run(cx, move || exec::run(&snap, &q))
-        });
-        let (mut value, needs, mut read) = first.await.map_err(Error::Other)?;
-        if !needs.is_empty() {
-            let held = cx.update(|cx| hold(cx, &scope, &who, &needs));
-            let until = cx.background_executor().now() + WAIT;
-            while !cx.update(|cx| ready(cx, &scope, &held, &needs))
-                && cx.background_executor().now() < until
-            {
-                cx.background_executor().timer(FRAME).await;
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            if let Some(loaded) = loaded {
+                loaded.await;
             }
-            let snap = cx.update(|cx| snapshot(cx, &scope, &who, &held));
-            let done = cx.update(|cx| blocking::run(cx, move || exec::run(&snap, &query)));
-            (value, _, read) = done.await.map_err(Error::Other)?;
-        }
-        if let Some(id) = who.session.as_ref().filter(|_| !read.is_empty()) {
-            cx.update(|cx| crate::inbox::mark_read(cx, id.clone(), read))
-                .await?;
-        }
-        Ok(value)
-    })
+            let q = query.clone();
+            let first = cx.update(|cx| {
+                let snap = snapshot(cx, &scope, &who, &Held::default());
+                blocking::run(cx, move || exec::run(&snap, &q))
+            });
+            let (mut value, needs, mut read) = first.await.map_err(Error::Other)?;
+            if !needs.is_empty() {
+                let held = cx.update(|cx| hold(cx, &scope, &who, &needs));
+                let until = cx.background_executor().now() + WAIT;
+                while !cx.update(|cx| ready(cx, &scope, &held, &needs))
+                    && cx.background_executor().now() < until
+                {
+                    cx.background_executor().timer(FRAME).await;
+                }
+                let snap = cx.update(|cx| snapshot(cx, &scope, &who, &held));
+                let done = cx.update(|cx| blocking::run(cx, move || exec::run(&snap, &query)));
+                (value, _, read) = done.await.map_err(Error::Other)?;
+            }
+            if let Some(id) = who.session.as_ref().filter(|_| !read.is_empty()) {
+                cx.update(|cx| crate::inbox::mark_read(cx, id.clone(), read))
+                    .await?;
+            }
+            Ok(value)
+        },
+    )
 }
 
 /// What the query waits for: a repo's MRs, the open ones alone or all, its skills, docs and

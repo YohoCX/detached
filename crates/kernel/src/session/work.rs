@@ -248,112 +248,126 @@ pub(super) fn start(
             Some(resolved.unwrap_or(id).into())
         });
     let reservation = super::mission::reserve(cx, owner.clone(), mission_revision, operation);
-    cx.spawn(async move |cx| {
-        let receipt = match reservation.await? {
-            super::mission::Launch::Started(result) => return Ok(result),
-            super::mission::Launch::Start(receipt) => receipt,
-        };
-        let checkout = cx.update(|cx| {
-            let core = crate::core(cx).clone();
-            let (ws, id) = owner.clone();
-            let repo = repo.clone();
-            let (scope, provider, effort) = (act.scope, asked.provider.id, asked.effort.clone());
-            blocking::run(cx, move || {
-                let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
-                let estimate = scope
-                    .zip(model)
-                    .map(|(scope, model)| {
-                        let effort = effort.as_deref().filter(|s| !s.is_empty());
-                        run_record::Store::open(&core, Path::new(&repo))?
-                            .estimate(scope, provider, &model, effort)
-                    })
-                    .transpose();
-                Ok::<_, Error>((checkout, estimate))
-            })
-        });
-        let (checkout, estimate) = checkout.await.map_err(|e| e.to_string())?;
-        let estimate = estimate.unwrap_or_else(|e| {
-            cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| {
-                    a.say(format!("Could not read the worker estimate: {e}"), true, cx);
-                });
+    crate::spawn_or(
+        cx,
+        || Err("The session closed.".into()),
+        async move |cx| {
+            let receipt = match reservation.await? {
+                super::mission::Launch::Started(result) => return Ok(result),
+                super::mission::Launch::Start(receipt) => receipt,
+            };
+            let checkout = cx.update(|cx| {
+                let core = crate::core(cx).clone();
+                let (ws, id) = owner.clone();
+                let repo = repo.clone();
+                let (scope, provider, effort) =
+                    (act.scope, asked.provider.id, asked.effort.clone());
+                blocking::run(cx, move || {
+                    let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
+                    let estimate = scope
+                        .zip(model)
+                        .map(|(scope, model)| {
+                            let effort = effort.as_deref().filter(|s| !s.is_empty());
+                            run_record::Store::open(&core, Path::new(&repo))?
+                                .estimate(scope, provider, &model, effort)
+                        })
+                        .transpose();
+                    Ok::<_, Error>((checkout, estimate))
+                })
             });
-            None
-        });
-        let answer = cx.update(|cx| {
-            check_plan(cx, &repo)?;
-            if policy(&me, cx)? != CouncilStart::Ask {
-                return Ok::<_, String>(None);
+            let (checkout, estimate) = checkout.await.map_err(|e| e.to_string())?;
+            let estimate = estimate.unwrap_or_else(|e| {
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.say(format!("Could not read the worker estimate: {e}"), true, cx);
+                    });
+                });
+                None
+            });
+            let answer = cx.update(|cx| {
+                check_plan(cx, &repo)?;
+                if policy(&me, cx)? != CouncilStart::Ask {
+                    return Ok::<_, String>(None);
+                }
+                let mut input = json!({"checkout": repo, "brief": act.brief});
+                if !act.agent.is_empty() {
+                    input["agent"] = json!(act.agent);
+                }
+                if let Some(scope) = act.scope {
+                    input["scope"] = json!(scope);
+                    input["estimate"] = json!(estimate);
+                }
+                if let Some(plugins) = &act.plugins {
+                    input["plugins"] = json!(plugins);
+                }
+                let tool = Tool {
+                    id: KIND.into(),
+                    kind: Some(KIND.into()),
+                    title: Some(format!("Start a worker in {repo}")),
+                    input: Some(input),
+                    ..Default::default()
+                };
+                let (said, answer) = oneshot::channel();
+                let reply = Reply::new(move |a| _ = said.send(a));
+                me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
+                Ok(Some(answer))
+            })?;
+            if let Some(answer) = answer {
+                match answer.await {
+                    Ok(Answer::Allow) => {}
+                    Ok(Answer::Reject) => return Err("Declined by the user.".into()),
+                    _ => return Err(CANCELLED.into()),
+                }
             }
-            let mut input = json!({"checkout": repo, "brief": act.brief});
-            if !act.agent.is_empty() {
-                input["agent"] = json!(act.agent);
+            let baseline = cx
+                .update(|cx| {
+                    let core = crate::core(cx).clone();
+                    let path = repo.clone();
+                    blocking::run(cx, move || GitSnapshot::capture(&core, Path::new(&path)))
+                })
+                .await;
+            let workspace = owner.0.clone();
+            let mut worker = cx.update(|cx| {
+                policy(&me, cx)?;
+                check_plan(cx, &repo)?;
+                if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)?
+                    != mission_revision
+                {
+                    return Err("The mission scope changed before the worker opened.".into());
+                }
+                let spec = spec(me.read(cx), &repo, &act.agent, cx)?;
+                let plugins = me.read(cx).worker_plugins(act.plugins.as_deref());
+                Ok::<_, String>(Live::open(
+                    spec,
+                    None,
+                    checkout,
+                    owner,
+                    Worker::Brief,
+                    plugins,
+                    cx,
+                ))
+            })?;
+            let id = worker.ready(cx).await?;
+            if id == conductor {
+                return Err(
+                    "The provider reopened the conductor instead of starting a worker.".into(),
+                );
             }
-            if let Some(scope) = act.scope {
-                input["scope"] = json!(scope);
-                input["estimate"] = json!(estimate);
-            }
-            if let Some(plugins) = &act.plugins {
-                input["plugins"] = json!(plugins);
-            }
-            let tool = Tool {
-                id: KIND.into(),
-                kind: Some(KIND.into()),
-                title: Some(format!("Start a worker in {repo}")),
-                input: Some(input),
-                ..Default::default()
-            };
-            let (said, answer) = oneshot::channel();
-            let reply = Reply::new(move |a| _ = said.send(a));
-            me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
-            Ok(Some(answer))
-        })?;
-        if let Some(answer) = answer {
-            match answer.await {
-                Ok(Answer::Allow) => {}
-                Ok(Answer::Reject) => return Err("Declined by the user.".into()),
-                _ => return Err(CANCELLED.into()),
-            }
-        }
-        let baseline = cx.update(|cx| {
-            let core = crate::core(cx).clone();
-            let path = repo.clone();
-            blocking::run(cx, move || GitSnapshot::capture(&core, Path::new(&path)))
-        }).await;
-        let workspace = owner.0.clone();
-        let mut worker = cx.update(|cx| {
-            policy(&me, cx)?;
-            check_plan(cx, &repo)?;
-            if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)? != mission_revision {
-                return Err("The mission scope changed before the worker opened.".into());
-            }
-            let spec = spec(me.read(cx), &repo, &act.agent, cx)?;
-            let plugins = me.read(cx).worker_plugins(act.plugins.as_deref());
-            Ok::<_, String>(Live::open(
-                spec,
-                None,
-                checkout,
-                owner,
-                Worker::Brief,
-                plugins,
-                cx,
-            ))
-        })?;
-        let id = worker.ready(cx).await?;
-        if id == conductor {
-            return Err("The provider reopened the conductor instead of starting a worker.".into());
-        }
-        let (joined, dispatch) = cx.update(|cx| {
-            policy(&me, cx)?;
-            let dispatch = Dispatch {
-                conductor: conductor.clone(), checkout: repo.clone(), brief: act.brief.clone(),
-                revision: mission_revision, started_at: Some(detached_core::os::now()),
-                baseline: Some(baseline), ..Dispatch::default()
-            };
-            Ok::<_, String>((inbox::dispatch(cx, id.clone(), dispatch.clone()), dispatch))
-        })?;
-        joined.await.map_err(|e| e.to_string())?;
-        cx.update(|cx| {
+            let (joined, dispatch) = cx.update(|cx| {
+                policy(&me, cx)?;
+                let dispatch = Dispatch {
+                    conductor: conductor.clone(),
+                    checkout: repo.clone(),
+                    brief: act.brief.clone(),
+                    revision: mission_revision,
+                    started_at: Some(detached_core::os::now()),
+                    baseline: Some(baseline),
+                    ..Dispatch::default()
+                };
+                Ok::<_, String>((inbox::dispatch(cx, id.clone(), dispatch.clone()), dispatch))
+            })?;
+            joined.await.map_err(|e| e.to_string())?;
+            cx.update(|cx| {
             let ready = policy(&me, cx).and_then(|_| {
                 if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)?
                     != mission_revision
@@ -391,7 +405,7 @@ pub(super) fn start(
             }
             worker.begin(prompt, act.scope, cx);
             me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
-            cx.spawn(async move |cx| {
+            crate::spawn(cx, async move |cx| {
                 worker.finish(cx).await;
                 let (done, outcome, last) = cx.update(|cx| {
                     let session = worker.session.read(cx);
@@ -418,7 +432,8 @@ pub(super) fn start(
             .detach();
             Ok(result)
         })
-    })
+        },
+    )
 }
 
 fn check_plan(cx: &App, repo: &str) -> Result<(), String> {

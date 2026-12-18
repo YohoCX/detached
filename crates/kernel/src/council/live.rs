@@ -474,7 +474,7 @@ impl Council {
         f: impl AsyncFnOnce(WeakEntity<Self>, &mut gpui::AsyncApp) + 'static,
     ) {
         self.tasks.retain(|t| !t.is_ready());
-        self.tasks.push(cx.spawn(f));
+        self.tasks.push(crate::spawn_entity(cx, f));
     }
 
     pub fn title(&self) -> String {
@@ -1991,11 +1991,15 @@ fn branch_done(
         Ok(Event::BranchDone { branch, merged })
     });
     let repo = repo.to_string();
-    cx.spawn(async move |cx| {
-        done.await?;
-        cx.update(|cx| crate::invalidate::status(cx, &repo).detach());
-        Ok(())
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            done.await?;
+            cx.update(|cx| crate::invalidate::status(cx, &repo).detach());
+            Ok(())
+        },
+    )
 }
 
 /// Records the owner's disposition of a run's finding; a dismissal needs a reason.
@@ -2054,17 +2058,21 @@ pub(crate) fn append_in(
             Ok::<_, Error>(e)
         }
     });
-    cx.spawn(async move |cx| {
-        let e = done.await?;
-        if let Some(p) = local {
-            let (ack, result) = oneshot::channel();
-            p.update(cx, |p, cx| p.record_event(e, Some(ack), cx));
-            result.await.map_err(|e| Error::Other(e.to_string()))??;
-        } else {
-            cx.update(|cx| super::refresh_in(cx, &scope, &repo));
-        }
-        Ok(())
-    })
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            let e = done.await?;
+            if let Some(p) = local {
+                let (ack, result) = oneshot::channel();
+                p.update(cx, |p, cx| p.record_event(e, Some(ack), cx));
+                result.await.map_err(|e| Error::Other(e.to_string()))??;
+            } else {
+                cx.update(|cx| super::refresh_in(cx, &scope, &repo));
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Closes a run its app left mid-way: its trusted trees go, and the record ends as interrupted.
@@ -2144,28 +2152,32 @@ pub(crate) fn close_in(
             close_locked(&core, path, &dir, &run, state)
         }
     });
-    cx.spawn(async move |cx| {
-        let state = done.await?;
-        if !state.askers.is_empty() {
-            let title = state
-                .started
-                .as_ref()
-                .map(|x| title_of(&x.mode, &x.subject))
-                .unwrap_or_else(|| run.clone());
-            let text = summary(&run, &title, &state, None, false);
-            for to in state.askers {
-                let sent =
-                    cx.update(|cx| crate::inbox::deliver_council(cx, &to, &run, text.clone()));
-                sent.await;
-                cx.update(|cx| crate::inbox::open_conductor(cx, to));
+    crate::spawn_or(
+        cx,
+        || Err(Error::Cancelled),
+        async move |cx| {
+            let state = done.await?;
+            if !state.askers.is_empty() {
+                let title = state
+                    .started
+                    .as_ref()
+                    .map(|x| title_of(&x.mode, &x.subject))
+                    .unwrap_or_else(|| run.clone());
+                let text = summary(&run, &title, &state, None, false);
+                for to in state.askers {
+                    let sent =
+                        cx.update(|cx| crate::inbox::deliver_council(cx, &to, &run, text.clone()));
+                    sent.await;
+                    cx.update(|cx| crate::inbox::open_conductor(cx, to));
+                }
             }
-        }
-        cx.update(|cx| {
-            crate::inbox::untrack_council(cx, run);
-            super::refresh_in(cx, &scope, &repo);
-        });
-        Ok(())
-    })
+            cx.update(|cx| {
+                crate::inbox::untrack_council(cx, run);
+                super::refresh_in(cx, &scope, &repo);
+            });
+            Ok(())
+        },
+    )
 }
 
 /// Startup recovery for an agent-started run kept in `messages.json`: closes an interrupted run,
@@ -2193,7 +2205,7 @@ pub(crate) fn recover_in(run: String, active: detached_core::inbox::ActiveCounci
         }
         close_locked(&core, path, &dir, &id, state).ok()
     });
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let (state, closed) = match loaded.await {
             Some(s) => (s, true),
             None => (

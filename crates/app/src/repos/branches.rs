@@ -293,7 +293,7 @@ impl BranchState {
         self.load_seq += 1;
         let seq = self.load_seq;
         let done = self.scope.branches(cx, repo);
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let loaded = done.await;
             this.update(cx, |this, cx| {
                 if this.load_seq != seq {
@@ -746,25 +746,24 @@ fn run_edit(
     });
     let done = scope.edit_branch(cx, repo.clone(), edit);
     let scope_id = scope.id().clone();
-    window
-        .spawn(cx, async move |cx| {
-            let done = done.await;
-            cx.update(|window, cx| {
-                state.update(cx, |s, cx| {
-                    s.busy = false;
-                    cx.notify();
-                });
-                if !scope_id.is_local() {
-                    invalidate::status_in(cx, &scope_id, &repo).detach();
-                }
-                match done {
-                    Ok(v) => then(v, window, cx),
-                    Err(e) => notify_error("Branch operation failed", e.to_string(), cx),
-                }
-            })
-            .ok();
+    crate::spawn_window(window, cx, async move |cx| {
+        let done = done.await;
+        cx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                s.busy = false;
+                cx.notify();
+            });
+            if !scope_id.is_local() {
+                invalidate::status_in(cx, &scope_id, &repo).detach();
+            }
+            match done {
+                Ok(v) => then(v, window, cx),
+                Err(e) => notify_error("Branch operation failed", e.to_string(), cx),
+            }
         })
-        .detach();
+        .ok();
+    })
+    .detach();
 }
 
 fn return_to_picker(state: &Entity<BranchState>, window: &mut Window, cx: &mut App) {
@@ -856,7 +855,7 @@ fn delete_remote(
     let (remote, name, full) = (b.remote.clone(), b.name.clone(), full.to_string());
     let activity = Activity::global(cx);
     let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name });
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let done = done.await;
         activity.update(cx, |a, cx| match done {
             Ok(_) => a.say(format!("Deleted {full} on the remote"), false, cx),

@@ -156,7 +156,7 @@ fn running(scope: &ScopeId, repo: &str, cx: &App) -> Vec<String> {
 
 pub(crate) fn control(scope: &Scope, repo: String, name: String, op: Op, cx: &App) {
     let done = scope.edit_process(cx, repo, Edit::Control { name, op });
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(error) = done.await {
             cx.update(|cx| {
                 Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
@@ -311,7 +311,7 @@ impl Processes {
             f.conflict = None;
             f.name.entity_id()
         });
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
                 if this.job != job {
@@ -540,19 +540,18 @@ impl Processes {
             cx,
         );
         let this = cx.weak_entity();
-        window
-            .spawn(cx, async move |cx| {
-                if matches!(prompt.await, Ok(0)) {
-                    let _ = cx.update(|_, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            if this.scope.id() == &scope && this.repo.as_ref() == Some(&repo) {
-                                this.edit_process(Edit::Delete(name), true, cx);
-                            }
-                        });
+        crate::spawn_window(window, cx, async move |cx| {
+            if matches!(prompt.await, Ok(0)) {
+                let _ = cx.update(|_, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.scope.id() == &scope && this.repo.as_ref() == Some(&repo) {
+                            this.edit_process(Edit::Delete(name), true, cx);
+                        }
                     });
-                }
-            })
-            .detach();
+                });
+            }
+        })
+        .detach();
     }
 
     fn process_log(&self, run: Option<&Proc>, cx: &Context<Self>) -> AnyElement {

@@ -494,50 +494,54 @@ pub(crate) fn act(
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
         prepare_act(&core, ws, &preview_act)
     });
-    cx.spawn(async move |cx| {
-        let prepared = prepared.await?;
-        let (said, answer) = oneshot::channel();
-        cx.update(|cx| {
-            if !me.read(cx).same_turn(Some(at)) {
-                return Err(CANCELLED.to_string());
+    crate::spawn_or(
+        cx,
+        || Err(CANCELLED.into()),
+        async move |cx| {
+            let prepared = prepared.await?;
+            let (said, answer) = oneshot::channel();
+            cx.update(|cx| {
+                if !me.read(cx).same_turn(Some(at)) {
+                    return Err(CANCELLED.to_string());
+                }
+                let tool = act_card(&prepared);
+                let reply = Reply::new(move |a| _ = said.send(a));
+                me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
+                Ok(())
+            })?;
+            match answer.await {
+                Ok(Answer::Allow) => {}
+                Ok(Answer::Reject) => return Err("Declined by the user.".into()),
+                _ => return Err(CANCELLED.into()),
             }
-            let tool = act_card(&prepared);
-            let reply = Reply::new(move |a| _ = said.send(a));
-            me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
-            Ok(())
-        })?;
-        match answer.await {
-            Ok(Answer::Allow) => {}
-            Ok(Answer::Reject) => return Err("Declined by the user.".into()),
-            _ => return Err(CANCELLED.into()),
-        }
-        let run = cx.update(|cx| {
-            if !me.read(cx).same_turn(Some(at)) {
-                return Err(CANCELLED.to_string());
-            }
-            let core = crate::core(cx).clone();
-            let ws = scope.workspace.clone();
-            Ok(blocking::run(cx, move || {
-                let ws = (!ws.is_empty()).then_some(ws.as_str());
-                apply_act(&core, ws, prepared)
-            }))
-        })?;
-        let (key, status) = run.await?;
-        cx.update(|cx| {
-            invalidate::publish(
-                cx,
-                &scope,
-                [On::Jira, On::JiraIssue(key.clone())].into_iter().collect(),
-            );
-            let recorded = if as_jira_alias {
-                Act::Jira(act)
-            } else {
-                Act::Tracker(act)
-            };
-            me.update(cx, |s, cx| s.acted(recorded, cx));
-        });
-        Ok(json!({ "key": key, "status": status }))
-    })
+            let run = cx.update(|cx| {
+                if !me.read(cx).same_turn(Some(at)) {
+                    return Err(CANCELLED.to_string());
+                }
+                let core = crate::core(cx).clone();
+                let ws = scope.workspace.clone();
+                Ok(blocking::run(cx, move || {
+                    let ws = (!ws.is_empty()).then_some(ws.as_str());
+                    apply_act(&core, ws, prepared)
+                }))
+            })?;
+            let (key, status) = run.await?;
+            cx.update(|cx| {
+                invalidate::publish(
+                    cx,
+                    &scope,
+                    [On::Jira, On::JiraIssue(key.clone())].into_iter().collect(),
+                );
+                let recorded = if as_jira_alias {
+                    Act::Jira(act)
+                } else {
+                    Act::Tracker(act)
+                };
+                me.update(cx, |s, cx| s.acted(recorded, cx));
+            });
+            Ok(json!({ "key": key, "status": status }))
+        },
+    )
 }
 
 #[cfg(test)]

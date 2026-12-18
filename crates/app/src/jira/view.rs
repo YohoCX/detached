@@ -567,7 +567,7 @@ impl JiraView {
             }
             self.avatars.insert(key.clone(), AvatarState::Loading);
             let done = kernel_jira::avatar(cx, &self.scope, self.source.clone(), url);
-            cx.spawn(async move |this, cx| {
+            kernel::spawn_entity(cx, async move |this, cx| {
                 let state = match done.await {
                     Ok(avatar) => ImageFormat::from_mime_type(&avatar.mime)
                         .filter(|_| !avatar.bytes.is_empty())

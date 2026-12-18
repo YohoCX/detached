@@ -141,7 +141,7 @@ impl Page {
     fn load_seen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let core = kernel::core(cx).clone();
         let task = blocking::run(cx, move || usage::seen_models(&core));
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
@@ -300,7 +300,7 @@ impl Page {
         let saved = next.clone();
         self.busy = true;
         let task = blocking::run(cx, move || core.set_usage_pricing(saved));
-        cx.spawn_in(window, async move |this, cx| {
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;

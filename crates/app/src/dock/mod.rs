@@ -794,7 +794,7 @@ fn confirm_and_discard(
                 return then(w, cx);
             }
             let tasks = discard_tabs(&discard, cx);
-            w.spawn(cx, async move |cx| {
+            crate::spawn_window(w, cx, async move |cx| {
                 futures::future::join_all(tasks).await;
                 let _ = cx.update(then);
             })
@@ -892,7 +892,7 @@ pub fn confirm_restart(
         tabs,
         move |discarded, w, cx| {
             let done = run(w, cx);
-            cx.spawn(async move |cx| {
+            kernel::spawn(cx, async move |cx| {
                 if done.await {
                     let tasks = if discarded {
                         cx.update(|cx| discard_tabs(&discard, cx))

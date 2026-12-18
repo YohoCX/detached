@@ -232,7 +232,7 @@ impl HostUpdates {
         self.message = None;
         self.busy = true;
         let checked = self.scope.check_host_update(cx);
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = checked.await;
             this.update(cx, |host, cx| {
                 host.busy = false;
@@ -340,7 +340,7 @@ impl HostUpdates {
         };
         self.message = Some((message.into(), false));
         let done = target.confirm(cx, action);
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             this.update(cx, |host, cx| {
                 host.busy = false;

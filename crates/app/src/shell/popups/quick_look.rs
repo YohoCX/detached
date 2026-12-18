@@ -895,51 +895,57 @@ fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
     };
     let loose_image = image.is_none() && image_ext(&path).is_some();
     let scope = scope.clone();
-    cx.spawn(async move |cx| {
-        if let Some(image) = image
-            && let Ok(Some(url)) = image.await
-        {
-            let decoded = cx.update(|cx| blocking::run(cx, move || data_image(&url)));
-            if let Some(image) = decoded.await {
-                return RawLoaded::Image {
-                    ext: image_ext(&path).unwrap_or_default().into(),
-                    image,
-                };
-            }
-        }
-        let read = cx.update(|cx| scope.read_file(cx, source, loose_image));
-        match read.await.map(|file| file.data) {
-            Ok(FileData::Image(bytes)) if let Some(format) = image_format(Path::new(&path)) => {
-                RawLoaded::Image {
-                    ext: image_ext(&path).unwrap_or_default().into(),
-                    image: Arc::new(Image::from_bytes(format, bytes)),
+    kernel::spawn_or(
+        cx,
+        || RawLoaded::Placeholder(String::new()),
+        async move |cx| {
+            if let Some(image) = image
+                && let Ok(Some(url)) = image.await
+            {
+                let decoded = cx.update(|cx| blocking::run(cx, move || data_image(&url)));
+                if let Some(image) = decoded.await {
+                    return RawLoaded::Image {
+                        ext: image_ext(&path).unwrap_or_default().into(),
+                        image,
+                    };
                 }
             }
-            Ok(FileData::Content(Content::Text { text })) if is_markdown(&path) => {
-                RawLoaded::Markdown { links, text }
-            }
-            Ok(FileData::Content(Content::Text { text } | Content::Conflicted { text })) => {
-                RawLoaded::Code {
-                    lang: language_for(&path),
-                    text,
+            let read = cx.update(|cx| scope.read_file(cx, source, loose_image));
+            match read.await.map(|file| file.data) {
+                Ok(FileData::Image(bytes)) if let Some(format) = image_format(Path::new(&path)) => {
+                    RawLoaded::Image {
+                        ext: image_ext(&path).unwrap_or_default().into(),
+                        image: Arc::new(Image::from_bytes(format, bytes)),
+                    }
                 }
+                Ok(FileData::Content(Content::Text { text })) if is_markdown(&path) => {
+                    RawLoaded::Markdown { links, text }
+                }
+                Ok(FileData::Content(Content::Text { text } | Content::Conflicted { text })) => {
+                    RawLoaded::Code {
+                        lang: language_for(&path),
+                        text,
+                    }
+                }
+                Ok(FileData::Image(_) | FileData::Content(Content::Binary)) => {
+                    RawLoaded::Placeholder("Binary file — cannot preview.".into())
+                }
+                Ok(FileData::Content(Content::TooLarge { size })) => {
+                    RawLoaded::Placeholder(format!(
+                        "File too large to preview ({}).",
+                        human_bytes(size as usize)
+                    ))
+                }
+                Ok(FileData::Content(Content::Missing)) => {
+                    RawLoaded::Placeholder("File is no longer present.".into())
+                }
+                Ok(FileData::Content(Content::Submodule { commit })) => {
+                    RawLoaded::Placeholder(format!("Submodule at {}", short_sha(&commit)))
+                }
+                Err(e) => RawLoaded::Placeholder(e.to_string()),
             }
-            Ok(FileData::Image(_) | FileData::Content(Content::Binary)) => {
-                RawLoaded::Placeholder("Binary file — cannot preview.".into())
-            }
-            Ok(FileData::Content(Content::TooLarge { size })) => RawLoaded::Placeholder(format!(
-                "File too large to preview ({}).",
-                human_bytes(size as usize)
-            )),
-            Ok(FileData::Content(Content::Missing)) => {
-                RawLoaded::Placeholder("File is no longer present.".into())
-            }
-            Ok(FileData::Content(Content::Submodule { commit })) => {
-                RawLoaded::Placeholder(format!("Submodule at {}", short_sha(&commit)))
-            }
-            Err(e) => RawLoaded::Placeholder(e.to_string()),
-        }
-    })
+        },
+    )
 }
 
 fn image_ext(path: &str) -> Option<&str> {

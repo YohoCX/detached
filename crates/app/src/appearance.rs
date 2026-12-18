@@ -41,12 +41,12 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let core = kernel::core(cx).clone();
         let loaded = blocking::run(cx, move || theme::previews(&core));
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let previews = loaded.await;
-            this.update(cx, |a: &mut Appearance, cx| {
+            let _ = this.update(cx, |a: &mut Appearance, cx| {
                 a.previews = previews;
                 cx.notify();
-            })
+            });
         })
         .detach();
         Appearance { previews: vec![] }
@@ -218,7 +218,7 @@ impl Render for Appearance {
                     theme::seed(&dir)?;
                     api::open_folder(&dir.to_string_lossy())
                 });
-                cx.spawn(async move |_, cx| {
+                kernel::spawn(cx, async move |cx| {
                     if let Err(e) = opened.await {
                         cx.update(|cx| {
                             let activity = Activity::global(cx);

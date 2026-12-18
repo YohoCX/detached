@@ -3717,7 +3717,7 @@ fn remote_status_pill_marks_stale_on_disconnect_and_clears_when_mirrored_run_end
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let served = feeds.clone();
     let _accept = host.update(|cx| {
-        cx.spawn(async move |cx| {
+        kernel::spawn(cx, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let task = cx.update(|cx| calls::serve_local(cx, pipe));
                 served.borrow_mut().push(task);

@@ -68,7 +68,7 @@ pub fn seed_text_size(percent: i32, cx: &mut App) {
 pub fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
     let previous = cx.global_mut::<Active>().text_save.take();
     let core = kernel::core(cx).clone();
-    let save = cx.spawn(async move |cx| {
+    let save = kernel::spawn(cx, async move |cx| {
         if let Some(previous) = previous {
             previous.await;
         }
@@ -1263,7 +1263,7 @@ pub fn init(config_dir: &Path, cx: &mut App) {
         kernel::plugins::list(cx, kernel::calls::Scope::local(String::new())),
         cx,
     );
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         loop {
             cx.background_executor().timer(POLL).await;
             if workspace.upgrade().is_none() {

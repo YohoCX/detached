@@ -315,7 +315,7 @@ impl Hosts {
             _ = done.send(());
             result
         });
-        cx.spawn(async move |_, cx| {
+        kernel::spawn(cx, async move |cx| {
             if let Err(error) = save.await {
                 cx.update(|cx| {
                     Activity::global(cx).update(cx, |a, cx| {
@@ -1281,7 +1281,7 @@ pub fn install(service: bool, cx: &mut App) {
         _ = settings_changed.try_send(());
     });
     let load = devices::local(cx, devices::Command::List);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let _observers = (roster, settings);
         if let Err(error) = load.await {
             cx.update(|cx| report(&error, cx));
@@ -1367,7 +1367,7 @@ pub fn restore_hosts(cx: &mut App) {
         }
     })
     .detach();
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         for (id, host) in saved.await.unwrap_or_default() {
             cx.update(|cx| {
                 let current = hosts.read(cx);
@@ -1411,71 +1411,78 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
         transport.client.clone()
     };
     let state = core(cx).clone();
-    cx.spawn(async move |cx| {
-        let mut link = link.lock().await;
-        if let Some(link) = &*link {
-            return Ok(link.clone());
-        }
-        let (key, relays) = cx
-            .update(|cx| {
-                blocking::run(cx, move || {
-                    if serve {
-                        return Ok((host_key(&state.data_dir)?, no_relays()));
-                    }
-                    let slot = format!("remote-endpoint:{}", state.data_dir.display());
-                    let key = match state.tokens.get(&slot)? {
-                        Some(raw) => serde_json::from_str(&raw)?,
-                        None => {
-                            let key = SecretKey::generate();
-                            state.tokens.set(&slot, &serde_json::to_string(&key)?)?;
-                            key
+    kernel::spawn_or(
+        cx,
+        || Err(Error::Other("app closed".into())),
+        async move |cx| {
+            let mut link = link.lock().await;
+            if let Some(link) = &*link {
+                return Ok(link.clone());
+            }
+            let (key, relays) = cx
+                .update(|cx| {
+                    blocking::run(cx, move || {
+                        if serve {
+                            return Ok((host_key(&state.data_dir)?, no_relays()));
                         }
-                    };
-                    let relays = detached_core::api::get_settings(&state)
-                        .block::<Relays>(RELAY_BLOCK)
-                        .unwrap_or_default();
-                    Ok::<_, Error>((key, relays))
+                        let slot = format!("remote-endpoint:{}", state.data_dir.display());
+                        let key = match state.tokens.get(&slot)? {
+                            Some(raw) => serde_json::from_str(&raw)?,
+                            None => {
+                                let key = SecretKey::generate();
+                                state.tokens.set(&slot, &serde_json::to_string(&key)?)?;
+                                key
+                            }
+                        };
+                        let relays = detached_core::api::get_settings(&state)
+                            .block::<Relays>(RELAY_BLOCK)
+                            .unwrap_or_default();
+                        Ok::<_, Error>((key, relays))
+                    })
                 })
-            })
-            .await?;
-        let (started, mut incoming) = Link::bind(key, relays, calls::MAX_FRAME)
-            .await
-            .map_err(other)?;
-        if serve {
-            cx.spawn(async move |cx| {
-                while let Some(request) = incoming.recv().await {
-                    match request {
-                        Incoming::Pipe { peer, pipe: bytes } => {
-                            cx.update(|cx| {
-                                calls::serve(cx, pipe(bytes), peer.to_string()).detach();
-                            });
-                        }
-                        Incoming::Tcp(request) => {
-                            let peer = request.peer().to_string();
-                            let port = request.port();
-                            match cx.update(|cx| kernel::remote::admit_tcp(cx, &peer, port)) {
-                                Ok(mut lost) => {
-                                    let mut tunnel = request.accept();
-                                    cx.spawn(async move |_| {
-                                        _ = select(&mut tunnel, &mut lost).await;
-                                    })
-                                    .detach();
+                .await?;
+            let (started, mut incoming) = Link::bind(key, relays, calls::MAX_FRAME)
+                .await
+                .map_err(other)?;
+            if serve {
+                cx.update(|cx| {
+                    kernel::spawn(cx, async move |cx| {
+                        while let Some(request) = incoming.recv().await {
+                            match request {
+                                Incoming::Pipe { peer, pipe: bytes } => {
+                                    cx.update(|cx| {
+                                        calls::serve(cx, pipe(bytes), peer.to_string()).detach();
+                                    });
                                 }
-                                Err(error) => request.refuse(&error.to_string()),
+                                Incoming::Tcp(request) => {
+                                    let peer = request.peer().to_string();
+                                    let port = request.port();
+                                    match cx.update(|cx| kernel::remote::admit_tcp(cx, &peer, port))
+                                    {
+                                        Ok(mut lost) => {
+                                            let mut tunnel = request.accept();
+                                            cx.spawn(async move |_| {
+                                                _ = select(&mut tunnel, &mut lost).await;
+                                            })
+                                            .detach();
+                                        }
+                                        Err(error) => request.refuse(&error.to_string()),
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-            })
-            .detach();
-        }
-        if !serve {
-            let id = started.id().to_string();
-            cx.update(|cx| set_client_id(id, cx));
-        }
-        *link = Some(started.clone());
-        Ok(started)
-    })
+                    })
+                    .detach();
+                });
+            }
+            if !serve {
+                let id = started.id().to_string();
+                cx.update(|cx| set_client_id(id, cx));
+            }
+            *link = Some(started.clone());
+            Ok(started)
+        },
+    )
 }
 
 pub fn connect(addr: EndpointAddr, workspace: String, cx: &mut App) -> Entity<Remote> {
@@ -1485,20 +1492,33 @@ pub fn connect(addr: EndpointAddr, workspace: String, cx: &mut App) -> Entity<Re
         workspace: workspace.clone(),
     };
     let app = cx.to_async();
+    let closed = kernel::app_closed(cx);
     Remote::connect(
         id.clone(),
         workspace,
         move || {
-            let addr = app.update(|cx| {
-                let mut addr = cx
-                    .try_global::<GlobalHosts>()
-                    .and_then(|g| g.0.read(cx).entries.get(&id)?.addr.clone())
-                    .unwrap_or_else(|| addr.clone());
-                update_relays(&mut addr, &scope, cx);
-                addr
-            });
-            let link = app.update(|cx| client(cx));
-            async move { open(&link.await?, addr).await }
+            let (app, closed, addr, id, scope) = (
+                app.clone(),
+                closed.clone(),
+                addr.clone(),
+                id.clone(),
+                scope.clone(),
+            );
+            async move {
+                if kernel::is_closed(&closed) {
+                    return Err(Error::Other("app closed".into()));
+                }
+                let addr = app.update(|cx| {
+                    let mut addr = cx
+                        .try_global::<GlobalHosts>()
+                        .and_then(|g| g.0.read(cx).entries.get(&id)?.addr.clone())
+                        .unwrap_or(addr);
+                    update_relays(&mut addr, &scope, cx);
+                    addr
+                });
+                let link = app.update(|cx| client(cx));
+                open(&link.await?, addr).await
+            }
         },
         cx,
     )

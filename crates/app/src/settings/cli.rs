@@ -53,13 +53,13 @@ impl Page {
         let core = kernel::core(cx).clone();
         let installing = blocking::run(cx, move || owner::install(&app_folder()?, &core.env()));
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let said = installing.await;
-            this.update(cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.said = Some(said);
                 this.busy = false;
                 cx.notify();
-            })
+            });
         })
         .detach();
     }

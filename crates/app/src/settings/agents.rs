@@ -75,7 +75,7 @@ struct Page {
 
 fn send(scope: &Scope, edit: Edit, cx: &App) {
     let done = scope.edit_agents(cx, edit);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         if let Err(e) = done.await {
             cx.update(|cx| {
                 Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));

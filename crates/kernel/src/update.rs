@@ -203,7 +203,7 @@ impl Update {
         let feed = self.feed.clone();
         let deb = self.install == Some(Install::Deb);
         let found = blocking::run(cx, move || feed.check(deb));
-        cx.spawn(async move |this, cx| {
+        crate::spawn_entity(cx, async move |this, cx| {
             let found = found.await;
             this.update(cx, |u, cx| {
                 match found {
@@ -277,18 +277,22 @@ impl Update {
                 cx,
             )
         });
-        cx.spawn(async move |this, cx| {
-            let result = done.await;
-            // A queued restart keeps the service busy until it exits.
-            if result.is_err() {
-                this.update(cx, |update, cx| {
-                    update.host_busy = false;
-                    cx.notify();
-                })
-                .ok();
-            }
-            result
-        })
+        crate::spawn_entity_or(
+            cx,
+            || Err(crate::calls::closed()),
+            async move |this, cx| {
+                let result = done.await;
+                // A queued restart keeps the service busy until it exits.
+                if result.is_err() {
+                    this.update(cx, |update, cx| {
+                        update.host_busy = false;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                result
+            },
+        )
     }
 
     /// Downloads and verifies the offered release; a `.deb` never downloads.
@@ -327,7 +331,7 @@ impl Update {
                 .ok();
             },
         );
-        cx.spawn(async move |this, cx| {
+        crate::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
             this.update(cx, |u, cx| {
                 u.cancel = None;
@@ -364,23 +368,27 @@ impl Update {
         self.state = State::Installing;
         cx.notify();
         let applied = blocking::run(cx, move || install.apply(&package));
-        cx.spawn(async move |this, cx| match applied.await {
-            Ok(()) => true,
-            Err(e) => {
-                this.update(cx, |u, cx| {
-                    u.state = State::Failed(e.to_string());
-                    cx.notify();
-                })
-                .ok();
-                false
-            }
-        })
+        crate::spawn_entity_or(
+            cx,
+            || false,
+            async move |this, cx| match applied.await {
+                Ok(()) => true,
+                Err(e) => {
+                    this.update(cx, |u, cx| {
+                        u.state = State::Failed(e.to_string());
+                        cx.notify();
+                    })
+                    .ok();
+                    false
+                }
+            },
+        )
     }
 
     /// Installs the ready package and quits, for the new version to start.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         let applied = self.apply_ready(cx);
-        cx.spawn(async move |_, cx| {
+        crate::spawn(cx, async move |cx| {
             if applied.await {
                 cx.update(|cx| cx.quit());
             }

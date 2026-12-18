@@ -214,51 +214,55 @@ impl Scope {
         fetch_missing: bool,
     ) -> Task<Result<(MrComparison, Option<MergeRequest>)>> {
         let scope = self.clone();
-        cx.spawn(async move |cx| {
-            let mut head = mr.head_sha.clone();
-            if fetch_missing {
-                let read = ForgeRead::NeedsMrFetch {
-                    base: mr.base_sha.clone(),
-                    head: head.clone(),
-                };
-                let missing = cx
-                    .update(|cx| {
-                        scope.forge_read(cx, repo.clone(), read, |view| match view {
-                            ForgeView::NeedsMrFetch(missing) => Some(missing),
-                            _ => None,
+        crate::spawn_or(
+            cx,
+            || Err(Error::Cancelled),
+            async move |cx| {
+                let mut head = mr.head_sha.clone();
+                if fetch_missing {
+                    let read = ForgeRead::NeedsMrFetch {
+                        base: mr.base_sha.clone(),
+                        head: head.clone(),
+                    };
+                    let missing = cx
+                        .update(|cx| {
+                            scope.forge_read(cx, repo.clone(), read, |view| match view {
+                                ForgeView::NeedsMrFetch(missing) => Some(missing),
+                                _ => None,
+                            })
                         })
-                    })
-                    .await?;
-                if missing {
-                    let (tx, rx) = oneshot::channel();
-                    cx.update(|cx| {
-                        let call = Call::FetchMr {
-                            repo: repo.clone(),
-                            project: mr.target_project.clone(),
-                            number: mr.number,
-                        };
-                        let done = scope.edit(cx, call, |reply| match reply {
-                            Reply::MrFetched(head) => Ok(head),
-                            _ => Err(invalid()),
+                        .await?;
+                    if missing {
+                        let (tx, rx) = oneshot::channel();
+                        cx.update(|cx| {
+                            let call = Call::FetchMr {
+                                repo: repo.clone(),
+                                project: mr.target_project.clone(),
+                                number: mr.number,
+                            };
+                            let done = scope.edit(cx, call, |reply| match reply {
+                                Reply::MrFetched(head) => Ok(head),
+                                _ => Err(invalid()),
+                            });
+                            // The fetch can outlive the tab that started it.
+                            cx.spawn(async move |_| _ = tx.send(done.await)).detach();
                         });
-                        // The fetch can outlive the tab that started it.
-                        cx.spawn(async move |_| _ = tx.send(done.await)).detach();
-                    });
-                    head = rx.await.map_err(|_| Error::Cancelled)??;
+                        head = rx.await.map_err(|_| Error::Cancelled)??;
+                    }
                 }
-            }
-            cx.update(|cx| {
-                let read = ForgeRead::Comparison {
-                    mr: Box::new(mr),
-                    head,
-                };
-                scope.forge_read(cx, repo, read, |view| match view {
-                    ForgeView::Comparison(ready, reloaded) => Some((ready, reloaded)),
-                    _ => None,
+                cx.update(|cx| {
+                    let read = ForgeRead::Comparison {
+                        mr: Box::new(mr),
+                        head,
+                    };
+                    scope.forge_read(cx, repo, read, |view| match view {
+                        ForgeView::Comparison(ready, reloaded) => Some((ready, reloaded)),
+                        _ => None,
+                    })
                 })
-            })
-            .await
-        })
+                .await
+            },
+        )
     }
 }
 
@@ -397,16 +401,20 @@ pub(super) fn create(
     let done = blocking::run(cx, move || {
         api::create_mr_from(&core, &path, &input, &source)
     });
-    cx.spawn(async move |cx| {
-        let result = done.await;
-        cx.update(|cx| {
-            if let Ok(mr) = &result {
-                crate::hooks::mr_opened(&scope.workspace, &repo, mr, cx);
-            }
-            invalidate::publish(cx, &scope, [On::Mrs(repo)].into());
-        });
-        result.map(|mr| Reply::MrCreated(Box::new(mr)))
-    })
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| {
+                if let Ok(mr) = &result {
+                    crate::hooks::mr_opened(&scope.workspace, &repo, mr, cx);
+                }
+                invalidate::publish(cx, &scope, [On::Mrs(repo)].into());
+            });
+            result.map(|mr| Reply::MrCreated(Box::new(mr)))
+        },
+    )
 }
 
 pub(super) fn edit(
@@ -449,18 +457,22 @@ pub(super) fn edit(
             action,
         } => api::job_action(&core, &path, &project, id, action),
     });
-    cx.spawn(async move |cx| {
-        let result = done.await;
-        cx.update(|cx| {
-            if result.is_ok()
-                && let Some((project, number)) = merged
-            {
-                crate::hooks::mr_merged(&scope.workspace, &repo, &project, number, cx);
-            }
-            invalidate::publish(cx, &scope, [on].into());
-        });
-        result.map(|()| Reply::Written)
-    })
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| {
+                if result.is_ok()
+                    && let Some((project, number)) = merged
+                {
+                    crate::hooks::mr_merged(&scope.workspace, &repo, &project, number, cx);
+                }
+                invalidate::publish(cx, &scope, [on].into());
+            });
+            result.map(|()| Reply::Written)
+        },
+    )
 }
 
 pub(super) fn fetch(

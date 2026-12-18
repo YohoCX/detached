@@ -142,7 +142,7 @@ pub(super) fn sync_one_in(scope: Scope, kind: Kind, repo: String, cx: &mut App) 
 fn sync(scope: Scope, kind: Kind, repo: String, expected: Option<RepoStatus>, cx: &mut App) {
     let name = super::feedback_name(Workspace::get(cx), scope.id(), &repo).to_owned();
     let done = run(&scope, kind, repo.clone(), expected, cx);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let o = outcome(done.await);
         cx.update(|cx| {
             show_outcome(scope.id(), &repo, &o, cx);
@@ -197,7 +197,7 @@ fn sync_batch(
         );
         cx.notify();
     });
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let cx = &*cx;
         let on_done = |repo: &str, o: &Outcome| {
             cx.update(|cx| {
@@ -279,7 +279,7 @@ pub fn prune(repo: String, cx: &mut App) {
 pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
     let name = super::feedback_name(Workspace::get(cx), scope.id(), &repo).to_owned();
     let done = scope.sync(cx, repo, SyncOp::Prune);
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let pruned = done.await;
         cx.update(|cx| match pruned {
             Ok(_) => super::say(format!("{name}: pruned stale remote branches"), false, cx),
@@ -301,7 +301,7 @@ pub fn prune_repos(cx: &mut App) {
     if repos.is_empty() {
         return;
     }
-    cx.spawn(async move |cx| {
+    kernel::spawn(cx, async move |cx| {
         let cx = &*cx;
         let results = pool(repos, 4, |repo| {
             let done = cx.update(|cx| scope.sync(cx, repo.clone(), SyncOp::Prune));
@@ -401,13 +401,12 @@ pub(super) fn preview_batch(
         &["Pull", "Cancel"],
         cx,
     );
-    window
-        .spawn(cx, async move |cx| {
-            if matches!(prompt.await, Ok(0)) {
-                let _ = cx.update(|_, cx| sync_batch(scope, kind, repos, Some(expected), cx));
-            }
-        })
-        .detach();
+    crate::spawn_window(window, cx, async move |cx| {
+        if matches!(prompt.await, Ok(0)) {
+            let _ = cx.update(|_, cx| sync_batch(scope, kind, repos, Some(expected), cx));
+        }
+    })
+    .detach();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

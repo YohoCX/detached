@@ -29,7 +29,7 @@ pub(crate) fn init(cx: &mut App) {
             return;
         }
         let timer = (seconds > 0).then(|| {
-            cx.spawn(async move |cx| {
+            crate::spawn(cx, async move |cx| {
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_secs(seconds.into()))
@@ -90,7 +90,7 @@ fn tick(cx: &mut App) {
     if repos.is_empty() {
         return;
     }
-    let batch = cx.spawn(async move |cx| {
+    let batch = crate::spawn(cx, async move |cx| {
         stream::iter(repos)
             .map(|repo| {
                 let scope = &scope;

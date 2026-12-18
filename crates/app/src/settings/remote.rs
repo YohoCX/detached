@@ -137,7 +137,7 @@ impl RemotePage {
             let login = blocking::run(cx, crate::owner::service::starts_at_login);
             #[cfg(target_os = "macos")]
             let login = blocking::run(cx, crate::owner::launchd::starts_at_login);
-            cx.spawn(async move |this, cx| {
+            kernel::spawn_entity(cx, async move |this, cx| {
                 let result = login.await;
                 _ = this.update(cx, |this, cx| {
                     match result {
@@ -151,7 +151,7 @@ impl RemotePage {
         }
         let data_dir = core(cx).data_dir.clone();
         let load_key = blocking::run(cx, move || host_key_id(&data_dir));
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             if let Ok(id) = load_key.await {
                 _ = this.update(cx, |this, cx| {
                     this.local_host_id = Some(id);
@@ -196,7 +196,7 @@ impl RemotePage {
             self.was_online = true;
             // Ensure the host authority file is loaded for the local Settings view.
             let load = devices::local(cx, Command::List);
-            cx.spawn(async move |this, cx| {
+            kernel::spawn_entity(cx, async move |this, cx| {
                 if load.await.is_ok() {
                     _ = this.update(cx, |_, cx| cx.notify());
                 }

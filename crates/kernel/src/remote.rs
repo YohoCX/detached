@@ -266,7 +266,9 @@ impl Remote {
                 devices: None,
                 snapshot_gen: 0,
                 retry,
-                _follow: cx.spawn(async move |this, cx| follow(this, route, retries, cx).await),
+                _follow: crate::spawn_entity(cx, async move |this, cx| {
+                    follow(this, route, retries, cx).await
+                }),
             }
         });
         cx.global_mut::<Remotes>().0.insert(id, entity.downgrade());
@@ -306,27 +308,31 @@ impl Remote {
             return Task::ready(WriteOutcome::Refused(closed()));
         }
         let scope = self.scope.clone();
-        cx.spawn(async move |cx| {
-            let mut pipe = match within(cx, DIAL, scope.open()).await {
-                Ok(pipe) => pipe,
-                Err(error) => return WriteOutcome::Refused(error),
-            };
-            let request = Request::Devices {
-                version: Version::current(),
-                command,
-            };
-            let reply = within(cx, SILENCE, async {
-                pipe.send(&request).await?;
-                pipe.recv::<std::result::Result<devices::Reply, String>>()
-                    .await
-            })
-            .await;
-            match reply {
-                Ok(Ok(reply)) => WriteOutcome::Confirmed(reply),
-                Ok(Err(error)) => WriteOutcome::Refused(Error::Other(error)),
-                Err(_) => WriteOutcome::Unknown,
-            }
-        })
+        crate::spawn_or(
+            cx,
+            || WriteOutcome::Refused(closed()),
+            async move |cx| {
+                let mut pipe = match within(cx, DIAL, scope.open()).await {
+                    Ok(pipe) => pipe,
+                    Err(error) => return WriteOutcome::Refused(error),
+                };
+                let request = Request::Devices {
+                    version: Version::current(),
+                    command,
+                };
+                let reply = within(cx, SILENCE, async {
+                    pipe.send(&request).await?;
+                    pipe.recv::<std::result::Result<devices::Reply, String>>()
+                        .await
+                })
+                .await;
+                match reply {
+                    Ok(Ok(reply)) => WriteOutcome::Confirmed(reply),
+                    Ok(Err(error)) => WriteOutcome::Refused(Error::Other(error)),
+                    Err(_) => WriteOutcome::Unknown,
+                }
+            },
+        )
     }
 
     fn set_devices(&mut self, devices: Option<Devices>, cx: &mut Context<Self>) {
@@ -1180,7 +1186,7 @@ impl Drop for Subscription {
 pub fn wait_for_settings(revision: u64, cx: &mut App) -> Task<()> {
     let (mut notify, mut changed) = mpsc::channel(0);
     let observation = cx.observe_global::<Host>(move |_| _ = notify.try_send(()));
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let _observation = observation;
         let _ = within(cx, SILENCE, async {
             loop {
@@ -1877,7 +1883,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded();
         let endpoint = endpoint.to_owned();
         host.update(|cx| {
-            cx.spawn(async move |cx| {
+            crate::spawn(cx, async move |cx| {
                 while let Some(pipe) = rx.next().await {
                     let endpoint = endpoint.clone();
                     cx.update(|cx| crate::calls::serve(cx, pipe, endpoint))

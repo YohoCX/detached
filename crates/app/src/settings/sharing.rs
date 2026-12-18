@@ -155,7 +155,7 @@ impl Page {
         });
         cx.notify();
         let target = self.target.clone();
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = task.await.map_err(|e| e.to_string());
             this.update(cx, |this, cx| {
                 if this.target == target
@@ -198,7 +198,7 @@ impl Page {
         let data = self.data.as_ref().map(|i| i.resource().clone());
         self.busy = true;
         self.error = None;
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             if let Some(data) = data {
                 data.update(cx, |data, cx| data.refresh(cx));

@@ -250,13 +250,17 @@ pub(super) fn save(
         };
         Ok((file, repo, result))
     });
-    cx.spawn(async move |cx| {
-        let (file, repo, result) = write.await?;
-        if matches!(result, diff::TextWrite::Saved(_)) {
-            cx.update(|cx| invalidate::saved_file(cx, &scope, &file, repo.as_deref()));
-        }
-        Ok(Reply::FileSaved(result))
-    })
+    crate::spawn_or(
+        cx,
+        || Err(super::closed()),
+        async move |cx| {
+            let (file, repo, result) = write.await?;
+            if matches!(result, diff::TextWrite::Saved(_)) {
+                cx.update(|cx| invalidate::saved_file(cx, &scope, &file, repo.as_deref()));
+            }
+            Ok(Reply::FileSaved(result))
+        },
+    )
 }
 
 pub(super) fn edit_settings(edit: FileSettingsEdit, cx: &App) -> Task<Result<Reply>> {

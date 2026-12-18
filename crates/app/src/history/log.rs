@@ -661,7 +661,7 @@ impl Log {
 
     fn browse(&mut self, repo: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
         let url = self.scope.commit_url(cx, repo.into(), sha.into());
-        cx.spawn(async move |_, cx| {
+        kernel::spawn(cx, async move |cx| {
             let url = url.await;
             cx.update(|cx| match url {
                 Ok(Some(url)) => cx.open_url(&url),
@@ -694,7 +694,7 @@ impl Log {
                 checkout,
             },
         );
-        cx.spawn(async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let made = made.await.and_then(|reply| match reply {
                 BranchResult::Created(checkout) => Ok(checkout),
                 _ => Err(Error::Other("Invalid branch creation result".into())),

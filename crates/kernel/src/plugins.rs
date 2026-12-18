@@ -618,21 +618,25 @@ pub(crate) fn change(
             })
         }
     };
-    cx.spawn(async move |cx| {
-        let reply = task.await;
-        let dirs = plugins::dev_dirs(&core);
-        cx.update(|cx| {
-            sync_dev_dirs(dirs, cx);
-            if reply.is_ok() {
-                if let Some((scope, id)) = stop {
-                    stop_plugin_schedules(&scope, &id, cx);
+    crate::spawn_or(
+        cx,
+        || Err(crate::calls::closed()),
+        async move |cx| {
+            let reply = task.await;
+            let dirs = plugins::dev_dirs(&core);
+            cx.update(|cx| {
+                sync_dev_dirs(dirs, cx);
+                if reply.is_ok() {
+                    if let Some((scope, id)) = stop {
+                        stop_plugin_schedules(&scope, &id, cx);
+                    }
+                    sync_schedules(true, cx);
+                    resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
                 }
-                sync_schedules(true, cx);
-                resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
-            }
-        });
-        reply
-    })
+            });
+            reply
+        },
+    )
 }
 
 fn retain_hosted(core: &AppState, ptys: &Ptys, runs: &mut Vec<HostedRun>) {
@@ -775,7 +779,7 @@ fn sync_schedules(force: bool, cx: &mut App) {
     let core = crate::core(cx).clone();
     let active_ws = Workspace::get(cx).local_id().workspace.clone();
     let load = blocking::run(cx, move || collect_schedules(&core, &active_ws));
-    let task = cx.spawn(async move |cx| {
+    let task = crate::spawn(cx, async move |cx| {
         let desired = load.await;
         cx.update(|cx| apply_schedules(generation, desired, cx));
     });
@@ -890,7 +894,7 @@ fn apply_schedules(generation: u64, desired: HashMap<ScheduleKey, DesiredSchedul
         let every = want.every;
         let tick_key = key.clone();
         let first = cx.background_executor().timer(every);
-        let timer = cx.spawn(async move |cx| {
+        let timer = crate::spawn(cx, async move |cx| {
             first.await;
             loop {
                 let keep = cx.update(|cx| trigger_schedule(&tick_key, cx));
@@ -976,7 +980,7 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
     }
     let key = key.clone();
     // Detach so run_op_in always removes its Activity op even when cancelled.
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let result = task.await;
         cx.update(|cx| {
             if cx.has_global::<Schedules>() {
@@ -1082,15 +1086,19 @@ pub fn add_dev_local(cx: &mut App, scope: plugins::Scope, dir: PathBuf) -> Task<
         let dirs = plugins::dev_dirs(&core);
         Ok((plugin, dirs))
     });
-    cx.spawn(async move |cx| {
-        let (plugin, dirs) = run.await?;
-        cx.update(|cx| {
-            sync_dev_dirs(dirs, cx);
-            sync_schedules(true, cx);
-            resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
-        });
-        Ok(plugin)
-    })
+    crate::spawn_or(
+        cx,
+        || Err(crate::calls::closed()),
+        async move |cx| {
+            let (plugin, dirs) = run.await?;
+            cx.update(|cx| {
+                sync_dev_dirs(dirs, cx);
+                sync_schedules(true, cx);
+                resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+            });
+            Ok(plugin)
+        },
+    )
 }
 
 pub(crate) fn dev_changed(cx: &mut App, dirs: BTreeSet<String>) {
