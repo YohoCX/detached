@@ -17,7 +17,8 @@ scope it captured, so local and host workspaces share one path.
 
 - `repos::checkout(cx, repo, target)` checks out in the active scope and shows its notice;
   `checkout_in(cx, scope, repo, target)` uses a scope the caller captured.
-- `repos::add_folders(window, cx)` opens the native picker locally, the host folder sheet on a host.
+- `repos::add_folder_menu()` and `repos::add_folder_items(menu)` build the writable / knowledge-base
+  folder menu, opening the native picker locally or the host folder sheet on a host.
 - `sync::sync_one`, `sync_repos`, `prune` and `pull(scope, repo, expected, cx)` run fetch, pull and prune.
 - `branches::open(intent, cx)` opens the branches popup.
 

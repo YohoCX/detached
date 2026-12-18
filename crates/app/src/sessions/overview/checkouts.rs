@@ -108,6 +108,22 @@ impl Overview {
                 }
             })
             .collect();
+        let listing = listing_note(cx);
+        let action = (focuses.is_empty() && listing.is_none()).then(|| {
+            repos::add_folder_menu()
+                .button(
+                    "overview.addFolder.menu",
+                    button(
+                        ui::primary_button("overview.addFolder", "Add folder", cx)
+                            .gap(space::XS)
+                            .child(Icon::Down.size(theme::control::CHEVRON)),
+                        "Add folder",
+                    ),
+                    window,
+                    cx,
+                )
+                .flex_none()
+        });
         let workspace = Workspace::get(cx);
         let activity = Activity::global(cx);
         let ops: Vec<_> = activity.read(cx).ops_in(workspace.scope().id()).collect();
@@ -142,14 +158,6 @@ impl Overview {
         let compact = self.checkout_compact;
         let this = cx.weak_entity();
         let t = theme(cx);
-        let listing = listing_note(cx);
-        let action = (empty && listing.is_none()).then(|| {
-            button(
-                ui::primary_button("overview.addFolder", "Add a folder…", cx),
-                "Add a folder",
-            )
-            .on_hint_click(|_, window, cx| repos::add_folders(window, cx))
-        });
         let mut summary = Vec::new();
         let mut seen = HashSet::new();
         let mut checked = 0;
