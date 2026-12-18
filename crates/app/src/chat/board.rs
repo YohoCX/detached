@@ -465,9 +465,9 @@ pub fn cards(scope: &ScopeId, workset: &str, cx: &App) -> Vec<Card> {
             };
             let step = c.state.stage.map_or_else(
                 || "Preparing".into(),
-                |s| {
-                    let (done, all) = c.state.reported(s);
-                    format!("{s:?} {done}/{all}")
+                |s| match crate::council::live::stage_counts(c, s) {
+                    (_, 0) => format!("{s:?}"),
+                    (done, all) => format!("{s:?} {done}/{all}"),
                 },
             );
             let conductor = c

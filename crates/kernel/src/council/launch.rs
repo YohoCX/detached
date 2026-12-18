@@ -97,20 +97,26 @@ fn same(
         && same_of(&w.subject.of, &subject.of)
 }
 
-/// Newest healthy live run matching `w`, attaching `asker` and wake when still running.
+/// Newest healthy live run matching `w`, attaching `asker` and wake when still running; errors on
+/// a matching run paused for the owner so retries do not spawn a duplicate.
 fn reuse_live(
     cx: &mut App,
     w: &Want<'_>,
     task: &str,
     asker: Option<&String>,
-) -> Option<(String, Option<String>)> {
-    let p = live::owners(cx)
+) -> Result<Option<(String, Option<String>)>, String> {
+    let Some(p) = live::owners(cx)
         .iter()
         .rev()
         .find(|p| {
             let p = p.read(cx);
-            let healthy = !p.is_cancelled()
-                && !p.paused_for_owner()
+            if p.is_cancelled() || p.repo != w.start.repo || p.task != task {
+                return false;
+            }
+            let paused = p.paused_for_owner()
+                && matches!(p.phase, Phase::Preparing | Phase::Running)
+                && p.state.ended.is_none();
+            let healthy = !paused
                 && !degraded(&p.state)
                 && !p.live.iter().any(|l| l.status == LiveStatus::Degraded)
                 && match p.phase {
@@ -118,7 +124,7 @@ fn reuse_live(
                     Phase::Preparing | Phase::Running => p.state.ended.is_none(),
                     Phase::Ending | Phase::Failed(_) => false,
                 };
-            if !healthy || p.repo != w.start.repo || p.task != task {
+            if !paused && !healthy {
                 return false;
             }
             let (subject, seats) = match &p.state.started {
@@ -139,8 +145,19 @@ fn reuse_live(
                 p.start.ask.as_ref(),
                 subject,
             )
-        })?
-        .clone();
+        })
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    if p.read(cx).paused_for_owner() {
+        let p = p.read(cx);
+        let reason = p.state.paused.as_deref().unwrap_or("");
+        return Err(format!(
+            "Council {} is paused, waiting for owner to resume ({reason}).",
+            p.run
+        ));
+    }
     let ended = p.read(cx).phase == Phase::Ended;
     if let Some(a) = asker {
         p.update(cx, |p, cx| p.add_asker(a.clone(), cx));
@@ -150,7 +167,7 @@ fn reuse_live(
     }
     let p = p.read(cx);
     let summary = ended.then(|| live::summary(&p.run, &p.title(), &p.state, None, true));
-    Some((p.run.clone(), summary))
+    Ok(Some((p.run.clone(), summary)))
 }
 
 fn reused_reply(s: &Start, id: String, result: Option<String>, is_live: bool) -> Value {
@@ -235,7 +252,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
                 subject: &pv.subject,
                 seats: &seats,
             };
-            Ok::<_, String>(reuse_live(cx, &want, &task, sid.as_ref()))
+            reuse_live(cx, &want, &task, sid.as_ref())
         })? {
             return Ok(reused_reply(&s, id, result, true));
         }
@@ -314,7 +331,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
                 subject: &pv.subject,
                 seats: &seats,
             };
-            if let Some((id, result)) = reuse_live(cx, &want, &task, sid.as_ref()) {
+            if let Some((id, result)) = reuse_live(cx, &want, &task, sid.as_ref())? {
                 return Ok(reused_reply(&s, id, result, true));
             }
             let p = live::start_in(scope.clone(), s, cx);
