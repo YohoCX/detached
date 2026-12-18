@@ -1,6 +1,6 @@
 //! Token, cost, duration and limit-share aggregation over saved turn records.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
@@ -21,10 +21,13 @@ use crate::store::{self, RepoStore};
 /// Settings block for per-model token prices.
 pub const BLOCK: &str = "usage";
 
+/// Date of the official provider price lists in `BUILTIN_PRICES`.
+pub const BUILTIN_PRICES_AS_OF: &str = "2026-12-18";
+
 const DAY_MS: i64 = 86_400_000;
 
-/// USD per million tokens, set by the user in Settings.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// USD per million tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ModelPrice {
     pub input: f64,
@@ -33,21 +36,197 @@ pub struct ModelPrice {
     pub cache_write: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuiltinPrice {
+    pub id: &'static str,
+    pub base: ModelPrice,
+    /// Optional long-context tier: `(prompt_tokens_threshold, price)` applied when prompt > threshold.
+    pub long: Option<(u64, ModelPrice)>,
+}
+
+impl BuiltinPrice {
+    pub const fn price_for_prompt(&self, prompt_tokens: Option<u64>) -> ModelPrice {
+        match (prompt_tokens, self.long) {
+            (Some(tokens), Some((limit, long))) if tokens > limit => long,
+            _ => self.base,
+        }
+    }
+}
+
+const fn mp(input: f64, output: f64, cache_read: f64, cache_write: f64) -> ModelPrice {
+    ModelPrice {
+        input,
+        output,
+        cache_read,
+        cache_write,
+    }
+}
+
+const fn flat(
+    id: &'static str,
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    cache_write: f64,
+) -> BuiltinPrice {
+    BuiltinPrice {
+        id,
+        base: mp(input, output, cache_read, cache_write),
+        long: None,
+    }
+}
+
+const fn tiered(id: &'static str, base: ModelPrice, limit: u64, long: ModelPrice) -> BuiltinPrice {
+    BuiltinPrice {
+        id,
+        base,
+        long: Some((limit, long)),
+    }
+}
+
+/// Built-in model rates (USD per 1M tokens) as of `BUILTIN_PRICES_AS_OF`.
+pub const BUILTIN_PRICES: &[BuiltinPrice] = &[
+    flat("claude-fable-5-2", 8.0, 40.0, 0.20, 10.0),
+    flat("claude-mythos-5-2", 8.0, 40.0, 0.20, 10.0),
+    flat("claude-fable-5-1", 10.0, 50.0, 0.25, 12.50),
+    flat("claude-mythos-5-1", 10.0, 50.0, 0.25, 12.50),
+    flat("claude-fable-5", 10.0, 50.0, 1.0, 12.50),
+    flat("claude-opus-5-5", 4.0, 20.0, 0.20, 5.0),
+    flat("claude-opus-5", 5.0, 25.0, 0.50, 6.25),
+    flat("claude-opus-4-8", 5.0, 25.0, 0.50, 6.25),
+    flat("claude-opus-4-7", 5.0, 25.0, 0.50, 6.25),
+    flat("claude-opus-4-6", 5.0, 25.0, 0.50, 6.25),
+    flat("claude-opus-4-5", 5.0, 25.0, 0.50, 6.25),
+    flat("claude-sonnet-5-5", 2.0, 10.0, 0.10, 2.50),
+    flat("claude-sonnet-5", 2.0, 10.0, 0.20, 2.50),
+    flat("claude-sonnet-4-6", 3.0, 15.0, 0.30, 3.75),
+    tiered(
+        "claude-haiku-5-5",
+        mp(0.10, 0.50, 0.01, 0.125),
+        100_000,
+        mp(0.50, 2.50, 0.05, 0.625),
+    ),
+    flat("claude-haiku-4-5", 1.0, 5.0, 0.10, 1.25),
+    flat("gpt-6.3-astra", 8.0, 40.0, 0.40, 0.0),
+    tiered(
+        "gpt-6.2-astra",
+        mp(8.0, 40.0, 0.40, 0.0),
+        272_000,
+        mp(16.0, 60.0, 0.80, 0.0),
+    ),
+    tiered(
+        "gpt-6.2-sol",
+        mp(2.0, 10.0, 0.10, 0.0),
+        272_000,
+        mp(4.0, 15.0, 0.20, 0.0),
+    ),
+    tiered(
+        "gpt-5.6-sol",
+        mp(5.0, 30.0, 0.50, 0.0),
+        272_000,
+        mp(10.0, 45.0, 1.00, 0.0),
+    ),
+    flat("gpt-5.3-codex", 1.75, 14.0, 0.175, 0.0),
+    flat("gemini-4-carbon", 4.0, 20.0, 0.20, 0.0),
+    flat("gemini-4-neon", 3.0, 15.0, 0.15, 0.0),
+    flat("gemini-4-hydrogen", 1.50, 7.50, 0.075, 0.0),
+];
+
+pub fn lookup_builtin(model: &str) -> Option<&'static BuiltinPrice> {
+    let mut s = model.trim().to_ascii_lowercase();
+    if s.is_empty() || s.starts_with('<') {
+        return None;
+    }
+    if s.ends_with(']')
+        && let Some(i) = s.rfind('[')
+    {
+        s.truncate(i);
+        let len = s.trim_end().len();
+        s.truncate(len);
+    }
+    let mut cur = s.as_str();
+    loop {
+        if let Some(found) = find_builtin_exact(cur) {
+            return Some(found);
+        }
+        cur = strip_model_suffix(cur)?;
+    }
+}
+
+fn find_builtin_exact(id: &str) -> Option<&'static BuiltinPrice> {
+    let canonical = match id {
+        "opus" => "claude-opus-5-5",
+        "sonnet" => "claude-sonnet-5-5",
+        "haiku" => "claude-haiku-5-5",
+        "fable" => "claude-fable-5-2",
+        "mythos" => "claude-mythos-5-2",
+        _ => id,
+    };
+    BUILTIN_PRICES.iter().find(|p| p.id == canonical)
+}
+
+fn strip_model_suffix(s: &str) -> Option<&str> {
+    for suffix in ["-high", "-low", "-medium", "-xhigh"] {
+        if let Some(head) = s.strip_suffix(suffix) {
+            return Some(head);
+        }
+    }
+    if let Some((head, tail)) = s.rsplit_once('-')
+        && tail.len() == 8
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(head);
+    }
+    let b = s.as_bytes();
+    if b.len() > 11
+        && b[b.len() - 11] == b'-'
+        && b[b.len() - 6] == b'-'
+        && b[b.len() - 3] == b'-'
+        && b[b.len() - 10..b.len() - 6].iter().all(u8::is_ascii_digit)
+        && b[b.len() - 5..b.len() - 3].iter().all(u8::is_ascii_digit)
+        && b[b.len() - 2..].iter().all(u8::is_ascii_digit)
+    {
+        return Some(&s[..s.len() - 11]);
+    }
+    None
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Pricing {
-    /// Model id -> USD per million tokens. Empty by default; never invent prices.
+    /// User overrides: model id -> USD per million tokens. Overrides win over `BUILTIN_PRICES`.
     pub models: BTreeMap<String, ModelPrice>,
 }
 
 impl Pricing {
+    pub fn price_for(&self, model: &str, prompt_tokens: Option<u64>) -> Option<ModelPrice> {
+        if let Some(&price) = self.models.get(model) {
+            return Some(price);
+        }
+        lookup_builtin(model).map(|b| b.price_for_prompt(prompt_tokens))
+    }
+
     pub fn estimate(&self, metrics: &Metrics) -> Option<f64> {
+        // TurnRecord metrics sum tokens across all requests in a turn, so apply the base tier.
+        self.estimate_with_prompt(metrics, None)
+    }
+
+    pub fn estimate_request(&self, metrics: &Metrics) -> Option<f64> {
+        let prompt = metrics
+            .tokens
+            .map_or(0, |(i, _)| i)
+            .saturating_add(metrics.cache_read.unwrap_or(0))
+            .saturating_add(metrics.cache_write.unwrap_or(0));
+        self.estimate_with_prompt(metrics, Some(prompt))
+    }
+
+    fn estimate_with_prompt(&self, metrics: &Metrics, prompt: Option<u64>) -> Option<f64> {
         let model = metrics.model.as_deref()?;
-        let price = self.models.get(model)?;
         if metrics.tokens.is_none() && metrics.cache_read.is_none() && metrics.cache_write.is_none()
         {
             return None;
         }
+        let price = self.price_for(model, prompt)?;
         let (input, output) = metrics.tokens.unwrap_or_default();
         let cache_read = metrics.cache_read.unwrap_or(0);
         let cache_write = metrics.cache_write.unwrap_or(0);
@@ -176,8 +355,7 @@ impl Totals {
         self.duration_ms = self.duration_ms.saturating_add(record.metrics.duration_ms);
         if let Some(c) = record.cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.reported_cost = Some(self.reported_cost.unwrap_or(0.0) + c);
-        }
-        if let Some(c) = estimated.filter(|c| c.is_finite() && *c >= 0.0) {
+        } else if let Some(c) = estimated.filter(|c| c.is_finite() && *c >= 0.0) {
             self.estimated_cost = Some(self.estimated_cost.unwrap_or(0.0) + c);
         }
         for share in &record.metrics.limit_share {
@@ -403,6 +581,20 @@ pub fn provider_label(id: &str) -> String {
         .map_or_else(|| id.to_owned(), |p| p.name.to_owned())
 }
 
+pub fn seen_models(core: &AppState) -> Result<Vec<String>> {
+    let mut models = BTreeSet::new();
+    for src in sources(core)? {
+        let mut records = Vec::new();
+        core.usage.read_dir(&src.turns_dir, &mut records)?;
+        for rec in records {
+            if let Some(m) = rec.metrics.model.filter(|m| !m.trim().is_empty()) {
+                models.insert(m);
+            }
+        }
+    }
+    Ok(models.into_iter().collect())
+}
+
 pub fn report(core: &AppState, period: Period) -> Result<Report> {
     report_at(core, period, crate::os::now_ms() as i64)
 }
@@ -432,7 +624,11 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
             if !seen_turns.insert(rec.id.clone()) {
                 continue;
             }
-            let est = pricing.estimate(&rec.metrics);
+            let est = if rec.cost.is_some_and(|c| c.is_finite() && c >= 0.0) {
+                None
+            } else {
+                pricing.estimate(&rec.metrics)
+            };
             report.totals.add(&rec, est);
             providers
                 .entry(rec.provider.clone())
@@ -755,11 +951,11 @@ mod tests {
     }
 
     #[test]
-    fn costs_separate_reported_estimated_and_missing_without_inventing_prices() {
+    fn costs_separate_reported_estimated_and_unpriced_models() {
         let sb = Sandbox::new();
         let store = Store::open_global(&sb.state).unwrap();
         let at = 1_765_000_000_000i64;
-        // Reported cost only (no price configured for this model)
+        // Reported cost only (no built-in price for this model)
         store
             .save_turn(&turn(
                 "r1",
@@ -771,7 +967,7 @@ mod tests {
                 Some(1.25),
             ))
             .unwrap();
-        // Estimated cost only (user sets price for this model)
+        // Estimated cost only (user sets override for unknown model)
         let mut r2 = turn(
             "r2",
             "codex",
@@ -797,7 +993,7 @@ mod tests {
             ))
             .unwrap();
 
-        // Empty pricing by default -> never invents estimated costs.
+        // Unknown models stay unpriced until configured.
         let before = report_at(&sb.state, Period::All, at).unwrap();
         assert_eq!(before.totals.reported_cost, Some(1.25));
         assert_eq!(before.totals.estimated_cost, None);
@@ -905,5 +1101,197 @@ mod tests {
         let repo_srcs: Vec<_> = srcs.iter().filter(|s| !s.repo_key.is_empty()).collect();
         assert_eq!(repo_srcs.len(), 1);
         assert_eq!(repo_srcs[0].repo_label, "alpha");
+    }
+
+    #[test]
+    fn builtin_matching_handles_exact_aliases_suffixes_and_unknown() {
+        // Exact ids, including fable-5's $1 cache read vs fable-5-1's $0.25.
+        assert_eq!(
+            lookup_builtin("claude-fable-5").unwrap().base.cache_read,
+            1.0
+        );
+        assert_eq!(
+            lookup_builtin("claude-fable-5-1").unwrap().base.cache_read,
+            0.25
+        );
+        assert_eq!(lookup_builtin("gpt-5.3-codex").unwrap().base.input, 1.75);
+        assert_eq!(
+            lookup_builtin("gemini-4-hydrogen").unwrap().base.output,
+            7.5
+        );
+
+        // CLI aliases.
+        for (alias, want) in [
+            ("opus", "claude-opus-5-5"),
+            ("sonnet", "claude-sonnet-5-5"),
+            ("haiku", "claude-haiku-5-5"),
+            ("fable", "claude-fable-5-2"),
+            ("mythos", "claude-mythos-5-2"),
+            ("OPUS", "claude-opus-5-5"),
+        ] {
+            assert_eq!(lookup_builtin(alias).map(|b| b.id), Some(want), "{alias}");
+        }
+
+        // Dated, [1m] context, and effort suffixes.
+        for (raw, want) in [
+            ("claude-opus-5-5-20261101", "claude-opus-5-5"),
+            ("claude-opus-5-5[1m]", "claude-opus-5-5"),
+            ("claude-opus-5-5-20261101[1m]", "claude-opus-5-5"),
+            ("opus[1m]", "claude-opus-5-5"),
+            ("claude-sonnet-4-6 [1m]", "claude-sonnet-4-6"),
+            ("gemini-4-neon-high", "gemini-4-neon"),
+            ("gemini-4-neon-low", "gemini-4-neon"),
+            ("gemini-4-neon-medium", "gemini-4-neon"),
+            ("gpt-5.3-codex-2026-01-15", "gpt-5.3-codex"),
+        ] {
+            assert_eq!(lookup_builtin(raw).map(|b| b.id), Some(want), "{raw}");
+        }
+
+        // Synthetic and unknown stay unpriced.
+        for unknown in ["", "<synthetic>", "codex-auto-review", "unknown-model"] {
+            assert!(lookup_builtin(unknown).is_none(), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn builtin_tiers_switch_on_request_prompt_while_turn_estimate_uses_base() {
+        let pricing = Pricing::default();
+        let req =
+            |model: &str, input: u64, output: u64, cache_read: u64, cache_write: u64| Metrics {
+                model: Some(model.into()),
+                tokens: Some((input, output)),
+                cache_read: Some(cache_read),
+                cache_write: Some(cache_write),
+                duration_ms: 0,
+                limit_share: vec![],
+            };
+
+        // claude-haiku-5-5: threshold at 100k total prompt (input + cache_read + cache_write).
+        let at_limit = req("claude-haiku-5-5", 40_000, 10_000, 50_000, 10_000); // 100k
+        let over_limit = req("claude-haiku-5-5", 40_001, 10_000, 50_000, 10_000); // 100,001
+        let c_base = pricing.estimate_request(&at_limit).unwrap();
+        let c_long = pricing.estimate_request(&over_limit).unwrap();
+        // Base: (40k*0.1 + 10k*0.5 + 50k*0.01 + 10k*0.125) / 1M = 0.01075
+        assert!((c_base - 0.01075).abs() < 1e-9, "got {c_base}");
+        // Long: 5x base on 40_001 input = (40001*0.5 + 10000*2.5 + 50000*0.05 + 10000*0.625) / 1M = 0.0537505
+        assert!((c_long - 0.0537505).abs() < 1e-9, "got {c_long}");
+        // Turn-level estimate uses base tier even when cumulative prompt exceeds 100k.
+        let c_turn = pricing.estimate(&over_limit).unwrap();
+        let want_turn =
+            (40_001.0 * 0.10 + 10_000.0 * 0.50 + 50_000.0 * 0.01 + 10_000.0 * 0.125) / 1_000_000.0;
+        assert!((c_turn - want_turn).abs() < 1e-9, "got {c_turn}");
+
+        // 272k tiered GPT models vs gpt-6.3-astra (flat).
+        let sol_base = pricing
+            .estimate_request(&req("gpt-6.2-sol", 272_000, 0, 0, 0))
+            .unwrap();
+        let sol_long = pricing
+            .estimate_request(&req("gpt-6.2-sol", 272_001, 0, 0, 0))
+            .unwrap();
+        assert!((sol_base - 0.544).abs() < 1e-9);
+        assert!((sol_long - 272_001.0 * 4.0 / 1_000_000.0).abs() < 1e-9);
+
+        assert_eq!(
+            pricing
+                .price_for("gpt-6.2-astra", Some(272_001))
+                .unwrap()
+                .input,
+            16.0
+        );
+        assert_eq!(
+            pricing
+                .price_for("gpt-5.6-sol", Some(272_001))
+                .unwrap()
+                .output,
+            45.0
+        );
+        assert_eq!(
+            pricing
+                .price_for("gpt-6.3-astra", Some(500_000))
+                .unwrap()
+                .input,
+            8.0
+        );
+    }
+
+    #[test]
+    fn reported_cost_wins_over_estimate_and_override_wins_over_builtin() {
+        let sb = Sandbox::new();
+        let store = Store::open_global(&sb.state).unwrap();
+        let at = 1_765_000_000_000i64;
+
+        // Reported cost present on a built-in model -> only reported_cost is recorded.
+        store
+            .save_turn(&turn(
+                "rep",
+                "claude",
+                TurnKind::Chat,
+                Some("claude-opus-5-5"),
+                at,
+                Some((1_000_000, 0)),
+                Some(1.50),
+            ))
+            .unwrap();
+        // No reported cost on a built-in model -> estimated from built-in ($2 in + $10 out).
+        store
+            .save_turn(&turn(
+                "est",
+                "codex",
+                TurnKind::Chat,
+                Some("gpt-6.2-sol"),
+                at,
+                Some((1_000_000, 1_000_000)),
+                None,
+            ))
+            .unwrap();
+        // Synthetic stays unpriced.
+        store
+            .save_turn(&turn(
+                "syn",
+                "claude",
+                TurnKind::Chat,
+                Some("<synthetic>"),
+                at,
+                Some((1_000_000, 0)),
+                None,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            seen_models(&sb.state).unwrap(),
+            vec!["<synthetic>", "claude-opus-5-5", "gpt-6.2-sol"]
+        );
+
+        let before = report_at(&sb.state, Period::All, at).unwrap();
+        assert_eq!(before.totals.reported_cost, Some(1.50));
+        assert!((before.totals.estimated_cost.unwrap() - 12.0).abs() < 1e-9);
+        let opus_row = before
+            .by_model
+            .iter()
+            .find(|r| r.key == "claude-opus-5-5")
+            .unwrap();
+        assert_eq!(opus_row.totals.reported_cost, Some(1.50));
+        assert_eq!(opus_row.totals.estimated_cost, None);
+        let syn_row = before
+            .by_model
+            .iter()
+            .find(|r| r.key == "<synthetic>")
+            .unwrap();
+        assert_eq!(syn_row.totals.reported_cost, None);
+        assert_eq!(syn_row.totals.estimated_cost, None);
+
+        // User override beats built-in table, while reported cost still wins on the Claude turn.
+        let mut pricing = Pricing::default();
+        pricing
+            .models
+            .insert("gpt-6.2-sol".into(), mp(20.0, 30.0, 0.0, 0.0));
+        pricing
+            .models
+            .insert("claude-opus-5-5".into(), mp(99.0, 99.0, 0.0, 0.0));
+        sb.state.set_usage_pricing(pricing).unwrap();
+
+        let after = report_at(&sb.state, Period::All, at).unwrap();
+        assert_eq!(after.totals.reported_cost, Some(1.50));
+        assert!((after.totals.estimated_cost.unwrap() - 50.0).abs() < 1e-9);
     }
 }

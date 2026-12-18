@@ -60,7 +60,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 crate::tour::Step {
                     target: "usage.price.add",
                     title: "Per-model pricing",
-                    body: "Add USD per million token rates per model in Settings › Usage to estimate costs alongside provider-reported totals.",
+                    body: "Built-in model prices estimate costs automatically. Override any seen model's USD per million token rates in Settings › Usage.",
                     chord: None,
                     prepare: Some(|w, cx| crate::tour::prepare_settings("usage", w, cx)),
                 },
