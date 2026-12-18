@@ -118,8 +118,17 @@ impl Forge {
         lock(&self.state).jira = seed;
     }
 
+    /// Replaces the data once no request is between being counted and being answered, so one
+    /// counted before the reset never answers from the new seed.
     pub fn reset(&self, seed: Seed) {
-        lock(&self.state).reset(seed);
+        loop {
+            let mut s = lock(&self.state);
+            if s.answering == 0 {
+                return s.reset(seed);
+            }
+            drop(s);
+            std::thread::yield_now();
+        }
     }
 
     pub fn requests(&self) -> Vec<Request> {
@@ -212,6 +221,8 @@ pub(crate) struct State {
     /// By project index and issue number.
     pub issue_meta: BTreeMap<(usize, u64), mrs::IssueMeta>,
     pub jira: JiraSeed,
+    /// Requests counted and still waiting out `delay` before their answer.
+    answering: usize,
 }
 
 impl State {
@@ -293,10 +304,12 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
             method: req.method.clone(),
             path: path.clone(),
         });
+        s.answering += 1;
         let delay = Duration::from_millis(s.delay);
         drop(s);
         thread::sleep(delay);
         let mut s = lock(state);
+        s.answering -= 1;
         if !jira::check_auth(&s.jira, cloud, req) {
             return Reply::json(401, json!({ "errorMessages": ["Unauthorized"] }));
         }
@@ -324,10 +337,12 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         method: req.method.clone(),
         path: path.clone(),
     });
+    s.answering += 1;
     let delay = Duration::from_millis(s.delay);
     drop(s);
     thread::sleep(delay);
     let mut s = lock(state);
+    s.answering -= 1;
     if gh.is_some() && req.header("authorization") != Some("Bearer ghe-token") {
         return Reply::json(401, json!({ "message": "Bad credentials" }));
     }
