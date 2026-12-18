@@ -1294,3 +1294,125 @@ fn wiki_table_renders_and_comment_dates_parse_offsets_without_1970(cx: &mut Test
         assert!(!joined.contains("1970"), "{joined}");
     });
 }
+
+#[gpui_kit::test]
+fn jira_detail_ordered_actions_people_block_and_authenticated_avatars(cx: &mut TestAppContext) {
+    let forge = Forge::start().unwrap();
+    let cloud_url = forge.jira_cloud();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    seed.issues[0]
+        .user_fields
+        .push(detached_forge_fake::JiraUserFieldSeed {
+            id: "customfield_10201".into(),
+            name: "Reviewer".into(),
+            users: vec!["Bob Rev".into(), "Missing".into()],
+        });
+    forge.seed_jira(seed);
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "app");
+        jira::save_account(
+            &sb.state,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: cloud_url.clone(),
+                email: "dev@example.com".into(),
+                label: "Work Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let cx = &mut app;
+
+    // Open the Board detail drawer (420px normal width) for DET-101.
+    cx.update(|w, cx| actions::dispatch(w, cx, "panel.jira"));
+    wait_until(cx, |cx| cx.find("jira.mode").is_some());
+    cx.update(|w, cx| w.within("jira.mode").click(1usize, cx));
+    wait_until(cx, |cx| cx.find("jira.board.card.DET-101").is_some());
+    cx.click("jira.board.card.DET-101");
+    settle(cx);
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        label(cx, "jira.detail.key").as_deref() == Some("DET-101")
+    });
+
+    // Open in browser sits in the header row; the four actions stay ordered on a single row.
+    let key_b = cx.find("jira.detail.key").unwrap().bounds();
+    let open_b = cx.find("jira.openBrowser").unwrap().bounds();
+    assert!(
+        open_b.origin.x > key_b.origin.x,
+        "openBrowser should sit right of key: {key_b:?} vs {open_b:?}"
+    );
+    assert!(
+        (f32::from(open_b.center().y) - f32::from(key_b.center().y)).abs() < 12.0,
+        "openBrowser should sit in the header row: {key_b:?} vs {open_b:?}"
+    );
+
+    let ask = cx.find("jira.askAgent").unwrap().bounds();
+    let branch = cx.find("jira.createBranch").unwrap().bounds();
+    let session = cx.find("jira.newSession").unwrap().bounds();
+    let mission = cx.find("jira.startMission").unwrap().bounds();
+    let detail_b = cx.find("jira.board.detail").unwrap().bounds();
+    assert!(
+        ask.origin.x < branch.origin.x
+            && branch.origin.x < session.origin.x
+            && session.origin.x < mission.origin.x,
+        "actions must stay ordered primary-first: {ask:?}, {branch:?}, {session:?}, {mission:?}"
+    );
+    for b in [branch, session, mission] {
+        assert!(
+            (f32::from(b.origin.y) - f32::from(ask.origin.y)).abs() < 2.0,
+            "actions must not wrap into a second row at normal width: {ask:?} vs {b:?}"
+        );
+    }
+    assert!(
+        mission.right() <= detail_b.right(),
+        "actions must fit inside detail drawer: {mission:?} vs {detail_b:?}"
+    );
+
+    // People block renders Reporter, Assignee, and custom user fields (excluding non-user fields).
+    assert!(cx.find("jira.detail.people").is_some());
+    assert_eq!(
+        label(cx, ("jira.detail.person", 0usize)).as_deref(),
+        Some("Reporter: Alex PM")
+    );
+    assert_eq!(
+        label(cx, ("jira.detail.person", 1usize)).as_deref(),
+        Some("Assignee: Jane Dev")
+    );
+    assert_eq!(
+        label(cx, ("jira.detail.person", 2usize)).as_deref(),
+        Some("Reviewer: Bob Rev, Missing")
+    );
+    assert_eq!(
+        label(cx, ("jira.detail.person", 3usize)).as_deref(),
+        Some("Tester: Kate QA")
+    );
+    assert!(cx.find(("jira.detail.person", 4usize)).is_none());
+
+    // Avatars fetch through the fake with auth; 404 keeps initials fallback.
+    let desc = |cx: &mut VisualTestContext, id: &'static str| -> Option<String> {
+        cx.find(id)?.description().map(String::from)
+    };
+    wait_until(cx, |cx| {
+        desc(cx, "jira.detail.avatar.0.0").as_deref() == Some("image")
+            && desc(cx, "jira.detail.avatar.1.0").as_deref() == Some("image")
+            && desc(cx, "jira.detail.avatar.2.0").as_deref() == Some("image")
+            && desc(cx, "jira.detail.avatar.3.0").as_deref() == Some("image")
+            && desc(cx, "jira.comment.avatar.0").as_deref() == Some("image")
+    });
+    assert_eq!(
+        desc(cx, "jira.detail.avatar.2.1").as_deref(),
+        Some("initials")
+    );
+    assert!(
+        forge
+            .requests()
+            .iter()
+            .any(|r| r.path == "/jira-cloud/avatar/kate-qa.png"),
+        "expected authenticated avatar request in {:?}",
+        forge.requests()
+    );
+}

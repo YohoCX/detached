@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use http::{Reply, Req, decode};
 pub use jira::{
     JiraBoardColumnSeed, JiraBoardSeed, JiraCommentSeed, JiraIssueSeed, JiraProjectSeed, JiraSeed,
-    JiraSprintSeed, JiraTransitionSeed,
+    JiraSprintSeed, JiraTransitionSeed, JiraUserFieldSeed,
 };
 pub use seed::*;
 
@@ -275,12 +275,19 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
     }
     let missing = || Reply::json(404, json!({ "message": "404 Not Found" }));
     let under = |prefix| req.path.strip_prefix(prefix).filter(|r| r.starts_with('/'));
+    enum JiraKind {
+        Api,
+        Agile,
+        Avatar,
+    }
     let jira_match = under("/jira-cloud/rest/api/3")
-        .map(|r| (true, false, r))
-        .or_else(|| under("/jira-dc/rest/api/2").map(|r| (false, false, r)))
-        .or_else(|| under("/jira-cloud/rest/agile/1.0").map(|r| (true, true, r)))
-        .or_else(|| under("/jira-dc/rest/agile/1.0").map(|r| (false, true, r)));
-    if let Some((cloud, agile, rest)) = jira_match {
+        .map(|r| (true, JiraKind::Api, r))
+        .or_else(|| under("/jira-dc/rest/api/2").map(|r| (false, JiraKind::Api, r)))
+        .or_else(|| under("/jira-cloud/rest/agile/1.0").map(|r| (true, JiraKind::Agile, r)))
+        .or_else(|| under("/jira-dc/rest/agile/1.0").map(|r| (false, JiraKind::Agile, r)))
+        .or_else(|| under("/jira-cloud/avatar").map(|r| (true, JiraKind::Avatar, r)))
+        .or_else(|| under("/jira-dc/avatar").map(|r| (false, JiraKind::Avatar, r)));
+    if let Some((cloud, kind, rest)) = jira_match {
         let path = decode(&req.path);
         s.requests.push(Request {
             method: req.method.clone(),
@@ -297,10 +304,11 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
             let (method, body) = (req.method.clone(), req.body.clone());
             s.writes.push(Write { method, path, body });
         }
-        return if agile {
-            jira::route_agile(&mut s.jira, cloud, req, rest)
-        } else {
-            jira::route(&mut s.jira, cloud, req, rest)
+        let origin = s.origin.clone();
+        return match kind {
+            JiraKind::Agile => jira::route_agile(&mut s.jira, &origin, cloud, req, rest),
+            JiraKind::Api => jira::route(&mut s.jira, &origin, cloud, req, rest),
+            JiraKind::Avatar => jira::route_avatar(req, rest),
         };
     }
     let (gl, gh, glq) = (

@@ -1,15 +1,19 @@
 //! The Issues screen & dock app: search, keyboard-navigable issue list, Kanban board, and detail pane.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use detached_core::jira::DEFAULT_JQL;
-use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
+use detached_core::tracker::{Issue, Person, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Enter as InputEnter, Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable,
+    FontWeight, Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
+    ParentElement, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Window, div, img, prelude::FluentBuilder,
 };
 use kernel::calls::{JiraIssueDetail, Scope, ScopeId};
 use kernel::jira as kernel_jira;
@@ -21,7 +25,7 @@ use render::{Markdown, MarkdownOptions};
 use ui::key_hints::HintClick;
 use ui::{self, DrawnMenu, Icon, radius, space, text, theme, theme::mono};
 
-use super::board::{BoardState, VIEW_STATE_KEY};
+use super::board::{BoardState, VIEW_STATE_KEY, initials};
 use super::{
     apply_transition, ask_agent_for_issue, create_branch_for_issue, new_session_for_issue,
     open_as_tab, open_in_browser, start_mission_for_issue, status_bg, status_color,
@@ -32,6 +36,13 @@ use crate::settings;
 use crate::util::{ago, now};
 
 type DetailKey = (ScopeId, Option<TrackerSource>, String);
+type AvatarKey = (ScopeId, Option<TrackerSource>, String);
+
+enum AvatarState {
+    Loading,
+    Ready(Arc<Image>),
+    Failed,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ViewMode {
@@ -55,6 +66,7 @@ pub struct JiraView {
     pub(super) detail: Option<(DetailKey, Interest<JiraIssueDetail>)>,
     description_md: Option<(String, Entity<Markdown>)>,
     comment_mds: Vec<(String, Entity<Markdown>)>,
+    avatars: HashMap<AvatarKey, AvatarState>,
     pub(super) board: BoardState,
     pub(super) focus: FocusHandle,
     in_overlay: bool,
@@ -115,6 +127,7 @@ impl JiraView {
             detail: None,
             description_md: None,
             comment_mds: Vec::new(),
+            avatars: HashMap::new(),
             board,
             focus,
             in_overlay,
@@ -410,6 +423,8 @@ impl JiraView {
         if let Some((_, detail)) = &self.detail {
             detail.refresh(cx);
         }
+        self.avatars
+            .retain(|_, state| !matches!(state, AvatarState::Failed));
     }
 
     pub(super) fn issues(&self, cx: &App) -> Vec<Issue> {
@@ -517,6 +532,100 @@ impl JiraView {
 
     fn current_detail(&self, cx: &App) -> Option<JiraIssueDetail> {
         self.detail.as_ref()?.1.read(cx).value.clone()
+    }
+
+    fn sync_avatars(&mut self, issue: &Issue, cx: &mut Context<Self>) {
+        if !self.is_jira_source() {
+            return;
+        }
+        let mut urls: Vec<String> = Vec::new();
+        if let Some(u) = &issue.reporter_avatar_url {
+            urls.push(u.clone());
+        }
+        if let Some(u) = &issue.assignee_avatar_url {
+            urls.push(u.clone());
+        }
+        for field in &issue.user_fields {
+            for user in &field.users {
+                if let Some(u) = &user.avatar_url {
+                    urls.push(u.clone());
+                }
+            }
+        }
+        for comment in &issue.comments {
+            if let Some(u) = &comment.author_avatar_url {
+                urls.push(u.clone());
+            }
+        }
+        for url in urls {
+            if url.trim().is_empty() {
+                continue;
+            }
+            let key: AvatarKey = (self.scope.id().clone(), self.source.clone(), url.clone());
+            if self.avatars.contains_key(&key) {
+                continue;
+            }
+            self.avatars.insert(key.clone(), AvatarState::Loading);
+            let done = kernel_jira::avatar(cx, &self.scope, self.source.clone(), url);
+            cx.spawn(async move |this, cx| {
+                let state = match done.await {
+                    Ok(avatar) => ImageFormat::from_mime_type(&avatar.mime)
+                        .filter(|_| !avatar.bytes.is_empty())
+                        .map(|fmt| {
+                            AvatarState::Ready(Arc::new(Image::from_bytes(fmt, avatar.bytes)))
+                        })
+                        .unwrap_or(AvatarState::Failed),
+                    Err(_) => AvatarState::Failed,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.avatars.insert(key, state);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn render_avatar(
+        &self,
+        id: ElementId,
+        name: &str,
+        url: Option<&str>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let t = theme(cx);
+        let loaded = url.and_then(|u| {
+            let key: AvatarKey = (self.scope.id().clone(), self.source.clone(), u.to_string());
+            match self.avatars.get(&key) {
+                Some(AvatarState::Ready(image)) => Some(image.clone()),
+                _ => None,
+            }
+        });
+        let base = div()
+            .id(id)
+            .aria_label(format!("{name} avatar"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(theme::jira::avatar())
+            .rounded_full()
+            .overflow_hidden()
+            .bg(t.card_inset);
+        match loaded {
+            Some(image) => base.aria_description("image").child(
+                img(image)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded_full(),
+            ),
+            None => base
+                .aria_description("initials")
+                .text_size(text::letter())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.fg)
+                .child(initials(name)),
+        }
     }
 
     fn sync_markdown(&mut self, issue: &Issue, cx: &mut Context<Self>) {
@@ -971,6 +1080,7 @@ impl JiraView {
         };
         let issue = detail.issue;
         self.sync_markdown(&issue, cx);
+        self.sync_avatars(&issue, cx);
 
         let ink = status_color(issue.status_category, cx);
         let bg = status_bg(issue.status_category, cx);
@@ -1007,13 +1117,107 @@ impl JiraView {
         if let Some(p) = &issue.priority {
             meta.push(format!("Priority: {p}"));
         }
-        meta.push(format!(
-            "Assignee: {}",
-            issue.assignee.as_deref().unwrap_or("Unassigned")
-        ));
-        if let Some(r) = &issue.reporter {
-            meta.push(format!("Reporter: {r}"));
+
+        let mut people_rows: Vec<(String, Vec<Person>)> = Vec::new();
+        if let Some(name) = &issue.reporter {
+            people_rows.push((
+                "Reporter".into(),
+                vec![Person {
+                    name: name.clone(),
+                    avatar_url: issue.reporter_avatar_url.clone(),
+                }],
+            ));
         }
+        people_rows.push((
+            "Assignee".into(),
+            issue
+                .assignee
+                .as_ref()
+                .map(|name| {
+                    vec![Person {
+                        name: name.clone(),
+                        avatar_url: issue.assignee_avatar_url.clone(),
+                    }]
+                })
+                .unwrap_or_default(),
+        ));
+        for field in &issue.user_fields {
+            if !field.users.is_empty() {
+                people_rows.push((field.name.clone(), field.users.clone()));
+            }
+        }
+        let people_els: Vec<AnyElement> = people_rows
+            .into_iter()
+            .enumerate()
+            .map(|(row_ix, (role, people))| {
+                let aria = if people.is_empty() {
+                    format!("{role}: Unassigned")
+                } else {
+                    let names: Vec<&str> = people.iter().map(|p| p.name.as_str()).collect();
+                    format!("{role}: {}", names.join(", "))
+                };
+                let value: AnyElement = if people.is_empty() {
+                    div()
+                        .text_color(t.muted)
+                        .child("Unassigned")
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(space::SM)
+                        .children(people.into_iter().enumerate().map(|(u_ix, person)| {
+                            let avatar_id = ElementId::from(SharedString::from(format!(
+                                "jira.detail.avatar.{row_ix}.{u_ix}"
+                            )));
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::XS)
+                                .min_w_0()
+                                .child(
+                                    self.render_avatar(
+                                        avatar_id,
+                                        &person.name,
+                                        person.avatar_url.as_deref(),
+                                        cx,
+                                    )
+                                    .test_support(),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(t.fg)
+                                        .child(person.name),
+                                )
+                        }))
+                        .into_any_element()
+                };
+                div()
+                    .id(("jira.detail.person", row_ix))
+                    .test_support()
+                    .aria_label(aria)
+                    .flex()
+                    .items_center()
+                    .gap(space::MD)
+                    .min_w_0()
+                    .text_size(text::small())
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(theme::jira::person_label())
+                            .truncate()
+                            .text_color(t.muted)
+                            .child(role),
+                    )
+                    .child(value)
+                    .into_any_element()
+            })
+            .collect();
 
         let (i_branch, i_session, i_chat, i_mission, url) = (
             issue.clone(),
@@ -1028,11 +1232,29 @@ impl JiraView {
             .comments
             .iter()
             .zip(self.comment_mds.iter())
-            .map(|(c, (_, md))| {
+            .enumerate()
+            .map(|(i, (c, (_, md)))| {
+                let avatar = self
+                    .render_avatar(
+                        ElementId::from(SharedString::from(format!("jira.comment.avatar.{i}"))),
+                        &c.author,
+                        c.author_avatar_url.as_deref(),
+                        cx,
+                    )
+                    .test_support();
                 let when = (c.created > 0).then(|| ago(c.created, now));
-                (c.author.clone(), when, md.clone())
+                (avatar, c.author.clone(), when, md.clone())
             })
             .collect();
+
+        let action_h = theme::segment::height();
+        let secondary = |id: &'static str, label: &'static str, title: &'static str| {
+            ui::titled(ui::button(id, label, cx), title)
+                .test_support()
+                .h(action_h)
+                .px(space::MD)
+                .bg(t.card)
+        };
 
         div()
             .id("jira.detail")
@@ -1048,14 +1270,15 @@ impl JiraView {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(space::SM)
+                    .min_w_0()
                     .child(
                         div()
                             .id("jira.detail.key")
                             .test_support()
                             .aria_label(issue.key.clone())
+                            .flex_none()
                             .font_family(mono(cx))
                             .text_size(text::small())
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1067,6 +1290,8 @@ impl JiraView {
                             .id("jira.detail.status")
                             .test_support()
                             .aria_label(issue.status.clone())
+                            .min_w_0()
+                            .truncate()
                             .px(space::SM)
                             .py(space::XXS)
                             .rounded(radius::BADGE)
@@ -1076,7 +1301,22 @@ impl JiraView {
                             .text_color(ink)
                             .child(issue.status.clone()),
                     )
-                    .children(transition_menu),
+                    .children(transition_menu)
+                    .when(!url.is_empty(), |d| {
+                        d.child(
+                            ui::titled(
+                                ui::icon_button(
+                                    "jira.openBrowser",
+                                    Icon::External.size(theme::control::SMALL_ICON),
+                                    cx,
+                                ),
+                                "Open in browser",
+                            )
+                            .ml_auto()
+                            .test_support()
+                            .on_hint_click(move |_, _, cx| open_in_browser(url.clone(), cx)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1092,50 +1332,69 @@ impl JiraView {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(space::MD)
+                    .items_center()
+                    .gap(space::SM)
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child(meta.join(" · ")),
+                    .children(meta.into_iter().enumerate().map(|(i, part)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .when(i > 0, |d| d.child("·"))
+                            .child(part)
+                    })),
             )
             .child(
                 div()
+                    .id("jira.detail.actions")
+                    .test_support()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(space::SM)
                     .child(
-                        ui::button("jira.createBranch", "Create branch", cx)
-                            .test_support()
-                            .on_hint_click(move |_, w, cx| {
-                                create_branch_for_issue(i_branch.clone(), w, cx);
-                            }),
-                    )
-                    .child(
-                        ui::button("jira.newSession", "New session", cx)
-                            .test_support()
-                            .on_hint_click(move |_, w, cx| {
-                                new_session_for_issue(i_session.clone(), w, cx);
-                            }),
-                    )
-                    .child(
                         ui::primary_button("jira.askAgent", "Ask agent", cx)
                             .test_support()
+                            .role(Role::Button)
+                            .aria_label("Ask agent")
+                            .h(action_h)
+                            .px(space::LG)
                             .on_hint_click(move |_, w, cx| {
                                 ask_agent_for_issue(i_chat.clone(), w, cx);
                             }),
                     )
                     .child(
-                        ui::button("jira.startMission", "Start mission", cx)
-                            .test_support()
-                            .on_hint_click(move |_, w, cx| {
-                                start_mission_for_issue(i_mission.clone(), w, cx);
-                            }),
+                        secondary("jira.createBranch", "Branch", "Create branch").on_hint_click(
+                            move |_, w, cx| {
+                                create_branch_for_issue(i_branch.clone(), w, cx);
+                            },
+                        ),
                     )
                     .child(
-                        ui::quiet_button("jira.openBrowser", "Open in browser", cx)
-                            .test_support()
-                            .on_hint_click(move |_, _, cx| open_in_browser(url.clone(), cx)),
+                        secondary("jira.newSession", "Session", "New session").on_hint_click(
+                            move |_, w, cx| {
+                                new_session_for_issue(i_session.clone(), w, cx);
+                            },
+                        ),
+                    )
+                    .child(
+                        secondary("jira.startMission", "Mission", "Start mission").on_hint_click(
+                            move |_, w, cx| {
+                                start_mission_for_issue(i_mission.clone(), w, cx);
+                            },
+                        ),
                     ),
+            )
+            .child(
+                ui::card(div(), cx)
+                    .id("jira.detail.people")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .p(space::MD)
+                    .children(people_els),
             )
             .when_some(desc_md, |d, md| {
                 d.child(
@@ -1166,7 +1425,7 @@ impl JiraView {
                                 .text_color(t.fg)
                                 .child(format!("Comments ({})", comment_views.len())),
                         )
-                        .children(comment_views.into_iter().map(|(author, when, md)| {
+                        .children(comment_views.into_iter().map(|(avatar, author, when, md)| {
                             div()
                                 .flex()
                                 .flex_col()
@@ -1180,6 +1439,7 @@ impl JiraView {
                                         .items_center()
                                         .gap(space::SM)
                                         .text_size(text::small())
+                                        .child(avatar)
                                         .child(
                                             div()
                                                 .font_weight(FontWeight::SEMIBOLD)

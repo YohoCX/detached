@@ -230,13 +230,17 @@ fn key_detection_branch_slug_and_brief() {
         issue_type: "Bug".into(),
         priority: Some("High".into()),
         assignee: Some("Jane".into()),
+        assignee_avatar_url: None,
         reporter: None,
+        reporter_avatar_url: None,
+        user_fields: vec![],
         project: "DET".into(),
         parent_key: None,
         description: "Body text".into(),
         comments: vec![JiraComment {
             id: "1".into(),
             author: "Alex".into(),
+            author_avatar_url: None,
             body: "Check staging".into(),
             created: 0,
         }],
@@ -783,4 +787,133 @@ fn jira_timestamps_parse_colonless_offsets_and_missing_dates() {
     assert_eq!(issue.comments[0].created, want);
     assert_eq!(issue.comments[1].created, want);
     assert_eq!(issue.comments[2].created, 0);
+}
+
+#[test]
+fn issue_detail_parses_user_custom_fields_and_fetches_cached_avatars_with_auth() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    seed.issues[0]
+        .user_fields
+        .push(detached_forge_fake::JiraUserFieldSeed {
+            id: "customfield_10201".into(),
+            name: "Reviewer".into(),
+            users: vec!["Bob Rev".into(), "Cara Rev".into()],
+        });
+    forge.seed_jira(seed);
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+    let dc = save_dc(&sb, &forge, "jira-dc-token");
+
+    let issue = get_issue(&sb.state, Some(&cloud.id), "DET-101").unwrap();
+    assert_eq!(issue.reporter.as_deref(), Some("Alex PM"));
+    assert_eq!(issue.assignee.as_deref(), Some("Jane Dev"));
+    assert!(
+        issue
+            .reporter_avatar_url
+            .as_deref()
+            .is_some_and(|u| u.ends_with("/jira-cloud/avatar/alex-pm.png"))
+    );
+    assert!(
+        issue
+            .assignee_avatar_url
+            .as_deref()
+            .is_some_and(|u| u.ends_with("/jira-cloud/avatar/jane-dev.png"))
+    );
+    assert!(
+        issue.comments[0]
+            .author_avatar_url
+            .as_deref()
+            .is_some_and(|u| u.ends_with("/jira-cloud/avatar/alex-pm.png"))
+    );
+    // Custom user fields are kept with display names from `names`; non-user fields (Story Points) are ignored.
+    assert_eq!(issue.user_fields.len(), 2);
+    assert_eq!(issue.user_fields[0].name, "Reviewer");
+    assert_eq!(
+        issue.user_fields[0]
+            .users
+            .iter()
+            .map(|u| u.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Bob Rev", "Cara Rev"]
+    );
+    assert_eq!(issue.user_fields[1].name, "Tester");
+    assert_eq!(issue.user_fields[1].users[0].name, "Kate QA");
+
+    // Fetch avatar through the fake with Cloud Basic auth; second call serves from disk cache.
+    let url = issue.assignee_avatar_url.as_deref().unwrap();
+    let avatar = fetch_avatar(&sb.state, Some(&cloud.id), url).unwrap();
+    assert_eq!(avatar.mime, "image/png");
+    assert!(avatar.bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+    let avatar_hits = || {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == "/jira-cloud/avatar/jane-dev.png")
+            .count()
+    };
+    assert_eq!(avatar_hits(), 1);
+    let cached = fetch_avatar(&sb.state, Some(&cloud.id), url).unwrap();
+    assert_eq!(cached, avatar);
+    assert_eq!(avatar_hits(), 1, "second fetch must hit disk cache");
+    assert!(sb.state.cache_dir.join("jira-avatars").exists());
+
+    // Data Center Bearer auth works too, and wrong token gets 401.
+    let dc_issue = get_issue(&sb.state, Some(&dc.id), "DET-101").unwrap();
+    let dc_url = dc_issue.reporter_avatar_url.as_deref().unwrap();
+    let dc_avatar = fetch_avatar(&sb.state, Some(&dc.id), dc_url).unwrap();
+    assert_eq!(dc_avatar.mime, "image/png");
+
+    let bad = save_cloud(&sb, &forge, "wrong-token");
+    let err = fetch_avatar(&sb.state, Some(&bad.id), url).unwrap_err();
+    assert!(err.to_string().contains("401"), "{err}");
+
+    // Byte sniffing overrides a wrong Content-Type header, and 0-byte 200 responses are rejected.
+    let svg_url = format!("{}/avatar/svg-as-png.png", forge.jira_cloud());
+    let svg = fetch_avatar(&sb.state, Some(&cloud.id), &svg_url).unwrap();
+    assert_eq!(svg.mime, "image/svg+xml");
+
+    let empty_url = format!("{}/avatar/empty.png", forge.jira_cloud());
+    let err = fetch_avatar(&sb.state, Some(&cloud.id), &empty_url).unwrap_err();
+    assert!(err.to_string().contains("Empty"), "{err}");
+    let empty_key = avatar_cache_key(&cloud.id, &empty_url);
+    assert!(
+        !sb.state
+            .cache_dir
+            .join("jira-avatars")
+            .join(format!("{empty_key}.png"))
+            .exists()
+    );
+}
+
+#[test]
+fn avatar_sniffing_and_url_resolution() {
+    assert_eq!(
+        sniff_image_mime(
+            b"<?xml version=\"1.0\"?><!-- c --><!DOCTYPE svg><svg viewBox=\"0 0 1 1\"/>"
+        ),
+        Some("image/svg+xml")
+    );
+    assert_eq!(
+        sniff_image_mime("\u{feff}  <svg></svg>".as_bytes()),
+        Some("image/svg+xml")
+    );
+    assert_eq!(
+        sniff_image_mime(b"<!DOCTYPE html><html><body><svg></svg></body></html>"),
+        None
+    );
+    assert_eq!(sniff_image_mime(b"<html><svg/></html>"), None);
+    assert_eq!(sniff_image_mime(b"<svgx></svgx>"), None);
+    assert_eq!(
+        resolve_url(
+            "https://jira.example.com/rest/api/2",
+            "//cdn.example.com/a.png"
+        )
+        .as_deref(),
+        Some("https://cdn.example.com/a.png")
+    );
+    assert_eq!(
+        resolve_url("https://jira.example.com/rest/api/2", "/secure/useravatar").as_deref(),
+        Some("https://jira.example.com/secure/useravatar")
+    );
 }

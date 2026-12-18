@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use detached_core::backend::{self, Answer, Reply, Tool};
+use detached_core::error::Result as CoreResult;
 use detached_core::host::{Act, TrackerAct};
 use detached_core::jira;
 use detached_core::plugins;
@@ -197,6 +198,18 @@ pub fn board_data(
                 _ => None,
             },
         )
+    })
+}
+
+pub fn avatar(
+    cx: &App,
+    scope: &Scope,
+    source: Option<TrackerSource>,
+    url: String,
+) -> Task<CoreResult<jira::JiraAvatar>> {
+    scope.jira_read(cx, JiraRead::Avatar { source, url }, |view| match view {
+        JiraView::Avatar(avatar) => Some(avatar),
+        _ => None,
     })
 }
 

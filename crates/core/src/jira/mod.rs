@@ -5,13 +5,16 @@ pub mod markup;
 mod tests;
 
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use ureq::http::Request;
 
 use crate::accounts::valid_base_url;
@@ -29,6 +32,15 @@ const AGILE_FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,
 const KANBAN_JQL: &str = "statusCategory != Done OR updated >= -14d";
 const AGILE_PAGE: u32 = 50;
 const MAX_PAGES: u32 = 20;
+const AVATAR_MAX_BYTES: u64 = 1 << 20;
+const AVATAR_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+const AVATAR_TYPES: [(&str, &str); 5] = [
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("webp", "image/webp"),
+    ("gif", "image/gif"),
+    ("svg", "image/svg+xml"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,11 +106,36 @@ pub struct JiraProject {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct JiraPerson {
+    pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JiraUserField {
+    pub name: String,
+    #[serde(default)]
+    pub users: Vec<JiraPerson>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JiraAvatar {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JiraComment {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
     /// Markdown.
     #[serde(default)]
     pub body: String,
@@ -126,7 +163,13 @@ pub struct JiraIssue {
     #[serde(default)]
     pub assignee: Option<String>,
     #[serde(default)]
+    pub assignee_avatar_url: Option<String>,
+    #[serde(default)]
     pub reporter: Option<String>,
+    #[serde(default)]
+    pub reporter_avatar_url: Option<String>,
+    #[serde(default)]
+    pub user_fields: Vec<JiraUserField>,
     #[serde(default)]
     pub project: String,
     #[serde(default)]
@@ -444,6 +487,67 @@ impl Client {
     fn is_cloud(&self) -> bool {
         self.account.flavor == JiraFlavor::Cloud
     }
+
+    fn get_avatar(&self, url: &str) -> Result<JiraAvatar> {
+        let mut current = url.to_string();
+        let agent = forge::http::agent(false);
+        for _ in 0..4 {
+            if !allowed_avatar_url(&current) {
+                return Err(Error::Other("Invalid Jira avatar URL".into()));
+            }
+            let mut req = Request::builder()
+                .method("GET")
+                .uri(&current)
+                .header("Accept", "image/*");
+            if same_origin(&current, &self.account.base_url) {
+                req = req.header("Authorization", &self.auth);
+            }
+            let req = req
+                .body(Vec::<u8>::new())
+                .map_err(|e| Error::Other(e.to_string()))?;
+            let fail = |e: ureq::Error| Error::Other(format!("{current}: {e}"));
+            let mut resp = agent.run(req).map_err(fail)?;
+            let status = resp.status().as_u16();
+            if (300..400).contains(&status) {
+                let Some(loc) = resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|loc| resolve_url(&current, loc))
+                else {
+                    return Err(Error::Other(format!("{status} invalid avatar redirect")));
+                };
+                current = loc;
+                continue;
+            }
+            if status >= 400 {
+                return Err(Error::Other(format!("avatar fetch failed ({status})")));
+            }
+            let header_mime = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|ct| ct.split(';').next())
+                .map(|m| m.trim().to_ascii_lowercase());
+            let bytes = resp
+                .body_mut()
+                .with_config()
+                .limit(AVATAR_MAX_BYTES)
+                .read_to_vec()
+                .map_err(fail)?;
+            if bytes.is_empty() {
+                return Err(Error::Other("Empty avatar response".into()));
+            }
+            let mime = sniff_image_mime(&bytes)
+                .or_else(|| header_mime.as_deref().and_then(canonical_avatar_mime))
+                .ok_or_else(|| Error::Other("Unsupported avatar image format".into()))?;
+            return Ok(JiraAvatar {
+                mime: mime.to_string(),
+                bytes,
+            });
+        }
+        Err(Error::Other("Too many avatar redirects".into()))
+    }
 }
 
 fn jira_error(status: u16, v: &Value) -> Error {
@@ -671,7 +775,7 @@ fn for_issue<T>(
 }
 
 pub fn get_issue(state: &AppState, account_id: Option<&str>, key: &str) -> Result<JiraIssue> {
-    let path = format!("/issue/{}?fields={FIELDS}", forge::enc(key));
+    let path = format!("/issue/{}?expand=names,schema", forge::enc(key));
     for_issue(
         state,
         account_id,
@@ -680,6 +784,23 @@ pub fn get_issue(state: &AppState, account_id: Option<&str>, key: &str) -> Resul
             parse_issue(client, &v).ok_or_else(|| Error::Other(format!("Invalid Jira issue {key}")))
         },
     )
+}
+
+/// Fetches a Jira user avatar through the account's auth, caching bytes under `state.cache_dir`.
+pub fn fetch_avatar(state: &AppState, account_id: Option<&str>, url: &str) -> Result<JiraAvatar> {
+    let url = url.trim();
+    if !allowed_avatar_url(url) {
+        return Err(Error::Other("Invalid Jira avatar URL".into()));
+    }
+    let client = Client::open(state, account_id)?;
+    let dir = state.cache_dir.join("jira-avatars");
+    let key = avatar_cache_key(&client.account.id, url);
+    if let Some(cached) = read_cached_avatar(&dir, &key) {
+        return Ok(cached);
+    }
+    let avatar = client.get_avatar(url)?;
+    write_cached_avatar(&dir, &key, &avatar);
+    Ok(avatar)
 }
 
 pub fn transitions(
@@ -1256,14 +1377,10 @@ fn parse_issue(client: &Client, v: &Value) -> Option<JiraIssue> {
         .unwrap_or_default()
         .to_string();
     let priority = f["priority"]["name"].as_str().map(String::from);
-    let assignee = f["assignee"]["displayName"]
-        .as_str()
-        .or_else(|| f["assignee"]["name"].as_str())
-        .map(String::from);
-    let reporter = f["reporter"]["displayName"]
-        .as_str()
-        .or_else(|| f["reporter"]["name"].as_str())
-        .map(String::from);
+    let assignee = parse_person(client, &f["assignee"]);
+    let reporter =
+        parse_person(client, &f["reporter"]).or_else(|| parse_person(client, &f["creator"]));
+    let user_fields = parse_user_fields(client, v);
     let project = f["project"]["key"]
         .as_str()
         .map(String::from)
@@ -1277,15 +1394,15 @@ fn parse_issue(client: &Client, v: &Value) -> Option<JiraIssue> {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|c| JiraComment {
-            id: c["id"].as_str().unwrap_or_default().to_string(),
-            author: c["author"]["displayName"]
-                .as_str()
-                .or_else(|| c["author"]["name"].as_str())
-                .unwrap_or_default()
-                .to_string(),
-            body: markup::render(&c["body"], client.is_cloud()),
-            created: forge::opt_time(&c["created"]).unwrap_or(0),
+        .map(|c| {
+            let author = parse_person(client, &c["author"]);
+            JiraComment {
+                id: c["id"].as_str().unwrap_or_default().to_string(),
+                author: author.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                author_avatar_url: author.and_then(|a| a.avatar_url),
+                body: markup::render(&c["body"], client.is_cloud()),
+                created: forge::opt_time(&c["created"]).unwrap_or(0),
+            }
         })
         .collect();
     let web_url = format!("{}/browse/{key}", client.account.base_url);
@@ -1298,8 +1415,11 @@ fn parse_issue(client: &Client, v: &Value) -> Option<JiraIssue> {
         status_category,
         issue_type,
         priority,
-        assignee,
-        reporter,
+        assignee: assignee.as_ref().map(|p| p.name.clone()),
+        assignee_avatar_url: assignee.and_then(|p| p.avatar_url),
+        reporter: reporter.as_ref().map(|p| p.name.clone()),
+        reporter_avatar_url: reporter.and_then(|p| p.avatar_url),
+        user_fields,
         project,
         parent_key,
         description,
@@ -1307,6 +1427,263 @@ fn parse_issue(client: &Client, v: &Value) -> Option<JiraIssue> {
         web_url,
         updated,
     })
+}
+
+fn parse_person(client: &Client, v: &Value) -> Option<JiraPerson> {
+    let name = v["displayName"]
+        .as_str()
+        .or_else(|| v["name"].as_str())
+        .or_else(|| v["emailAddress"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(JiraPerson {
+        name: name.to_string(),
+        avatar_url: parse_avatar_url(client, v),
+    })
+}
+
+fn parse_avatar_url(client: &Client, v: &Value) -> Option<String> {
+    let urls = v["avatarUrls"].as_object()?;
+    let raw = ["48x48", "32x32", "24x24", "16x16"]
+        .into_iter()
+        .find_map(|k| urls.get(k).and_then(Value::as_str))
+        .or_else(|| urls.values().find_map(Value::as_str))?;
+    resolve_url(&client.account.base_url, raw)
+}
+
+fn is_user_schema(s: &Value) -> bool {
+    s["type"].as_str() == Some("user")
+        || (s["type"].as_str() == Some("array") && s["items"].as_str() == Some("user"))
+}
+
+fn looks_like_user(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| {
+        o.get("displayName").and_then(Value::as_str).is_some()
+            && (o.get("avatarUrls").and_then(Value::as_object).is_some()
+                || o.get("accountId").and_then(Value::as_str).is_some()
+                || o.get("emailAddress").and_then(Value::as_str).is_some()
+                || o.get("active").and_then(Value::as_bool).is_some())
+    })
+}
+
+fn parse_user_fields(client: &Client, v: &Value) -> Vec<JiraUserField> {
+    let Some(fields) = v["fields"].as_object() else {
+        return Vec::new();
+    };
+    let names = v["names"].as_object();
+    let schema = v["schema"].as_object();
+    let mut out = Vec::new();
+    for (id, val) in fields {
+        if !id.starts_with("customfield_") || val.is_null() {
+            continue;
+        }
+        let is_user = match schema.and_then(|m| m.get(id)) {
+            Some(s) => is_user_schema(s),
+            None => {
+                looks_like_user(val)
+                    || val
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty() && a.iter().all(looks_like_user))
+            }
+        };
+        if !is_user {
+            continue;
+        }
+        let users: Vec<JiraPerson> = match val.as_array() {
+            Some(arr) => arr.iter().filter_map(|u| parse_person(client, u)).collect(),
+            None => parse_person(client, val).into_iter().collect(),
+        };
+        if users.is_empty() {
+            continue;
+        }
+        let name = names
+            .and_then(|m| m.get(id))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        out.push(JiraUserField { name, users });
+    }
+    out.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+fn url_origin(url: &str) -> Option<(String, String, Option<u16>)> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    let scheme = uri.scheme_str()?.to_ascii_lowercase();
+    let host = uri.host()?.to_ascii_lowercase();
+    let port = uri.port_u16().or(match scheme.as_str() {
+        "https" => Some(443),
+        "http" => Some(80),
+        _ => None,
+    });
+    Some((scheme, host, port))
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    url_origin(a).is_some_and(|oa| url_origin(b) == Some(oa))
+}
+
+fn allowed_avatar_url(url: &str) -> bool {
+    let Some((scheme, host, _)) = url_origin(url) else {
+        return false;
+    };
+    if scheme == "https" {
+        return true;
+    }
+    cfg!(any(test, feature = "e2e"))
+        && scheme == "http"
+        && matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]")
+}
+
+fn resolve_url(base: &str, target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.starts_with("https://") || target.starts_with("http://") {
+        return Some(target.to_string());
+    }
+    if !target.starts_with('/') {
+        return None;
+    }
+    let uri: ureq::http::Uri = base.parse().ok()?;
+    let scheme = uri.scheme_str()?;
+    if target.starts_with("//") {
+        return Some(format!("{scheme}:{target}"));
+    }
+    let auth = uri.authority()?.as_str();
+    Some(format!("{scheme}://{auth}{target}"))
+}
+
+fn canonical_avatar_mime(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        "image/svg+xml" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if looks_like_svg(bytes) {
+        Some("image/svg+xml")
+    } else {
+        None
+    }
+}
+
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(512)];
+    let text = match std::str::from_utf8(head) {
+        Ok(t) => t,
+        Err(e) if e.error_len().is_none() => {
+            std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or("")
+        }
+        Err(_) => return false,
+    };
+    let mut s = text.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        if let Some(rest) = s.strip_prefix("<?") {
+            let Some((_, after)) = rest.split_once("?>") else {
+                return false;
+            };
+            s = after.trim_start();
+        } else if let Some(rest) = s.strip_prefix("<!--") {
+            let Some((_, after)) = rest.split_once("-->") else {
+                return false;
+            };
+            s = after.trim_start();
+        } else if s
+            .as_bytes()
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"<!doctype"))
+        {
+            let Some((doctype, after)) = s[9..].split_once('>') else {
+                return false;
+            };
+            let kind = doctype.trim_start();
+            if !kind
+                .as_bytes()
+                .get(..3)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"svg"))
+                || kind
+                    .as_bytes()
+                    .get(3)
+                    .is_some_and(|b| !b.is_ascii_whitespace())
+            {
+                return false;
+            }
+            s = after.trim_start();
+        } else {
+            break;
+        }
+    }
+    s.as_bytes()
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"<svg"))
+        && s.as_bytes()
+            .get(4)
+            .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
+}
+
+fn avatar_cache_key(account_id: &str, url: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(account_id.as_bytes());
+    h.update(b"\0");
+    h.update(url.as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn read_cached_avatar(dir: &Path, key: &str) -> Option<JiraAvatar> {
+    let now = SystemTime::now();
+    for (ext, mime) in AVATAR_TYPES {
+        let path = dir.join(format!("{key}.{ext}"));
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age > AVATAR_TTL)
+        {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(&path)
+            && !bytes.is_empty()
+        {
+            return Some(JiraAvatar {
+                mime: mime.to_string(),
+                bytes,
+            });
+        }
+    }
+    None
+}
+
+fn write_cached_avatar(dir: &Path, key: &str, avatar: &JiraAvatar) {
+    let Some((ext, _)) = AVATAR_TYPES.iter().find(|(_, m)| *m == avatar.mime) else {
+        return;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let dest = dir.join(format!("{key}.{ext}"));
+    let _ = crate::store::atomic(&dest, &avatar.bytes);
 }
 
 /// Detects Jira issue keys (`[A-Z][A-Z0-9_]+-\d+`) whose project is in `known_projects`.
