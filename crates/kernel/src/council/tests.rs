@@ -1856,7 +1856,7 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
         &f,
         "f1",
         &format!(
-            "fake: first lim-f1 fail 429 rate limit exceeded;{};{}",
+            "fake: wait go;first lim-f1 fail 429 rate limit exceeded;{};{}",
             finding(1, LINE),
             done()
         ),
@@ -1866,7 +1866,7 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
             &f,
             n,
             &format!(
-                "fake: first lim-{n} fail 429 rate limit exceeded;{}",
+                "fake: wait go;first lim-{n} fail 429 rate limit exceeded;{}",
                 done()
             ),
         );
@@ -1881,14 +1881,20 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
         ),
     );
     let p = start(&f, "review", cx);
-    let config = f.dir.path().join("claude-config");
+    // Every finder is prompted before any fails, so the four 429s land in one back-off window.
     wait_for(cx, LONG, |cx| {
         let p = p.read(cx);
-        // An Idle session may not have been prompted yet; its marker shows the 429 was sent.
-        ["f1", "f2", "f3", "f4"]
-            .iter()
-            .all(|n| config.join(format!("lim-{n}")).exists())
-            && p.state.paused.is_some()
+        p.live.len() == 4
+            && p.live.iter().all(|l| {
+                l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+            })
+    });
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        p.state.paused.is_some()
             && p.live.len() == 4
             && p.live.iter().all(|l| {
                 l.session
