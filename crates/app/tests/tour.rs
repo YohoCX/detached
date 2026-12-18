@@ -498,7 +498,7 @@ fn update_from_0_9_2_to_0_9_3_lists_all_new_guides_in_order(cx: &mut TestAppCont
     assert_eq!(seen, expected_titles);
     assert_eq!(
         app.update(|_, cx| tour::seen_version(cx)).as_deref(),
-        Some("0.9.4")
+        Some(env!("CARGO_PKG_VERSION"))
     );
     assert!(app.find("right.events").is_none());
     assert_eq!(
@@ -614,7 +614,7 @@ fn update_from_0_9_3_to_0_9_4_lists_all_new_guides_in_order(cx: &mut TestAppCont
     assert_eq!(seen, expected_titles);
     assert_eq!(
         app.update(|_, cx| tour::seen_version(cx)).as_deref(),
-        Some("0.9.4")
+        Some(env!("CARGO_PKG_VERSION"))
     );
     assert!(app.find("settings").is_none());
     assert!(app.find("usage").is_none());
