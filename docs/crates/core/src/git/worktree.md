@@ -51,8 +51,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
 11. `remove` refuses a different registration (git dir or generation vs `expected`), a detached
     HEAD or a lock always, and anything not `clean()` without `force`.
 12. Teardown runs in the worktree; a failure stops removal unless `force`, and a provider's always.
-13. Under the lock it rechecks registration, branch and (without force) ignored files, then runs
-    `hookless worktree remove [--force]` from the common dir (`worktree.rs:757`).
+13. Under the lock it rechecks registration and branch, then runs
+    `hookless worktree remove [--force]` from the common dir (`worktree.rs:747`).
 14. It clears the worktree's env overrides (`secrets::clear_worktree`) and removes empty parent
     folders up to `worktrees`.
 

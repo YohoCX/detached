@@ -855,13 +855,8 @@ fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result
         }
         let clean = preview.clean();
         if !force && !clean {
-            let reason = if preview.changes > 0 || preview.untracked > 0 || preview.submodules {
-                "has uncommitted or untracked changes".into()
-            } else {
-                format!("has ignored files: {}", preview.ignored.join(", "))
-            };
             return Err(Error::DirtyWorktree(format!(
-                "{} {reason}. Commit or stash them, or call finish_session with force: true to discard them.",
+                "{} has uncommitted or untracked changes. Commit or stash them, or call finish_session with force: true to discard them.",
                 m.path
             )));
         }

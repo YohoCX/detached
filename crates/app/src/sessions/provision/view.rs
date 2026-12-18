@@ -665,9 +665,17 @@ impl Sheet {
                                     ))
                                     .child(detail(
                                         if ready {
-                                            "Remove the worktree and keep its branch"
+                                            if p.ignored.is_empty() {
+                                                "Remove the worktree and keep its branch".into()
+                                            } else {
+                                                let n = p.ignored.len();
+                                                format!(
+                                                    "Remove the worktree ({n} ignored {}) and keep its branch",
+                                                    if n == 1 { "path" } else { "paths" }
+                                                )
+                                            }
                                         } else {
-                                            "Keep the worktree"
+                                            "Keep the worktree".into()
                                         },
                                         cx,
                                     ))
@@ -1226,6 +1234,9 @@ fn recipe_text(p: &Preview) -> String {
 
 pub(in crate::sessions) fn cleanup_text(p: &Cleanup) -> String {
     let mut parts = vec![];
+    if p.locked {
+        parts.push("locked".into());
+    }
     if p.changes > 0 {
         parts.push(format!("{} changed file(s)", p.changes));
     }
@@ -1242,7 +1253,13 @@ pub(in crate::sessions) fn cleanup_text(p: &Cleanup) -> String {
         parts.push("clean".into());
     }
     if !p.ignored.is_empty() {
-        parts.push(format!("ignored: {}", p.ignored.join(", ")));
+        let n = p.ignored.len();
+        let unit = if n == 1 { "path" } else { "paths" };
+        if n <= 3 {
+            parts.push(format!("{n} ignored {unit} ({})", p.ignored.join(", ")));
+        } else {
+            parts.push(format!("{n} ignored {unit}"));
+        }
     }
     parts.join(" · ")
 }

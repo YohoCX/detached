@@ -643,8 +643,8 @@ pub fn cancelled(cancel: &Cancel) -> Result<()> {
 }
 
 /// Runs the recipe's teardown in the linked worktree `path`, then removes it with hooks off, and
-/// the empty managed folders; the branch stays. Changes, ignored files, submodules and teardown
-/// failures require `force`. A lock always stops removal.
+/// the empty managed folders; the branch stays. Changes, submodules and teardown failures require
+/// `force`; git-ignored files do not. A lock always stops removal.
 pub fn remove(
     state: &AppState,
     repo: &Path,
@@ -695,13 +695,8 @@ pub(crate) fn remove_with_provider(
         )));
     }
     if !force && !preview.clean() {
-        let reason = if preview.changes > 0 || preview.untracked > 0 || preview.submodules {
-            "has changes or submodules".into()
-        } else {
-            format!("has ignored files: {}", preview.ignored.join(", "))
-        };
         return Err(Error::DirtyWorktree(format!(
-            "{} {reason}. Remove anyway discards them.",
+            "{} has changes or submodules. Remove anyway discards them.",
             path.display()
         )));
     }
@@ -748,16 +743,6 @@ pub(crate) fn remove_with_provider(
                 "{} has a detached HEAD. Check out a branch before removing it.",
                 path.display()
             )));
-        }
-        if !force {
-            let ignored = ignored_paths(&env, path)?;
-            if !ignored.is_empty() {
-                return Err(Error::DirtyWorktree(format!(
-                    "{} has ignored files: {}",
-                    path.display(),
-                    ignored.join(", ")
-                )));
-            }
         }
         match hookless(&env, &preview.common, &args) {
             Err(error) if matches!(preview.git_dir.try_exists(), Ok(false)) => {
@@ -812,7 +797,6 @@ impl Cleanup {
             && !self.submodules
             && self.changes == 0
             && self.untracked == 0
-            && self.ignored.is_empty()
     }
 }
 
@@ -1211,11 +1195,13 @@ mod tests {
         assert_eq!(log.trim(), "installed");
         assert_eq!(sb.git(&path, &["branch", "--show-current"]), "feat/x");
 
+        fs::write(path.join("draft.txt"), "keep\n").unwrap();
         let error = rm(&sb, &repo, &path, false).unwrap_err().to_string();
-        assert!(error.contains("has ignored files"), "{error}");
+        assert!(error.contains("has changes"), "{error}");
         assert!(path.join(".env").exists());
         assert!(!torn.exists());
-        rm(&sb, &repo, &path, true).unwrap();
+        fs::remove_file(path.join("draft.txt")).unwrap();
+        rm(&sb, &repo, &path, false).unwrap();
         assert_eq!(fs::read_to_string(&torn).unwrap().trim(), "down");
         assert!(!sb.path("worktrees/repo").exists());
         assert!(sb.path("worktrees").exists());
