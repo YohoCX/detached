@@ -1,4 +1,4 @@
-.PHONY: check check-linux-docker linux-stand app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign plugins-sign clean-build clean-runs
+.PHONY: check structure check-linux-docker linux-stand app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign plugins-sign clean-build clean-runs
 
 # The tests' sandboxes go on the RAM disk when `make ramdisk` made one: a quarter faster. The build
 # runs first without it, so the linker's temp files stay off it.
@@ -8,10 +8,16 @@ WORKSPACE = --workspace $(if $(filter Windows_NT,$(OS)),--exclude detached-serve
 
 check:
 	cargo fmt --all --check
+	bash ./scripts/ratchet.sh
+	cargo test -p detached-core --test structure --test workspace_layers
 	cargo clippy $(WORKSPACE) --all-targets -- -D warnings
 # The product as shipped: no tests, no test-only features.
 	cargo clippy $(WORKSPACE) -- -D warnings
 	$(call TESTS,$(WORKSPACE) --no-fail-fast)
+
+structure:
+	bash ./scripts/ratchet.sh
+	cargo test -p detached-core --test structure --test workspace_layers
 
 # Run the Linux merge gate and smoke in a disposable container, as an unprivileged user.
 check-linux-docker:

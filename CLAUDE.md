@@ -27,8 +27,9 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
 ## Commands
 
 ```sh
-make check    # the merge gate: fmt, clippy -D warnings and cargo test over the whole workspace
-              # (core, unit tests, UI tests)
+make check    # the merge gate: fmt, structure, clippy -D warnings and cargo test over the whole
+              # workspace (core, unit tests, UI tests)
+make structure # the baseline ratchet, structure checks and crate layer tests alone
 make check-linux-docker # Linux merge gate and smoke in Docker, with logs in target/linux-qa
 make linux-stand # report the active Linux graphics and input setup
 make app      # the client at release speed, on the real config directory (the owner's only)
@@ -95,6 +96,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - A commit that moves code changes no behavior; a commit that changes behavior moves nothing.
 - Name things for what they do; no `util`/`helpers`/`common` grab-bags in a vertical, no flags that
   switch a function between two jobs.
+- `make structure` checks these; its baselines only shrink: never raise one to pass.
 - Every subagent prompt that writes code carries this section.
 
 ## Rust
