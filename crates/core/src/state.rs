@@ -11,6 +11,8 @@ use crate::error::{Error, Result};
 use crate::settings::Settings;
 use crate::{forge, search::quick};
 
+type OpLock = Arc<Mutex<()>>;
+
 pub struct AppState {
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
@@ -26,7 +28,7 @@ pub struct AppState {
     pub locks: RepoLocks,
     pub(crate) sync_locks: RepoLocks,
     pub(crate) snapshot_locks: RepoLocks,
-    pub(crate) session_ops: Mutex<HashMap<(PathBuf, PathBuf), Arc<Mutex<()>>>>,
+    pub(crate) session_ops: Mutex<HashMap<(PathBuf, PathBuf), OpLock>>,
     pub tokens: Arc<dyn TokenStore>,
     #[cfg(target_os = "linux")]
     pub(crate) host_env_key: bool,

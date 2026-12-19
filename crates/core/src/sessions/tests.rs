@@ -1551,7 +1551,7 @@ fn deleting_a_session_removes_a_worktree_with_only_ignored_files() {
 #[test]
 fn deleting_checkouts_honours_cancel_and_leaves_the_worktree() {
     let (sb, ws, _, path) = setup();
-    let set = adopt(&sb.state, &ws, "Cancelled", &[path.clone()]).unwrap();
+    let set = adopt(&sb.state, &ws, "Cancelled", std::slice::from_ref(&path)).unwrap();
     archive(&sb.state, &ws, &set.id).unwrap();
     let cancel = crate::state::Cancel::new(true.into());
     let err = delete_checkouts(&sb.state, &ws, &set.id, &cancel).unwrap_err();
