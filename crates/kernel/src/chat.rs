@@ -112,6 +112,13 @@ impl Chat {
             .is_some_and(|(w, s)| w == workspace && s == session)
     }
 
+    pub(crate) fn session_ids(&self, cx: &App) -> Vec<String> {
+        self.sessions
+            .iter()
+            .filter_map(|s| s.read(cx).id.clone())
+            .collect()
+    }
+
     fn new(
         scope: ScopeId,
         repo: String,
@@ -1781,8 +1788,16 @@ pub fn close(chat: &Entity<Chat>, cx: &mut App) {
 }
 
 pub fn close_under(scope: &ScopeId, roots: Vec<(PathBuf, PathBuf)>, cx: &mut App) {
+    close_under_task(scope, roots, cx).detach();
+}
+
+pub(crate) fn close_under_task(
+    scope: &ScopeId,
+    roots: Vec<(PathBuf, PathBuf)>,
+    cx: &mut App,
+) -> Task<Vec<String>> {
     if roots.is_empty() {
-        return;
+        return Task::ready(vec![]);
     }
     let mut matched = Vec::new();
     let mut unmatched = Vec::new();
@@ -1798,11 +1813,13 @@ pub fn close_under(scope: &ScopeId, roots: Vec<(PathBuf, PathBuf)>, cx: &mut App
             unmatched.push((chat.downgrade(), repo.clone()));
         }
     }
+    let mut closed = Vec::new();
     for chat in &matched {
+        closed.extend(chat.read(cx).session_ids(cx));
         close(chat, cx);
     }
     if unmatched.is_empty() {
-        return;
+        return Task::ready(closed);
     }
     let check = blocking::run(cx, move || {
         unmatched
@@ -1814,17 +1831,18 @@ pub fn close_under(scope: &ScopeId, roots: Vec<(PathBuf, PathBuf)>, cx: &mut App
             .map(|(chat, _)| chat)
             .collect::<Vec<_>>()
     });
-    crate::spawn(cx, async move |cx| {
+    crate::spawn_or(cx, Vec::new, async move |cx| {
         let to_close = check.await;
         cx.update(|cx| {
             for chat in to_close {
                 if let Some(chat) = chat.upgrade() {
+                    closed.extend(chat.read(cx).session_ids(cx));
                     close(&chat, cx);
                 }
             }
         });
+        closed
     })
-    .detach();
 }
 
 pub fn close_workspace(workspace: &str, cx: &mut App) {

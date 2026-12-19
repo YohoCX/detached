@@ -378,6 +378,9 @@ pub fn call_tool(
     arguments: Value,
     cancel: &Cancel,
 ) -> Result<Value> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(Error::Cancelled);
+    }
     let mcp = plugin
         .manifest
         .mcp
@@ -894,6 +897,9 @@ impl Server {
         cancel: &Cancel,
         stop: Option<&Cancel>,
     ) -> Result<Value> {
+        if cancel.load(Ordering::SeqCst) || stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Err(Error::Cancelled);
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         {
@@ -1467,5 +1473,58 @@ always_confirm = ["read_item"]
         assert!(err.contains("8 MB"), "{err}");
         crate::testutil::eventually("oversized server stopped", || !crate::testutil::alive(pid1));
         assert_ne!(pid(), pid1);
+    }
+
+    #[test]
+    fn cancelling_a_tool_call_abandons_the_request_and_keeps_the_server_running() {
+        let sb = Sandbox::new();
+        let p = setup(&sb, "cancel", "[mcp]\nrun = [\"fake-mcp\"]\n");
+        let Sandbox { dir: _dir, state } = sb;
+        let state = Arc::new(state);
+        let log = log_path(&state, &p.scope, &p.manifest.id);
+        let pid = || -> u32 {
+            call_tool(
+                &state,
+                &p,
+                "read_item",
+                json!({"key": "pid"}),
+                &Cancel::default(),
+            )
+            .unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let pid1 = pid();
+
+        let cancel = Cancel::default();
+        let worker_state = state.clone();
+        let worker_plugin = p.clone();
+        let flag = cancel.clone();
+        let handle = thread::spawn(move || {
+            call_tool(
+                &worker_state,
+                &worker_plugin,
+                "read_item",
+                json!({"key": "wait_cancel"}),
+                &flag,
+            )
+        });
+        crate::testutil::eventually("mcp call waiting", || {
+            fs::read_to_string(&log)
+                .map(|s| s.contains("fake_mcp waiting"))
+                .unwrap_or(false)
+        });
+        cancel.store(true, Ordering::SeqCst);
+        let err = handle.join().unwrap().unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "{err}");
+        crate::testutil::eventually("mcp server notified of cancel", || {
+            fs::read_to_string(&log)
+                .map(|s| s.contains("fake_mcp cancelled"))
+                .unwrap_or(false)
+        });
+        assert_eq!(pid(), pid1);
+        state.stop_plugin_mcp();
     }
 }

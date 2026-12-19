@@ -128,7 +128,7 @@ impl Member {
 }
 
 /// A `.tar.gz` of `members`, their names written raw so `..` and absolute paths get in.
-fn archive(members: &[Member]) -> Vec<u8> {
+pub(super) fn archive(members: &[Member]) -> Vec<u8> {
     let mut tar = tar::Builder::new(GzEncoder::new(vec![], Compression::fast()));
     for m in members {
         let mut head = tar::Header::new_old();

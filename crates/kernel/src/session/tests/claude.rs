@@ -1833,3 +1833,131 @@ fn plugin_broker_session_toggle_and_worker_plugins(cx: &mut TestAppContext) {
         ["detached_act", "a2__read_item", "a2__write_item"]
     );
 }
+
+#[gpui::test]
+fn stopping_a_session_cancels_a_plugin_mcp_call_and_keeps_the_server_running(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::plugins::{self, Scope as PluginScope};
+
+    let f = boot(cx, &[]);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let bin = f.dir.path().join("mcp-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        detached_core::testutil::fake_mcp(),
+        bin.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    {
+        let mut env = core.env.write().unwrap();
+        let old = env.path.clone();
+        env.path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+            .unwrap()
+            .into_string()
+            .unwrap();
+    }
+    let install = |id: &str, name: &str| {
+        let src = f.dir.path().join(format!("plugin-{id}"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            format!(
+                "detached = 2\nid = \"{id}\"\nname = \"{name}\"\n[mcp]\nrun = [\"fake-mcp\"]\n"
+            ),
+        )
+        .unwrap();
+        let p = plugins::install(&core, &src, &PluginScope::Global).unwrap();
+        plugins::set_on(&core, &p, true).unwrap();
+        plugins::accept(&core, &p).unwrap();
+        p
+    };
+    let p = install("stop", "Stop");
+    let _ = install("fresh", "Fresh");
+    let log = plugins::mcp::log_path(&core, &p.scope, &p.manifest.id);
+
+    let chat = open(&f, Kind::Chat, cx);
+    let pid1 = call(&chat, "stop__read_item", json!({"key": "pid"}), cx)["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let wait_msg = json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {"name": "stop__read_item", "arguments": {"key": "wait_cancel"}},
+    });
+    chat.update(cx, |s, cx| s.prompt(format!("mcp {wait_msg}"), cx));
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&log)
+            .map(|s| s.contains("fake_mcp waiting"))
+            .unwrap_or(false)
+    });
+    chat.update(cx, |s, cx| s.cancel(cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    wait_until(cx, |_| {
+        std::fs::read_to_string(&log)
+            .map(|s| s.contains("fake_mcp cancelled"))
+            .unwrap_or(false)
+    });
+
+    // While still idle after Stop, uncached plugins must still list normally.
+    let tools = chat.read_with(cx, |s, _| s.spec.tools.clone().unwrap());
+    let listed = tools(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"fresh__read_item"), "{names:?}");
+    assert!(names.contains(&"stop__read_item"), "{names:?}");
+
+    let pid2 = call(&chat, "stop__read_item", json!({"key": "pid"}), cx)["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(pid2, pid1);
+    core.stop_plugin_mcp();
+}
+
+#[gpui::test]
+fn deleting_a_live_busy_session_stops_it_first_and_deletes_cleanly(cx: &mut TestAppContext) {
+    let f = boot(cx, &[]);
+    let spec = f.spec(Kind::Chat);
+    let chat = open(&f, Kind::Chat, cx);
+    assert_eq!(turn(&chat, "hello", cx), "said hello");
+    let id = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    assert!(
+        backend::direct()
+            .past(&f.core, &spec)
+            .unwrap()
+            .iter()
+            .any(|p| p.id == id)
+    );
+
+    chat.update(cx, |s, cx| s.prompt("stall".into(), cx));
+    wait_until(cx, |cx| {
+        chat.read(cx).state == State::Running && !chat.read(cx).tasks.is_empty()
+    });
+    assert!(cx.read(|cx| cx.global::<Sessions>().open.contains(&id)));
+
+    let deleting = cx.read(|cx| delete(spec.clone(), id.clone(), cx));
+    cx.executor().allow_parking();
+    cx.foreground_executor().block_test(deleting).unwrap();
+
+    assert_eq!(
+        chat.read_with(cx, |s, _| s.state.clone()),
+        State::Ended(End::Closed)
+    );
+    assert!(!cx.read(|cx| cx.global::<Sessions>().open.contains(&id)));
+    assert!(!chat_index::owned(&f.core, &id, CLAUDE.id));
+    assert!(
+        backend::direct()
+            .past(&f.core, &spec)
+            .unwrap()
+            .iter()
+            .all(|p| p.id != id)
+    );
+}

@@ -13,7 +13,7 @@ use detached_core::sessions::{
 };
 use detached_core::state::{AppState, Cancel};
 use detached_core::types::{CommitSummary, RepoInfo};
-use gpui::{App, Task};
+use gpui::{App, AsyncApp, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, ScopeId, invalid};
@@ -486,7 +486,72 @@ fn older_host(error: Error, remote: bool) -> Error {
     }
 }
 
-/// Each session in turn: its clean worktrees and merged branches, then, if no worktree stays, its chats and record.
+async fn stop_session_work(scope: &ScopeId, ws: &str, id: &str, cx: &mut AsyncApp) -> Result<()> {
+    let paths: Vec<PathBuf> = cx.update(|cx| {
+        Workspace::get(cx)
+            .sessions_in(scope)
+            .iter()
+            .find(|s| s.id == id)
+            .into_iter()
+            .flat_map(|s| &s.members)
+            .filter(|m| m.claims_path())
+            .map(|m| PathBuf::from(&m.path))
+            .collect()
+    });
+    let roots: Vec<(PathBuf, PathBuf)> = if paths.is_empty() {
+        vec![]
+    } else {
+        cx.update(|cx| {
+            crate::blocking::run(cx, move || {
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        let real = detached_core::os::real(&path);
+                        (path, real)
+                    })
+                    .collect()
+            })
+        })
+        .await
+    };
+    let (mut closing, under) = cx.update(|cx| {
+        let mut closing = Vec::new();
+        let chats: Vec<_> = chat::all(scope, cx)
+            .filter(|c| c.read(cx).owned_by(ws, id))
+            .cloned()
+            .collect();
+        for c in &chats {
+            closing.extend(c.read(cx).session_ids(cx));
+            chat::close(c, cx);
+        }
+        (closing, chat::close_under_task(scope, roots.clone(), cx))
+    });
+    closing.extend(under.await);
+    cx.update(|cx| {
+        let live: Vec<_> = session::all(cx)
+            .filter(|s| {
+                let s = s.read(cx);
+                s.who
+                    .workset
+                    .as_ref()
+                    .is_some_and(|(w, i)| w == ws && i == id)
+                    || roots.iter().any(|(r, real_r)| {
+                        let p = Path::new(&s.spec.repo);
+                        p.starts_with(r) || p.starts_with(real_r)
+                    })
+            })
+            .collect();
+        for s in live {
+            if let Some(sid) = s.read(cx).id.clone() {
+                closing.push(sid);
+            }
+            s.update(cx, |s, cx| s.end(cx));
+        }
+    });
+    session::wait_closed(&closing, cx).await
+}
+
+/// Each session in turn: stops open work, removes clean worktrees and merged branches, then chats and record.
 fn delete_sessions(scope: ScopeId, ids: Vec<String>, cx: &mut App) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
     crate::spawn_or(
@@ -497,11 +562,22 @@ fn delete_sessions(scope: ScopeId, ids: Vec<String>, cx: &mut App) -> Task<Resul
             for id in ids {
                 let (ws, core) = (scope.workspace.clone(), core.clone());
                 let step = async {
-                    let (w, c, i) = (ws.clone(), core.clone(), id.clone());
+                    stop_session_work(&scope, &ws, &id, cx).await?;
+                    let (w, i) = (ws.clone(), id.clone());
                     let left = cx
                         .update(|cx| {
-                            crate::blocking::run(cx, move || {
-                                sessions::delete_checkouts(&c, &w, &i, &Cancel::default())
+                            Activity::global(cx).update(cx, |a, cx| {
+                                a.run_op_in(
+                                    scope.clone(),
+                                    "",
+                                    "Delete session",
+                                    move |core, op, _| {
+                                        core.op(op, |cancel| {
+                                            sessions::delete_checkouts(core, &w, &i, cancel)
+                                        })
+                                    },
+                                    cx,
+                                )
                             })
                         })
                         .await?;
@@ -520,7 +596,11 @@ fn delete_sessions(scope: ScopeId, ids: Vec<String>, cx: &mut App) -> Task<Resul
                     .await
                 };
                 if let Err(e) = step.await {
+                    let cancelled = matches!(e, Error::Cancelled);
                     failed.get_or_insert(e);
+                    if cancelled {
+                        break;
+                    }
                 }
             }
             cx.update(|cx| {
@@ -1071,5 +1151,141 @@ mod tests {
                 "failed removal must keep live chat open"
             );
         });
+    }
+
+    #[gpui::test]
+    fn deleting_sessions_stops_open_chats_and_worktree_chats(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let repo_str = repo.display().to_string();
+        sb.state.add_folder(None, repo_str.clone()).unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let tree = sb.path("clean-wt");
+        let tree_str = tree.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "clean-wt", &tree_str]);
+        let set =
+            sessions::adopt(&sb.state, &ws, "Clean", std::slice::from_ref(&tree_str)).unwrap();
+        sessions::archive(&sb.state, &ws, &set.id).unwrap();
+
+        let state = Arc::new(sb.state);
+        let _dir = sb.dir;
+        cx.update(|cx| crate::init(state.clone(), cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+        let scope = Scope::local(ws.clone());
+        wait_until(cx, |cx| {
+            Workspace::get(cx)
+                .sessions_in(scope.id())
+                .iter()
+                .any(|s| s.id == set.id && s.archived.is_some())
+        });
+
+        let _owned = cx
+            .update(|cx| chat::local(ws.clone(), set.id.clone(), repo_str.clone(), 0, vec![], cx));
+        let _worktree = cx.update(|cx| {
+            chat::local(
+                ws.clone(),
+                sessions::MAIN.into(),
+                tree_str.clone(),
+                1,
+                vec![],
+                cx,
+            )
+        });
+        let keep = cx.update(|cx| {
+            chat::local(
+                ws.clone(),
+                sessions::MAIN.into(),
+                repo_str.clone(),
+                2,
+                vec![],
+                cx,
+            )
+        });
+
+        cx.foreground_executor()
+            .block_test(
+                cx.read(|cx| scope.edit_session(cx, EditSession::Delete(vec![set.id.clone()]))),
+            )
+            .unwrap();
+
+        assert!(sessions::get(&state, &ws, &set.id).is_err());
+        assert!(!tree.exists());
+        cx.read(|cx| {
+            assert!(chat::find(scope.id(), &set.id, &repo_str, 0, cx).is_none());
+            assert!(chat::find(scope.id(), sessions::MAIN, &tree_str, 1, cx).is_none());
+            assert!(
+                chat::find(scope.id(), sessions::MAIN, &repo_str, 2, cx).is_some_and(|c| c == keep)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn cancelling_delete_sessions_stops_the_batch(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        sb.state
+            .add_folder(None, repo.display().to_string())
+            .unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let mut seeded = vec![];
+        for name in ["first", "second"] {
+            let tree = sb.path(name);
+            let tree_str = tree.display().to_string();
+            sb.git(&repo, &["worktree", "add", "-qb", name, &tree_str]);
+            let set = sessions::adopt(&sb.state, &ws, name, &[tree_str]).unwrap();
+            sessions::archive(&sb.state, &ws, &set.id).unwrap();
+            seeded.push((set.id, tree));
+        }
+
+        let state = Arc::new(sb.state);
+        let _dir = sb.dir;
+        cx.update(|cx| crate::init(state.clone(), cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+        let scope = Scope::local(ws.clone());
+        wait_until(cx, |cx| {
+            Workspace::get(cx)
+                .sessions_in(scope.id())
+                .iter()
+                .filter(|s| s.archived.is_some())
+                .count()
+                == 2
+        });
+
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(state.config_dir.join(".sessions.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+
+        let ids = seeded.iter().map(|(id, _)| id.clone()).collect();
+        let deleting = cx.read(|cx| scope.edit_session(cx, EditSession::Delete(ids)));
+        wait_until(cx, |cx| {
+            Activity::global(cx)
+                .read(cx)
+                .ops_in(scope.id())
+                .any(|op| op.label == "Delete session")
+        });
+        let op = cx.read(|cx| {
+            Activity::global(cx)
+                .read(cx)
+                .ops_in(scope.id())
+                .find(|op| op.label == "Delete session")
+                .unwrap()
+                .id
+        });
+        cx.update(|cx| Activity::cancel_op(op, cx));
+        drop(lock);
+
+        assert!(matches!(
+            cx.foreground_executor().block_test(deleting),
+            Err(Error::Cancelled)
+        ));
+        for (id, tree) in &seeded {
+            assert!(sessions::get(&state, &ws, id).is_ok());
+            assert!(tree.is_dir());
+        }
     }
 }
