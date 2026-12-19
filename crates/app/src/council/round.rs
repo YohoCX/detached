@@ -24,10 +24,14 @@ impl DocKind for CouncilDocs {
             unreachable!()
         };
         let (repo, task, round) = (repo.clone(), task.clone(), round.clone());
+        let scope = Workspace::get(cx).scope().clone();
+        let live = (!read_only)
+            .then(|| live::find_in(scope.id(), cx, &repo, &task, &round))
+            .flatten();
         cx.new(|cx| RunView {
             read_only,
-            scope: Workspace::get(cx).scope().clone(),
-            live: None,
+            scope,
+            live: live.map(|p| RunView::attach_live(p, cx)),
             _runs: Subscription::join(
                 live::observe_runs(cx),
                 kernel::council::fixes::observe_runs(cx),
@@ -128,15 +132,18 @@ fn short_location(file: &str, line: u32) -> String {
     }
 }
 
+type LiveRun = (
+    Entity<live::Council>,
+    Subscription,
+    gpui_kit::Task<()>,
+    Entity<()>,
+);
+
 pub(super) struct RunView {
     scope: Scope,
     _runs: Subscription,
     read_only: bool,
-    live: Option<(
-        Entity<kernel::council::live::Council>,
-        Subscription,
-        gpui_kit::Task<()>,
-    )>,
+    live: Option<LiveRun>,
     confirm: Option<String>,
     reason: Option<(String, Entity<InputState>)>,
     fixes: HashMap<String, (Entity<super::fix::FixCard>, Subscription)>,
@@ -160,6 +167,12 @@ pub(super) struct RunView {
 }
 
 impl RunView {
+    fn attach_live(p: Entity<live::Council>, cx: &mut Context<Self>) -> LiveRun {
+        let watch = cx.observe(&p, |_, _, cx| cx.notify());
+        let hold = live::hold(&p, cx);
+        (p, watch, super::live::ticking(cx), hold)
+    }
+
     pub(super) fn flow_focus(&mut self, node: usize, cx: &App) -> gpui_kit::FocusHandle {
         self.flow_focus
             .entry(node)
@@ -1302,10 +1315,7 @@ impl Render for RunView {
         if !self.read_only {
             let run = live::find_in(self.scope.id(), cx, &self.repo, &self.task, &self.round);
             if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
-                self.live = run.map(|p| {
-                    let watch = cx.observe(&p, |_, _, cx| cx.notify());
-                    (p, watch, super::live::ticking(cx))
-                });
+                self.live = run.map(|p| Self::attach_live(p, cx));
             }
         }
         self.sync_selection(cx);

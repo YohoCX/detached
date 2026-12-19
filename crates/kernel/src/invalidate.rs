@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use detached_core::api;
@@ -515,6 +516,12 @@ pub fn on_activated<V: 'static>(
     cx.observe_global::<Activations>(f)
 }
 
+/// Calls `f` each time the window comes forward, for app-level observers.
+pub fn on_activated_app(cx: &mut App, f: impl Fn(&mut App) + 'static) -> Subscription {
+    cx.default_global::<Activations>();
+    cx.observe_global::<Activations>(f)
+}
+
 /// The window lost focus: what changes until it comes back may escape the watcher, so activation
 /// reloads every status loaded before or meanwhile.
 pub fn deactivated(cx: &mut App) {
@@ -621,6 +628,21 @@ pub(crate) fn held_watches(scope: &ScopeId, cx: &App) -> WatchSet {
         .collect()
 }
 
+#[derive(Default)]
+struct DirWatchers(Vec<(String, Rc<dyn Fn(&mut App)>)>);
+
+impl Global for DirWatchers {}
+
+/// Watches `dir` through the shared file watcher; `on_change` runs on the UI thread when it changes.
+pub fn watch_dir(dir: &Path, on_change: impl Fn(&mut App) + 'static, cx: &mut App) {
+    cx.default_global::<DirWatchers>()
+        .0
+        .push((dir.to_string_lossy().into_owned(), Rc::new(on_change)));
+    if cx.has_global::<Watch>() {
+        follow(cx);
+    }
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Watched {
     repos: BTreeMap<String, RepoInfo>,
@@ -694,6 +716,9 @@ impl Watched {
             }
         }
         plan.dirs = crate::plugins::dev_dirs(cx);
+        if let Some(dirs) = cx.try_global::<DirWatchers>() {
+            plan.dirs.extend(dirs.0.iter().map(|(dir, _)| dir.clone()));
+        }
         plan
     }
 }
@@ -853,7 +878,19 @@ fn changed(cx: &mut App, b: Batch) {
         }
     }
     if !b.dirs.is_empty() {
-        crate::plugins::dev_changed(cx, b.dirs);
+        let callbacks: Vec<_> = cx
+            .try_global::<DirWatchers>()
+            .into_iter()
+            .flat_map(|w| &w.0)
+            .filter(|(dir, _)| b.dirs.contains(dir))
+            .map(|(_, f)| f.clone())
+            .collect();
+        for f in callbacks {
+            f(cx);
+        }
+        if !crate::plugins::dev_dirs(cx).is_disjoint(&b.dirs) {
+            crate::plugins::dev_changed(cx, b.dirs);
+        }
     }
 }
 
@@ -1245,5 +1282,27 @@ mod tests {
             assert!(accept_status(cx, &scope, "/b", alias));
             assert!(!accept_status(cx, &scope, "/b", b1));
         });
+    }
+
+    #[gpui::test]
+    fn watch_dir_notifies_on_edits(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = crate::boot(cx);
+        let watched = dir.path().join("themes");
+        std::fs::create_dir_all(&watched).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        cx.update(|cx| {
+            watch_dir(
+                &watched,
+                move |_| _ = count.fetch_add(1, Ordering::SeqCst),
+                cx,
+            );
+            watch(cx);
+        });
+        wait_until(cx, watching);
+        std::fs::write(watched.join("a.json"), "{}").unwrap();
+        crate::wait_watched(cx, |_| hits.load(Ordering::SeqCst) >= 1);
     }
 }

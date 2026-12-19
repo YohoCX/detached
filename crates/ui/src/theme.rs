@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::settings::DEFAULT_TEXT_SIZE;
@@ -15,10 +15,10 @@ use gpui_kit::component::{Theme as Kit, ThemeMode};
 use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, SharedString, Task, Window, px, rgba};
 use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::invalidate;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
-use kernel::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -46,8 +46,6 @@ const FONTS: [&[u8]; 8] = [
 ];
 const KEY: &str = "theme.name";
 const MODE: &str = "theme.mode";
-/// How often the themes folder is looked at for edits.
-const POLL: Duration = Duration::from_millis(500);
 
 thread_local! {
     static TEXT_SIZE: Cell<i32> = const { Cell::new(DEFAULT_TEXT_SIZE) };
@@ -1194,6 +1192,14 @@ static FALLBACK: LazyLock<(Arc<Theme>, Arc<Theme>)> = LazyLock::new(|| {
     (Arc::new(l), Arc::new(d))
 });
 
+struct Watch {
+    dir: PathBuf,
+    seen: (String, Stamp, Vec<(String, PathBuf)>),
+    last: Option<PathBuf>,
+    plugins: Interest<Vec<Plugin>>,
+    _task: Option<Task<()>>,
+}
+
 struct Active {
     name: String,
     names: Vec<String>,
@@ -1206,11 +1212,12 @@ struct Active {
     system: (SharedString, SharedString),
     error: Option<String>,
     text_save: Option<Task<()>>,
+    watch: Option<Watch>,
 }
 
 impl Global for Active {}
 
-/// Loads the chosen theme and reloads it whenever its folder changes.
+/// Loads the chosen theme and reloads it when theme files, plugins, or selection change.
 pub fn init(config_dir: &Path, cx: &mut App) {
     if cx.has_global::<Active>() {
         return;
@@ -1238,12 +1245,21 @@ pub fn init(config_dir: &Path, cx: &mut App) {
     }
     let dir = config_dir.join("themes");
     let name = chosen(cx);
-    let mut seen = (name.clone(), stamp(&dir), vec![]);
-    let (names, found) = find(&dir, &name, None, &[]);
-    let mut last = found.as_ref().ok().and_then(|f| f.file.clone());
     let (light, dark) = (Arc::clone(&FALLBACK.0), Arc::clone(&FALLBACK.1));
     let k = Kit::global(cx);
     let system = (k.font_family.clone(), k.mono_font_family.clone());
+    let plugins = Interest::new(
+        kernel::plugins::list(cx, kernel::calls::Scope::local(String::new())),
+        cx,
+    );
+    let themes = plugin_list(&plugins, cx);
+    let files: Vec<_> = themes.iter().map(|(_, path)| path.clone()).collect();
+    let seen = (name.clone(), stamp(&dir), themes);
+    let (names, found) = find(&dir, &name, None, &files);
+    let last = found.as_ref().ok().and_then(|f| f.file.clone());
+    cx.observe(plugins.resource(), |_, cx| reload(cx)).detach();
+    invalidate::on_activated_app(cx, reload).detach();
+    invalidate::watch_dir(&dir, reload, cx);
     cx.set_global(Active {
         name: name.clone(),
         names,
@@ -1255,48 +1271,61 @@ pub fn init(config_dir: &Path, cx: &mut App) {
         system,
         error: None,
         text_save: None,
+        watch: Some(Watch {
+            dir,
+            seen,
+            last,
+            plugins,
+            _task: None,
+        }),
     });
     apply(name, found, cx);
-    // Ends with the workspace, which lives as long as the app.
-    let workspace = Workspace::global(cx).downgrade();
-    let plugins = Interest::new(
-        kernel::plugins::list(cx, kernel::calls::Scope::local(String::new())),
-        cx,
-    );
-    kernel::spawn(cx, async move |cx| {
-        loop {
-            cx.background_executor().timer(POLL).await;
-            if workspace.upgrade().is_none() {
+}
+
+fn plugin_list(plugins: &Interest<Vec<Plugin>>, cx: &App) -> Vec<(String, PathBuf)> {
+    let list = plugins.read(cx).value.as_deref().unwrap_or_default();
+    plugin_themes(list)
+        .map(|(hash, path)| (hash.to_owned(), path))
+        .collect()
+}
+
+fn reload(cx: &mut App) {
+    let Some(w) = cx.try_global::<Active>().and_then(|a| a.watch.as_ref()) else {
+        return;
+    };
+    let themes = plugin_list(&w.plugins, cx);
+    let (dir, name, seen, last) = (w.dir.clone(), chosen(cx), w.seen.clone(), w.last.clone());
+    let load = blocking::run(cx, move || {
+        let now = (name.clone(), stamp(&dir), themes);
+        if now == seen {
+            return None;
+        }
+        let files: Vec<_> = now.2.iter().map(|(_, path)| path.clone()).collect();
+        let (names, found) = find(&dir, &name, last.as_deref(), &files);
+        Some((name, now, names, found))
+    });
+    let task = kernel::spawn(cx, async move |cx| {
+        let Some((name, now, names, found)) = load.await else {
+            return;
+        };
+        cx.update(|cx| {
+            if !cx.has_global::<Active>() {
                 return;
             }
-            let d = dir.clone();
-            let (name, now, themes) = cx.update(|cx| {
-                let list = plugins.read(cx).value.as_deref().unwrap_or_default();
-                let themes: Vec<_> = plugin_themes(list)
-                    .map(|(hash, path)| (hash.to_owned(), path))
-                    .collect();
-                (chosen(cx), blocking::run(cx, move || stamp(&d)), themes)
-            });
-            let now = (name.clone(), now.await, themes);
-            if now == seen {
-                continue;
+            let a = cx.global_mut::<Active>();
+            a.names = names;
+            if let Some(w) = a.watch.as_mut() {
+                w.seen = now;
+                if let Ok(f) = &found {
+                    w.last = f.file.clone();
+                }
             }
-            let files: Vec<_> = now.2.iter().map(|(_, path)| path.clone()).collect();
-            seen = now;
-            let (d, n, l) = (dir.clone(), name.clone(), last.clone());
-            let (names, found) = cx
-                .update(|cx| blocking::run(cx, move || find(&d, &n, l.as_deref(), &files)))
-                .await;
-            if let Ok(f) = &found {
-                last = f.file.clone();
-            }
-            cx.update(|cx| {
-                cx.global_mut::<Active>().names = names;
-                apply(name, found, cx);
-            });
-        }
-    })
-    .detach();
+            apply(name, found, cx);
+        });
+    });
+    if let Some(w) = cx.global_mut::<Active>().watch.as_mut() {
+        w._task = Some(task);
+    }
 }
 
 fn chosen(cx: &App) -> String {
@@ -1342,6 +1371,7 @@ pub fn preview(light: Theme, dark: Theme, cx: &mut App) {
             system,
             error: None,
             text_save: None,
+            watch: None,
         });
     }
     cx.global_mut::<Active>().preview = Some((Arc::new(light), Arc::new(dark)));
@@ -1396,9 +1426,10 @@ pub fn previews(core: &detached_core::state::AppState) -> Vec<(String, Theme, Th
     names.into_iter().filter_map(load).collect()
 }
 
-/// Switches to theme `name`, which the next look at the folder loads.
+/// Switches to theme `name` and reloads it.
 pub fn choose(name: &str, cx: &mut App) {
     ui_state::set(KEY, name, cx);
+    reload(cx);
 }
 
 /// Why the chosen theme did not load, if it did not.

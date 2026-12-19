@@ -49,6 +49,7 @@ pub struct Snap {
     pub current: Option<String>,
     pub sessions: Vec<SessionSnap>,
     pub councils: Vec<CouncilSnap>,
+    pub council_disk: Option<CouncilDisk>,
     pub env: Option<Env>,
     pub core: Option<Arc<AppState>>,
     pub workspace: Option<String>,
@@ -65,6 +66,11 @@ pub struct Snap {
     pub skills: Option<Result<Vec<Skill>, String>>,
 }
 
+pub enum CouncilDisk {
+    Owner,
+    Askers(Vec<String>),
+}
+
 pub struct CouncilSnap {
     pub run: String,
     pub repo: String,
@@ -75,7 +81,6 @@ pub struct CouncilSnap {
     pub findings: Vec<FindingSnap>,
 }
 
-#[derive(Serialize)]
 pub struct FindingSnap {
     pub id: String,
     pub severity: String,
@@ -84,6 +89,88 @@ pub struct FindingSnap {
     pub title: String,
     pub body: String,
     pub verdict: Option<String>,
+}
+
+fn load_disk_councils(snap: &Snap, set: &SelectionSet<'_, &str>) -> Vec<CouncilSnap> {
+    let fields: Vec<_> = set
+        .items
+        .iter()
+        .filter_map(|s| match s {
+            Selection::Field(f) if f.name == "councils" => Some(f.arguments.as_slice()),
+            _ => None,
+        })
+        .collect();
+    let (Some(disk), Some(core)) = (&snap.council_disk, snap.core.as_deref()) else {
+        return Vec::new();
+    };
+    if fields.is_empty() {
+        return Vec::new();
+    }
+    let want_runs: Option<HashSet<&str>> = fields.iter().map(|&a| text(a, "run")).collect();
+    let want_repos: Option<HashSet<&str>> = fields.iter().map(|&a| text(a, "repo")).collect();
+    let mut seen: HashSet<(String, String)> = snap
+        .councils
+        .iter()
+        .map(|p| (p.repo.clone(), p.run.clone()))
+        .collect();
+    let mut seen_dirs = HashSet::new();
+    let mut out = Vec::new();
+    for repo in snap
+        .repos
+        .iter()
+        .map(|r| r.info.path.as_str())
+        .filter(|r| want_repos.as_ref().is_none_or(|w| w.contains(*r)))
+    {
+        let Ok(list) =
+            detached_core::council::run::records_view(core, std::path::Path::new(repo), true)
+        else {
+            continue;
+        };
+        for (_, run, dir) in list {
+            if want_runs
+                .as_ref()
+                .is_some_and(|w| !w.contains(run.as_str()))
+                || !seen_dirs.insert(dir.clone())
+            {
+                continue;
+            }
+            let Ok(events) = detached_core::council::record::read(&dir) else {
+                continue;
+            };
+            let state = detached_core::council::record::State::replay(&events);
+            let run_repo = state
+                .started
+                .as_ref()
+                .map_or(repo, |s| s.subject.repo.as_str());
+            let allowed = match disk {
+                CouncilDisk::Owner => true,
+                CouncilDisk::Askers(askers) => {
+                    snap.repos.iter().any(|r| r.info.path == run_repo)
+                        && state.askers.iter().any(|a| askers.contains(a))
+                }
+            };
+            if state.ended.is_none()
+                || want_repos.as_ref().is_some_and(|w| !w.contains(run_repo))
+                || !allowed
+                || !seen.insert((run_repo.to_owned(), run.clone()))
+            {
+                continue;
+            }
+            let mode = state
+                .started
+                .as_ref()
+                .map(|s| s.mode.clone())
+                .unwrap_or_default();
+            out.push(super::council_snap(
+                run,
+                run_repo.to_owned(),
+                mode,
+                &state,
+                None,
+            ));
+        }
+    }
+    out
 }
 
 pub struct RepoSnap {
@@ -137,8 +224,10 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
     let doc = parse_query::<&str>(query).map_err(|e| format!("The query does not parse: {e}"))?;
     let mut shadowed = HashSet::new();
     let set = check(&doc, &mut shadowed)?;
+    let disk_councils = load_disk_councils(snap, set);
     let c = Ctx {
         snap,
+        disk_councils: &disk_councils,
         shadowed,
         needs: RefCell::default(),
         available: OnceCell::new(),
@@ -178,6 +267,7 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
 
 struct Ctx<'a> {
     snap: &'a Snap,
+    disk_councils: &'a [CouncilSnap],
     needs: RefCell<Vec<Need>>,
     available: OnceCell<Result<Vec<RepoInfo>, String>>,
     mission: OnceCell<Result<Value, String>>,
@@ -820,6 +910,7 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
             c.snap
                 .councils
                 .iter()
+                .chain(c.disk_councils)
                 .filter(of)
                 .map(Node::Council)
                 .collect(),
@@ -2687,6 +2778,7 @@ mod tests {
         let set = check(&doc, &mut shadowed).unwrap();
         let c = Ctx {
             snap: &snap,
+            disk_councils: &[],
             shadowed,
             needs: RefCell::default(),
             available: OnceCell::new(),

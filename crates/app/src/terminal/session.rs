@@ -68,6 +68,7 @@ pub struct Session {
     pub layout: Option<(Bounds<Pixels>, gpui_kit::Size<Pixels>)>,
     window: Option<AnyWindowHandle>,
     _focus_subscriptions: Option<[Subscription; 3]>,
+    visible: bool,
     focused: bool,
     frame_pending: Option<WindowId>,
     /// A left press started a selection.
@@ -270,12 +271,42 @@ impl Session {
             layout: None,
             window: None,
             _focus_subscriptions: None,
+            visible: true,
             focused: false,
             frame_pending: None,
             pressed: false,
             scrolled: 0.,
             _tasks: [events(s.rx, cx), lifecycle],
             _memory: memory,
+        }
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible != visible {
+            self.visible = visible;
+            self.sync_memory(cx);
+        }
+    }
+
+    pub fn polling_memory(&self) -> bool {
+        self._memory.is_some()
+    }
+
+    fn sync_memory(&mut self, cx: &mut Context<Self>) {
+        if !self.visible {
+            self._memory = None;
+        } else if self._memory.is_none()
+            && let Some(p) = self.run.as_ref().and_then(Local::processes)
+        {
+            self._memory = Some(memory(p, cx));
+        }
+    }
+
+    fn set_memory(&mut self, bytes: Option<u64>, cx: &mut Context<Self>) {
+        let mb = bytes.and_then(super::memory_mb);
+        if self.memory != mb {
+            self.memory = mb;
+            cx.notify();
         }
     }
 
@@ -627,8 +658,8 @@ fn lifecycle(launch: Task<io::Result<Launch>>, cx: &mut Context<Session>) -> Tas
             Ok((run, exited, shell)) => {
                 let attached = this.update(cx, |s, cx| {
                     s.shell = shell;
-                    s._memory = run.processes().map(|p| memory(p, cx));
                     s.run = Some(run);
+                    s.sync_memory(cx);
                     cx.notify();
                 });
                 if attached.is_err() {
@@ -679,13 +710,10 @@ fn memory(session: Arc<os::Session>, cx: &mut Context<Session>) -> Task<()> {
         loop {
             let s = session.clone();
             let bytes = cx.update(|cx| blocking::run(cx, move || s.memory())).await;
-            let shown = this.update(cx, |this, cx| {
-                if this.memory != bytes {
-                    this.memory = bytes;
-                    cx.notify();
-                }
-            });
-            if shown.is_err() {
+            if this
+                .update(cx, |this, cx| this.set_memory(bytes, cx))
+                .is_err()
+            {
                 return;
             }
             cx.background_executor().timer(MEMORY_EVERY).await;
@@ -708,4 +736,45 @@ fn shell_name() -> String {
     return program_name(Path::new(&os::login_shell()));
     #[cfg(windows)]
     "powershell".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn set_memory_skips_notify_when_rounded_mb_is_unchanged(cx: &mut TestAppContext) {
+        let hits = Rc::new(Cell::new(0usize));
+        let count = hits.clone();
+        let (session, _obs) = cx.update(|cx| {
+            let s = cx.new(|cx| {
+                Session::with_screen(
+                    Screen::new(None).unwrap(),
+                    PathBuf::new(),
+                    None,
+                    None,
+                    Task::ready(()),
+                    cx,
+                )
+            });
+            let obs = cx.observe(&s, move |_, _| count.set(count.get() + 1));
+            (s, obs)
+        });
+        for (bytes, want_mb, want_hits) in [
+            (Some(3 << 20), Some(3), 1),
+            (Some((3 << 20) + (100 << 10)), Some(3), 1),
+            (Some(4 << 20), Some(4), 2),
+            (None, None, 3),
+            (Some(0), None, 3),
+        ] {
+            session.update(cx, |s, cx| s.set_memory(bytes, cx));
+            assert_eq!(session.read_with(cx, |s, _| s.memory), want_mb);
+            assert_eq!(hits.get(), want_hits);
+        }
+    }
 }

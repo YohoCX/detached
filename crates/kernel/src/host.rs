@@ -24,7 +24,7 @@ use crate::session::{self, Item, State};
 use crate::skills;
 use crate::waiting::Waiting;
 use crate::workspace::Workspace;
-use exec::{CouncilSnap, FindingSnap, Need, ProcSnap, RepoSnap, SessionSnap, Snap};
+use exec::{CouncilDisk, CouncilSnap, FindingSnap, Need, ProcSnap, RepoSnap, SessionSnap, Snap};
 
 mod exec;
 #[cfg(test)]
@@ -519,6 +519,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         && !who.can.contains(&"report_step");
     let plugins_ws =
         allow_plugins.then(|| (!scope.workspace.is_empty()).then(|| scope.workspace.clone()));
+    let (councils, council_disk) = councils(cx, who, visible_repos);
     Snap {
         repos,
         knowledge,
@@ -535,7 +536,8 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         group: group.map_or(vec![], |(id, g)| {
             g.members.iter().filter(|x| *x != id).cloned().collect()
         }),
-        councils: councils(cx, who, visible_repos),
+        councils,
+        council_disk,
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
         workspace: (!scope.workspace.is_empty()).then(|| scope.workspace.clone()),
@@ -590,11 +592,15 @@ fn merge_skills(repos: &[RepoSnap]) -> Option<std::result::Result<Vec<Skill>, St
 
 /// The live councils `who` reads: the owner every one, a participant its own run with its own
 /// findings, a verifier the one it judges, an agent session the ones it or its conductor started.
-fn councils(cx: &App, who: &Identity, visible_repos: &[RepoInfo]) -> Vec<CouncilSnap> {
+fn councils(
+    cx: &App,
+    who: &Identity,
+    visible_repos: &[RepoInfo],
+) -> (Vec<CouncilSnap>, Option<CouncilDisk>) {
     let owner = *who == Identity::owner();
     let scope = who.council.as_ref();
     if !owner && scope.is_none() && (who.subject.is_some() || who.session.is_none()) {
-        return vec![];
+        return (vec![], None);
     }
     let asker = who.session.as_ref().filter(|_| scope.is_none());
     let boss = asker
@@ -613,14 +619,44 @@ fn councils(cx: &App, who: &Identity, visible_repos: &[RepoInfo]) -> Vec<Council
         if scope.is_some_and(|s| s.run != p.run) {
             continue;
         }
-        let mine = |f: &&detached_core::council::record::Found| match scope {
+        all.push(council_snap(
+            p.run.clone(),
+            p.repo.clone(),
+            p.start.mode.clone(),
+            &p.state,
+            scope,
+        ));
+    }
+    let disk = if owner {
+        Some(CouncilDisk::Owner)
+    } else {
+        asker.map(|id| {
+            let mut askers = vec![id.clone()];
+            askers.extend(boss);
+            CouncilDisk::Askers(askers)
+        })
+    };
+    (all, disk)
+}
+
+fn council_snap(
+    run: String,
+    repo: String,
+    mode: String,
+    state: &detached_core::council::record::State,
+    scope: Option<&Scope>,
+) -> CouncilSnap {
+    let findings = state
+        .findings
+        .iter()
+        .filter(|f| match scope {
             None => true,
             Some(s) => s
                 .finding
                 .as_ref()
                 .map_or(f.participant == s.participant, |id| f.id == *id),
-        };
-        let findings = p.state.findings.iter().filter(mine).map(|f| FindingSnap {
+        })
+        .map(|f| FindingSnap {
             id: f.id.clone(),
             severity: serde_json::to_value(f.finding.severity)
                 .ok()
@@ -635,12 +671,11 @@ fn councils(cx: &App, who: &Identity, visible_repos: &[RepoInfo]) -> Vec<Council
                 .as_ref()
                 .map(|_| detached_core::council::record::verdict(f)),
         });
-        let seen = p
-            .state
-            .participants
-            .iter()
-            .filter(|x| scope.is_none_or(|s| s.participant == x.name));
-        let participants = seen.map(|x| {
+    let participants = state
+        .participants
+        .iter()
+        .filter(|x| scope.is_none_or(|s| s.participant == x.name))
+        .map(|x| {
             [
                 x.name.clone(),
                 x.role.clone(),
@@ -648,16 +683,14 @@ fn councils(cx: &App, who: &Identity, visible_repos: &[RepoInfo]) -> Vec<Council
                 format!("{:?}", x.status).to_lowercase(),
             ]
         });
-        all.push(CouncilSnap {
-            run: p.run.clone(),
-            repo: p.repo.clone(),
-            mode: p.start.mode.clone(),
-            stage: p.state.stage.map(|s| format!("{s:?}").to_lowercase()),
-            participants: participants.collect(),
-            findings: findings.collect(),
-        });
+    CouncilSnap {
+        run,
+        repo,
+        mode,
+        stage: state.stage.map(|s| format!("{s:?}").to_lowercase()),
+        participants: participants.collect(),
+        findings: findings.collect(),
     }
-    all
 }
 
 /// A definition that loads, with its run if it has one; the log only where agents read it.

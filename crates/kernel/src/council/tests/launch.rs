@@ -124,6 +124,11 @@ fn a_council_s_result_reaches_its_asker_s_inbox_and_a_repeat_call_reuses_the_run
     let first = launched(&chat, review.clone(), cx);
     let first = cx.foreground_executor().block_test(first).unwrap();
     let run = first["run"].as_str().unwrap().to_string();
+    let task = first["task"].as_str().unwrap();
+    let hold = cx.update(|cx| {
+        let p = live::find(cx, &f.repo, task, &run).unwrap();
+        live::hold(&p, cx)
+    });
     assert!(first["next"].as_str().unwrap().contains("inbox"), "{first}");
     let key = format!("council:{run}");
     wait_for(cx, LONG, |cx| {
@@ -146,7 +151,6 @@ fn a_council_s_result_reaches_its_asker_s_inbox_and_a_repeat_call_reuses_the_run
         text.ends_with(&format!("Details: councils(run: \"{run}\")")),
         "{text}"
     );
-    let task = first["task"].as_str().unwrap();
     let state = State::replay(&record::read(&record_dir(&f, task, &run)).unwrap());
     let started = state.started.unwrap();
     assert_eq!(started.depth, detached_core::council::mode::Depth::Standard);
@@ -181,7 +185,9 @@ fn a_council_s_result_reaches_its_asker_s_inbox_and_a_repeat_call_reuses_the_run
             .and_then(|e| State::replay(&e).ended)
             .is_some()
     });
-    cx.update(live::clear_owners);
+    drop(hold);
+    cx.update(|_| {});
+    assert!(cx.read(|cx| live::all(cx).is_empty()));
     let recorded = call_launch(&chat, review.clone(), cx);
     let result = recorded["result"].as_str().unwrap();
     let next = recorded["next"].as_str().unwrap();
@@ -207,13 +213,9 @@ fn a_council_s_result_reaches_its_asker_s_inbox_and_a_repeat_call_reuses_the_run
         other["reused"].is_null() && other["run"] != json!(run),
         "{other}"
     );
-    let p = cx.read(|cx| {
-        live::all(cx)
-            .into_iter()
-            .find(|p| p.read(cx).run != run)
-            .unwrap()
-    });
-    ended(&p, cx);
+    if let Some(p) = cx.read(|cx| live::all(cx).into_iter().find(|p| p.read(cx).run != run)) {
+        ended(&p, cx);
+    }
 }
 
 #[gpui::test]
@@ -273,13 +275,9 @@ fn reuse_checks_ask_subject_base_health_and_concurrent_calls_start_one_run(
     assert_eq!(cx.read(|cx| live::all(cx).len()), 1);
     let sid = chat.read_with(cx, |s, _| s.id.clone().unwrap());
     let finish = |id: &str, cx: &mut TestAppContext| {
-        let p = cx.read(|cx| {
-            live::all(cx)
-                .into_iter()
-                .find(|p| p.read(cx).run == id)
-                .unwrap()
-        });
-        ended(&p, cx);
+        if let Some(p) = cx.read(|cx| live::all(cx).into_iter().find(|p| p.read(cx).run == id)) {
+            ended(&p, cx);
+        }
         let key = format!("council:{id}");
         wait_for(cx, LONG, |cx| {
             crate::inbox::Messages::get(cx)

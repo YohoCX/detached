@@ -577,8 +577,7 @@ impl DocKind for TerminalDocs {
         let session = docked_session(*id, cx)?.read(cx);
         session
             .memory
-            .and_then(mb)
-            .map(|mb| format!("{} · {mb}", session.title()).into())
+            .map(|mb| format!("{} · {mb} MB", session.title()).into())
     }
 
     fn badge(&self, doc: &Doc, cx: &App) -> Option<AnyElement> {
@@ -646,6 +645,12 @@ impl DocKind for TerminalDocs {
         )
     }
 
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        if let Ok(s) = view.clone().downcast::<Session>() {
+            s.update(cx, |s, cx| s.set_visible(visible, cx));
+        }
+    }
+
     fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
         if let Some(focus) = self.input_focus(view, cx) {
             window.focus(&focus, cx);
@@ -687,8 +692,8 @@ impl Render for UnavailableTerminal {
 }
 
 /// None without a reading; a small shell reads as 1 MB.
-fn mb(bytes: u64) -> Option<String> {
-    (bytes > 0).then(|| format!("{} MB", ((bytes + (1 << 19)) >> 20).max(1)))
+pub(super) fn memory_mb(bytes: u64) -> Option<u64> {
+    (bytes > 0).then(|| ((bytes + (1 << 19)) >> 20).max(1))
 }
 
 pub(crate) fn is_focused(window: &Window, cx: &App) -> bool {
@@ -777,8 +782,9 @@ fn intercept(cx: &mut App) {
 mod tests {
     #[test]
     fn hides_no_reading_and_rounds_a_small_one_up() {
-        assert_eq!(super::mb(0), None);
-        assert_eq!(super::mb(300 << 10).as_deref(), Some("1 MB"));
-        assert_eq!(super::mb(3 << 20).as_deref(), Some("3 MB"));
+        assert_eq!(super::memory_mb(0), None);
+        assert_eq!(super::memory_mb(300 << 10), Some(1));
+        assert_eq!(super::memory_mb(3 << 20), Some(3));
+        assert_eq!(super::memory_mb((3 << 20) + (100 << 10)), Some(3));
     }
 }

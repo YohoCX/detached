@@ -46,10 +46,12 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
     let user_bg = |cx: &mut VisualTestContext| cx.update(|_, cx| theme::theme(cx).user_bg);
     let red_user = user_bg(cx);
     let before = cx.update(|_, cx| std::sync::Arc::downgrade(&theme::theme(cx)));
+    cx.update(|_, cx| kernel::invalidate::watch(cx));
+    wait_until(cx, |cx| cx.update(|_, cx| kernel::invalidate::watching(cx)));
     let file = cx.sb.state.config_dir.join(MINE);
     std::fs::write(&file, mine("#00ff00")).unwrap();
     let green: Hsla = rgb(0x00ff00).into();
-    wait_until(cx, |cx| accent(cx) == green);
+    wait_watched(cx, |cx| accent(cx) == green);
     assert!(
         before.upgrade().is_none(),
         "reloaded theme drops old tokens"
@@ -57,7 +59,7 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
     assert_ne!(user_bg(cx), red_user, "derived from the edited accent");
 
     std::fs::write(&file, "{ not json").unwrap();
-    wait_until(cx, |cx| {
+    wait_watched(cx, |cx| {
         cx.activity(|s, _| {
             s.message
                 .as_ref()

@@ -1764,13 +1764,9 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
     wait_for(&mut host, LONG, |_| {
         record::read(&disk).is_ok_and(|events| events == expected)
     });
+    assert!(host.read(|cx| live::owners(cx).is_empty()));
     cx.read(|cx| {
-        let again = mirror(cx).unwrap();
-        assert_eq!(again.entity_id(), first.entity_id());
-        let run = again.read(cx);
-        assert_eq!(run.phase, Phase::Ended);
-        assert_eq!(run.events(), expected);
-        assert_eq!(run.tokens(cx), final_state.tokens());
+        assert!(mirror(cx).is_none());
         assert!(live::all(cx).is_empty());
     });
     let history = executor
@@ -1794,12 +1790,14 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
     executor
         .block_test(cx.read(|cx| scope.council_action(cx, second.clone(), CouncilAction::Stop)))
         .unwrap();
-    wait_for(cx, LONG, |cx| {
-        stopped(cx).is_some_and(|p| {
-            let p = p.read(cx);
-            p.phase == Phase::Ended && p.state.ended == Some(End::Cancelled)
-        })
-    });
+    wait_for(cx, LONG, |cx| stopped(cx).is_none());
+    let history = executor
+        .block_test(cx.read(|cx| scope.council_history(cx, second.repo.clone(), false)))
+        .unwrap();
+    assert_eq!(
+        history.records[&(second.task, second.run)].ended,
+        Some(End::Cancelled)
+    );
 }
 
 #[gpui::test]
@@ -2104,4 +2102,114 @@ fn offline_recovery_refreshes_and_prompts_idle_sibling_without_stalling(cx: &mut
         "{:?}",
         s.timeline
     );
+}
+
+#[gpui::test]
+fn ticking_runs_only_while_a_council_is_live(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::AppContext;
+
+    struct Probe {
+        _tick: gpui::Task<()>,
+    }
+
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(&f, "f1", &format!("fake: wait go;{}", done()));
+
+    let ticks = Rc::new(Cell::new(0usize));
+    let count = ticks.clone();
+    let (_probe, _obs) = cx.update(|cx| {
+        let probe = cx.new(|cx| Probe {
+            _tick: live::ticking(cx),
+        });
+        let obs = cx.observe(&probe, move |_, _| count.set(count.get() + 1));
+        (probe, obs)
+    });
+
+    let advance = |cx: &mut TestAppContext, d| {
+        cx.executor().advance_clock(d);
+        cx.run_until_parked();
+    };
+    cx.run_until_parked();
+    advance(cx, Duration::from_secs(10));
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(ticks.get(), 0, "no ticks while idle");
+
+    let p = start(&f, "review", cx);
+    cx.run_until_parked();
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(ticks.get(), 0, "timer starts when the run starts");
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(ticks.get(), 1, "expected tick 1 s after run started");
+
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    ended(&p, cx);
+    advance(cx, Duration::from_secs(1));
+    let after_end = ticks.get();
+    advance(cx, Duration::from_secs(10));
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(ticks.get(), after_end, "ticking must stop once idle");
+
+    std::fs::remove_file(f.dir.path().join("claude-config/go")).unwrap();
+    let second = start(&f, "review", cx);
+    cx.run_until_parked();
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(ticks.get(), after_end, "no pre-armed idle timer");
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(
+        ticks.get(),
+        after_end + 1,
+        "ticking resumes 1 s after start"
+    );
+    second.update(cx, |p, cx| p.cancel(cx));
+    ended(&second, cx);
+}
+
+#[gpui::test]
+fn ended_run_leaves_councils_when_hold_drops_and_stays_queryable_from_disk(
+    cx: &mut TestAppContext,
+) {
+    use crate::host::Identity;
+
+    let f = boot(cx);
+    trust(&f);
+    f.list(cx);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+
+    let p = start(&f, "review", cx);
+    p.update(cx, |p, cx| p.add_asker("s1".into(), cx));
+    let hold = cx.update(|cx| live::hold(&p, cx));
+    let run = p.read_with(cx, |p, _| p.run.clone());
+    ended(&p, cx);
+    assert_eq!(cx.read(|cx| live::all(cx).len()), 1);
+
+    drop(hold);
+    cx.update(|_| {});
+    assert!(cx.read(|cx| live::all(cx).is_empty()));
+
+    let query = |who: Identity, q: &str, cx: &mut TestAppContext| {
+        let t = cx.update(|cx| crate::host::query(cx, &who, q));
+        cx.executor().allow_parking();
+        cx.foreground_executor().block_test(t).unwrap()
+    };
+    let q = format!("{{ councils(run: {run:?}) {{ run findings {{ id }} }} }}");
+    let owner = query(Identity::owner(), &q, cx);
+    assert_eq!(owner["data"]["councils"][0]["run"], run);
+    assert_eq!(owner["data"]["councils"][0]["findings"][0]["id"], "f1-1");
+    let asker = Identity {
+        session: Some("s1".into()),
+        ..Identity::of(detached_core::backend::Kind::Chat, &f.repo)
+    };
+    let got = query(asker, &q, cx);
+    assert_eq!(got["data"]["councils"][0]["run"], run);
+    let other = Identity {
+        session: Some("s2".into()),
+        ..Identity::of(detached_core::backend::Kind::Chat, &f.repo)
+    };
+    assert_eq!(query(other, &q, cx)["data"]["councils"], json!([]));
 }

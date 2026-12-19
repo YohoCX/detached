@@ -1152,3 +1152,25 @@ fn terminal_keybindings_and_remote_menu_follow_active_repo_and_choose_checkout(
         Some(h_api_str)
     );
 }
+
+#[gpui_kit::test]
+fn hiding_terminal_pauses_memory_poll(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let term = cx.update(|_, cx| Terminals::global(cx).read(cx).docked[0].clone());
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let s = term.read(cx);
+            s.memory.is_some() && s.polling_memory()
+        })
+    });
+
+    cx.press("secondary-shift-space");
+    cx.press("o");
+    wait_until(cx, |cx| cx.find("overview.page").is_some());
+    wait_until(cx, |cx| cx.update(|_, cx| !term.read(cx).polling_memory()));
+
+    cx.press("secondary-t");
+    wait_until(cx, |cx| {
+        cx.find("terminal").is_some() && cx.update(|_, cx| term.read(cx).polling_memory())
+    });
+}

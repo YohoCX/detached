@@ -3832,13 +3832,62 @@ fn remote_status_pill_marks_stale_on_disconnect_and_clears_when_mirrored_run_end
 
     fs::write(&gate_file, "").unwrap();
     wait_until(&mut app, |cx| {
-        cx.update(|_, cx| {
-            live::find_in(scope.id(), cx, &id.repo, &id.task, &id.run)
-                .is_some_and(|p| p.read(cx).phase == Phase::Ended)
-        }) && cx.find(("status.council", 0usize)).is_none()
+        cx.update(|_, cx| live::find_in(scope.id(), cx, &id.repo, &id.task, &id.run).is_none())
+            && cx.find(("status.council", 0usize)).is_none()
     });
     assert!(
         observed.get() >= 1,
         "mirrored council update must notify observe_runs"
     );
+}
+
+#[gpui_kit::test]
+fn ended_council_leaves_live_runs_when_its_tab_closes(cx: &mut TestAppContext) {
+    use kernel::council::live;
+
+    let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
+        let r = repo(sb, "reviewed");
+        sb.git(&r, &["switch", "-qc", "feat"]);
+        sb.commit(&r, "a.txt", "let x = 1\n", "feat");
+        mark_trusted(sb, &r);
+        let dir = &sb.state.config_dir;
+        let mode =
+            "+++\ngraph = [\"find\"]\n[[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n+++\nReview it.\n";
+        write(&dir.join("modes"), [("review.md", mode)]);
+        let role = format!("+++\nlenses = [\"bugs\"]\n+++\nfake: act {DONE}\n");
+        write(&dir.join("roles"), [("f1.md", role)]);
+    });
+
+    open_tab(&mut app, "tab.council");
+    app.click("council.new");
+    wait_until(&mut app, |cx| {
+        cx.find("council.form.trust").is_some() && ready(cx, "council.form.start")
+    });
+    app.click("council.form.start");
+    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    assert_eq!(app.update(|_, cx| live::all(cx).len()), 1);
+
+    let (repo_path, task, round) = app.update(|_, cx| {
+        let p = live::all(cx).into_iter().next().unwrap();
+        let c = p.read(cx);
+        (c.repo.clone(), c.task.clone(), c.run.clone())
+    });
+    app.update(|w, cx| {
+        detached_app::dock::close_docs(|d| matches!(d, Doc::Council { .. }), w, cx);
+    });
+    wait_until(&mut app, |cx| cx.update(|_, cx| live::all(cx).is_empty()));
+
+    app.workspace(|w, cx| {
+        w.show(
+            Doc::Council {
+                repo: repo_path,
+                task,
+                round,
+            },
+            cx,
+        );
+    });
+    wait_until(&mut app, |cx| cx.find("council.content").is_some());
+    assert!(app.update(|_, cx| live::all(cx).is_empty()));
 }
