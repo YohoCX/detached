@@ -2036,8 +2036,25 @@ fn session_room_bounds_long_text_and_keeps_controls_stable_when_narrow(cx: &mut 
         },
         changes_state,
     );
-    app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
-    wait_until_or(app, |cx| cx.find("diff.add").is_some(), changes_state);
+    // Hover again each poll: the diff can lay out anew after a hover and drop it.
+    wait_until_or(
+        app,
+        |cx| {
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                let new: ElementId = ("new", 0usize).into();
+                let shown = w
+                    .find_all("source")
+                    .into_iter()
+                    .any(|e| e.path().contains(&new));
+                if shown {
+                    w.within(("new", 0usize)).hover("source", cx);
+                }
+            });
+            cx.find("diff.add").is_some()
+        },
+        changes_state,
+    );
     app.click("diff.add");
     wait_until_or(
         app,
