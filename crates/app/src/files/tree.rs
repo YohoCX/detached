@@ -317,7 +317,7 @@ impl TreeRow {
 }
 
 type HiddenMatcher = Rc<dyn Fn(&str) -> bool>;
-type RowsKey = (ExplorerMode, bool, Option<u64>, u64);
+type RowsKey = (ExplorerMode, bool, Option<u64>);
 
 pub struct Tree {
     live: bool,
@@ -370,6 +370,7 @@ impl Tree {
                 cx.notify();
             }),
             cx.observe(&Settings::global(cx), |this, _, cx| {
+                this.hidden = None;
                 this.rows = None;
                 cx.notify();
             }),
@@ -561,7 +562,6 @@ impl Tree {
             explorer_mode(cx),
             ui_state::get("tree.nesting", cx).unwrap_or(true),
             self.settings_rev(cx),
-            ui_state::generation(cx),
         );
         if let Some((cached_key, rows)) = &self.rows
             && *cached_key == key
@@ -1151,9 +1151,8 @@ impl Tree {
             .aria_toggled(nest.into())
             .when(nest, |b| b.text_color(t.accent))
             .tooltip(tip("Nest related files"))
-            .on_hint_click(cx.listener(move |this, _, _, cx| {
+            .on_hint_click(cx.listener(move |_, _, _, cx| {
                 ui_state::set("tree.nesting", !nest, cx);
-                this.rows = None;
                 cx.notify();
             }));
         let editing = self.live && self.browse && current == Files && self.key.is_some();

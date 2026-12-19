@@ -1208,83 +1208,49 @@ impl RailEvents {
     }
 }
 
-#[derive(Default)]
-struct EventIdCache {
-    generation: u64,
-    revision: u64,
-    dismissed_list: Vec<String>,
-    dismissed: HashSet<String>,
-    read_list: Vec<String>,
-    read: HashSet<String>,
-}
+pub(crate) type EventKey = (Option<serde_json::Value>, Option<serde_json::Value>, usize);
 
-impl Global for EventIdCache {}
-
-impl EventIdCache {
-    fn sync(cx: &mut App) {
-        let generation = ui_state::generation(cx);
-        let stale = cx
-            .try_global::<Self>()
-            .is_none_or(|cache| cache.generation != generation);
-        if !stale {
-            return;
-        }
-        let dismissed_list =
-            ui_state::get::<Vec<String>>(DISMISSED_EVENTS_KEY, cx).unwrap_or_default();
-        let dismissed = dismissed_list.iter().cloned().collect();
-        let read_list = ui_state::get::<Vec<String>>(READ_EVENTS_KEY, cx).unwrap_or_default();
-        let read = read_list.iter().cloned().collect();
-        let cache = cx.default_global::<Self>();
-        cache.generation = generation;
-        cache.revision += 1;
-        cache.dismissed_list = dismissed_list;
-        cache.dismissed = dismissed;
-        cache.read_list = read_list;
-        cache.read = read;
-    }
-
-    fn push_ids(dismiss: bool, ids: &[&str], cx: &mut App) {
-        Self::sync(cx);
-        let key = if dismiss {
-            DISMISSED_EVENTS_KEY
-        } else {
-            READ_EVENTS_KEY
-        };
-        let to_save = {
-            let cache = cx.global_mut::<Self>();
-            let (list, set) = if dismiss {
-                (&mut cache.dismissed_list, &mut cache.dismissed)
-            } else {
-                (&mut cache.read_list, &mut cache.read)
-            };
-            let mut changed = false;
-            for &id in ids {
-                if set.insert(id.to_owned()) {
-                    list.push(id.to_owned());
-                    changed = true;
-                }
-            }
-            if !changed {
-                return;
-            }
-            if list.len() > MAX_STORED_EVENT_IDS {
-                let drop = list.len() - MAX_STORED_EVENT_IDS;
-                for old in list.drain(..drop) {
-                    set.remove(&old);
-                }
-            }
-            cache.revision += 1;
-            list.clone()
-        };
-        ui_state::set(key, to_save, cx);
-    }
-}
-
-pub(crate) fn event_state_rev(cx: &App) -> (u64, u64) {
+pub(crate) fn event_key(cx: &App) -> EventKey {
     (
-        ui_state::generation(cx),
-        cx.try_global::<EventIdCache>().map_or(0, |c| c.revision),
+        ui_state::value(DISMISSED_EVENTS_KEY, cx).cloned(),
+        ui_state::value(READ_EVENTS_KEY, cx).cloned(),
+        cx.try_global::<DismissedRailLogs>()
+            .map_or(0, |g| g.0.len()),
     )
+}
+
+pub(crate) fn event_key_matches(key: &EventKey, cx: &App) -> bool {
+    ui_state::value(DISMISSED_EVENTS_KEY, cx) == key.0.as_ref()
+        && ui_state::value(READ_EVENTS_KEY, cx) == key.1.as_ref()
+        && cx
+            .try_global::<DismissedRailLogs>()
+            .map_or(0, |g| g.0.len())
+            == key.2
+}
+
+fn stored_ids(key: &str, cx: &App) -> HashSet<String> {
+    ui_state::get::<Vec<String>>(key, cx)
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+fn store_ids(key: &str, new: &[&str], cx: &mut App) {
+    let mut ids = ui_state::get::<Vec<String>>(key, cx).unwrap_or_default();
+    let before = ids.len();
+    for &id in new {
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    if ids.len() == before {
+        return;
+    }
+    if ids.len() > MAX_STORED_EVENT_IDS {
+        let drop = ids.len() - MAX_STORED_EVENT_IDS;
+        ids.drain(..drop);
+    }
+    ui_state::set(key, ids, cx);
 }
 
 #[derive(Default)]
@@ -1306,7 +1272,7 @@ pub(crate) fn mark_event_read(event: &RailEvent, cx: &mut App) {
     match &event.kind {
         RailEventKind::Log(log) => mark_log_read(log.id, cx),
         RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
-            EventIdCache::push_ids(false, &[&event.id], cx);
+            store_ids(READ_EVENTS_KEY, &[&event.id], cx);
         }
     }
 }
@@ -1314,53 +1280,27 @@ pub(crate) fn mark_event_read(event: &RailEvent, cx: &mut App) {
 pub(crate) fn dismiss_event(event: &RailEvent, cx: &mut App) {
     match &event.kind {
         RailEventKind::Log(log) => {
-            if cx.default_global::<DismissedRailLogs>().0.insert(log.id) {
-                cx.default_global::<EventIdCache>().revision += 1;
-            }
+            cx.default_global::<DismissedRailLogs>().0.insert(log.id);
             mark_log_read(log.id, cx);
         }
         RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
-            EventIdCache::push_ids(true, &[&event.id], cx);
+            store_ids(DISMISSED_EVENTS_KEY, &[&event.id], cx);
         }
     }
 }
 
 pub(crate) fn clear_read_events(events: &[RailEvent], cx: &mut App) {
     let mut stored = Vec::new();
-    let mut logs = Vec::new();
     for event in events.iter().filter(|e| e.read) {
         match &event.kind {
-            RailEventKind::Log(log) => logs.push(log.id),
+            RailEventKind::Log(_) => dismiss_event(event, cx),
             RailEventKind::CiFailure(_) | RailEventKind::CouncilRun(_) => {
                 stored.push(event.id.as_str());
             }
         }
     }
-    if !logs.is_empty() {
-        let mut changed = false;
-        let dismissed = &mut cx.default_global::<DismissedRailLogs>().0;
-        for &id in &logs {
-            changed |= dismissed.insert(id);
-        }
-        if changed {
-            cx.default_global::<EventIdCache>().revision += 1;
-        }
-        Activity::global(cx).update(cx, |a, cx| {
-            let mut any = false;
-            for entry in &mut a.log {
-                if entry.unread && logs.contains(&entry.id) {
-                    entry.unread = false;
-                    a.unread = a.unread.saturating_sub(1);
-                    any = true;
-                }
-            }
-            if any {
-                cx.notify();
-            }
-        });
-    }
     if !stored.is_empty() {
-        EventIdCache::push_ids(true, &stored, cx);
+        store_ids(DISMISSED_EVENTS_KEY, &stored, cx);
     }
 }
 
@@ -1429,8 +1369,7 @@ fn rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a kernel::council::Rounds> {
     }
 }
 
-pub(crate) fn right_rail_events(cx: &mut App) -> RailEvents {
-    EventIdCache::sync(cx);
+pub(crate) fn right_rail_events(cx: &App) -> RailEvents {
     let repos = workspace_repos(cx);
     let w = Workspace::get(cx);
     let repo_keys: HashSet<&str> = repos.iter().map(|(r, _, _, _)| w.path_key(r)).collect();
@@ -1451,8 +1390,8 @@ pub(crate) fn right_rail_events(cx: &mut App) -> RailEvents {
         main_of.entry(r.path.as_str()).or_insert(r.path.as_str());
     }
     let now = util::now();
-    let cache = cx.global::<EventIdCache>();
-    let (dismissed, read_ids) = (&cache.dismissed, &cache.read);
+    let dismissed = stored_ids(DISMISSED_EVENTS_KEY, cx);
+    let read_ids = stored_ids(READ_EVENTS_KEY, cx);
     let mut seen_council: HashSet<(String, String, String)> = HashSet::new();
     let mut attention = Vec::new();
     let mut recent = Vec::new();

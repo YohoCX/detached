@@ -428,6 +428,7 @@ pub(crate) fn enter_chat_only(window: &mut Window, cx: &mut App) {
             _ => {
                 let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
                 s.chat_only = Some((key, v.clone()));
+                s.synced_right_open = None;
                 v
             }
         };
@@ -702,36 +703,31 @@ pub struct Shell {
     focus: FocusHandle,
     review_focus: FocusHandle,
     blocked: bool,
-    watchers_dirty: bool,
-    watchers_right_open: bool,
-    cards_dirty: bool,
-    turns_dirty: bool,
-    events_dirty: bool,
+    synced_right_open: Option<bool>,
     cached_cards: Option<(bool, Vec<data::MissionCard>, Vec<data::MissionCard>, usize)>,
-    cached_turns: Option<Vec<data::LiveTurn>>,
-    cached_events: Option<((u64, u64), data::RailEvents)>,
+    cached_events: Option<(data::EventKey, data::RailEvents)>,
     _subscriptions: Vec<Subscription>,
 }
 
-fn session_summary(s: &session::Session) -> (bool, bool, bool) {
+fn session_summary(s: &session::Session) -> (bool, bool, bool, bool) {
     (
         s.state == session::State::Running,
         s.is_working(),
+        s.is_waiting(),
         s.tasks.is_empty(),
     )
 }
 
 impl Shell {
-    fn mark_dirty(&mut self) {
-        self.watchers_dirty = true;
-        self.cards_dirty = true;
-        self.turns_dirty = true;
-        self.events_dirty = true;
+    fn invalidate_all(&mut self) {
+        self.synced_right_open = None;
+        self.cached_cards = None;
+        self.cached_events = None;
     }
 
     fn set_view(&mut self, view: ShellView, cx: &mut Context<Self>) {
         if self.view != view {
-            self.watchers_dirty = true;
+            self.synced_right_open = None;
         }
         self.view = view;
         cx.set_global(ActiveShellView(view));
@@ -765,7 +761,7 @@ impl Shell {
         let plugins_interest = Interest::observe_view(
             kernel::plugins::list(cx, scope.clone()),
             true,
-            |this: &mut Self, _| this.watchers_dirty = true,
+            |this: &mut Self, _| this.synced_right_open = None,
             cx,
         );
         let quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
@@ -798,55 +794,48 @@ impl Shell {
             }),
             // Deferred: dock calls back into the shell, which is mid-update here.
             cx.observe_in(&workspace, window, |this, _, window, cx| {
-                this.mark_dirty();
+                this.invalidate_all();
                 window.defer(cx, dock::ensure_overview);
                 cx.notify();
             }),
             cx.observe(&Activity::global(cx), |this, _, cx| {
-                this.events_dirty = true;
+                this.cached_events = None;
                 cx.notify();
             }),
             cx.observe(&Waiting::global(cx), |this, _, cx| {
-                this.cards_dirty = true;
-                this.turns_dirty = true;
-                this.events_dirty = true;
+                this.cached_cards = None;
+                this.cached_events = None;
                 cx.notify();
             }),
             cx.observe(&hosts, |this, _, cx| {
-                this.mark_dirty();
+                this.invalidate_all();
                 cx.notify();
             }),
             cx.observe(&kernel::settings::Settings::global(cx), |this, _, cx| {
-                this.mark_dirty();
+                this.invalidate_all();
                 cx.notify();
             }),
-            cx.observe(&session::resources::Resources::global(cx), |this, _, cx| {
-                this.turns_dirty = true;
-                cx.notify();
+            cx.observe(&session::resources::Resources::global(cx), |_, _, cx| {
+                cx.notify()
             }),
             cx.observe(&kernel::inbox::Messages::global(cx), |this, _, cx| {
-                this.watchers_dirty = true;
-                this.cards_dirty = true;
-                this.turns_dirty = true;
+                this.synced_right_open = None;
+                this.cached_cards = None;
                 cx.notify();
             }),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
             cx.observe_global::<kernel::chat::Chats>(|this, cx| {
-                this.watchers_dirty = true;
-                this.cards_dirty = true;
-                this.turns_dirty = true;
+                this.synced_right_open = None;
+                this.cached_cards = None;
                 cx.notify();
             }),
             proc::observe_runs(cx),
             live::observe_all(cx, |this, cx| {
-                this.watchers_dirty = true;
-                this.turns_dirty = true;
-                this.events_dirty = true;
+                this.synced_right_open = None;
                 cx.notify();
             }),
             fixes::observe_all(cx, |this, cx| {
-                this.watchers_dirty = true;
-                this.turns_dirty = true;
+                this.synced_right_open = None;
                 cx.notify();
             }),
             cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
@@ -872,7 +861,7 @@ impl Shell {
                         {
                             let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
                             this.chat_only = Some((key, v));
-                            this.watchers_dirty = true;
+                            this.synced_right_open = None;
                         }
                         cx.notify();
                     } else {
@@ -889,18 +878,18 @@ impl Shell {
                 } else if matches!(e, Event::SessionChanged) {
                     this.set_view(ShellView::Session, cx);
                     this.chat_only = None;
-                    this.mark_dirty();
+                    this.invalidate_all();
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
                     this.chat_only = None;
-                    this.mark_dirty();
+                    this.invalidate_all();
                     this.overview_state.update(cx, |s, _| {
                         s.focused_card = None;
                         s.anchored_event = None;
                     });
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Changed(_) | Event::Status(_)) {
-                    this.mark_dirty();
+                    this.invalidate_all();
                     cx.notify();
                 }
             }),
@@ -978,13 +967,8 @@ impl Shell {
             focus,
             review_focus,
             blocked: false,
-            watchers_dirty: true,
-            watchers_right_open: false,
-            cards_dirty: true,
-            turns_dirty: true,
-            events_dirty: true,
+            synced_right_open: None,
             cached_cards: None,
-            cached_turns: None,
             cached_events: None,
             _subscriptions: subscriptions,
         }
@@ -1012,7 +996,7 @@ impl Shell {
                 Interest::observe_view(
                     kernel::plugins::list(cx, scope.clone()),
                     true,
-                    |this, _| this.watchers_dirty = true,
+                    |this, _| this.synced_right_open = None,
                     cx,
                 ),
             );
@@ -1047,8 +1031,8 @@ impl Shell {
                     base,
                     false,
                     |this, _| {
-                        this.cards_dirty = true;
-                        this.watchers_dirty = true;
+                        this.synced_right_open = None;
+                        this.cached_cards = None;
                     },
                     cx,
                 )
@@ -1068,7 +1052,7 @@ impl Shell {
                 let id = preview.entity_id();
                 previews.insert(id);
                 self.review_previews.entry(id).or_insert_with(|| {
-                    Interest::observe_view(preview, false, |this, _| this.cards_dirty = true, cx)
+                    Interest::observe_view(preview, false, |this, _| this.cached_cards = None, cx)
                 });
             }
         }
@@ -1097,12 +1081,12 @@ impl Shell {
                             Interest::observe_view(
                                 kernel_forge::pipelines(cx, scope.clone(), path, None, false),
                                 false,
-                                |this, _| this.events_dirty = true,
+                                |this, _| this.cached_events = None,
                                 cx,
                             )
                         });
                 } else if let Some(res) = kernel_forge::loaded_pipelines(cx, path) {
-                    self.watch_on(&res, &mut seen, |this| this.events_dirty = true, cx);
+                    self.watch_on(&res, &mut seen, |this| this.cached_events = None, cx);
                 }
             }
         } else {
@@ -1116,7 +1100,7 @@ impl Shell {
                         Interest::observe_view(
                             kernel_council::rounds(cx, path),
                             true,
-                            |this, _| this.events_dirty = true,
+                            |this, _| this.cached_events = None,
                             cx,
                         )
                     });
@@ -1161,29 +1145,20 @@ impl Shell {
                     let next = session_summary(s.read(cx));
                     if next != last {
                         last = next;
-                        this.cards_dirty = true;
-                        this.turns_dirty = true;
+                        this.cached_cards = None;
                         cx.notify();
                     }
                 })
             });
         }
         for c in live::all(cx) {
-            self.watch_on(
-                &c,
-                &mut seen,
-                |this| {
-                    this.turns_dirty = true;
-                    this.events_dirty = true;
-                },
-                cx,
-            );
+            self.watch_on(&c, &mut seen, |_| {}, cx);
         }
         for f in fixes::all(cx).collect::<Vec<_>>() {
-            self.watch_on(&f, &mut seen, |this| this.turns_dirty = true, cx);
+            self.watch_on(&f, &mut seen, |_| {}, cx);
         }
         for r in kernel::remote::Remote::all(cx) {
-            self.watch_on(&r, &mut seen, Self::mark_dirty, cx);
+            self.watch_on(&r, &mut seen, Self::invalidate_all, cx);
         }
         self.observed.retain(|id, _| seen.contains(id));
     }
@@ -1763,23 +1738,17 @@ impl Render for Shell {
         let creating = sessions::provision::page(cx).is_some();
         let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));
         let right_open = right_col.is_some();
-        if self.watchers_dirty || self.watchers_right_open != right_open {
-            if right_open && !self.watchers_right_open {
-                self.events_dirty = true;
-            }
-            self.watchers_dirty = false;
-            self.watchers_right_open = right_open;
+        if self.synced_right_open != Some(right_open) {
+            self.synced_right_open = Some(right_open);
             self.sync_watchers(right_open, cx);
         }
         let chat_only = self.view == ShellView::ChatOnly;
         let need_cards = self.view == ShellView::Overview || list.is_some();
-        if self.cards_dirty
-            || self
-                .cached_cards
-                .as_ref()
-                .is_none_or(|(detailed, ..)| need_cards && !*detailed)
+        if self
+            .cached_cards
+            .as_ref()
+            .is_none_or(|(full, ..)| need_cards && !*full)
         {
-            self.cards_dirty = false;
             let (ready, working, ready_count) = if need_cards {
                 let (r, w) = data::mission_cards(cx);
                 let n = r.len();
@@ -1788,11 +1757,6 @@ impl Render for Shell {
                 (vec![], vec![], data::ready_count(cx))
             };
             self.cached_cards = Some((need_cards, ready, working, ready_count));
-        }
-        let need_turns = !chat_only && !review;
-        if need_turns && (self.turns_dirty || self.cached_turns.is_none()) {
-            self.turns_dirty = false;
-            self.cached_turns = Some(data::live_turns(cx));
         }
         let active_host = crate::remote::active_host(cx);
         let link_banner = active_host
@@ -1804,18 +1768,21 @@ impl Render for Shell {
         let blocked = blocking.is_some();
         self.blocked = blocked;
         if !chat_only && !blocked && right_open {
-            let events_rev = data::event_state_rev(cx);
-            if self.events_dirty
-                || self
-                    .cached_events
-                    .as_ref()
-                    .is_none_or(|(rev, _)| *rev != events_rev)
+            if self
+                .cached_events
+                .as_ref()
+                .is_none_or(|(key, _)| !data::event_key_matches(key, cx))
             {
-                self.events_dirty = false;
-                let events = data::right_rail_events(cx);
-                self.cached_events = Some((data::event_state_rev(cx), events));
+                self.cached_events = Some((data::event_key(cx), data::right_rail_events(cx)));
             }
+        } else {
+            self.cached_events = None;
         }
+        let turns = if !chat_only && !review {
+            data::live_turns(cx)
+        } else {
+            vec![]
+        };
 
         let [list_size, files_size, right_size] = &self.side_sizes;
         let t = theme(cx);
@@ -1825,11 +1792,6 @@ impl Render for Shell {
         let (ready_cards, working_cards, ready_count) = match &self.cached_cards {
             Some((_, ready, working, count)) => (ready.as_slice(), working.as_slice(), *count),
             None => (&[][..], &[][..], 0),
-        };
-        let turns: &[data::LiveTurn] = if need_turns {
-            self.cached_turns.as_deref().unwrap_or(&[])
-        } else {
-            &[]
         };
         let live_turns_count = turns.len();
         let slim_zone = (!chat_only && list.is_none()).then(|| {
@@ -2045,7 +2007,7 @@ impl Render for Shell {
                 .pane(right_size, right_col)
                 .when_some(right_col, |pane, w| {
                     pane.ml(space::MD).child(rails::right_rail(
-                        turns,
+                        &turns,
                         events,
                         show_all_events,
                         anchored.as_deref(),

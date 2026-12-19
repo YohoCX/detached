@@ -169,7 +169,6 @@ mod tests {
             assert_eq!(notes.len(), 1);
             assert_eq!(notes[0].anchor, new);
             review.clear(cx);
-            ui_state::flush(cx);
             assert!(review.prompt(cx).is_none());
         });
     }
