@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
 [features]
 # `wait_until` for the integration tests.
 testutil = ["detached-core/testutil", "gpui/test-support"]

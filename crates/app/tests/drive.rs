@@ -5,10 +5,20 @@
 //! macOS only, on the main thread its platform needs.
 
 mod common;
+mod shots;
 
+#[cfg(target_os = "macos")]
 fn main() {
-    #[cfg(target_os = "macos")]
-    drive::main();
+    if std::env::var_os("SHOTS").is_some() {
+        shots::main();
+    } else {
+        drive::main();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    shots::main();
 }
 
 #[cfg(target_os = "macos")]

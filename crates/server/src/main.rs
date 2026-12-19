@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
 use detached_server::{
     ADMISSION_DOMAIN, ADMISSION_PATH, ALLOWLIST_DOMAIN, ALLOWLIST_PATH, AllowlistRequest,
     ENROLL_DOMAIN, ENROLL_PATH, IDENTITY_PATH, Identity, Signed, enrollment_code,
@@ -40,13 +39,60 @@ use allowlist::{Allowlist, now, private_dir};
 
 const HANDSHAKE: Duration = Duration::from_secs(15);
 
-#[derive(Parser)]
-#[command(version, about = "Run an owner-operated iroh relay")]
+const USAGE: &str = "Run an owner-operated iroh relay
+
+Usage: detached-server --domain <DOMAIN> [--state-directory <PATH>]
+
+Options:
+  --domain <DOMAIN>
+  --state-directory <PATH>  [default: /var/lib/detached-server]
+  -h, --help
+  -V, --version";
+
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct Args {
-    #[arg(long)]
     domain: String,
-    #[arg(long, default_value = "/var/lib/detached-server")]
     state_directory: PathBuf,
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+enum Cli {
+    Run(Args),
+    Help,
+    Version,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli> {
+    let mut domain = None;
+    let mut state_directory = PathBuf::from("/var/lib/detached-server");
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Cli::Help),
+            "-V" | "--version" => return Ok(Cli::Version),
+            "--domain" => {
+                domain = Some(iter.next().context("Missing value for --domain")?);
+            }
+            "--state-directory" => {
+                state_directory =
+                    PathBuf::from(iter.next().context("Missing value for --state-directory")?);
+            }
+            _ => {
+                if let Some(value) = arg.strip_prefix("--domain=") {
+                    domain = Some(value.into());
+                } else if let Some(value) = arg.strip_prefix("--state-directory=") {
+                    state_directory = PathBuf::from(value);
+                } else {
+                    anyhow::bail!("Unknown argument: {arg}");
+                }
+            }
+        }
+    }
+    let domain = domain.context("Missing required --domain <DOMAIN>")?;
+    Ok(Cli::Run(Args {
+        domain,
+        state_directory,
+    }))
 }
 
 #[tokio::main]
@@ -54,7 +100,17 @@ async fn main() -> Result<()> {
     let Args {
         domain,
         state_directory,
-    } = Args::parse();
+    } = match parse_args(std::env::args().skip(1))? {
+        Cli::Run(args) => args,
+        Cli::Help => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Cli::Version => {
+            println!("detached-server {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+    };
     let domain = domain.as_str();
     ensure!(
         domain.contains('.')
@@ -548,6 +604,78 @@ mod tests {
         }
         assert_eq!(status(reserve(&guest)).await, StatusCode::TOO_MANY_REQUESTS);
         server.abort();
+    }
+
+    #[test]
+    fn cli_args_parse_flags_defaults_and_reject_unknown_or_missing() {
+        let parse = |items: &[&str]| parse_args(items.iter().map(|s| (*s).to_string()));
+        assert_eq!(parse(&["--version"]).unwrap(), Cli::Version);
+        assert_eq!(parse(&["-V"]).unwrap(), Cli::Version);
+        assert_eq!(parse(&["--help"]).unwrap(), Cli::Help);
+        assert_eq!(parse(&["-h"]).unwrap(), Cli::Help);
+        assert_eq!(
+            parse(&["--domain", "relay.example.test"]).unwrap(),
+            Cli::Run(Args {
+                domain: "relay.example.test".into(),
+                state_directory: PathBuf::from("/var/lib/detached-server"),
+            })
+        );
+        assert_eq!(
+            parse(&[
+                "--domain=relay.example.test",
+                "--state-directory=/tmp/relay"
+            ])
+            .unwrap(),
+            Cli::Run(Args {
+                domain: "relay.example.test".into(),
+                state_directory: PathBuf::from("/tmp/relay"),
+            })
+        );
+        assert_eq!(
+            parse(&[
+                "--domain",
+                "relay.example.test",
+                "--state-directory",
+                "/tmp/r"
+            ])
+            .unwrap(),
+            Cli::Run(Args {
+                domain: "relay.example.test".into(),
+                state_directory: PathBuf::from("/tmp/r"),
+            })
+        );
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--domain"]).is_err());
+        assert!(parse(&["--domain", "relay.example.test", "--state-directory"]).is_err());
+        assert!(parse(&["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn enrollment_code_round_trips_and_rejects_bad_hex() {
+        let code: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(17));
+        let encoded = enrollment_code("relay.example.test", &code);
+        assert_eq!(
+            parse_enrollment_code(&encoded),
+            Some(("relay.example.test", code))
+        );
+        let upper = encoded
+            .rsplit_once(':')
+            .map(|(prefix, hex)| format!("{prefix}:{}", hex.to_uppercase()))
+            .unwrap();
+        assert_eq!(
+            parse_enrollment_code(&upper),
+            Some(("relay.example.test", code))
+        );
+        assert_eq!(parse_enrollment_code(&encoded[..encoded.len() - 1]), None);
+        assert_eq!(parse_enrollment_code(&format!("{encoded}00")), None);
+        assert_eq!(
+            parse_enrollment_code(&format!("dtch-srv-1:relay.example.test:{}", "z".repeat(64))),
+            None
+        );
+        assert_eq!(
+            parse_enrollment_code(&format!("dtch-srv-1::{}", "00".repeat(32))),
+            None
+        );
     }
 
     async fn status(request: reqwest::RequestBuilder) -> StatusCode {

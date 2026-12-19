@@ -142,7 +142,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Windows fix loop: a push to `win/<name>` runs win.yml, `make check` and `make smoke` on Windows; a
   `WIN_TESTS` file narrows it (format in win.yml) and goes before merge.
 - Screenshots, macOS: `SHOTS=<dir> [PAGES=main,chat,skills] [THEME=<name>] [MODE=light|dark] cargo
-  test -p detached-app --test shots` draws a diff, a chat and each Settings page (or the listed ids)
+  test -p detached-app --test drive` draws a diff, a chat and each Settings page (or the listed ids)
   to `<dir>/<id>.png` for a look by eye.
 
 ## Parallel work (verticals)

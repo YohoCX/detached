@@ -1,15 +1,15 @@
 //! Pictures of the window over a seeded sandbox, for a look by eye:
-//! `SHOTS=<dir> cargo test -p detached-app --test shots` writes `main.png` (a diff), `notices.png`,
+//! `SHOTS=<dir> cargo test -p detached-app --test drive` writes `main.png` (a diff), `notices.png`,
 //! `chat.png` and each Settings page as `<dir>/<page id>.png` (Chat's as `chat-settings.png`), and
 //! `<id>-end.png` scrolled down when the page is taller; `PAGES=main,skills` draws only those ids,
 //! `MODE=light|dark` in that mode, `THEME=<name>` in that theme.
-//! macOS only, on the main thread its platform needs; without SHOTS it does nothing.
-
-mod common;
+//! macOS only, on the main thread its platform needs (shares the `drive` test binary).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
+
+use crate::common;
 
 use detached_app::files::{self, DiffDoc, Side};
 use detached_app::settings;
@@ -137,7 +137,7 @@ fn shows(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: ElementId, te
     label.ok().flatten().is_some_and(|l| l.contains(text))
 }
 
-fn main() {
+pub fn main() {
     let Some(out) = std::env::var_os("SHOTS").filter(|_| cfg!(target_os = "macos")) else {
         return;
     };

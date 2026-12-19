@@ -62,7 +62,7 @@ async fn binding(addr: SocketAddr) -> Option<SocketAddrV4> {
     let mut request = [0; 20];
     request[1] = 1;
     request[4..8].copy_from_slice(&COOKIE);
-    getrandom::fill(&mut request[8..]).ok()?;
+    request[8..].copy_from_slice(&iroh::SecretKey::generate().to_bytes()[..12]);
     socket.send(&request).await.ok()?;
     let mut response = [0; 1024];
     loop {

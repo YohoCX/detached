@@ -6,6 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
+[[bin]]
+name = "fake_acp"
+path = "src/bin/fake_acp.rs"
+test = false
+
 [features]
 # `testutil`: the scripted agent built for other crates' tests.
 testutil = ["detached-core/testutil"]

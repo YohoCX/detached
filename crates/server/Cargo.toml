@@ -6,25 +6,49 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "detached-server"
+path = "src/main.rs"
+required-features = ["server"]
+
+[features]
+default = ["server"]
+server = [
+    "dep:anyhow",
+    "dep:futures-util",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:iroh-relay",
+    "dep:rustls",
+    "dep:socket2",
+    "dep:subtle",
+    "dep:tempfile",
+    "dep:tokio",
+    "dep:tokio-rustls-acme",
+]
+
 [dependencies]
-anyhow = "1"
+anyhow = { version = "1", optional = true }
 blake3 = "1"
-clap = { version = "4", features = ["derive"] }
-futures-util = "0.3"
-hex = "0.4"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+futures-util = { version = "0.3", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 iroh-base = "=1.5.0"
-iroh-relay = { version = "=1.5.0", features = ["server"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+iroh-relay = { version = "=1.5.0", features = ["server"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
-socket2 = "0.6"
-subtle = "2"
-tempfile.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
-tokio-rustls-acme = "0.10"
+socket2 = { version = "0.6", optional = true }
+subtle = { version = "2", optional = true }
+tempfile = { workspace = true, optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"], optional = true }
+tokio-rustls-acme = { version = "0.10", optional = true }
 
 [dev-dependencies]
 iroh-dns = "=1.5.0"
