@@ -1,0 +1,357 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use detached_core::error::{Error, Result};
+use detached_core::inbox::{Saved, Store, WorkerOutcome};
+use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
+use gpui::{App, AppContext, AsyncApp, Entity, Global, Subscription, Task};
+
+use crate::activity::{Activity, Notice};
+use crate::blocking;
+
+use super::{
+    Generation, Messages, Wake, has_report, open_conductor, problem, report_wake_suppressed,
+    save_report, wake,
+};
+
+/// Coalesces worker activity disk writes so tool-call titles do not rewrite `messages.json` every step.
+pub(super) const ACTIVITY_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+type Edit = Box<dyn FnOnce(&mut Saved) -> Result<bool>>;
+
+pub(super) struct Arrival {
+    pub(super) to: String,
+    pub(super) id: String,
+    pub(super) why: Wake,
+}
+
+enum Req {
+    Write(EditReq, oneshot::Sender<Result<()>>),
+    Flush,
+}
+
+enum Commit {
+    Unchanged,
+    Saved,
+    Deferred,
+}
+
+struct EditReq {
+    edit: Edit,
+    arrival: Option<Arrival>,
+    generation: Option<Generation>,
+    debounce: bool,
+}
+
+pub(super) struct GlobalMessages {
+    pub(super) entity: Entity<Messages>,
+    tx: mpsc::UnboundedSender<Req>,
+    _quit: Subscription,
+}
+
+impl Global for GlobalMessages {}
+
+pub(crate) fn init(cx: &mut App) {
+    let m = cx.new(|_| Messages::default());
+    let (tx, rx) = mpsc::unbounded::<Req>();
+    let flush_tx = tx.clone();
+    let dirty = Rc::new(Cell::new(false));
+    let store_ref: Rc<RefCell<Option<Store>>> = Rc::new(RefCell::new(None));
+    let (quit_m, quit_dirty, quit_store) = (m.clone(), dirty.clone(), store_ref.clone());
+    let _quit = cx.on_app_quit(move |cx| {
+        let done = if quit_dirty.replace(false)
+            && let Some(store) = quit_store.borrow().clone()
+        {
+            let saved = quit_m.read(cx).local.saved.clone();
+            let (tx, rx) = oneshot::channel();
+            blocking::submit(Box::new(move || {
+                let _ = store.save(&saved);
+                let _ = tx.send(());
+            }));
+            Some(rx)
+        } else {
+            None
+        };
+        async move {
+            if let Some(done) = done {
+                let _ = done.await;
+            }
+        }
+    });
+    cx.set_global(GlobalMessages {
+        entity: m.clone(),
+        tx,
+        _quit,
+    });
+    let core = crate::core(cx).clone();
+    let load = blocking::run(cx, move || {
+        let store = Store::open(&core)?;
+        let mut saved = store.load()?;
+        if saved.prune_read() {
+            store.save(&saved)?;
+        }
+        Ok::<_, Error>((saved, store))
+    });
+    crate::spawn(cx, async move |cx| {
+        let store = match load.await {
+            Ok((saved, store)) => {
+                *store_ref.borrow_mut() = Some(store.clone());
+                cx.update(|cx| {
+                    let pending: Vec<_> = saved
+                        .wake
+                        .iter()
+                        .filter(|id| has_report(&saved, id))
+                        .cloned()
+                        .collect();
+                    for (worker, dispatch) in &saved.dispatches {
+                        let (worker, dispatch) = (worker.clone(), dispatch.clone());
+                        let core = crate::core(cx).clone();
+                        crate::spawn(cx, async move |cx| {
+                            let conductor = dispatch.conductor.clone();
+                            let text = cx.update(|cx| {
+                                let worker = worker.clone();
+                                blocking::run(cx, move || dispatch.report(
+                                    &core, &worker, "The worker was interrupted before it saved a final report; the cause is unknown.", detached_core::os::now(), true,
+                                ))
+                            }).await;
+                            save_report(cx, &worker, &conductor, text, WorkerOutcome::Failed).await;
+                            cx.update(|cx| open_conductor(cx, conductor));
+                        }).detach();
+                    }
+                    for (run, active) in &saved.councils {
+                        crate::council::live::recover_in(run.clone(), active.clone(), cx);
+                    }
+                    m.update(cx, |m, cx| {
+                        m.local.saved = saved;
+                        m.loaded = true;
+                        cx.notify();
+                    });
+                    for id in pending {
+                        wake(cx, &id, Wake::Report);
+                        open_conductor(cx, id);
+                    }
+                });
+                Ok(store)
+            }
+            Err(e) => {
+                let why = format!("Could not load messages: {e}");
+                cx.update(|cx| {
+                    m.update(cx, |m, _| m.loaded = true);
+                    problem(cx, &why);
+                });
+                Err(why)
+            }
+        };
+        run_writes(cx, &m, store, rx, flush_tx, dirty).await;
+    })
+    .detach();
+}
+
+async fn run_writes(
+    cx: &mut AsyncApp,
+    m: &Entity<Messages>,
+    store: std::result::Result<Store, String>,
+    mut rx: mpsc::UnboundedReceiver<Req>,
+    flush_tx: mpsc::UnboundedSender<Req>,
+    dirty: Rc<Cell<bool>>,
+) {
+    let mut flush: Option<Task<()>> = None;
+    while let Some(req) = rx.next().await {
+        match req {
+            Req::Flush => {
+                flush = None;
+                if !dirty.get() {
+                    continue;
+                }
+                if let Ok(store) = &store {
+                    let saved = cx.update(|cx| m.read(cx).local.saved.clone());
+                    let store = store.clone();
+                    let done = cx.update(|cx| blocking::run(cx, move || store.save(&saved)));
+                    match done.await {
+                        Ok(()) => dirty.set(false),
+                        Err(e) => cx.update(|cx| {
+                            problem(cx, &format!("Could not save messages: {e}"));
+                        }),
+                    }
+                }
+            }
+            Req::Write(req, reply) => {
+                let result = match &store {
+                    Ok(store) => match commit(cx, m, store, req).await {
+                        Ok(Commit::Unchanged) => Ok(()),
+                        Ok(Commit::Saved) => {
+                            dirty.set(false);
+                            flush = None;
+                            Ok(())
+                        }
+                        Ok(Commit::Deferred) => {
+                            dirty.set(true);
+                            if flush.is_none() {
+                                let tx = flush_tx.clone();
+                                flush = Some(cx.update(|cx| {
+                                    crate::spawn(cx, async move |cx| {
+                                        cx.background_executor().timer(ACTIVITY_DEBOUNCE).await;
+                                        let _ = tx.unbounded_send(Req::Flush);
+                                    })
+                                }));
+                            }
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    },
+                    Err(why) => Err(Error::Other(why.clone())),
+                };
+                let _ = reply.send(result);
+            }
+        }
+    }
+}
+
+async fn commit(
+    cx: &mut AsyncApp,
+    m: &Entity<Messages>,
+    store: &Store,
+    req: EditReq,
+) -> Result<Commit> {
+    let EditReq {
+        edit,
+        arrival,
+        generation,
+        debounce,
+    } = req;
+    let mut saved = cx.update(|cx| {
+        if generation
+            .as_ref()
+            .is_some_and(|expected| !expected.matches(cx))
+        {
+            return Err(Error::Other(
+                "The receiving conversation’s runtime changed".into(),
+            ));
+        }
+        Ok(m.read(cx).local.saved.clone())
+    })?;
+    if !edit(&mut saved)? {
+        return Ok(Commit::Unchanged);
+    }
+    if debounce {
+        cx.update(|cx| {
+            m.update(cx, |m, cx| {
+                m.local.saved = saved;
+                cx.notify();
+            });
+        });
+        return Ok(Commit::Deferred);
+    }
+    let store = store.clone();
+    let done = cx.update(|cx| {
+        blocking::run(cx, move || {
+            store.save(&saved)?;
+            Ok::<_, Error>(saved)
+        })
+    });
+    let saved = done.await?;
+    cx.update(|cx| {
+        m.update(cx, |m, cx| {
+            m.local.saved = saved;
+            cx.notify();
+        });
+        if let Some(Arrival { to, id, why }) = arrival
+            && generation
+                .as_ref()
+                .is_none_or(|expected| expected.matches(cx))
+        {
+            if why == Wake::Report {
+                let title = match id.starts_with("council:") {
+                    true if id.contains(":paused") => "Council paused",
+                    true => "Council result received",
+                    false => "Worker report received",
+                };
+                Activity::global(cx).update(cx, |a, cx| {
+                    a.notify(
+                        Notice {
+                            title: title.into(),
+                            ..Notice::default()
+                        },
+                        cx,
+                    );
+                });
+            }
+            let suppressed = why == Wake::Report
+                && m.read(cx)
+                    .local
+                    .inbox(&to)
+                    .iter()
+                    .find(|message| message.id == id)
+                    .is_some_and(report_wake_suppressed);
+            if !suppressed {
+                wake(cx, &to, why);
+            }
+        }
+    });
+    Ok(Commit::Saved)
+}
+
+pub(super) fn write(
+    cx: &App,
+    edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
+    arrival: Option<Arrival>,
+) -> Task<Result<()>> {
+    write_with(cx, edit, arrival, None, false)
+}
+
+pub(super) fn write_checked(
+    cx: &App,
+    edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
+    arrival: Option<Arrival>,
+    generation: Option<Generation>,
+) -> Task<Result<()>> {
+    write_with(cx, edit, arrival, generation, false)
+}
+
+pub(super) fn write_debounced(
+    cx: &App,
+    edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
+) -> Task<Result<()>> {
+    write_with(cx, edit, None, None, true)
+}
+
+fn write_with(
+    cx: &App,
+    edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
+    arrival: Option<Arrival>,
+    generation: Option<Generation>,
+    debounce: bool,
+) -> Task<Result<()>> {
+    let (reply, done) = oneshot::channel();
+    let _ = cx.global::<GlobalMessages>().tx.unbounded_send(Req::Write(
+        EditReq {
+            edit: Box::new(edit),
+            arrival,
+            generation,
+            debounce,
+        },
+        reply,
+    ));
+    cx.spawn(async move |_| {
+        done.await
+            .map_err(|_| Error::Other("The message store closed.".into()))?
+    })
+}
+
+pub(crate) fn ready(cx: &App) -> Task<()> {
+    if Messages::global(cx).read(cx).loaded {
+        return Task::ready(());
+    }
+    let done = write(cx, |_| Ok(false), None);
+    cx.spawn(async move |_| _ = done.await)
+}
+
+pub(super) fn save_in_background(cx: &App, done: Task<Result<()>>) {
+    crate::spawn(cx, async move |cx| {
+        if let Err(e) = done.await {
+            cx.update(|cx| problem(cx, &format!("Could not save messages: {e}")));
+        }
+    })
+    .detach();
+}

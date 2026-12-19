@@ -1,258 +1,30 @@
 //! What the forge views share: a repo's MRs, its branch's MR and its pipelines.
 
+mod resources;
+
 use std::path::Path;
-use std::time::Duration;
 
 use detached_core::backend::{self, Answer as ReplyAnswer, Reply, Tool};
 use detached_core::forge as core_forge;
 use detached_core::host::{Act, ForgeAct, ForgeOp};
 use detached_core::state::AppState;
 use detached_core::types::{
-    CreateMr, ForgeHosts, JobAction, MergeMethod, MergeRequest, MrAction, MrFilter, MrState, NewMr,
-    Pipeline, PipelineAction, PipelineStatus, Project, RunPipeline, Stage,
+    CreateMr, ForgeHosts, JobAction, MergeMethod, MrAction, MrState, NewMr, PipelineAction,
+    Project, RunPipeline,
 };
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::blocking;
-use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope};
 use crate::host::Identity;
 use crate::invalidate;
-use crate::resource::{self, On, Policy, Resource};
+use crate::resource::On;
 use crate::session::Session;
-use crate::workspace::Workspace;
+
+pub use resources::*;
 
 pub const ACT_KIND: &str = "forge";
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Listed {
-    Mrs(Vec<MergeRequest>),
-    Setup(String),
-}
-
-const FRESH: Duration = Duration::from_secs(30);
-
-pub const MRS: Policy<Listed> = Policy {
-    fresh_for: Some(FRESH),
-    poll: Some((Duration::from_secs(60), |_| true)),
-};
-
-pub const PIPELINES: Policy<Vec<Pipeline>> = Policy {
-    fresh_for: Some(FRESH),
-    poll: Some((Duration::from_secs(5), |l| {
-        l.is_some_and(|l| l.iter().any(|p| active(&p.status)))
-    })),
-};
-
-pub const MR: Policy<Option<MergeRequest>> = Policy {
-    fresh_for: Some(FRESH),
-    poll: None,
-};
-
-pub fn active(s: &PipelineStatus) -> bool {
-    matches!(s, PipelineStatus::Pending | PipelineStatus::Running)
-}
-
-pub fn mrs(cx: &mut App, scope: Scope, repo: &str, filter: MrFilter) -> Entity<Resource<Listed>> {
-    let key = format!("mrs\0{repo}\0{filter:?}");
-    let on = vec![On::MrRemote(repo.into()), On::Mrs(repo.into())];
-    let repo = repo.to_string();
-    resource::named(cx, scope, key, MRS, on, move |scope, cx| {
-        scope.forge_read(
-            cx,
-            repo.clone(),
-            ForgeRead::Mrs(filter.clone()),
-            |view| match view {
-                ForgeView::Mrs(list) => Some(list),
-                _ => None,
-            },
-        )
-    })
-}
-
-pub fn current_mr(
-    cx: &mut App,
-    scope: Scope,
-    repo: &str,
-    branch: &str,
-) -> Entity<Resource<Option<MergeRequest>>> {
-    let key = format!("mr\0{repo}\0{branch}");
-    let on = vec![
-        On::MrRemote(repo.into()),
-        On::Fetched(repo.into()),
-        On::Mrs(repo.into()),
-    ];
-    let repo = repo.to_string();
-    resource::named_for_view(cx, scope, key, MR, on, move |scope, cx| {
-        scope.forge_read(cx, repo.clone(), ForgeRead::CurrentMr, |view| match view {
-            ForgeView::CurrentMr(mr) => Some(mr),
-            _ => None,
-        })
-    })
-}
-
-pub fn mr(cx: &mut App, scope: Scope, repo: &str, number: u64) -> Entity<Resource<MrDetail>> {
-    let key = format!("mr-detail\0{repo}\0{number}");
-    let on = vec![On::MrRemote(repo.into()), On::Mrs(repo.into())];
-    let repo = repo.to_string();
-    let policy = Policy {
-        fresh_for: None,
-        poll: None,
-    };
-    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
-        scope.forge_read(cx, repo.clone(), ForgeRead::Mr(number), |view| match view {
-            ForgeView::Mr(detail) => Some(detail),
-            _ => None,
-        })
-    })
-}
-
-pub fn loaded_mrs(cx: &App, scope: &crate::calls::ScopeId, repo: &str) -> Vec<MergeRequest> {
-    let mut out = Vec::new();
-    for filter in [
-        MrFilter::Open,
-        MrFilter::Mine,
-        MrFilter::ReviewRequested,
-        MrFilter::Assigned,
-        MrFilter::All,
-    ] {
-        let key = format!("mrs\0{repo}\0{filter:?}");
-        if let Some(res) = resource::find_named::<Listed>(cx, scope, &key)
-            && let Some(Listed::Mrs(list)) = &res.read(cx).value
-        {
-            for mr in list {
-                if !out.iter().any(|m: &MergeRequest| m.number == mr.number) {
-                    out.push(mr.clone());
-                }
-            }
-        }
-    }
-    if let Some(st) = crate::repo::Repo::get_in(cx, scope, repo).and_then(crate::repo::Repo::status)
-        && let Some(branch) = &st.branch
-    {
-        // Views key current_mr by "{branch}\0{upstream}"; direct callers may key by "{branch}".
-        let mut keys = Vec::with_capacity(2);
-        if let Some(upstream) = &st.upstream {
-            keys.push(format!("mr\0{repo}\0{branch}\0{upstream}"));
-        }
-        keys.push(format!("mr\0{repo}\0{branch}"));
-        for key in keys {
-            if let Some(res) = resource::find_named::<Option<MergeRequest>>(cx, scope, &key)
-                && let Some(Some(mr)) = &res.read(cx).value
-                && !out.iter().any(|m| m.number == mr.number)
-            {
-                out.push(mr.clone());
-            }
-        }
-    }
-    out
-}
-
-pub fn loaded_pipelines(cx: &App, repo: &str) -> Option<Entity<Resource<Vec<Pipeline>>>> {
-    resource::find_named(
-        cx,
-        Workspace::get(cx).scope().id(),
-        &format!("pipelines\0{repo}\0None\0false"),
-    )
-}
-
-pub fn pipelines(
-    cx: &mut App,
-    scope: Scope,
-    repo: &str,
-    mr: Option<u64>,
-    all: bool,
-) -> Entity<Resource<Vec<Pipeline>>> {
-    let all = mr.is_none() && all;
-    let key = format!("pipelines\0{repo}\0{mr:?}\0{all}");
-    let on = vec![
-        On::Head(repo.into()),
-        On::MrRemote(repo.into()),
-        On::Pipelines(repo.into()),
-    ];
-    let repo = repo.to_string();
-    let load = move |scope: &Scope, cx: &App| {
-        scope.forge_read(
-            cx,
-            repo.clone(),
-            ForgeRead::Pipelines { mr, all },
-            |view| match view {
-                ForgeView::Pipelines(list) => Some(list),
-                _ => None,
-            },
-        )
-    };
-    if mr.is_none() && !all {
-        resource::named(cx, scope, key, PIPELINES, on, load)
-    } else {
-        resource::named_for_view(cx, scope, key, PIPELINES, on, load)
-    }
-}
-
-pub fn pipeline_hosts(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<PipelineHosts>> {
-    let key = format!("pipeline-hosts\0{repo}");
-    let on = vec![On::MrRemote(repo.into())];
-    let repo = repo.to_string();
-    let policy = Policy {
-        fresh_for: Some(FRESH),
-        poll: None,
-    };
-    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
-        scope.forge_read(
-            cx,
-            repo.clone(),
-            ForgeRead::PipelineHosts,
-            |view| match view {
-                ForgeView::PipelineHosts(hosts) => Some(hosts),
-                _ => None,
-            },
-        )
-    })
-}
-
-pub fn default_branch(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Option<String>>> {
-    let key = format!("default-branch\0{repo}");
-    let on = vec![On::MrRemote(repo.into())];
-    let repo = repo.to_string();
-    let policy = Policy {
-        fresh_for: Some(FRESH),
-        poll: None,
-    };
-    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
-        scope.forge_read(
-            cx,
-            repo.clone(),
-            ForgeRead::DefaultBranch,
-            |view| match view {
-                ForgeView::DefaultBranch(branch) => Some(branch),
-                _ => None,
-            },
-        )
-    })
-}
-
-pub fn jobs(
-    cx: &mut App,
-    scope: Scope,
-    repo: &str,
-    project: &Project,
-    pipeline: u64,
-) -> Entity<Resource<Vec<Stage>>> {
-    let key = format!(
-        "pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}",
-        project.host, project.path
-    );
-    let (repo, project) = (repo.to_string(), project.clone());
-    let policy = Policy {
-        fresh_for: None,
-        poll: None,
-    };
-    resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
-        scope.pipeline_jobs(cx, repo.clone(), project.clone(), pipeline)
-    })
-}
 
 /// Why MRs cannot load for a repo; None when they can.
 pub fn setup_problem(h: &ForgeHosts) -> Option<String> {
@@ -896,7 +668,7 @@ mod tests {
 
     use detached_core::api;
     use detached_core::git::testutil::Sandbox;
-    use detached_core::types::{AccountInput, HostAccount, MrAction, Provider};
+    use detached_core::types::{AccountInput, HostAccount, MrAction, MrFilter, Pipeline, Provider};
     use detached_forge_fake::{
         Forge, Job, Kind, Mr, MrState, Pipeline as FakePipeline, Project, Seed, Status,
     };
@@ -904,9 +676,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::calls::ForgeEdit;
+    use crate::calls::{ForgeEdit, Scope};
     use crate::remote::{LinkState, Remote};
-    use crate::resource::Interest;
+    use crate::resource::{self, Interest, Policy, Resource};
     use crate::workspace::Workspace;
     use crate::{invalidate, wait_until};
 
@@ -1596,40 +1368,5 @@ mod tests {
             )
             .is_ok()
         );
-    }
-
-    #[gpui::test]
-    fn per_item_forge_resources_evict_when_their_interest_drops(cx: &mut TestAppContext) {
-        let _dir = crate::boot(cx);
-        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
-        let repo = "/tmp/fake-repo";
-
-        let mr = cx.update(|cx| current_mr(cx, scope.clone(), repo, "feat"));
-        let mr_weak = mr.downgrade();
-        let mr_held = cx.update(|cx| Interest::new(mr, cx));
-        drop(mr_held);
-        cx.update(|_| {});
-        assert!(mr_weak.upgrade().is_none());
-
-        let mr_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, Some(7), false));
-        let mr_pipe_weak = mr_pipe.downgrade();
-        let mr_pipe_held = cx.update(|cx| Interest::new(mr_pipe, cx));
-        drop(mr_pipe_held);
-        cx.update(|_| {});
-        assert!(mr_pipe_weak.upgrade().is_none());
-
-        let all_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, true));
-        let all_pipe_weak = all_pipe.downgrade();
-        let all_pipe_held = cx.update(|cx| Interest::new(all_pipe, cx));
-        drop(all_pipe_held);
-        cx.update(|_| {});
-        assert!(all_pipe_weak.upgrade().is_none());
-
-        // Active-branch pipelines stay retained so `loaded_pipelines` can read them without an active view.
-        let branch_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false));
-        let branch_held = cx.update(|cx| Interest::new(branch_pipe, cx));
-        drop(branch_held);
-        cx.update(|_| {});
-        assert!(cx.read(|cx| loaded_pipelines(cx, repo).is_some()));
     }
 }
