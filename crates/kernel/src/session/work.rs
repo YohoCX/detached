@@ -22,6 +22,7 @@ use crate::settings::Settings;
 use crate::{blocking, inbox, invalidate};
 
 pub const KIND: &str = "work";
+const MAX_WORKERS: usize = 6;
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
 
 pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
@@ -256,6 +257,7 @@ pub(super) fn start(
                 super::mission::Launch::Started(result) => return Ok(result),
                 super::mission::Launch::Start(receipt) => receipt,
             };
+            cx.update(|cx| check_worker_cap(cx))?;
             let checkout = cx.update(|cx| {
                 let core = crate::core(cx).clone();
                 let (ws, id) = owner.clone();
@@ -330,6 +332,7 @@ pub(super) fn start(
             let mut worker = cx.update(|cx| {
                 policy(&me, cx)?;
                 check_plan(cx, &repo)?;
+                check_worker_cap(cx)?;
                 if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)?
                     != mission_revision
                 {
@@ -438,6 +441,22 @@ pub(super) fn start(
 
 fn check_plan(cx: &App, repo: &str) -> Result<(), String> {
     super::plan_loop::holder(cx, repo).map_or(Ok(()), Err)
+}
+
+fn check_worker_cap(cx: &App) -> Result<(), String> {
+    let live = super::all(cx)
+        .filter(|s| {
+            let s = s.read(cx);
+            s.worker.is_some() && (!matches!(s.state, State::Ended(_)) || s.busy())
+        })
+        .count();
+    if live >= MAX_WORKERS {
+        return Err(format!(
+            "At most {MAX_WORKERS} workers can run at once ({live} live). \
+             Wait for a worker report and retry."
+        ));
+    }
+    Ok(())
 }
 
 fn last_action(session: &Session) -> Option<String> {

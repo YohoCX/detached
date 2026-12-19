@@ -635,3 +635,56 @@ fn an_authentication_or_invalid_request_failure_is_not_retried(cx: &mut TestAppC
         assert_eq!(continued(&s, cx), 0);
     }
 }
+
+#[gpui::test]
+fn a_seventh_live_worker_is_refused_until_one_finishes(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let acts: Vec<Value> = (1..=7)
+        .map(|i| work(&checkout, &format!("fake: wait release-{i}; say done {i}")))
+        .collect();
+    approve_chat_assignments(&conductor, &acts, cx);
+    for act in &acts[..6] {
+        let out = turn(&conductor, &act_prompt(act), cx);
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert!(result["worker"].is_string(), "{out}");
+    }
+    let live = |cx: &App| {
+        all(cx)
+            .filter(|s| {
+                let s = s.read(cx);
+                s.worker.is_some() && (!matches!(s.state, State::Ended(_)) || s.busy())
+            })
+            .count()
+    };
+    assert_eq!(cx.read(live), 6);
+
+    let refused = turn(&conductor, &act_prompt(&acts[6]), cx);
+    assert!(refused.starts_with("error: "), "{refused}");
+    assert!(
+        refused.contains("6") && refused.contains("Wait for a worker report"),
+        "{refused}"
+    );
+    assert_eq!(cx.read(live), 6);
+
+    let config = f.dir.path().join("claude-config");
+    std::fs::write(config.join("release-1"), "").unwrap();
+    wait_until(cx, |cx| {
+        report(&conductor, cx).is_some()
+            && live(cx) == 5
+            && conductor.read(cx).state == State::Idle
+            && conductor.read(cx).quiet()
+    });
+
+    let out = turn(&conductor, &act_prompt(&acts[6]), cx);
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert!(result["worker"].is_string(), "{out}");
+    assert_eq!(cx.read(live), 6);
+
+    for i in 2..=7 {
+        std::fs::write(config.join(format!("release-{i}")), "").unwrap();
+    }
+    wait_until(cx, |cx| {
+        live(cx) == 0 && conductor.read(cx).state == State::Idle
+    });
+}

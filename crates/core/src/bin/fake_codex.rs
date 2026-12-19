@@ -270,6 +270,35 @@ impl Fake {
                 self.items.push(tool);
                 self.end("completed", "ok");
             }
+            "run long" => {
+                let mut tool = json!({
+                    "type":"commandExecution", "id":run, "status":"inProgress",
+                    "command":"echo long", "cwd":self.cwd
+                });
+                self.notify("item/started", json!({"item": tool}));
+                let chunks = [
+                    format!("HEAD{}", "é".repeat(16 * 1024)),
+                    "é".repeat(16 * 1024),
+                    "TAIL!".into(),
+                ];
+                for delta in chunks {
+                    self.notify(
+                        "item/commandExecution/outputDelta",
+                        json!({"itemId": run, "delta": delta}),
+                    );
+                }
+                tool["status"] = json!("completed");
+                self.notify("item/completed", json!({"item": tool}));
+                self.items.push(tool);
+                self.end("completed", "ok");
+            }
+            "bad utf8" => {
+                let mut out = io::stdout().lock();
+                out.write_all(b"stray \xff\xfe bytes\n").unwrap();
+                out.flush().unwrap();
+                drop(out);
+                self.end("completed", "survived");
+            }
             #[cfg(unix)]
             "orphan" => {
                 use std::os::unix::process::CommandExt;

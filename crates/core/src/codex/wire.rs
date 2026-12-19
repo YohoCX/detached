@@ -93,6 +93,31 @@ fn value(v: &Value, key: &str) -> Option<Value> {
     v.get(key).filter(|x| !x.is_null()).cloned()
 }
 
+fn tail_string(s: String) -> Option<Value> {
+    if s.is_empty() {
+        None
+    } else if s.len() > backend::TOOL_OUTPUT {
+        Some(Value::String(backend::output_tail(&s).into()))
+    } else {
+        Some(Value::String(s))
+    }
+}
+
+fn output(v: &Value, key: &str) -> Option<Value> {
+    match v.get(key)? {
+        Value::Null => None,
+        Value::String(s) => Some(Value::String(backend::output_tail(s).into())),
+        other => {
+            let serialized = other.to_string();
+            if serialized.len() > backend::TOOL_OUTPUT {
+                Some(Value::String(backend::output_tail(&serialized).into()))
+            } else {
+                Some(other.clone())
+            }
+        }
+    }
+}
+
 pub(super) fn tool(v: &Value) -> Option<Tool> {
     let mut tool = Tool {
         id: v["id"].as_str()?.into(),
@@ -110,7 +135,7 @@ pub(super) fn tool(v: &Value) -> Option<Tool> {
                 "cwd": v["cwd"],
                 "processId": v["processId"],
             }));
-            tool.output = value(v, "aggregatedOutput");
+            tool.output = output(v, "aggregatedOutput");
             ("execute", format!("Run {}", text(&v["command"])))
         }
         "fileChange" => {
@@ -132,12 +157,12 @@ pub(super) fn tool(v: &Value) -> Option<Tool> {
             });
             tool.lines = (lines != (0, 0)).then_some(lines);
             tool.input = value(v, "changes");
-            tool.output = (!diff.is_empty()).then_some(Value::String(diff));
+            tool.output = tail_string(diff);
             ("edit", paths.join(", "))
         }
         "mcpToolCall" | "dynamicToolCall" => {
             tool.input = value(v, "arguments");
-            tool.output = value(v, "error").or_else(|| {
+            tool.output = output(v, "error").or_else(|| {
                 let items = v["result"]["content"]
                     .as_array()
                     .or_else(|| v["contentItems"].as_array())?;
@@ -146,7 +171,7 @@ pub(super) fn tool(v: &Value) -> Option<Tool> {
                     .filter_map(|i| i["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                (!output.is_empty()).then_some(Value::String(output))
+                tail_string(output)
             });
             ("other", text(&v["tool"]).into())
         }
@@ -154,7 +179,7 @@ pub(super) fn tool(v: &Value) -> Option<Tool> {
         "imageView" => ("read", text(&v["path"]).into()),
         "collabAgentToolCall" => {
             tool.input = value(v, "prompt");
-            tool.output = value(v, "agentsStates");
+            tool.output = output(v, "agentsStates");
             ("other", text(&v["tool"]).into())
         }
         _ => return None,

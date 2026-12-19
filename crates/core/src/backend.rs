@@ -776,12 +776,48 @@ pub struct Tool {
     pub lines: Option<(usize, usize)>,
 }
 
+/// The end of a tool call's output the feed keeps.
+pub const TOOL_OUTPUT: usize = 64 * 1024;
+
+/// The last `TOOL_OUTPUT` bytes of `s`, starting on a UTF-8 char boundary.
+pub fn output_tail(s: &str) -> &str {
+    if s.len() <= TOOL_OUTPUT {
+        s
+    } else {
+        &s[s.ceil_char_boundary(s.len() - TOOL_OUTPUT)..]
+    }
+}
+
+/// Appends `extra` to `buf` in place, keeping only the last `TOOL_OUTPUT` bytes.
+fn push_output_tail(buf: &mut String, extra: &str) {
+    if extra.len() >= TOOL_OUTPUT {
+        buf.clear();
+        buf.push_str(output_tail(extra));
+        return;
+    }
+    buf.push_str(extra);
+    if buf.len() > TOOL_OUTPUT {
+        let cut = buf.ceil_char_boundary(buf.len() - TOOL_OUTPUT);
+        buf.drain(..cut);
+    }
+}
+
 impl Tool {
     pub fn output_text(&self) -> String {
         match &self.output {
             Some(Value::String(s)) => s.clone(),
             Some(v) => v.to_string(),
             None => String::new(),
+        }
+    }
+
+    pub fn append_output(&mut self, delta: &str) {
+        if let Some(Value::String(s)) = &mut self.output {
+            push_output_tail(s, delta);
+        } else {
+            let mut s = self.output_text();
+            push_output_tail(&mut s, delta);
+            self.output = Some(Value::String(s));
         }
     }
 
@@ -1345,5 +1381,26 @@ mod tests {
         assert!(text.contains("- api (/work/api)"));
         assert!(text.contains("- web (/work/web)"));
         assert!(text.contains("detached_read"));
+    }
+
+    #[test]
+    fn tool_output_tail_keeps_last_64k_on_char_boundary() {
+        let mut tool = super::Tool::default();
+        tool.append_output("HEAD");
+        // 3-byte UTF-8 chars straddling the 64 KiB boundary.
+        let mid = "€".repeat(super::TOOL_OUTPUT / 3 + 10);
+        tool.append_output(&mid);
+        tool.append_output("TAIL");
+        let text = tool.output_text();
+        assert!(text.len() <= super::TOOL_OUTPUT);
+        assert!(text.len() >= super::TOOL_OUTPUT - 2);
+        assert!(text.ends_with("TAIL"));
+        assert!(!text.contains("HEAD"));
+
+        let huge = format!("START{}END", "é".repeat(super::TOOL_OUTPUT));
+        let tail = super::output_tail(&huge);
+        assert!(tail.len() <= super::TOOL_OUTPUT);
+        assert!(tail.ends_with("END"));
+        assert!(!tail.contains("START"));
     }
 }

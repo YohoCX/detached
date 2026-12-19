@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufReader, Write};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ pub(super) const LIMITS: Duration = Duration::from_secs(2);
 pub(super) enum Input {
     Frame(Value),
     Eof,
+    Error(String),
     Prompt(Value, Option<Mode>),
     Steer(Value, SteerReply),
     Set(Setting, Option<SettingAck>),
@@ -99,17 +100,32 @@ impl Transport {
         });
         let read = send.clone();
         thread::spawn(move || {
-            for line in BufReader::new(stdout)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if let Ok(frame) = serde_json::from_str(&line)
-                    && read.send(Input::Frame(frame)).is_err()
-                {
-                    break;
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            loop {
+                match proc::read_line(&mut reader, &mut buf) {
+                    Ok(Some(line)) => {
+                        if let Ok(frame) = serde_json::from_str(&line)
+                            && read.send(Input::Frame(frame)).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = read.send(Input::Eof);
+                        break;
+                    }
+                    Err(err) => {
+                        let input = if err.kind() == io::ErrorKind::InvalidData {
+                            Input::Error(err.to_string())
+                        } else {
+                            Input::Eof
+                        };
+                        let _ = read.send(input);
+                        break;
+                    }
                 }
             }
-            let _ = read.send(Input::Eof);
         });
         Ok(Self {
             send,
@@ -159,6 +175,10 @@ impl Transport {
                     } else {
                         Error::Other(format!("Codex exited during {method}: {why}"))
                     });
+                }
+                Ok(Input::Error(why)) => {
+                    let _ = self.shutdown();
+                    return Err(Error::Other(why));
                 }
                 Ok(Input::Close) => {
                     return Err(Error::Other("Codex's host tools connection closed.".into()));

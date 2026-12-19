@@ -1139,3 +1139,108 @@ fn usage_splits_cached_input_tokens_without_double_counting() {
     );
     assert_eq!((tokens, cache_read), (Some((12, 4)), None));
 }
+
+#[test]
+fn codex_delta_stream_and_wire_tool_keep_a_64k_tail() {
+    let (sb, _, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"run long".into()).unwrap();
+    let mut outputs = vec![];
+    until(&rx, |e| match e {
+        Event::Update(Update::Tool(t)) => {
+            outputs.push(t.output_text());
+            None
+        }
+        Event::Ended(r, _) => Some(r.unwrap()),
+        _ => None,
+    });
+    assert!(outputs.len() >= 4, "{outputs:?}");
+    for output in &outputs {
+        assert!(output.len() <= seam::TOOL_OUTPUT);
+    }
+    let last = outputs.last().unwrap();
+    assert!(last.len() >= seam::TOOL_OUTPUT - 2);
+    assert!(last.ends_with("TAIL!"));
+    assert!(!last.contains("HEAD"));
+    close(session, &rx);
+
+    let big_output = format!("HEAD{}TAIL", "é".repeat(seam::TOOL_OUTPUT));
+    let cmd = super::wire::tool(&json!({
+        "type": "commandExecution",
+        "id": "cmd",
+        "status": "completed",
+        "command": "echo",
+        "aggregatedOutput": big_output,
+    }))
+    .unwrap();
+    let cmd_out = cmd.output_text();
+    assert!(cmd_out.len() <= seam::TOOL_OUTPUT);
+    assert!(cmd_out.ends_with("TAIL") && !cmd_out.contains("HEAD"));
+
+    let big_diff = format!("+first\n{}\n+last", "+line\n".repeat(seam::TOOL_OUTPUT / 4));
+    let edit = super::wire::tool(&json!({
+        "type": "fileChange",
+        "id": "edit",
+        "status": "completed",
+        "changes": [{"path": "a.rs", "diff": big_diff}],
+    }))
+    .unwrap();
+    assert_eq!(edit.lines, Some((seam::TOOL_OUTPUT / 4 + 2, 0)));
+    let Some(Value::String(edit_out)) = &edit.output else {
+        panic!("expected string diff output");
+    };
+    assert!(edit_out.len() <= seam::TOOL_OUTPUT);
+    assert!(edit_out.capacity() <= seam::TOOL_OUTPUT);
+    assert!(edit_out.ends_with("+last") && !edit_out.contains("+first"));
+
+    let mcp = super::wire::tool(&json!({
+        "type": "mcpToolCall",
+        "id": "mcp",
+        "status": "completed",
+        "tool": "read",
+        "result": {"content": [{"text": format!("HEAD{}TAIL", "x".repeat(seam::TOOL_OUTPUT))}]},
+    }))
+    .unwrap();
+    let Some(Value::String(mcp_out)) = &mcp.output else {
+        panic!("expected string mcp output");
+    };
+    assert_eq!(mcp_out.len(), seam::TOOL_OUTPUT);
+    assert!(mcp_out.capacity() <= seam::TOOL_OUTPUT);
+    assert!(mcp_out.ends_with("TAIL") && !mcp_out.contains("HEAD"));
+
+    let big_err = super::wire::tool(&json!({
+        "type": "mcpToolCall",
+        "id": "mcp-err",
+        "status": "failed",
+        "tool": "read",
+        "error": {"message": format!("HEAD{}TAIL", "z".repeat(seam::TOOL_OUTPUT))},
+    }))
+    .unwrap();
+    let Some(Value::String(err_out)) = &big_err.output else {
+        panic!("expected truncated string for oversized error object");
+    };
+    assert!(err_out.len() <= seam::TOOL_OUTPUT);
+    assert!(err_out.capacity() <= seam::TOOL_OUTPUT);
+    assert!(err_out.ends_with("TAIL\"}") && !err_out.contains("HEAD"));
+
+    let small_collab = super::wire::tool(&json!({
+        "type": "collabAgentToolCall",
+        "id": "collab",
+        "status": "completed",
+        "tool": "wait",
+        "agentsStates": {"a1": "done"},
+    }))
+    .unwrap();
+    assert_eq!(small_collab.output, Some(json!({"a1": "done"})));
+}
+
+#[test]
+fn invalid_utf8_in_codex_output_does_not_end_the_session() {
+    let (sb, _, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"bad utf8".into()).unwrap();
+    assert_eq!(turn(&rx).0, "survived");
+    session.prompt(&"say still alive".into()).unwrap();
+    assert_eq!(turn(&rx).0, "still alive");
+    close(session, &rx);
+}
