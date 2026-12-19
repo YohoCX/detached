@@ -459,8 +459,9 @@ fn letting_agents_start_a_process_says_it_runs_code_as_the_owner_with_the_profil
         Agents::Off
     );
     cx.update(|w, cx| w.within("processes.agents").click(2usize, cx));
+    // A read during the page's write sees a half-written file and errs; the next poll reads it.
     wait_until(cx, |_| {
-        processes::get(&state, &main, "web").unwrap().agents == Agents::Start
+        processes::get(&state, &main, "web").is_ok_and(|d| d.agents == Agents::Start)
     });
     let said = label(cx, "processes.warning");
     assert!(

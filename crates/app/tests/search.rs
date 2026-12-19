@@ -224,12 +224,13 @@ fn loopback_search_opens_the_host_file_and_match_line(cx: &mut TestAppContext) {
     cx.input("remote match");
     wait_status(cx, "1 match in 1 file");
     assert_eq!(headers(cx), ["host-report.txt"]);
+    let code = ElementId::from("viewer.code");
     wait_until(cx, |cx| {
         cx.update(|w, cx| {
             w.render_frame(cx);
-            w.within("viewer.code")
-                .try_find("input-state")
-                .is_some_and(|editor| editor.value() == Some("header\nremote match\n"))
+            w.find_all("input-state")
+                .into_iter()
+                .any(|e| e.path().contains(&code) && e.value() == Some("header\nremote match\n"))
         })
     });
     assert!(focused(cx, "find.text"));
