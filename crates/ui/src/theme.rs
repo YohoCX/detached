@@ -34,7 +34,7 @@ const BUNDLED: [&str; 6] = [
     include_str!("../../app/themes/classic.json"),
     include_str!("../../app/themes/catppuccin.json"),
 ];
-const FONTS: [&[u8]; 8] = [
+const FONTS: [&[u8]; 7] = [
     include_bytes!("../../app/fonts/Inter-Regular.ttf"),
     include_bytes!("../../app/fonts/Inter-Medium.ttf"),
     include_bytes!("../../app/fonts/Inter-SemiBold.ttf"),
@@ -42,8 +42,23 @@ const FONTS: [&[u8]; 8] = [
     include_bytes!("../../app/fonts/Inter-ExtraBold.ttf"),
     include_bytes!("../../app/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../../app/fonts/JetBrainsMono-Bold.ttf"),
-    include_bytes!("../../app/fonts/SymbolsNerdFontMono-Regular.ttf"),
 ];
+const NERD_FONT: &[u8] = include_bytes!("../../app/fonts/SymbolsNerdFontMono-Regular.ttf");
+
+struct NerdFontLoaded;
+
+impl Global for NerdFontLoaded {}
+
+/// Registers the bundled Nerd Font glyphs once per app, on first use.
+pub fn ensure_nerd_font(cx: &mut App) {
+    if cx.has_global::<NerdFontLoaded>() {
+        return;
+    }
+    cx.set_global(NerdFontLoaded);
+    if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(NERD_FONT)]) {
+        eprintln!("detached: the bundled nerd font did not load: {e}");
+    }
+}
 const KEY: &str = "theme.name";
 const MODE: &str = "theme.mode";
 
@@ -1065,12 +1080,30 @@ fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme, Theme), St
     Ok((side("light")?, side("dark")?))
 }
 
-fn bundled() -> BTreeMap<String, Value> {
-    BUNDLED
-        .iter()
-        .filter_map(|t| serde_json::from_str::<Value>(t).ok())
-        .map(|v| (v["name"].as_str().unwrap_or_default().to_string(), v))
-        .collect()
+fn bundled_cache() -> &'static (Vec<String>, BTreeMap<String, Value>) {
+    static CACHE: LazyLock<(Vec<String>, BTreeMap<String, Value>)> = LazyLock::new(|| {
+        let mut names = Vec::with_capacity(BUNDLED.len());
+        let mut by_name = BTreeMap::new();
+        for raw in BUNDLED {
+            if let Ok(v) = serde_json::from_str::<Value>(raw) {
+                let name = v["name"].as_str().unwrap_or_default().to_string();
+                if !name.is_empty() {
+                    names.push(name.clone());
+                }
+                by_name.insert(name, v);
+            }
+        }
+        (names, by_name)
+    });
+    &CACHE
+}
+
+fn bundled() -> &'static BTreeMap<String, Value> {
+    &bundled_cache().1
+}
+
+fn bundled_names() -> &'static [String] {
+    &bundled_cache().0
 }
 
 fn plugin_themes(plugins: &[Plugin]) -> impl Iterator<Item = (&str, PathBuf)> {
@@ -1119,16 +1152,16 @@ type Found = Result<Loaded, String>;
 
 /// Every theme's name, bundled ones first, and theme `name` with its file or why it can't be had.
 /// `last` is the file it came from before: if that no longer parses, that is why.
-fn find(dir: &Path, name: &str, last: Option<&Path>, plugins: &[PathBuf]) -> (Vec<String>, Found) {
+fn find(
+    user: &Stamp,
+    name: &str,
+    last: Option<&Path>,
+    plugins: &[PathBuf],
+) -> (Vec<String>, Found) {
     let bases = bundled();
-    let mut names: Vec<String> = BUNDLED
-        .iter()
-        .filter_map(|t| serde_json::from_str::<Value>(t).ok())
-        .filter_map(|v| v["name"].as_str().map(String::from))
-        .collect();
+    let mut names = bundled_names().to_vec();
     let mut found = bases.get(name).map(|v| (name.to_string(), v.clone(), None));
     let mut broken = None;
-    let user = stamp(dir);
     let paths = plugins
         .iter()
         .map(|p| (p, false))
@@ -1168,7 +1201,7 @@ fn find(dir: &Path, name: &str, last: Option<&Path>, plugins: &[PathBuf]) -> (Ve
     }
     let theme = match (broken, found) {
         (Some(e), _) => Err(e),
-        (None, Some((file, v, path))) => pair(&v, &bases)
+        (None, Some((file, v, path))) => pair(&v, bases)
             .map(|(light, dark)| {
                 let font = |k: &str| v[k].as_str().map(|f| SharedString::from(f.to_string()));
                 let (font, mono) = (font("font"), font("mono_font"));
@@ -1186,15 +1219,31 @@ fn find(dir: &Path, name: &str, last: Option<&Path>, plugins: &[PathBuf]) -> (Ve
     (names, theme)
 }
 
+fn load_bundled(name: &str) -> Option<Loaded> {
+    let bases = bundled();
+    let v = bases.get(name)?;
+    let (light, dark) = pair(v, bases).ok()?;
+    let font = |k: &str| v[k].as_str().map(|f| SharedString::from(f.to_string()));
+    Some(Loaded {
+        light,
+        dark,
+        font: font("font"),
+        mono: font("mono_font"),
+        file: None,
+    })
+}
+
 static FALLBACK: LazyLock<(Arc<Theme>, Arc<Theme>)> = LazyLock::new(|| {
     let bases = bundled();
-    let (l, d) = pair(&bases[DEFAULT], &bases).expect("the bundled default theme parses");
+    let (l, d) = pair(&bases[DEFAULT], bases).expect("the bundled default theme parses");
     (Arc::new(l), Arc::new(d))
 });
 
+type Seen = (String, Stamp, Vec<(String, PathBuf)>);
+
 struct Watch {
     dir: PathBuf,
-    seen: (String, Stamp, Vec<(String, PathBuf)>),
+    seen: Option<Seen>,
     last: Option<PathBuf>,
     plugins: Interest<Vec<Plugin>>,
     _task: Option<Task<()>>,
@@ -1245,41 +1294,57 @@ pub fn init(config_dir: &Path, cx: &mut App) {
     }
     let dir = config_dir.join("themes");
     let name = chosen(cx);
-    let (light, dark) = (Arc::clone(&FALLBACK.0), Arc::clone(&FALLBACK.1));
     let k = Kit::global(cx);
     let system = (k.font_family.clone(), k.mono_font_family.clone());
+    let (light, dark, font, mono) = match load_bundled(&name) {
+        Some(loaded) => (
+            Arc::new(loaded.light),
+            Arc::new(loaded.dark),
+            loaded.font.unwrap_or_else(|| system.0.clone()),
+            loaded.mono.unwrap_or_else(|| system.1.clone()),
+        ),
+        None => (
+            Arc::clone(&FALLBACK.0),
+            Arc::clone(&FALLBACK.1),
+            system.0.clone(),
+            system.1.clone(),
+        ),
+    };
     let plugins = Interest::new(
         kernel::plugins::list(cx, kernel::calls::Scope::local(String::new())),
         cx,
     );
-    let themes = plugin_list(&plugins, cx);
-    let files: Vec<_> = themes.iter().map(|(_, path)| path.clone()).collect();
-    let seen = (name.clone(), stamp(&dir), themes);
-    let (names, found) = find(&dir, &name, None, &files);
-    let last = found.as_ref().ok().and_then(|f| f.file.clone());
     cx.observe(plugins.resource(), |_, cx| reload(cx)).detach();
     invalidate::on_activated_app(cx, reload).detach();
     invalidate::watch_dir(&dir, reload, cx);
     cx.set_global(Active {
-        name: name.clone(),
-        names,
+        name,
+        names: bundled_names().to_vec(),
         light,
         dark,
         preview: None,
-        font: system.0.clone(),
-        mono: system.1.clone(),
+        font,
+        mono,
         system,
         error: None,
         text_save: None,
         watch: Some(Watch {
             dir,
-            seen,
-            last,
+            seen: None,
+            last: None,
             plugins,
             _task: None,
         }),
     });
-    apply(name, found, cx);
+    sync_kit(cx);
+    reload(cx);
+}
+
+/// Whether the initial user/plugin theme scan has completed.
+pub fn ready(cx: &App) -> bool {
+    cx.try_global::<Active>()
+        .and_then(|a| a.watch.as_ref())
+        .is_none_or(|w| w.seen.is_some())
 }
 
 fn plugin_list(plugins: &Interest<Vec<Plugin>>, cx: &App) -> Vec<(String, PathBuf)> {
@@ -1297,11 +1362,11 @@ fn reload(cx: &mut App) {
     let (dir, name, seen, last) = (w.dir.clone(), chosen(cx), w.seen.clone(), w.last.clone());
     let load = blocking::run(cx, move || {
         let now = (name.clone(), stamp(&dir), themes);
-        if now == seen {
+        if seen.as_ref() == Some(&now) {
             return None;
         }
         let files: Vec<_> = now.2.iter().map(|(_, path)| path.clone()).collect();
-        let (names, found) = find(&dir, &name, last.as_deref(), &files);
+        let (names, found) = find(&now.1, &name, last.as_deref(), &files);
         Some((name, now, names, found))
     });
     let task = kernel::spawn(cx, async move |cx| {
@@ -1315,7 +1380,7 @@ fn reload(cx: &mut App) {
             let a = cx.global_mut::<Active>();
             a.names = names;
             if let Some(w) = a.watch.as_mut() {
-                w.seen = now;
+                w.seen = Some(now);
                 if let Ok(f) = &found {
                     w.last = f.file.clone();
                 }
@@ -1416,9 +1481,10 @@ pub fn previews(core: &detached_core::state::AppState) -> Vec<(String, Theme, Th
     let dir = core.config_dir.join("themes");
     let plugins = detached_core::plugins::list(core, None).unwrap_or_default();
     let paths: Vec<_> = plugin_themes(&plugins).map(|(_, path)| path).collect();
-    let (names, _) = find(&dir, DEFAULT, None, &paths);
+    let user = stamp(&dir);
+    let (names, _) = find(&user, DEFAULT, None, &paths);
     let load = |n: String| {
-        find(&dir, &n, None, &paths)
+        find(&user, &n, None, &paths)
             .1
             .ok()
             .map(|l| (n, l.light, l.dark))
@@ -1649,18 +1715,18 @@ mod tests {
     #[test]
     fn a_bad_token_says_which_and_why() {
         let v: Value = serde_json::from_str(r##"{"dark": {"fg": "red"}}"##).unwrap();
-        let e = pair(&v, &bundled()).err().unwrap();
+        let e = pair(&v, bundled()).err().unwrap();
         assert_eq!(e, r#"dark.fg: "red" is not #rrggbb or #rrggbbaa"#);
         let v: Value = serde_json::from_str(r#"{"extends": "Nope"}"#).unwrap();
-        assert!(pair(&v, &bundled()).is_err());
+        assert!(pair(&v, bundled()).is_err());
     }
 
     #[test]
     fn a_theme_extends_any_bundled_one() {
-        for name in bundled().into_keys() {
+        for name in bundled().keys() {
             let v = serde_json::json!({"extends": name, "dark": {"accent": "#ff0000"}});
-            let (light, dark) = pair(&v, &bundled()).unwrap();
-            let (base, _) = pair(&bundled()[&name], &bundled()).unwrap();
+            let (light, dark) = pair(&v, bundled()).unwrap();
+            let (base, _) = pair(&bundled()[name.as_str()], bundled()).unwrap();
             assert_eq!(light.accent, base.accent, "{name}");
             assert_eq!(dark.accent, hex("#ff0000").unwrap(), "{name}");
         }
@@ -1672,8 +1738,8 @@ mod tests {
             "extends": "Stillness",
             "dark": {"syntax": {"keyword": "#ff0000"}}
         });
-        let (light, dark) = pair(&v, &bundled()).unwrap();
-        let (base_l, base_d) = pair(&bundled()["Stillness"], &bundled()).unwrap();
+        let (light, dark) = pair(&v, bundled()).unwrap();
+        let (base_l, base_d) = pair(&bundled()["Stillness"], bundled()).unwrap();
         assert_eq!(light.syntax, base_l.syntax);
         assert_eq!(dark.syntax.keyword, hex("#ff0000").unwrap());
         assert_eq!(dark.syntax.string, base_d.syntax.string);
@@ -1701,7 +1767,7 @@ mod tests {
 
     #[test]
     fn the_surfaces_step_apart_from_the_authored_colors() {
-        let (light, dark) = pair(&bundled()["Indigo"], &bundled()).unwrap();
+        let (light, dark) = pair(&bundled()["Indigo"], bundled()).unwrap();
         let surfaces = |t: &Theme| {
             [
                 t.window_bg,
@@ -1730,7 +1796,7 @@ mod tests {
                 "#2b2c40", "#0f0f13",
             ]
         );
-        let (sl, sd) = pair(&bundled()[DEFAULT], &bundled()).unwrap();
+        let (sl, sd) = pair(&bundled()[DEFAULT], bundled()).unwrap();
         for t in [&sl, &sd] {
             assert_ne!(t.card, t.panel_bg);
             assert_ne!(t.card_hover, t.card);
@@ -1740,7 +1806,7 @@ mod tests {
 
     #[test]
     fn the_focused_tab_outline_contrasts_with_the_tab_and_strip() {
-        let (light, dark) = pair(&bundled()[DEFAULT], &bundled()).unwrap();
+        let (light, dark) = pair(&bundled()[DEFAULT], bundled()).unwrap();
         for (mode, t) in [("light", light), ("dark", dark)] {
             for bg in [t.tab_active, t.panel_bg] {
                 let ratio = contrast(t.selected_ring, bg);
@@ -1753,7 +1819,7 @@ mod tests {
     fn text_keeps_4_5_to_1_on_every_ground_it_sits_on() {
         let black: Hsla = rgba(0x000000ff).into();
         for (name, v) in bundled() {
-            let (light, dark) = pair(&v, &bundled()).unwrap();
+            let (light, dark) = pair(v, bundled()).unwrap();
             for (mode, t) in [("light", light), ("dark", dark)] {
                 let ground = black.blend(t.ground);
                 let pb = t.panel_bg;
@@ -1833,7 +1899,7 @@ mod tests {
                 "light": {"syntax": {"keyword": kw}},
                 "dark": {"syntax": {"keyword": kw}},
             });
-            pair(&v, &bases).unwrap()
+            pair(&v, bases).unwrap()
         };
         let (l1, d1) = make("#112233");
         let (l2, d2) = make("#445566");
@@ -1905,6 +1971,16 @@ mod tests {
         assert_eq!(repos::row(), px(24.));
         assert_eq!(repos::toolbar(), px(34.));
         assert!(repos::row() < repos::toolbar());
+    }
+
+    #[gpui_kit::test]
+    fn bundled_themes_are_cached_and_nerd_font_loads_lazily(cx: &mut gpui_kit::TestAppContext) {
+        assert!(std::ptr::eq(bundled(), bundled()));
+        assert_eq!(bundled_names().len(), BUNDLED.len());
+        assert!(!FONTS.contains(&NERD_FONT));
+        assert!(!cx.read(|cx| cx.has_global::<NerdFontLoaded>()));
+        cx.update(ensure_nerd_font);
+        assert!(cx.read(|cx| cx.has_global::<NerdFontLoaded>()));
     }
 }
 

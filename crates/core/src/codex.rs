@@ -123,7 +123,7 @@ fn connect(
     let setting = config.cli.get(CODEX.id).map(String::as_str);
     let cli = adapters::find_cli(&CODEX, setting, &env)
         .ok_or_else(|| Error::Other("Codex has no CLI: see the Agents page".into()))?;
-    let version = adapters::cli_version_until(&CODEX, &cli, &env, Some(deadline))?;
+    let version = core.cli_version(&CODEX, &cli, &env, Some(deadline), false)?;
     if let Cli::Old(need) = adapters::check_own_cli(&CODEX, None, &version) {
         return Err(Error::Other(format!(
             "Codex needs codex {need} or newer; this one is {version}"

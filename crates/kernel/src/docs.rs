@@ -16,9 +16,9 @@ pub fn get(cx: &mut App, repo: &str) -> Entity<Resource<Docs>> {
         };
         let on = On::Status(repo.clone());
         Resource::new(policy, move |cx| {
-            let env = crate::core(cx).env();
+            let core = crate::core(cx).clone();
             let repo = repo.clone();
-            move || Ok(Docs::load(&env, Path::new(&repo)))
+            move || Ok(Docs::load(&core.env(), Path::new(&repo)))
         })
         .on(on)
     })

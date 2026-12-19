@@ -10,11 +10,15 @@ pub(crate) use tabs::tabs_in;
 pub use tabs::tabs_of;
 pub(crate) use tabs::{CATEGORIES, close_terminal, unmount_where};
 
+use futures::FutureExt;
+use futures::channel::oneshot;
+use futures::future::Shared;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
-    sync::Arc,
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Mutex},
 };
 
 use gpui_kit::base::TestSupportExt;
@@ -90,14 +94,18 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         }
         if cx.windows().is_empty() {
             panes::reset_asking(cx);
-            save_drafts(cx);
+            let _ = save_drafts(cx);
         }
     })
     .detach();
     cx.on_app_quit(|cx| {
         save_current(cx);
-        save_drafts(cx);
-        std::future::ready(())
+        let done = save_drafts(cx);
+        async move {
+            if let Some(done) = done {
+                let _ = done.await;
+            }
+        }
     })
     .detach();
     all.push(actions::register(
@@ -761,17 +769,76 @@ fn unsaved_tabs(cx: &App) -> Vec<Entity<DocTab>> {
         .collect()
 }
 
-fn save_drafts(cx: &App) {
-    let tabs = unsaved_tabs(cx);
-    if tabs.is_empty() {
-        return;
+type DraftBatch = (
+    PathBuf,
+    Vec<(detached_core::drafts::Key, detached_core::drafts::Draft)>,
+    oneshot::Sender<()>,
+);
+
+#[derive(Default)]
+struct DraftQueue {
+    running: bool,
+    batches: VecDeque<DraftBatch>,
+}
+
+#[derive(Default)]
+struct PendingDrafts {
+    queue: Arc<Mutex<DraftQueue>>,
+    last: Option<Shared<oneshot::Receiver<()>>>,
+}
+
+impl Global for PendingDrafts {}
+
+pub(crate) fn pending_drafts(cx: &App) -> Option<Shared<oneshot::Receiver<()>>> {
+    cx.try_global::<PendingDrafts>()?.last.clone()
+}
+
+fn save_drafts(cx: &mut App) -> Option<Shared<oneshot::Receiver<()>>> {
+    let drafts: Vec<_> = unsaved_tabs(cx)
+        .into_iter()
+        .filter_map(|tab| tab.read(cx).draft(cx))
+        .collect();
+    if drafts.is_empty() {
+        return pending_drafts(cx);
     }
-    let data_dir = &kernel::core(cx).data_dir;
-    for tab in tabs {
-        if let Some((key, draft)) = tab.read(cx).draft(cx) {
-            let _ = key.save(data_dir, &draft);
+    let data_dir = kernel::core(cx).data_dir.clone();
+    let (done, wait) = oneshot::channel();
+    let wait = wait.shared();
+    let queue = {
+        let state = cx.default_global::<PendingDrafts>();
+        state.last = Some(wait.clone());
+        let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.batches.push_back((data_dir, drafts, done));
+        if q.running {
+            None
+        } else {
+            q.running = true;
+            Some(state.queue.clone())
         }
+    };
+    if let Some(queue) = queue {
+        kernel::blocking::run(cx, move || {
+            loop {
+                let batch = {
+                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    match q.batches.pop_front() {
+                        Some(batch) => batch,
+                        None => {
+                            q.running = false;
+                            return;
+                        }
+                    }
+                };
+                let (data_dir, drafts, done) = batch;
+                for (key, draft) in drafts {
+                    let _ = key.save(&data_dir, &draft);
+                }
+                let _ = done.send(());
+            }
+        })
+        .detach();
     }
+    Some(wait)
 }
 
 fn discard_tabs(tabs: &[Entity<DocTab>], cx: &mut App) -> Vec<Task<()>> {

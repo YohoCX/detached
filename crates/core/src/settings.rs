@@ -550,7 +550,8 @@ impl AppState {
     }
 
     pub fn set_git_path(&self, path: Option<String>) -> Result<EnvInfo> {
-        let (mut env, _) = Env::detect(path.as_deref());
+        let (env, _) = Env::detect(path.as_deref());
+        let mut applied = None;
         Self::update_locked(
             &crate::sessions::lock(self)?,
             |s| {
@@ -559,13 +560,10 @@ impl AppState {
                 Ok(())
             },
             || {
-                let mut live = self.env.write().unwrap();
-                env.display = live.display.take();
-                env.vars = std::mem::take(&mut live.vars);
-                *live = env.clone();
+                applied = Some(self.replace_env(env));
             },
         )?;
-        Ok(env.info())
+        Ok(applied.unwrap_or_else(|| self.env()).info())
     }
 }
 

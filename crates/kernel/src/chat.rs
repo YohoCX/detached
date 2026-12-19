@@ -674,13 +674,39 @@ impl Chat {
             return;
         };
         if !Path::new(&self.repo).is_dir() {
-            if let Some(archived) = archived_at(workspace, session, &self.repo, self.number, cx) {
+            if let Some(archived) =
+                archived_at_cached(workspace, session, &self.repo, self.number, cx)
+            {
                 if !archived.archived {
                     session::archive(archived.id.clone(), true, cx).detach();
                 }
                 self.archived_redirect = Some(archived);
                 cx.notify();
+                return;
             }
+            let lookup = archived_at(
+                workspace.to_owned(),
+                session.to_owned(),
+                self.repo.clone(),
+                self.number,
+                cx,
+            );
+            self.work(cx, async move |this, cx| {
+                let Some(archived) = lookup.await else {
+                    return;
+                };
+                this.update(cx, |chat, cx| {
+                    if !chat.untouched(cx) {
+                        return;
+                    }
+                    if !archived.archived {
+                        session::archive(archived.id.clone(), true, cx).detach();
+                    }
+                    chat.archived_redirect = Some(archived);
+                    cx.notify();
+                })
+                .ok();
+            });
             return;
         }
         let found = entries(cx).find_map(|(id, e, h, p)| {
@@ -1519,14 +1545,14 @@ fn folder_gone(repo: &str, has_conversation: bool, cx: &App) -> bool {
     true
 }
 
-pub fn archived_at(
+fn archived_at_in(
+    index: &Index,
     workspace: &str,
     session: &str,
     repo: &str,
+    repo_real: Option<&Path>,
     tab: u32,
-    cx: &App,
 ) -> Option<ArchivedChat> {
-    let index = cx.try_global::<Index>()?;
     let all = index.all.as_ref()?;
     let to_archived = |id: &String, e: &Entry| -> Option<ArchivedChat> {
         let p = e
@@ -1555,7 +1581,6 @@ pub fn archived_at(
             .as_ref()
             .is_some_and(|h| h.workspace == workspace && h.session == session)
     };
-    let repo_real = OnceCell::new();
     let same_cwd = |e: &Entry| {
         let Some(cwd) = e.cwd.as_deref() else {
             return false;
@@ -1563,8 +1588,7 @@ pub fn archived_at(
         if cwd == repo {
             return true;
         }
-        let real = repo_real.get_or_init(|| detached_core::os::real(Path::new(repo)));
-        index.real_cwds.get(cwd).is_some_and(|r| r == real)
+        repo_real.is_some_and(|real| index.real_cwds.get(cwd).is_some_and(|r| r == real))
     };
     if let Some(found) = all
         .iter()
@@ -1579,6 +1603,76 @@ pub fn archived_at(
         .filter(|(_, e)| (same_home(e) || e.home.is_none()) && same_cwd(e))
         .max_by_key(|(_, e)| e.home.as_ref().map_or(0, |h| h.at))
         .and_then(|(id, e)| to_archived(id, e))
+}
+
+fn has_archived_candidate(index: &Index, workspace: &str, session: &str) -> bool {
+    index.all.as_ref().is_some_and(|all| {
+        all.values().any(|e| {
+            e.cwd.is_some()
+                && e.home
+                    .as_ref()
+                    .is_none_or(|h| h.workspace == workspace && h.session == session)
+        })
+    })
+}
+
+/// Pure in-memory archive lookup using exact `cwd` or an already-cached real path.
+pub fn archived_at_cached(
+    workspace: &str,
+    session: &str,
+    repo: &str,
+    tab: u32,
+    cx: &App,
+) -> Option<ArchivedChat> {
+    let index = cx.try_global::<Index>()?;
+    let real = index.real_cwds.get(repo).map(PathBuf::as_path);
+    archived_at_in(index, workspace, session, repo, real, tab)
+}
+
+/// Archive lookup that resolves `repo`'s canonical path on `blocking::run` when not cached.
+pub fn archived_at(
+    workspace: String,
+    session: String,
+    repo: String,
+    tab: u32,
+    cx: &App,
+) -> Task<Option<ArchivedChat>> {
+    let Some(index) = cx.try_global::<Index>() else {
+        return Task::ready(None);
+    };
+    if let Some(found) = archived_at_in(
+        index,
+        &workspace,
+        &session,
+        &repo,
+        index.real_cwds.get(&repo).map(PathBuf::as_path),
+        tab,
+    ) {
+        return Task::ready(Some(found));
+    }
+    if index.real_cwds.contains_key(&repo) || !has_archived_candidate(index, &workspace, &session) {
+        return Task::ready(None);
+    }
+    let path = repo.clone();
+    let resolve = blocking::run(cx, move || detached_core::os::real(Path::new(&path)));
+    crate::spawn_or(
+        cx,
+        || None,
+        async move |cx| {
+            let real = resolve.await;
+            cx.update(|cx| {
+                if !cx.has_global::<Index>() {
+                    return None;
+                }
+                let found = {
+                    let index = cx.global::<Index>();
+                    archived_at_in(index, &workspace, &session, &repo, Some(&real), tab)
+                };
+                cx.global_mut::<Index>().real_cwds.insert(repo, real);
+                found
+            })
+        },
+    )
 }
 
 fn command_cwd(key: &str) -> &str {

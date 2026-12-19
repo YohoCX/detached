@@ -1991,7 +1991,7 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             let core = crate::core(cx).clone();
             let workspace = scope.workspace.clone();
             blocking::run(cx, move || {
-                let id = ptys.open_shell(workspace, cwd, None, core.env().display)?;
+                let id = ptys.open_shell(workspace, cwd, None, core.display())?;
                 Ok(Reply::PtyOpened(id))
             })
         }

@@ -1121,12 +1121,12 @@ impl Council {
                 self.live[i].raised += 1;
                 let id = format!("{name}-{}", self.live[i].raised);
                 self.checking += 1;
-                let (env, name) = (crate::core(cx).env(), name.to_string());
+                let (core, name) = (crate::core(cx).clone(), name.to_string());
                 let check = blocking::run(cx, move || {
                     let s = &p.subject;
                     let repo = std::path::Path::new(&s.repo);
                     let checked = brief::quote(
-                        &env,
+                        &core.env(),
                         repo,
                         &s.head_sha,
                         &f.file,
@@ -1689,8 +1689,8 @@ impl Council {
     fn verify(&mut self, p: &Arc<Prepared>, cx: &mut Context<Self>) {
         // A trusted run's pinned tree is read before its first verifier starts.
         if p.trust.trusted && self.before.is_none() {
-            let (env, pinned, prep) = (crate::core(cx).env(), p.pinned.clone(), p.clone());
-            let before = blocking::run(cx, move || tree::state(&env, &pinned));
+            let (core, pinned, prep) = (crate::core(cx).clone(), p.pinned.clone(), p.clone());
+            let before = blocking::run(cx, move || tree::state(&core.env(), &pinned));
             self.checking += 1;
             self.task(cx, async move |this, cx| {
                 let before = before.await;

@@ -47,7 +47,7 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
             None => return Ok(()),
         },
     };
-    let version = adapters::cli_version_until(provider, &cli, &env, Some(deadline))?;
+    let version = core.cli_version(provider, &cli, &env, Some(deadline), true)?;
     let stamp = installed.as_ref().map_or_else(
         || version.to_string(),
         |adapter| format!("{version}:{adapter}"),

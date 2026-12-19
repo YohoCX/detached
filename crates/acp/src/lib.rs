@@ -269,7 +269,7 @@ impl Acp {
         let setting = config.cli.get(p.id).map(String::as_str);
         let cli = adapters::find_cli(p, setting, &env).ok_or_else(|| missing("CLI"))?;
         let catalog = adapters::stored(&core.data_dir);
-        let has = adapters::cli_version_until(p, &cli, &env, spec.open_deadline)?;
+        let has = core.cli_version(p, &cli, &env, spec.open_deadline, false)?;
         let mut vars = proc::env(p.env, proc::parent(&env));
         if spec.local_git {
             vars.push((detached_core::git::ALLOW_PROTOCOL.into(), OsString::new()));

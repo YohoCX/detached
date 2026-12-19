@@ -129,7 +129,26 @@ pub fn spawn_entity_or<T: 'static, R: 'static>(
     cx.spawn(async move |this, cx| life.guard(f(this, cx), or).await)
 }
 
+type EnvDetector = Box<dyn FnOnce(Option<&str>) -> detached_core::env::Env + Send>;
+
 pub fn init(core: Arc<AppState>, cx: &mut App) {
+    let detect: Option<EnvDetector> = core.env_pending().then(|| {
+        Box::new(|git: Option<&str>| detached_core::env::Env::detect(git).0) as EnvDetector
+    });
+    init_core(core, detect, cx);
+}
+
+/// Like `init`, running a caller-supplied environment detector through `blocking::run`.
+pub fn init_with_env(
+    core: Arc<AppState>,
+    detect: impl FnOnce(Option<&str>) -> detached_core::env::Env + Send + 'static,
+    cx: &mut App,
+) {
+    core.defer_env();
+    init_core(core, Some(Box::new(detect)), cx);
+}
+
+fn init_core(core: Arc<AppState>, detect: Option<EnvDetector>, cx: &mut App) {
     cx.set_global(Core(core));
     if !cx.has_global::<AppLifetime>() {
         let (alive, closed) = oneshot::channel();
@@ -137,6 +156,23 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
             _alive: alive,
             closed: closed.shared(),
         });
+    }
+    // Submitted first so login-shell detection cannot queue behind jobs waiting in `core.env()`.
+    if let Some(detect) = detect {
+        let core = crate::core(cx).clone();
+        blocking::run(cx, move || {
+            struct Wake(Arc<AppState>);
+            impl Drop for Wake {
+                fn drop(&mut self) {
+                    self.0.finish_env_wait();
+                }
+            }
+            let _wake = Wake(core.clone());
+            let git = core.get_settings().git_path;
+            let env = detect(git.as_deref());
+            core.apply_env(env);
+        })
+        .detach();
     }
     pty::init(cx);
     proc::init(cx);
@@ -370,5 +406,55 @@ mod tests {
         assert_eq!(cx.foreground_executor().block_test(child_task), 0);
         assert_eq!(counts.get(), [4, 0]);
         drop(entity);
+    }
+
+    #[gpui::test]
+    fn deferred_env_detection_does_not_block_init_and_unblocks_env_waiters(
+        cx: &mut TestAppContext,
+    ) {
+        let detached_core::git::testutil::Sandbox { dir: _dir, state } =
+            detached_core::git::testutil::Sandbox::new();
+        let state = Arc::new(state);
+        let limit = detached_core::testutil::scaled(Duration::from_secs(10));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let mut detected = state.env();
+        detected.path = "/custom/login/bin".into();
+
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            init_with_env(
+                state.clone(),
+                move |_| {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.recv();
+                    detected
+                },
+                cx,
+            );
+        });
+        started_rx.recv_timeout(limit).unwrap();
+        assert!(state.env_pending());
+        assert_ne!(state.env_now().path, "/custom/login/bin");
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (got_tx, got_rx) = mpsc::channel();
+        let waiter = state.clone();
+        let wait_task = cx.update(|cx| {
+            blocking::run(cx, move || {
+                let _ = entered_tx.send(());
+                let env = waiter.env();
+                let _ = got_tx.send(env.path.clone());
+                env.path
+            })
+        });
+        entered_rx.recv_timeout(limit).unwrap();
+        assert!(got_rx.recv_timeout(Duration::from_millis(20)).is_err());
+
+        release_tx.send(()).unwrap();
+        let path = cx.foreground_executor().block_test(wait_task);
+        assert_eq!(path, "/custom/login/bin");
+        assert!(!state.env_pending());
+        assert_eq!(got_rx.recv_timeout(limit).unwrap(), "/custom/login/bin");
     }
 }

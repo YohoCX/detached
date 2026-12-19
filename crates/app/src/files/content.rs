@@ -61,16 +61,26 @@ pub(super) fn tab(
             let source = source.clone();
             let scope = scope.clone();
             let renderer = cx.svg_renderer();
-            let draft = draft_key.clone().map(|key| {
-                let dir = kernel::core(cx).data_dir.clone();
-                blocking::run(cx, move || key.load(&dir))
-            });
+            let pending = draft_key
+                .is_some()
+                .then(|| crate::dock::pending_drafts(cx))
+                .flatten();
+            let draft_key = draft_key.clone();
             kernel::spawn_or(
                 cx,
                 || Err(kernel::app_closed()),
                 async move |cx| {
-                    let draft = match draft {
-                        Some(draft) => draft.await,
+                    if let Some(pending) = pending {
+                        let _ = pending.await;
+                    }
+                    let draft = match draft_key {
+                        Some(key) => {
+                            let load = cx.update(|cx| {
+                                let dir = kernel::core(cx).data_dir.clone();
+                                blocking::run(cx, move || key.load(&dir))
+                            });
+                            load.await
+                        }
                         None => None,
                     };
                     let read = cx.update(|cx| {

@@ -371,7 +371,7 @@ pub(crate) async fn run_command(
             let workspace = Workspace::get(cx).local_id().workspace.clone();
             let core = kernel::core(cx).clone();
             kernel::blocking::run(cx, move || {
-                session::start_command(ptys, workspace, folder, command, core.env().display)
+                session::start_command(ptys, workspace, folder, command, core.display())
             })
         })
         .map_err(|e| e.to_string())?;

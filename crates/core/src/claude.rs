@@ -322,7 +322,7 @@ fn start(core: &AppState, spec: &Spec, resume: Option<&str>, events: Events) -> 
 
 fn configured_cli(
     core: &AppState,
-    p: &Provider,
+    p: &'static Provider,
     deadline: Option<Instant>,
 ) -> Result<(OsString, Version)> {
     let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
@@ -330,7 +330,7 @@ fn configured_cli(
     let env = core.env();
     let cli = adapters::find_cli(p, setting, &env)
         .ok_or_else(|| Error::Other(format!("{} has no CLI: see the Agents page", p.name)))?;
-    let has = adapters::cli_version_until(p, &cli, &env, deadline)?;
+    let has = core.cli_version(p, &cli, &env, deadline, false)?;
     Ok((cli.into_os_string(), has))
 }
 

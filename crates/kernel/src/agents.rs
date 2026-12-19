@@ -132,45 +132,62 @@ pub fn start(cx: &mut App) {
 
 type Scan = Vec<(Installed, Option<CliInfo>)>;
 
-/// What is installed and which CLI each listed provider has.
-fn scan(core: &AppState) -> (Scan, bool) {
+/// What is installed and which CLI each listed provider has, probed in parallel.
+fn scan(core: &AppState, fresh: bool) -> (Scan, bool) {
     let settings = core.get_settings();
     let config: Config = settings.block(BLOCK).unwrap_or_default();
     let env = core.env();
-    let mut limits_updated = false;
-    let rows = PROVIDERS
-        .iter()
-        .map(|p| {
-            let setting = config.cli.get(p.id).map(String::as_str);
-            let cli = config
-                .shows(p)
-                .then(|| adapters::find_cli(p, setting, &env));
-            let cli = cli.flatten().map(|path| {
-                let version = adapters::cli_version(p, &path, &env).ok();
-                let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
-                    let (status, limits) = adapters::login_probe(p, &path, &env);
-                    if !limits.is_empty() {
-                        let preset = detached_core::chat_settings::Preset::read(&settings);
-                        let account = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
-                        let _ = detached_core::limits::select(core, p.id, account);
-                        if detached_core::limits::record(core, p.id, account, &limits).is_ok() {
-                            limits_updated = true;
-                        }
+    let probe = |p: &'static Provider| {
+        let setting = config.cli.get(p.id).map(String::as_str);
+        let cli = config
+            .shows(p)
+            .then(|| adapters::find_cli(p, setting, &env));
+        let mut limits_updated = false;
+        let cli = cli.flatten().map(|path| {
+            let version = core.cli_version(p, &path, &env, None, fresh).ok();
+            let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
+                let (status, limits) = adapters::login_probe(p, &path, &env);
+                if !limits.is_empty() {
+                    let preset = detached_core::chat_settings::Preset::read(&settings);
+                    let account = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
+                    let _ = detached_core::limits::select(core, p.id, account);
+                    if detached_core::limits::record(core, p.id, account, &limits).is_ok() {
+                        limits_updated = true;
                     }
-                    status
-                });
-                CliInfo {
-                    path,
-                    version,
-                    login,
                 }
+                status
             });
-            let installed = p.adapter().map_or_else(Installed::default, |a| {
-                adapters::installed(&core.data_dir, a)
-            });
-            (installed, cli)
-        })
-        .collect();
+            CliInfo {
+                path,
+                version,
+                login,
+            }
+        });
+        let installed = p.adapter().map_or_else(Installed::default, |a| {
+            adapters::installed(&core.data_dir, a)
+        });
+        ((installed, cli), limits_updated)
+    };
+    let probe_ref = &probe;
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = PROVIDERS
+            .iter()
+            .map(|&p| scope.spawn(move || probe_ref(p)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| match h.join() {
+                Ok(row) => row,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    });
+    let mut rows = Vec::with_capacity(results.len());
+    let mut limits_updated = false;
+    for (row, updated) in results {
+        rows.push(row);
+        limits_updated |= updated;
+    }
     (rows, limits_updated)
 }
 
@@ -216,6 +233,10 @@ impl Agents {
 
     /// Reads what is installed and finds the CLIs, without the network.
     pub fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_with(false, cx);
+    }
+
+    fn load_with(&mut self, fresh: bool, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
@@ -223,7 +244,7 @@ impl Agents {
         let core = crate::core(cx).clone();
         let done = blocking::run(cx, move || {
             let stored = adapters::stored(&core.data_dir);
-            let (rows, limits_updated) = scan(&core);
+            let (rows, limits_updated) = scan(&core, fresh);
             (rows, limits_updated, stored)
         });
         crate::spawn_entity(cx, async move |this, cx| {
@@ -397,7 +418,7 @@ impl Agents {
         let core = crate::core(cx).clone();
         let done = blocking::run(cx, move || {
             core.change_block(BLOCK, edit)?;
-            Ok(scan(&core))
+            Ok(scan(&core, true))
         });
         crate::spawn_entity_or(
             cx,
@@ -454,7 +475,7 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
     agents.update(cx, |agents, cx| {
         let run = || -> Result<Task<Result<Reply>>> {
             match edit {
-                Edit::Scan => agents.load(cx),
+                Edit::Scan => agents.load_with(true, cx),
                 Edit::Check => agents.check(cx),
                 Edit::Install(id, version) => {
                     let id = provider(&id)?.id;
