@@ -32,6 +32,16 @@ fn main() {
         Some("sleep") => loop {
             std::thread::park();
         },
+        Some("gate") => {
+            let dir = PathBuf::from(args.get(1).unwrap());
+            let release = PathBuf::from(args.get(2).unwrap());
+            let marker = dir.join(std::process::id().to_string());
+            fs::write(&marker, "").unwrap();
+            while !release.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let _ = fs::remove_file(&marker);
+        }
         _ => {
             eprintln!("fake-hook: unknown command {args:?}");
             exit(2);

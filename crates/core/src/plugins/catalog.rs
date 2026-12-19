@@ -1,6 +1,6 @@
 //! Minisign-signed plugin catalog (`plugins.json`) and SHA-256 verified prebuilt MCP binaries.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env::consts::EXE_SUFFIX;
 use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
@@ -25,6 +25,7 @@ pub const CATALOG_KEY: &str = "RWSkQnj4aP9KIxBuoxoGL64ZPuIoJeApXY+EoDO+ctXT7nk/8
 
 pub(super) const CATALOG_SOURCE: &str = "catalog";
 const BINS_DIR: &str = "plugin-bins";
+const MAX_BINARY_BYTES: u64 = 128 << 20;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Catalog {
@@ -336,7 +337,7 @@ pub fn ensure_binary(
         &binary.url,
         binary.size,
         &binary.sha256,
-        None,
+        Some(MAX_BINARY_BYTES),
         temp.as_file_mut(),
         cancel,
         stop,
@@ -349,6 +350,53 @@ pub fn ensure_binary(
     temp.persist(&path).map_err(|e| Error::from(e.error))?;
     verify_binary(&path, binary)?;
     Ok(path)
+}
+
+/// Removes cached `data/plugin-bins/*` entries that no installed plugin references.
+pub fn prune_binaries(state: &AppState) -> Result<()> {
+    let entries: Vec<_> = match fs::read_dir(state.data_dir.join(BINS_DIR)) {
+        Ok(entries) => entries.flatten().collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut scopes = vec![Scope::Global];
+    scopes.extend(
+        state
+            .get_settings()
+            .workspaces
+            .into_iter()
+            .filter(|w| super::valid(&w.id))
+            .map(|w| Scope::Workspace(w.id)),
+    );
+    let mut referenced = HashSet::new();
+    for scope in scopes {
+        for p in super::scan(state, &scope)? {
+            for b in p.manifest.mcp.iter().flat_map(|m| m.binary.values()) {
+                referenced.insert(b.sha256.to_ascii_lowercase());
+            }
+        }
+    }
+    for entry in entries {
+        let path = entry.path();
+        if entry
+            .file_name()
+            .to_str()
+            .is_none_or(|n| referenced.contains(&n.to_ascii_lowercase()))
+        {
+            continue;
+        }
+        let lock = state.locks.get(&path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+    }
+    Ok(())
 }
 
 /// Verifies that `path` is a regular file matching `binary`'s size and sha256.
@@ -779,5 +827,48 @@ mod tests {
         .unwrap();
         let catalog: Catalog = serde_json::from_slice(&json).unwrap();
         assert!(catalog.plugins.iter().any(|e| e.id == "outline"));
+    }
+
+    #[test]
+    fn prune_binaries_removes_only_unreferenced_entries_and_caps_download_size() {
+        let sb = Sandbox::new();
+        let ws = sb.state.save_workspace("W".into(), None).unwrap();
+        let f = Fixture::new();
+        let oversized = Binary {
+            url: format!("{}/bin/big", f.server.base),
+            sha256: "a".repeat(64),
+            size: MAX_BINARY_BYTES + 1,
+        };
+        let err = ensure_binary(&sb.state, &oversized, &Cancel::default(), None).unwrap_err();
+        assert!(err.to_string().contains("wrong size"), "{err}");
+
+        let (global_bin, ws_bin, stale_bin) = (
+            f.serve_binary("/bin/global", b"global-bin"),
+            f.serve_binary("/bin/ws", b"ws-bin"),
+            f.serve_binary("/bin/stale", b"stale-bin"),
+        );
+        let global_path = ensure_binary(&sb.state, &global_bin, &Cancel::default(), None).unwrap();
+        let ws_path = ensure_binary(&sb.state, &ws_bin, &Cancel::default(), None).unwrap();
+        let stale_path = ensure_binary(&sb.state, &stale_bin, &Cancel::default(), None).unwrap();
+
+        for (id, scope, bin) in [
+            ("global-p", Scope::Global, &global_bin),
+            ("ws-p", Scope::Workspace(ws), &ws_bin),
+        ] {
+            let src = sb.path(&format!("src/{id}"));
+            fs::create_dir_all(&src).unwrap();
+            let toml = format!(
+                "detached = 2\nid = \"{id}\"\nname = \"{id}\"\n[mcp]\nrun = [\"{{binary}}\"]\n\
+                 [mcp.binary.linux-x86_64]\nurl = {:?}\nsha256 = {:?}\nsize = {}\n",
+                bin.url, bin.sha256, bin.size
+            );
+            fs::write(src.join("plugin.toml"), toml).unwrap();
+            plugins::install(&sb.state, &src, &scope).unwrap();
+        }
+
+        prune_binaries(&sb.state).unwrap();
+        assert!(global_path.is_file());
+        assert!(ws_path.is_file());
+        assert!(!stale_path.parent().unwrap().exists());
     }
 }

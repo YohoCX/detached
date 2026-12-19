@@ -1,7 +1,7 @@
 //! Blocking stdio MCP client and shared process pool for plugins.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -954,7 +954,7 @@ impl Server {
     }
 
     fn exit_error(&self, base: &str) -> Error {
-        let tail = if self.alive() {
+        let tail = if self.proc.running() {
             self.proc.stderr()
         } else {
             self.proc.stderr_after_exit()
@@ -970,23 +970,35 @@ impl Server {
 
 fn read_stdout(stdout: std::process::ChildStdout, pending: Waiters, dead: Arc<AtomicBool>) {
     let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    while let Ok(n @ 1..) = reader.read_line(&mut line) {
-        let trimmed = line[..n].trim();
-        if !trimmed.is_empty()
-            && let Ok(msg) = serde_json::from_str::<Value>(trimmed)
+    let mut buf = Vec::new();
+    let mut reason = "MCP server exited unexpectedly";
+    loop {
+        buf.clear();
+        let Ok(n @ 1..) = (&mut reader)
+            .take(super::MAX + 1)
+            .read_until(b'\n', &mut buf)
+        else {
+            break;
+        };
+        if n as u64 > super::MAX {
+            reason = "MCP server response exceeded 8 MB";
+            break;
+        }
+        if let Ok(msg) = serde_json::from_str::<Value>(String::from_utf8_lossy(&buf).trim())
             && msg.get("method").is_none()
             && let Some(id) = msg.get("id").and_then(Value::as_u64)
             && let Some(tx) = pending.lock().unwrap().remove(&id)
         {
             let _ = tx.send(Ok(msg));
         }
-        line.clear();
+        if buf.capacity() > 64 * 1024 {
+            buf = Vec::new();
+        }
     }
     dead.store(true, Ordering::SeqCst);
     let waiters: Vec<_> = pending.lock().unwrap().drain().map(|(_, tx)| tx).collect();
     for tx in waiters {
-        let _ = tx.send(Err(Error::Other("MCP server exited unexpectedly".into())));
+        let _ = tx.send(Err(Error::Other(reason.into())));
     }
 }
 
@@ -1425,5 +1437,35 @@ always_confirm = ["read_item"]
         fs::write(&cached, b"tampered").unwrap();
         let err = test(&sb.state, &p, &cancel).unwrap_err();
         assert!(err.to_string().contains("verification"), "{err}");
+    }
+
+    #[test]
+    fn stdio_reader_tolerates_invalid_utf8_and_drops_oversized_lines() {
+        let sb = Sandbox::new();
+        sb.state
+            .plugin_mcp
+            .set_backoff_base(Duration::from_millis(10));
+        let p = setup(&sb, "limits", "[mcp]\nrun = [\"fake-mcp\"]\n");
+        let cancel = Cancel::default();
+        let call = |key: &str| call_tool(&sb.state, &p, "read_item", json!({"key": key}), &cancel);
+        let pid = || -> u32 {
+            call("pid").unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+
+        let pid1 = pid();
+        assert_eq!(
+            call("invalid_utf8").unwrap()["content"][0]["text"],
+            "bad:\u{FFFD}ok"
+        );
+        assert_eq!(pid(), pid1);
+
+        let err = call("oversized").unwrap_err().to_string();
+        assert!(err.contains("8 MB"), "{err}");
+        crate::testutil::eventually("oversized server stopped", || !crate::testutil::alive(pid1));
+        assert_ne!(pid(), pid1);
     }
 }

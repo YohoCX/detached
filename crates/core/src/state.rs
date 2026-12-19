@@ -112,6 +112,11 @@ impl AppState {
         self.plugin_mcp.stop_all();
     }
 
+    pub fn stop_plugins(&self) {
+        self.plugin_mcp.stop_all();
+        self.plugin_rpc.stop_all();
+    }
+
     /// Runs `f` as the operation `id`, which `ops.cancel(id)` cancels meanwhile.
     pub fn op<T>(&self, id: u64, f: impl FnOnce(&Cancel) -> T) -> T {
         let cancel = self.ops.start(id);
@@ -153,6 +158,8 @@ impl Ops {
     }
 }
 
+const REPO_LOCKS_PRUNE_AT: usize = 256;
+
 /// One mutex per repo, serializing mutating git operations; keyed on the canonical path.
 #[derive(Default)]
 pub struct RepoLocks(Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>);
@@ -160,7 +167,11 @@ pub struct RepoLocks(Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>);
 impl RepoLocks {
     pub fn get(&self, repo: &Path) -> Arc<Mutex<()>> {
         let key = crate::os::canonical(repo).unwrap_or_else(|_| repo.to_path_buf());
-        self.0.lock().unwrap().entry(key).or_default().clone()
+        let mut map = self.0.lock().unwrap();
+        if map.len() > REPO_LOCKS_PRUNE_AT {
+            map.retain(|k, lock| k == &key || Arc::strong_count(lock) > 1);
+        }
+        map.entry(key).or_default().clone()
     }
 }
 
@@ -199,5 +210,18 @@ mod tests {
             !ops.start(a).load(Ordering::SeqCst),
             "a finished id starts afresh"
         );
+    }
+
+    #[test]
+    fn repo_locks_prune_uncontended_entries_past_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = RepoLocks::default();
+        let held_path = dir.path().join("held");
+        let held = locks.get(&held_path);
+        for i in 0..(REPO_LOCKS_PRUNE_AT + 16) {
+            let _ = locks.get(&dir.path().join(format!("ephemeral-{i}")));
+        }
+        assert!(locks.0.lock().unwrap().len() <= REPO_LOCKS_PRUNE_AT);
+        assert!(Arc::ptr_eq(&held, &locks.get(&held_path)));
     }
 }

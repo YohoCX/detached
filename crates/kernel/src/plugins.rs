@@ -25,6 +25,7 @@ use crate::settings::Settings;
 use crate::workspace::Workspace;
 
 const LIST: &str = "plugins";
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(crate) struct DevDirs(BTreeSet<String>);
@@ -629,6 +630,7 @@ pub(crate) fn change(
                 if reply.is_ok() {
                     if let Some((scope, id)) = stop {
                         stop_plugin_schedules(&scope, &id, cx);
+                        crate::hooks::cancel_plugin(&scope, &id, cx);
                     }
                     sync_schedules(true, cx);
                     resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
@@ -728,6 +730,10 @@ impl Global for Schedules {}
 pub(crate) fn init(cx: &mut App) {
     cx.default_global::<DevDirs>();
     cx.set_global(Schedules::default());
+    let prune_core = crate::core(cx).clone();
+    blocking::submit(Box::new(move || {
+        let _ = catalog::prune_binaries(&prune_core);
+    }));
     cx.observe(&Settings::global(cx), |_, cx| sync_schedules(false, cx))
         .detach();
     let mut local_ws = Workspace::get(cx).local_id().workspace.clone();
@@ -740,22 +746,30 @@ pub(crate) fn init(cx: &mut App) {
     })
     .detach();
     cx.on_app_quit(|cx| {
-        let waits = stop_all_schedules(cx);
-        let core = crate::core(cx).clone();
-        let mcp_done = if !cx.is_test() {
+        let mut waits = stop_all_schedules(cx);
+        waits.extend(crate::hooks::cancel_all(cx));
+        if !cx.is_test() {
+            let core = crate::core(cx).clone();
             let (stopped, done) = oneshot::channel();
-            blocking::submit(Box::new(move || {
-                core.stop_plugin_mcp();
-                _ = stopped.send(());
-            }));
-            Some(done)
-        } else {
-            None
-        };
+            if std::thread::Builder::new()
+                .name("plugin-shutdown".into())
+                .spawn(move || {
+                    core.stop_plugins();
+                    let _ = stopped.send(());
+                })
+                .is_ok()
+            {
+                waits.push(done);
+            }
+        }
+        let deadline = (!waits.is_empty()).then(|| cx.background_executor().timer(QUIT_TIMEOUT));
         async move {
-            futures::future::join_all(waits).await;
-            if let Some(done) = mcp_done {
-                _ = done.await;
+            if let Some(deadline) = deadline {
+                let _ = futures::future::select(
+                    std::pin::pin!(futures::future::join_all(waits)),
+                    std::pin::pin!(deadline),
+                )
+                .await;
             }
         }
     })

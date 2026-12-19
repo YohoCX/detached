@@ -125,6 +125,28 @@ fn main() {
                             while lines.next().is_some() {}
                             return;
                         }
+                        "invalid_utf8" => {
+                            let _ = stdout.write_all(b"noise \xff\xfe line\n");
+                            let head = format!(
+                                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"bad:"
+                            );
+                            let _ = stdout.write_all(head.as_bytes());
+                            let _ = stdout.write_all(b"\xff");
+                            let _ = stdout.write_all(b"ok\"}],\"isError\":false}}\n");
+                            let _ = stdout.flush();
+                            continue;
+                        }
+                        "oversized" => {
+                            let chunk = vec![b'a'; 64 * 1024];
+                            for _ in 0..130 {
+                                if stdout.write_all(&chunk).is_err() {
+                                    break;
+                                }
+                            }
+                            let _ = stdout.write_all(b"\n");
+                            let _ = stdout.flush();
+                            continue;
+                        }
                         k if k.starts_with("stderr_env:") => {
                             let val = std::env::var(&k[11..]).unwrap_or_default();
                             eprintln!("leaked: {val}");

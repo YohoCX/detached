@@ -35,9 +35,21 @@ impl Pool {
         method: &str,
         params: Value,
     ) -> Result<Value> {
+        self.call_timed(state, plugin, cmd, method, params, CALL_TIMEOUT)
+    }
+
+    fn call_timed(
+        &self,
+        state: &AppState,
+        plugin: &Plugin,
+        cmd: Cmd<'_>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         let key = (plugin.scope.clone(), plugin.manifest.id.clone());
         let daemon = self.ensure(state, plugin, cmd, &key)?;
-        match daemon.call(method, params) {
+        match daemon.call(method, params, timeout) {
             Ok(v) => Ok(v),
             Err(e) => {
                 if !daemon.alive() {
@@ -52,6 +64,19 @@ impl Pool {
         let key = (scope.clone(), id.to_string());
         let removed = self.daemons.lock().unwrap().remove(&key);
         if let Some(d) = removed {
+            d.stop();
+        }
+    }
+
+    pub fn stop_all(&self) {
+        let all: Vec<_> = self
+            .daemons
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, d)| d)
+            .collect();
+        for d in all {
             d.stop();
         }
     }
@@ -99,16 +124,7 @@ impl Pool {
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        let all: Vec<_> = self
-            .daemons
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, d)| d)
-            .collect();
-        for d in all {
-            d.stop();
-        }
+        self.stop_all();
     }
 }
 
@@ -147,7 +163,7 @@ impl Daemon {
         !self.dead.load(Ordering::SeqCst)
     }
 
-    fn call(&self, method: &str, params: Value) -> Result<Value> {
+    fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         if !self.alive() {
             return Err(self.closed_error(method));
         }
@@ -184,12 +200,13 @@ impl Daemon {
             self.dead.store(true, Ordering::SeqCst);
             return Err(Error::Other(format!("{method}: {e}")));
         }
-        match rx.recv_timeout(CALL_TIMEOUT) {
+        match rx.recv_timeout(timeout) {
             Ok(res) => res,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(map) = self.pending.lock().unwrap().as_mut() {
                     map.remove(&id);
                 }
+                self.stop();
                 Err(Error::Other(format!("Plugin timed out on {method}")))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -221,6 +238,7 @@ impl Daemon {
             proc.kill();
             let _ = proc.wait(STOP_GRACE);
         }
+        drop(proc);
         fail_all(&self.pending, "Plugin stopped");
     }
 }
@@ -334,7 +352,7 @@ mod tests {
                     s.spawn(|| {
                         barrier.wait();
                         let d = pool.ensure(&sb.state, &plugin, Cmd::Tracker, &key).unwrap();
-                        let res = d.call("tracker/verify", json!({})).unwrap();
+                        let res = d.call("tracker/verify", json!({}), CALL_TIMEOUT).unwrap();
                         assert_eq!(res["ok"], json!(true));
                         d
                     })
@@ -356,7 +374,46 @@ mod tests {
         // Simulate read_loop closing pending just before dead is observed by call().
         fail_all(&daemon.pending, "Plugin closed stdout");
         let started = Instant::now();
-        let err = daemon.call("tracker/verify", json!({})).unwrap_err();
+        let err = daemon
+            .call("tracker/verify", json!({}), CALL_TIMEOUT)
+            .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5), "{err}");
+    }
+
+    #[test]
+    fn timed_out_call_kills_and_evicts_daemon_and_stop_all_stops_pool() {
+        let sb = Sandbox::new();
+        let plugin = install_fake_tracker(&sb, "hang");
+        let pool = Pool::default();
+        let pid = || {
+            pool.call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}))
+                .unwrap()["pid"]
+                .as_u64()
+                .unwrap() as u32
+        };
+
+        let pid1 = pid();
+        let err = pool
+            .call_timed(
+                &sb.state,
+                &plugin,
+                Cmd::Tracker,
+                "tracker/hang",
+                json!({}),
+                Duration::from_millis(200),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(pool.daemons.lock().unwrap().is_empty());
+        crate::testutil::eventually("timed-out tracker killed", || !crate::testutil::alive(pid1));
+
+        let pid2 = pid();
+        assert_ne!(pid2, pid1);
+
+        pool.stop_all();
+        assert!(pool.daemons.lock().unwrap().is_empty());
+        crate::testutil::eventually("tracker stopped by stop_all", || {
+            !crate::testutil::alive(pid2)
+        });
     }
 }
