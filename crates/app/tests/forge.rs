@@ -364,12 +364,12 @@ fn a_running_pipeline_polls_every_5_s_while_shown(cx: &mut TestAppContext) {
     let count = || requested(&forge, "/gitlab/api/v4/projects/group/app/pipelines");
     assert_eq!(count(), 1);
     assert_eq!(label(cx, "pipeline.badge").as_deref(), Some("●running"));
-    // The slack is for the request itself.
+    // The clock follows real time while the request runs; the next tick, at 10 s, would be a second request.
     let tick = |cx: &mut VisualTestContext| {
         let (n, start) = (count(), cx.executor().now());
         cx.executor().advance_clock(Duration::from_secs(5));
         wait_until(cx, |_| count() > n);
-        assert!(cx.executor().now() - start < Duration::from_secs(7));
+        assert!(cx.executor().now() - start < Duration::from_secs(10));
         assert_eq!(count(), n + 1);
     };
     // A tick that asks nothing: a Refresh after it is the only request, as the tick's would go first.

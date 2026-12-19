@@ -1,3 +1,4 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use crate::common::*;
@@ -30,7 +31,13 @@ fn focus(cx: &mut VisualTestContext) -> String {
     let shown = cx.workspace(|w, _| format!("{:?}", w.shown()));
     let focused = cx.update(|w, _| {
         (snapshots(w).into_iter())
-            .filter(|e| e.focused() == Some(true))
+            // `focused` panics on a control with an untracked focus handle, such as an icon button.
+            .filter(|e| {
+                catch_unwind(AssertUnwindSafe(|| e.focused()))
+                    .ok()
+                    .flatten()
+                    == Some(true)
+            })
             .map(|e| e.path().to_vec())
             .max_by_key(Vec::len)
     });
