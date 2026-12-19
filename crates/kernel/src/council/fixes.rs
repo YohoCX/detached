@@ -396,7 +396,7 @@ impl Fix {
         self.phase = Phase::Checking;
         self._watch = Some(cx.observe(&p, |f, p, cx| {
             let p = p.read(cx);
-            if p.state.ended.is_some() || matches!(p.phase, live::Phase::Failed(_)) {
+            if matches!(p.phase, live::Phase::Ended | live::Phase::Failed(_)) {
                 f._watch = None;
                 f.phase = Phase::Ended("Its re-check ended".into());
                 cx.notify();

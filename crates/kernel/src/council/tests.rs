@@ -363,11 +363,11 @@ fn a_gate_on_a_clean_branch_says_ship_and_one_with_a_verified_major_does_not(
     );
     let (task, run) = p.read_with(cx, |p, _| (p.task.clone(), p.run.clone()));
     let dir = record_dir(&f, &task, &run);
-    wait_for(cx, LONG, |_| {
-        record::read(&dir)
-            .is_ok_and(|events| matches!(events.last(), Some((_, record::Event::RunEnded(_)))))
-    });
     let events = record::read(&dir).unwrap();
+    assert!(matches!(
+        events.last(),
+        Some((_, record::Event::RunEnded(_)))
+    ));
     let clean = events.iter().find_map(|(_, e)| match e {
         record::Event::TurnFinished {
             participant,
@@ -1795,7 +1795,10 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
         .block_test(cx.read(|cx| scope.council_action(cx, second.clone(), CouncilAction::Stop)))
         .unwrap();
     wait_for(cx, LONG, |cx| {
-        stopped(cx).is_some_and(|p| p.read(cx).state.ended == Some(End::Cancelled))
+        stopped(cx).is_some_and(|p| {
+            let p = p.read(cx);
+            p.phase == Phase::Ended && p.state.ended == Some(End::Cancelled)
+        })
     });
 }
 

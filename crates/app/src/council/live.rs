@@ -906,7 +906,9 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                 }),
         );
     }
-    if let Some(end) = &p.state.ended {
+    if p.phase == Phase::Ended
+        && let Some(end) = &p.state.ended
+    {
         let text = format!("Ended: {}", live::ended(end));
         head = head.child(
             div()

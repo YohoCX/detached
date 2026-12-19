@@ -265,7 +265,7 @@ pub struct Council {
     probed: Instant,
     queue: Vec<WriteEvent>,
     flushing: bool,
-    releasing: bool,
+    drained: Option<oneshot::Sender<()>>,
     /// Set by a cancel while it prepares, which also ends a wait for the untrusted root.
     cancelled: Arc<AtomicBool>,
     /// Includes attempts that already closed or were retried.
@@ -419,7 +419,7 @@ impl Council {
             probed: Self::now(cx),
             queue: vec![],
             flushing: false,
-            releasing: false,
+            drained: None,
             cancelled: Arc::default(),
             exits: vec![],
             tasks: vec![],
@@ -591,9 +591,11 @@ impl Council {
                     let _ = ack.send(result);
                 }
                 p.flush(cx);
-                if p.releasing && !p.flushing && p.queue.is_empty() {
-                    p.releasing = false;
-                    p.prepared = None;
+                if !p.flushing
+                    && p.queue.is_empty()
+                    && let Some(tx) = p.drained.take()
+                {
+                    let _ = tx.send(());
                 }
             })
             .ok();
@@ -1764,11 +1766,20 @@ impl Council {
             let kept = cx
                 .update(|cx| blocking::run(cx, move || run::teardown(&core, &p, &run)))
                 .await;
+            let drained = this
+                .update(cx, |p, cx| {
+                    for k in kept {
+                        p.emit(k, cx);
+                    }
+                    p.emit(Event::RunEnded(end), cx);
+                    p.wait_flushed()
+                })
+                .ok()
+                .flatten();
+            if let Some(drained) = drained {
+                let _ = drained.await;
+            }
             this.update(cx, |p, cx| {
-                for k in kept {
-                    p.emit(k, cx);
-                }
-                p.emit(Event::RunEnded(end), cx);
                 p.phase = Phase::Ended;
                 p.tell(cx);
                 if p.scope.is_local() {
@@ -1782,7 +1793,8 @@ impl Council {
                     );
                 }
                 // Dropped last, after the record's writes: it holds the untrusted root's lock.
-                p.release();
+                p.prepared = None;
+                cx.notify();
             })
             .ok();
             // Outside the update: the others' scheduling reads this council.
@@ -1802,13 +1814,13 @@ impl Council {
         }
     }
 
-    /// Lets the prepared run go once its writes are out.
-    fn release(&mut self) {
-        if self.flushing || !self.queue.is_empty() {
-            self.releasing = true;
-        } else {
-            self.prepared = None;
+    fn wait_flushed(&mut self) -> Option<oneshot::Receiver<()>> {
+        if !self.flushing && (self.record.is_none() || self.queue.is_empty()) {
+            return None;
         }
+        let (tx, rx) = oneshot::channel();
+        self.drained = Some(tx);
+        Some(rx)
     }
 }
 

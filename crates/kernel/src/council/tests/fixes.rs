@@ -100,8 +100,9 @@ fn rounds_when(
 ) -> Interest<super::super::Rounds> {
     let repo = f.repo.clone();
     let i = cx.update(|cx| Interest::new(super::super::rounds(cx, &repo), cx));
-    cx.update(|cx| i.refresh(cx));
-    wait_for(cx, LONG, |cx| i.read(cx).value.as_ref().is_some_and(&ok));
+    wait_for(cx, LONG, |cx| {
+        i.loaded(cx).and_then(|r| r.value.as_ref()).is_some_and(&ok)
+    });
     i
 }
 

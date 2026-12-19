@@ -39,7 +39,7 @@
 //!   unless `fake.json`'s `sandbox` is `off`, or is not run when it is `unavailable`;
 //! - `fail <text>` fails the turn with the text; `api-error <status> <text>` as the CLI fails on an API
 //!   error, with `api_error_status`;
-//! - `queued [<step>]` waits until a message is queued, then runs the step;
+//! - `queued [<n>|<step>]` waits until a message is queued (or `n` have been replayed), then runs any step;
 //! - `first <name> <step>` runs the step once, while `$CLAUDE_CONFIG_DIR/<name>` does not exist;
 //! - any other step says `said <step>`.
 //!
@@ -655,8 +655,35 @@ impl Turn<'_> {
                 .collect::<Vec<_>>()
         };
         let mut steps: VecDeque<String> = split(&steps).into();
+        let mut replayed = 0usize;
+        let drain = |steps: &mut VecDeque<String>, replayed: &mut usize| {
+            let taken = std::mem::take(&mut self.shared.lock().unwrap().inbox);
+            for v in taken {
+                self.replay(&v);
+                self.transcript("user", &v["message"]);
+                let text = v["message"]["content"].as_str().unwrap_or_default();
+                steps.extend(split(text));
+                *replayed += 1;
+            }
+        };
         let mut result = Ok(());
         while let Some(step) = steps.pop_front() {
+            if let Some(count) = step
+                .strip_prefix("queued ")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                while replayed < count {
+                    if let Err(e) = self.wait_queued() {
+                        result = Err(e);
+                        break;
+                    }
+                    drain(&mut steps, &mut replayed);
+                }
+                if result.is_err() {
+                    break;
+                }
+                continue;
+            }
             if let Err(e) = self.step(&step) {
                 result = Err(e);
                 break;
@@ -664,13 +691,7 @@ impl Turn<'_> {
             if steps.is_empty() {
                 continue;
             }
-            let taken = std::mem::take(&mut self.shared.lock().unwrap().inbox);
-            for v in taken {
-                self.replay(&v);
-                self.transcript("user", &v["message"]);
-                let text = v["message"]["content"].as_str().unwrap_or_default();
-                steps.extend(split(text));
-            }
+            drain(&mut steps, &mut replayed);
         }
         let said = self.said.lock().unwrap().clone();
         let mut s = self.shared.lock().unwrap();
@@ -703,6 +724,16 @@ impl Turn<'_> {
             frame["api_error_status"] = json!(status);
         }
         self.send(frame);
+    }
+
+    fn wait_queued(&self) -> Result<(), Stop> {
+        while self.shared.lock().unwrap().inbox.is_empty() {
+            match self.cancelled.recv_timeout(Duration::from_millis(10)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                _ => return Err(Stop::Cancelled),
+            }
+        }
+        Ok(())
     }
 
     fn say(&self, text: &str) {
@@ -1029,12 +1060,7 @@ impl Turn<'_> {
                 return Err(Stop::Api(status.parse().map_err(err)?, text.into()));
             }
             "queued" => {
-                while self.shared.lock().unwrap().inbox.is_empty() {
-                    match self.cancelled.recv_timeout(Duration::from_millis(10)) {
-                        Err(RecvTimeoutError::Timeout) => {}
-                        _ => return Err(Stop::Cancelled),
-                    }
-                }
+                self.wait_queued()?;
                 if !rest.is_empty() {
                     return self.step(rest);
                 }

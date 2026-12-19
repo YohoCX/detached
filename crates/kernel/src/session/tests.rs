@@ -3712,7 +3712,9 @@ fn claude_steering_sends_one_message_at_a_time_and_skips_edited_and_removed_ones
 ) {
     let f = boot_fake(cx, Fake::Claude);
     let chat = open(&f, Kind::Chat, cx);
-    chat.update(cx, |s, cx| s.prompt("wait go; queued; say done".into(), cx));
+    chat.update(cx, |s, cx| {
+        s.prompt("wait go; queued 2; say done".into(), cx)
+    });
     wait_until(cx, |cx| chat.read(cx).turn.is_some());
     let keys = chat.update(cx, |s, cx| {
         ["a", "b", "c"].map(|id| {
@@ -3742,7 +3744,7 @@ fn claude_steering_sends_one_message_at_a_time_and_skips_edited_and_removed_ones
         assert_eq!(s.prompt_state("b"), Some(PromptState::Returned));
         assert_eq!(
             users(s),
-            ["wait go; queued; say done", "say a", "say edited"]
+            ["wait go; queued 2; say done", "say a", "say edited"]
         );
         assert_eq!(ends(s), 1);
         assert!(s.queue.is_empty() && !s.is_steering());
