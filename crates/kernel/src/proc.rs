@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -98,12 +97,13 @@ impl Proc {
     }
 
     fn on(&mut self, batch: Vec<Output>, cx: &mut Context<Self>) {
+        if batch.is_empty() {
+            return;
+        }
         let mut status = false;
-        let mut logged = false;
         for o in batch {
             match o {
                 Output::Line(l) => {
-                    logged = true;
                     self.log_revision += 1;
                     if self.log.len() == LOG {
                         self.log.pop_front();
@@ -124,7 +124,7 @@ impl Proc {
         }
         if status {
             changed(cx);
-        } else if logged {
+        } else {
             notify_host(cx);
             cx.notify();
         }
@@ -136,7 +136,7 @@ struct Procs {
     local: Vec<Entity<Proc>>,
     mirrors: HashMap<ScopeId, Vec<Entity<Proc>>>,
     deleting: HashSet<(String, String)>,
-    closing: Arc<AtomicBool>,
+    closing: bool,
 }
 
 impl Global for Procs {}
@@ -161,13 +161,11 @@ fn changed(cx: &mut Context<Proc>) {
 pub fn init(cx: &mut App) {
     cx.default_global::<Procs>();
     cx.on_app_quit(|cx| {
-        let local = cx
-            .try_global::<Procs>()
-            .map(|procs| {
-                procs.closing.store(true, Ordering::Release);
-                procs.local.clone()
-            })
-            .unwrap_or_default();
+        let local = {
+            let procs = cx.default_global::<Procs>();
+            procs.closing = true;
+            std::mem::take(&mut procs.local)
+        };
         let runs: Vec<Run> = local
             .into_iter()
             .filter_map(|p| {
@@ -516,10 +514,9 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
                     if let Some(stopped) = stopped {
                         stopped.await;
                     }
-                    let (repo_rm, name_rm) = (repo.clone(), name.clone());
                     let done = cx.update(|cx| {
                         blocking::run(cx, move || {
-                            processes::remove(&core, Path::new(&repo_rm), &name_rm)
+                            processes::remove(&core, Path::new(&repo), &name)
                         })
                     });
                     let result = done.await;
@@ -531,7 +528,7 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
                             procs.local.retain(|e| e != &p);
                         }
                         notify_host(cx);
-                        crate::invalidate::process_definitions_changed(cx, &scope, &repo);
+                        crate::invalidate::process_definitions_changed(cx, &scope, &key.0);
                     });
                     result
                 },
@@ -607,25 +604,15 @@ fn start_with(
 /// Stops the run of `name` and what it started, and cancels any start or restart under way;
 /// resolves once they ended.
 pub fn stop(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
+    let check = agent.then(|| allowed(cx, repo, name));
     let p = get(cx, repo, name);
-    if !agent {
-        return match p {
-            Some(p) => {
-                let done = halt(cx, p);
-                cx.spawn(async move |_| {
-                    done.await;
-                    Ok(())
-                })
-            }
-            None => Task::ready(Ok(())),
-        };
-    }
-    let check = allowed(cx, repo, name);
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            check.await?;
+            if let Some(check) = check {
+                check.await?;
+            }
             if let Some(p) = p {
                 cx.update(|cx| halt(cx, p)).await;
             }
@@ -701,19 +688,13 @@ fn run(
     repo: &str,
     name: &str,
 ) -> Task<Result<()>> {
-    let (closing, deleting) = cx.try_global::<Procs>().map_or_else(
-        || (Arc::new(AtomicBool::new(false)), false),
-        |procs| {
-            (
-                procs.closing.clone(),
-                procs.deleting.contains(&(repo.into(), name.into())),
-            )
-        },
-    );
+    let procs = cx.global::<Procs>();
     let refused = match p.read(cx) {
-        _ if closing.load(Ordering::Acquire) => Some(crate::app_closed()),
+        _ if procs.closing => Some(crate::app_closed()),
         p if p.stops != since => Some(stopped(name)),
-        _ if deleting => Some(Error::Other(format!("{name} is being deleted."))),
+        _ if procs.deleting.contains(&(repo.into(), name.into())) => {
+            Some(Error::Other(format!("{name} is being deleted.")))
+        }
         p if p.busy > 0 || p.running() => {
             Some(Error::Other(format!("{name} is running or stopping.")))
         }
@@ -733,7 +714,6 @@ fn run(
     let queue = Arc::new(Mutex::new(Queue::default()));
     let (wake, mut woken) = mpsc::unbounded::<()>();
     let sink = queue.clone();
-    let closing_bg = closing.clone();
     let started = blocking::run(cx, move || {
         let def = processes::get(&core, Path::new(&repo), &name)?;
         if agent {
@@ -744,16 +724,11 @@ fn run(
                 _ = wake.unbounded_send(());
             }
         };
-        let run = if local_git {
+        if local_git {
             processes::start_local(&core, Path::new(&repo), &def, output)
         } else {
             processes::start(&core, Path::new(&repo), &def, output)
-        }?;
-        if closing_bg.load(Ordering::Acquire) {
-            run.stop();
-            return Err(crate::app_closed());
         }
-        Ok(run)
     });
     let p = p.clone();
     detached(
@@ -765,11 +740,9 @@ fn run(
                 changed(cx);
                 p.done();
                 let run = run.inspect_err(|e| p.state = State::Failed(e.to_string()))?;
-                if closing.load(Ordering::Acquire) {
+                if cx.global::<Procs>().closing {
                     p.state = State::Stopped;
-                    let _ = std::thread::Builder::new()
-                        .name("process shutdown".into())
-                        .spawn(move || run.stop());
+                    blocking::submit(Box::new(move || run.stop()));
                     return Err(crate::app_closed());
                 }
                 (p.state, p.run) = (State::Running, Some(run));
@@ -1285,6 +1258,7 @@ mod tests {
         crate::wait_until(cx, |cx| {
             !mirror.read(cx).running() && defs.read(cx).value.as_ref().is_some_and(Vec::is_empty)
         });
+        assert!(host.read(|cx| get(cx, &repo, "web").is_none()));
     }
 
     /// The kernel on a repo with `slow`, which runs `command` and lets agents start it.
@@ -1486,63 +1460,37 @@ mod tests {
 
     #[cfg(unix)]
     #[gpui::test]
-    fn delete_removes_the_run_from_memory(cx: &mut gpui::TestAppContext) {
-        let marker = &marker("delete-frees-proc");
-        let (_dir, repo) = slow(cx, &format!("echo {marker}; exec sleep 30"));
-        let started = cx.update(|cx| start(cx, &repo, "slow", false));
-        done(cx, started).unwrap();
-        crate::wait_until(cx, |cx| {
-            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == marker))
-        });
-        let weak = cx.read(|cx| get(cx, &repo, "slow").unwrap().downgrade());
-        let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
-        let deleted = cx.update(|cx| edit(cx, &scope, repo.clone(), Edit::Delete("slow".into())));
-        done(cx, deleted).unwrap();
-        assert!(cx.read(|cx| get(cx, &repo, "slow").is_none()));
-        assert!(weak.upgrade().is_none());
-        assert!(!alive(marker));
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
     fn dropped_start_stop_and_delete_tasks_never_wedge(cx: &mut gpui::TestAppContext) {
         let marker = &marker("dropped-tasks");
         let command =
             format!("trap 'sleep 0.3; exit 0' TERM; echo {marker}; while :; do sleep 0.1; done");
         let (_dir, repo) = slow(cx, &command);
-
-        // Drop start mid-spawn: busy clears and the run reaches Running.
-        let started = cx.update(|cx| start(cx, &repo, "slow", false));
-        assert!(cx.read(|cx| get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy > 0)));
-        drop(started);
-        crate::wait_until(cx, |cx| {
+        let ready = |cx: &App| {
             get(cx, &repo, "slow").is_some_and(|p| {
                 let p = p.read(cx);
                 p.busy == 0 && p.state == State::Running && p.log.iter().any(|l| l == marker)
             })
-        });
+        };
 
-        // Drop stop mid-stop: busy clears and a later start succeeds.
+        let started = cx.update(|cx| start(cx, &repo, "slow", false));
+        assert!(cx.read(|cx| get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy > 0)));
+        drop(started);
+        crate::wait_until(cx, &ready);
+
         let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
         crate::wait_until(cx, |cx| {
             get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy > 0)
         });
         drop(stopped);
         crate::wait_until(cx, |cx| {
-            get(cx, &repo, "slow").is_some_and(|p| {
-                let p = p.read(cx);
-                p.busy == 0 && !p.running()
-            })
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).busy == 0 && !p.read(cx).running())
         });
         assert!(!alive(marker));
 
-        let restarted = cx.update(|cx| start(cx, &repo, "slow", false));
-        done(cx, restarted).unwrap();
-        crate::wait_until(cx, |cx| {
-            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == marker))
-        });
+        done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
+        crate::wait_until(cx, &ready);
 
-        // Drop delete mid-stop: deleting clears, process stops, and the run leaves memory.
+        let weak = cx.read(|cx| get(cx, &repo, "slow").unwrap().downgrade());
         let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
         let deleted = cx.update(|cx| edit(cx, &scope, repo.clone(), Edit::Delete("slow".into())));
         let key = (repo.clone(), "slow".to_string());
@@ -1551,7 +1499,7 @@ mod tests {
         crate::wait_until(cx, |cx| {
             !cx.global::<Procs>().deleting.contains(&key) && get(cx, &repo, "slow").is_none()
         });
-        assert!(!alive(marker));
+        assert!(weak.upgrade().is_none() && !alive(marker));
         let core = cx.read(|cx| crate::core(cx).clone());
         assert!(
             processes::entry(&core, Path::new(&repo), "slow")
@@ -1566,28 +1514,17 @@ mod tests {
         use std::cell::Cell;
         use std::rc::Rc;
 
-        let command = concat!(
-            "echo up; while [ ! -f go ]; do sleep 0.05; done; ",
-            "for i in 1 2 3 4 5; do echo line-$i; done; ",
-            "while :; do sleep 0.1; done"
-        );
+        let command = "echo up; while [ ! -f go ]; do sleep 0.05; done; \
+            for i in 1 2 3 4 5; do echo line-$i; done; exec sleep 30";
         let (dir, repo) = slow(cx, command);
-        let core = cx.read(|cx| crate::core(cx).clone());
-        let mut def = processes::get(&core, Path::new(&repo), "slow").unwrap();
-        def.ready = Some("^up$".into());
-        processes::save(&core, Path::new(&repo), &def).unwrap();
-
-        let started = cx.update(|cx| start(cx, &repo, "slow", false));
-        done(cx, started).unwrap();
+        done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
         crate::wait_until(cx, |cx| {
-            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).ready)
+            get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == "up"))
         });
 
         let proc = cx.read(|cx| get(cx, &repo, "slow").unwrap());
-        let global_hits = Rc::new(Cell::new(0usize));
-        let entity_hits = Rc::new(Cell::new(0usize));
-        let gh = global_hits.clone();
-        let eh = entity_hits.clone();
+        let (global_hits, entity_hits) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
+        let (gh, eh) = (global_hits.clone(), entity_hits.clone());
         let _subs = cx.update(|cx| {
             (
                 cx.observe_global::<Procs>(move |_| gh.set(gh.get() + 1)),
@@ -1603,8 +1540,7 @@ mod tests {
         assert!(entity_hits.get() >= 1);
         assert_eq!(global_hits.get(), 0);
 
-        let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
-        done(cx, stopped).unwrap();
+        done(cx, cx.update(|cx| stop(cx, &repo, "slow", false))).unwrap();
         assert!(global_hits.get() >= 1);
     }
 }

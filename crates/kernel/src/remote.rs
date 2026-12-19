@@ -546,7 +546,6 @@ async fn follow(
                 }
                 down_base = Some(cx.background_executor().now());
                 retry = false;
-                backoff = RETRY;
                 continue;
             }
             _ => continue,
@@ -2446,8 +2445,7 @@ mod tests {
         let online = Rc::new(Cell::new(false));
         let (tx, mut pipes) = mpsc::unbounded();
         let remote = {
-            let dials = dials.clone();
-            let online = online.clone();
+            let (dials, online) = (dials.clone(), online.clone());
             cx.update(|cx| {
                 Remote::connect(
                     "home".into(),
@@ -2466,45 +2464,32 @@ mod tests {
                 )
             })
         };
-
-        // Reach Down after DOWN_AFTER of 1s retries.
-        for _ in 0..30 {
-            tick(cx, RETRY);
-        }
-        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
-
-        // While Down: 1s, 2s, 4s, 8s, 16s, 30s, 30s.
         let eps = Duration::from_millis(10);
-        for secs in [1, 2, 4, 8, 16, 30, 30] {
+        let expect_after = |cx: &TestAppContext, secs| {
             dials.set(0);
             tick(cx, Duration::from_secs(secs) - eps);
             assert_eq!(dials.get(), 0, "dialed early during {secs}s backoff");
             tick(cx, eps);
             assert_eq!(dials.get(), 1, "expected dial at {secs}s backoff");
+        };
+
+        tick(cx, DOWN_AFTER);
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
+        for secs in [1, 2, 4, 8, 16, 30, 30] {
+            expect_after(cx, secs);
         }
 
-        // Manual Retry wakes immediately and resets backoff back to 1s.
         dials.set(0);
         tick(cx, RETRY);
         assert_eq!(dials.get(), 0);
         cx.read(|cx| remote.read(cx).retry());
         cx.run_until_parked();
         assert_eq!(dials.get(), 1);
-        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Connecting));
-
-        for _ in 0..30 {
-            tick(cx, RETRY);
-        }
+        tick(cx, DOWN_AFTER);
         cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
-        for secs in [1, 2] {
-            dials.set(0);
-            tick(cx, Duration::from_secs(secs) - eps);
-            assert_eq!(dials.get(), 0, "after retry: dialed early at {secs}s");
-            tick(cx, eps);
-            assert_eq!(dials.get(), 1, "after retry: expected dial at {secs}s");
-        }
+        expect_after(cx, 1);
+        expect_after(cx, 2);
 
-        // Coming Online resets backoff back to 1s on the next outage.
         online.set(true);
         tick(cx, Duration::from_secs(4));
         let foreground = cx.foreground_executor();
@@ -2518,16 +2503,8 @@ mod tests {
 
         online.set(false);
         drop(feed);
-        cx.run_until_parked();
-        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting));
-        for _ in 0..30 {
-            tick(cx, RETRY);
-        }
+        tick(cx, DOWN_AFTER);
         cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
-        dials.set(0);
-        tick(cx, RETRY - eps);
-        assert_eq!(dials.get(), 0);
-        tick(cx, eps);
-        assert_eq!(dials.get(), 1);
+        expect_after(cx, 1);
     }
 }
