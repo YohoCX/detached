@@ -1,11 +1,12 @@
 //! Colors from theme files, the bundled ones and the user's `themes/*.json`, light or dark as the
 //! mode says. A file only needs the tokens it changes; the rest come from `extends`.
 
-use std::borrow::Cow;
+mod bundled;
+
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use detached_core::plugins::{Plugin, State as PluginState};
@@ -22,43 +23,13 @@ use kernel::ui_state;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use bundled::ensure_nerd_font;
+use bundled::{BUNDLED, FALLBACK, bundled, bundled_names, load_bundled, load_fonts};
+
 use super::util::Status;
 
 pub const DEFAULT: &str = "Stillness";
 const BASE_FONT_SIZE: Pixels = px(13.);
-const BUNDLED: [&str; 6] = [
-    include_str!("../../app/themes/stillness.json"),
-    include_str!("../../app/themes/indigo.json"),
-    include_str!("../../app/themes/slate.json"),
-    include_str!("../../app/themes/fleet.json"),
-    include_str!("../../app/themes/classic.json"),
-    include_str!("../../app/themes/catppuccin.json"),
-];
-const FONTS: [&[u8]; 7] = [
-    include_bytes!("../../app/fonts/Inter-Regular.ttf"),
-    include_bytes!("../../app/fonts/Inter-Medium.ttf"),
-    include_bytes!("../../app/fonts/Inter-SemiBold.ttf"),
-    include_bytes!("../../app/fonts/Inter-Bold.ttf"),
-    include_bytes!("../../app/fonts/Inter-ExtraBold.ttf"),
-    include_bytes!("../../app/fonts/JetBrainsMono-Regular.ttf"),
-    include_bytes!("../../app/fonts/JetBrainsMono-Bold.ttf"),
-];
-const NERD_FONT: &[u8] = include_bytes!("../../app/fonts/SymbolsNerdFontMono-Regular.ttf");
-
-struct NerdFontLoaded;
-
-impl Global for NerdFontLoaded {}
-
-/// Registers the bundled Nerd Font glyphs once per app, on first use.
-pub fn ensure_nerd_font(cx: &mut App) {
-    if cx.has_global::<NerdFontLoaded>() {
-        return;
-    }
-    cx.set_global(NerdFontLoaded);
-    if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(NERD_FONT)]) {
-        eprintln!("detached: the bundled nerd font did not load: {e}");
-    }
-}
 const KEY: &str = "theme.name";
 const MODE: &str = "theme.mode";
 
@@ -1080,32 +1051,6 @@ fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme, Theme), St
     Ok((side("light")?, side("dark")?))
 }
 
-fn bundled_cache() -> &'static (Vec<String>, BTreeMap<String, Value>) {
-    static CACHE: LazyLock<(Vec<String>, BTreeMap<String, Value>)> = LazyLock::new(|| {
-        let mut names = Vec::with_capacity(BUNDLED.len());
-        let mut by_name = BTreeMap::new();
-        for raw in BUNDLED {
-            if let Ok(v) = serde_json::from_str::<Value>(raw) {
-                let name = v["name"].as_str().unwrap_or_default().to_string();
-                if !name.is_empty() {
-                    names.push(name.clone());
-                }
-                by_name.insert(name, v);
-            }
-        }
-        (names, by_name)
-    });
-    &CACHE
-}
-
-fn bundled() -> &'static BTreeMap<String, Value> {
-    &bundled_cache().1
-}
-
-fn bundled_names() -> &'static [String] {
-    &bundled_cache().0
-}
-
 fn plugin_themes(plugins: &[Plugin]) -> impl Iterator<Item = (&str, PathBuf)> {
     plugins
         .iter()
@@ -1219,26 +1164,6 @@ fn find(
     (names, theme)
 }
 
-fn load_bundled(name: &str) -> Option<Loaded> {
-    let bases = bundled();
-    let v = bases.get(name)?;
-    let (light, dark) = pair(v, bases).ok()?;
-    let font = |k: &str| v[k].as_str().map(|f| SharedString::from(f.to_string()));
-    Some(Loaded {
-        light,
-        dark,
-        font: font("font"),
-        mono: font("mono_font"),
-        file: None,
-    })
-}
-
-static FALLBACK: LazyLock<(Arc<Theme>, Arc<Theme>)> = LazyLock::new(|| {
-    let bases = bundled();
-    let (l, d) = pair(&bases[DEFAULT], bases).expect("the bundled default theme parses");
-    (Arc::new(l), Arc::new(d))
-});
-
 type Seen = (String, Stamp, Vec<(String, PathBuf)>);
 
 struct Watch {
@@ -1286,12 +1211,7 @@ pub fn init(config_dir: &Path, cx: &mut App) {
         }
     })
     .detach();
-    if let Err(e) = cx
-        .text_system()
-        .add_fonts(FONTS.map(Cow::Borrowed).to_vec())
-    {
-        eprintln!("detached: the bundled fonts did not load: {e}");
-    }
+    load_fonts(cx);
     let dir = config_dir.join("themes");
     let name = chosen(cx);
     let k = Kit::global(cx);
@@ -1971,16 +1891,6 @@ mod tests {
         assert_eq!(repos::row(), px(24.));
         assert_eq!(repos::toolbar(), px(34.));
         assert!(repos::row() < repos::toolbar());
-    }
-
-    #[gpui_kit::test]
-    fn bundled_themes_are_cached_and_nerd_font_loads_lazily(cx: &mut gpui_kit::TestAppContext) {
-        assert!(std::ptr::eq(bundled(), bundled()));
-        assert_eq!(bundled_names().len(), BUNDLED.len());
-        assert!(!FONTS.contains(&NERD_FONT));
-        assert!(!cx.read(|cx| cx.has_global::<NerdFontLoaded>()));
-        cx.update(ensure_nerd_font);
-        assert!(cx.read(|cx| cx.has_global::<NerdFontLoaded>()));
     }
 }
 
