@@ -3,7 +3,7 @@
 //! prompt carries none of it.
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use detached_core::inbox::{
 pub use detached_core::inbox::{Group, Inbox, Message};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, AppContext, AsyncApp, Entity, Global, Task};
+use gpui::{App, AppContext, AsyncApp, Entity, Global, Subscription, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Notice};
@@ -38,6 +38,8 @@ pub const WAKE: &str = "You have new messages";
 pub const CAP: u32 = 5;
 /// How often a pipeline watch reloads the branch's pipelines.
 const POLL: std::time::Duration = std::time::Duration::from_secs(10);
+/// Coalesces worker activity disk writes so tool-call titles do not rewrite `messages.json` every step.
+const ACTIVITY_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(10);
 /// The sender of what `watch` puts in an inbox.
 pub const DETACHED: &str = "detached";
 
@@ -104,29 +106,77 @@ struct Arrival {
     why: Wake,
 }
 
-struct Write {
+enum Req {
+    Write(EditReq, oneshot::Sender<Result<()>>),
+    Flush,
+}
+
+enum Commit {
+    Unchanged,
+    Saved,
+    Deferred,
+}
+
+struct EditReq {
     edit: Edit,
     arrival: Option<Arrival>,
     generation: Option<Generation>,
-    reply: oneshot::Sender<Result<()>>,
+    debounce: bool,
 }
 
-struct GlobalMessages(Entity<Messages>, mpsc::UnboundedSender<Write>);
+struct GlobalMessages {
+    entity: Entity<Messages>,
+    tx: mpsc::UnboundedSender<Req>,
+    _quit: Subscription,
+}
 
 impl Global for GlobalMessages {}
 
 pub(crate) fn init(cx: &mut App) {
     let m = cx.new(|_| Messages::default());
-    let (tx, mut rx) = mpsc::unbounded::<Write>();
-    cx.set_global(GlobalMessages(m.clone(), tx));
+    let (tx, rx) = mpsc::unbounded::<Req>();
+    let flush_tx = tx.clone();
+    let dirty = Rc::new(Cell::new(false));
+    let store_ref: Rc<RefCell<Option<Store>>> = Rc::new(RefCell::new(None));
+    let (quit_m, quit_dirty, quit_store) = (m.clone(), dirty.clone(), store_ref.clone());
+    let _quit = cx.on_app_quit(move |cx| {
+        let done = if quit_dirty.replace(false)
+            && let Some(store) = quit_store.borrow().clone()
+        {
+            let saved = quit_m.read(cx).local.saved.clone();
+            let (tx, rx) = oneshot::channel();
+            blocking::submit(Box::new(move || {
+                let _ = store.save(&saved);
+                let _ = tx.send(());
+            }));
+            Some(rx)
+        } else {
+            None
+        };
+        async move {
+            if let Some(done) = done {
+                let _ = done.await;
+            }
+        }
+    });
+    cx.set_global(GlobalMessages {
+        entity: m.clone(),
+        tx,
+        _quit,
+    });
     let core = crate::core(cx).clone();
     let load = blocking::run(cx, move || {
         let store = Store::open(&core)?;
-        Ok::<_, Error>((store.load()?, store))
+        let mut saved = store.load()?;
+        if saved.prune_read() {
+            store.save(&saved)?;
+        }
+        Ok::<_, Error>((saved, store))
     });
     crate::spawn(cx, async move |cx| {
         let store = match load.await {
             Ok((saved, store)) => {
+                *store_ref.borrow_mut() = Some(store.clone());
                 cx.update(|cx| {
                     let pending: Vec<_> = saved
                         .wake
@@ -173,31 +223,83 @@ pub(crate) fn init(cx: &mut App) {
                 Err(why)
             }
         };
-        while let Some(Write {
-            edit,
-            arrival,
-            generation,
-            reply,
-        }) = rx.next().await
-        {
-            let result = match &store {
-                Ok(store) => commit(cx, &m, store, edit, arrival, generation).await,
-                Err(why) => Err(Error::Other(why.clone())),
-            };
-            let _ = reply.send(result);
-        }
+        run_writes(cx, &m, store, rx, flush_tx, dirty).await;
     })
     .detach();
+}
+
+async fn run_writes(
+    cx: &mut AsyncApp,
+    m: &Entity<Messages>,
+    store: std::result::Result<Store, String>,
+    mut rx: mpsc::UnboundedReceiver<Req>,
+    flush_tx: mpsc::UnboundedSender<Req>,
+    dirty: Rc<Cell<bool>>,
+) {
+    let mut flush: Option<Task<()>> = None;
+    while let Some(req) = rx.next().await {
+        match req {
+            Req::Flush => {
+                flush = None;
+                if !dirty.get() {
+                    continue;
+                }
+                if let Ok(store) = &store {
+                    let saved = cx.update(|cx| m.read(cx).local.saved.clone());
+                    let store = store.clone();
+                    let done = cx.update(|cx| blocking::run(cx, move || store.save(&saved)));
+                    match done.await {
+                        Ok(()) => dirty.set(false),
+                        Err(e) => cx.update(|cx| {
+                            problem(cx, &format!("Could not save messages: {e}"));
+                        }),
+                    }
+                }
+            }
+            Req::Write(req, reply) => {
+                let result = match &store {
+                    Ok(store) => match commit(cx, m, store, req).await {
+                        Ok(Commit::Unchanged) => Ok(()),
+                        Ok(Commit::Saved) => {
+                            dirty.set(false);
+                            flush = None;
+                            Ok(())
+                        }
+                        Ok(Commit::Deferred) => {
+                            dirty.set(true);
+                            if flush.is_none() {
+                                let tx = flush_tx.clone();
+                                flush = Some(cx.update(|cx| {
+                                    crate::spawn(cx, async move |cx| {
+                                        cx.background_executor().timer(ACTIVITY_DEBOUNCE).await;
+                                        let _ = tx.unbounded_send(Req::Flush);
+                                    })
+                                }));
+                            }
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    },
+                    Err(why) => Err(Error::Other(why.clone())),
+                };
+                let _ = reply.send(result);
+            }
+        }
+    }
 }
 
 async fn commit(
     cx: &mut AsyncApp,
     m: &Entity<Messages>,
     store: &Store,
-    edit: Edit,
-    arrival: Option<Arrival>,
-    generation: Option<Generation>,
-) -> Result<()> {
+    req: EditReq,
+) -> Result<Commit> {
+    let EditReq {
+        edit,
+        arrival,
+        generation,
+        debounce,
+    } = req;
     let mut saved = cx.update(|cx| {
         if generation
             .as_ref()
@@ -210,7 +312,16 @@ async fn commit(
         Ok(m.read(cx).local.saved.clone())
     })?;
     if !edit(&mut saved)? {
-        return Ok(());
+        return Ok(Commit::Unchanged);
+    }
+    if debounce {
+        cx.update(|cx| {
+            m.update(cx, |m, cx| {
+                m.local.saved = saved;
+                cx.notify();
+            });
+        });
+        return Ok(Commit::Deferred);
     }
     let store = store.clone();
     let done = cx.update(|cx| {
@@ -258,7 +369,7 @@ async fn commit(
             }
         }
     });
-    Ok(())
+    Ok(Commit::Saved)
 }
 
 fn write(
@@ -266,7 +377,7 @@ fn write(
     edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
     arrival: Option<Arrival>,
 ) -> Task<Result<()>> {
-    write_checked(cx, edit, arrival, None)
+    write_with(cx, edit, arrival, None, false)
 }
 
 fn write_checked(
@@ -275,13 +386,33 @@ fn write_checked(
     arrival: Option<Arrival>,
     generation: Option<Generation>,
 ) -> Task<Result<()>> {
+    write_with(cx, edit, arrival, generation, false)
+}
+
+fn write_debounced(
+    cx: &App,
+    edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
+) -> Task<Result<()>> {
+    write_with(cx, edit, None, None, true)
+}
+
+fn write_with(
+    cx: &App,
+    edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
+    arrival: Option<Arrival>,
+    generation: Option<Generation>,
+    debounce: bool,
+) -> Task<Result<()>> {
     let (reply, done) = oneshot::channel();
-    let _ = cx.global::<GlobalMessages>().1.unbounded_send(Write {
-        edit: Box::new(edit),
-        arrival,
-        generation,
+    let _ = cx.global::<GlobalMessages>().tx.unbounded_send(Req::Write(
+        EditReq {
+            edit: Box::new(edit),
+            arrival,
+            generation,
+            debounce,
+        },
         reply,
-    });
+    ));
     cx.spawn(async move |_| {
         done.await
             .map_err(|_| Error::Other("The message store closed.".into()))?
@@ -311,15 +442,15 @@ fn problem(cx: &mut App, why: &str) {
 
 impl Messages {
     pub fn global(cx: &App) -> Entity<Messages> {
-        cx.global::<GlobalMessages>().0.clone()
+        cx.global::<GlobalMessages>().entity.clone()
     }
 
     pub fn get(cx: &App) -> &View {
-        &cx.global::<GlobalMessages>().0.read(cx).local
+        &cx.global::<GlobalMessages>().entity.read(cx).local
     }
 
     pub fn in_scope<'a>(scope: &ScopeId, cx: &'a App) -> Option<&'a View> {
-        let messages = cx.global::<GlobalMessages>().0.read(cx);
+        let messages = cx.global::<GlobalMessages>().entity.read(cx);
         if scope.is_local() {
             Some(&messages.local)
         } else {
@@ -557,24 +688,20 @@ pub(crate) fn dispatch_info(cx: &App, worker: &str) -> Option<Dispatch> {
 
 pub(crate) fn record_activity(cx: &App, worker: String, title: String) -> Task<Result<()>> {
     let at = detached_core::os::now();
-    write(
-        cx,
-        move |saved| {
-            let Some(dispatch) = saved.dispatches.get_mut(&worker) else {
-                return Ok(false);
-            };
-            if dispatch
-                .activity
-                .as_ref()
-                .is_some_and(|activity| activity.title == title)
-            {
-                return Ok(false);
-            }
-            dispatch.activity = Some(ObservedActivity { title, at });
-            Ok(true)
-        },
-        None,
-    )
+    write_debounced(cx, move |saved| {
+        let Some(dispatch) = saved.dispatches.get_mut(&worker) else {
+            return Ok(false);
+        };
+        if dispatch
+            .activity
+            .as_ref()
+            .is_some_and(|activity| activity.title == title)
+        {
+            return Ok(false);
+        }
+        dispatch.activity = Some(ObservedActivity { title, at });
+        Ok(true)
+    })
 }
 
 fn group_worker(saved: &mut Saved, conductor: String, worker: String, wake: bool) {
@@ -988,9 +1115,9 @@ fn deliver_checked(
                     saved.councils.remove(run);
                 }
             }
-            let inbox = &mut Arc::make_mut(saved.inboxes.entry(to).or_default()).messages;
+            let inbox = Arc::make_mut(saved.inboxes.entry(to).or_default());
             if message.report
-                && let Some(kept) = inbox.iter().find(|m| m.id == message.id)
+                && let Some(kept) = inbox.messages.iter().find(|m| m.id == message.id)
             {
                 return if kept.text == message.text {
                     Ok(untracked)
@@ -998,7 +1125,8 @@ fn deliver_checked(
                     Err(Error::Other("This worker's report is already kept.".into()))
                 };
             }
-            inbox.push(message);
+            inbox.messages.push(message);
+            inbox.prune_read();
             Ok(true)
         },
         arrival,
@@ -1194,7 +1322,8 @@ pub(crate) fn mark_read(cx: &App, id: String, read: HashMap<String, usize>) -> T
         move |saved| {
             let mut changed = false;
             if let Some(inbox) = saved.inboxes.get_mut(&id) {
-                for m in &mut Arc::make_mut(inbox).messages {
+                let inbox = Arc::make_mut(inbox);
+                for m in &mut inbox.messages {
                     if let Some(&end) = read.get(&m.id)
                         && !m.read
                         && (end > m.read_bytes || end == m.text.len())
@@ -1204,6 +1333,7 @@ pub(crate) fn mark_read(cx: &App, id: String, read: HashMap<String, usize>) -> T
                         changed = true;
                     }
                 }
+                changed |= inbox.prune_read();
             }
             Ok(changed)
         },

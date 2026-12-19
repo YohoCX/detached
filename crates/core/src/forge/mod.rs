@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+use crate::capped::CapMap;
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Kind, out};
 use crate::sessions::Workset;
@@ -95,12 +96,13 @@ pub trait Forge: Sync {
 
 /// MRs per list, the most recently updated.
 const LIST: usize = 50;
+const DONE_CAP: usize = 256;
 
 /// What the forges told us, kept for the session.
 #[derive(Default)]
 pub struct Cache {
     /// Merged and closed MRs by account, project and number.
-    done: Mutex<BTreeMap<String, MergeRequest>>,
+    done: Mutex<CapMap<String, MergeRequest, DONE_CAP>>,
     /// Per API base: until when (unix seconds) it rate-limits us.
     limited: Mutex<BTreeMap<String, i64>>,
     /// GitHub GETs by account and URL: the ETag and the reply it came with.

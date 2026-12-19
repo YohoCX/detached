@@ -6,7 +6,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ pub const BLOCK: &str = "usage";
 pub const BUILTIN_PRICES_AS_OF: &str = "2026-12-18";
 
 const DAY_MS: i64 = 86_400_000;
+pub const CACHE_TTL: Duration = Duration::from_secs(90 * 86_400);
 
 /// USD per million tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -536,15 +537,36 @@ pub struct Cache {
 
 impl Cache {
     fn read_dir(&self, dir: &Path, out: &mut Vec<TurnRecord>) -> Result<()> {
+        self.read_dir_at(dir, SystemTime::now(), out)
+    }
+
+    pub(crate) fn read_dir_at(
+        &self,
+        dir: &Path,
+        now: SystemTime,
+        out: &mut Vec<TurnRecord>,
+    ) -> Result<()> {
         if store::no_links(dir).is_err() {
             return Ok(());
         }
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                self.entries
+                    .lock()
+                    .unwrap()
+                    .retain(|p, _| p.parent() != Some(dir));
+                return Ok(());
+            }
             Err(e) => return Err(e.into()),
         };
+        let within_ttl = |mtime: SystemTime| {
+            now.duration_since(mtime).is_ok_and(|age| age <= CACHE_TTL)
+                || mtime.duration_since(now).is_ok()
+        };
+        let mut seen = HashSet::new();
         let mut cache = self.entries.lock().unwrap();
+        cache.retain(|_, hit| within_ttl(hit.mtime));
         for entry in entries {
             let Ok(entry) = entry else { continue };
             let path = entry.path();
@@ -557,6 +579,7 @@ impl Cache {
             }
             let Ok(mtime) = meta.modified() else { continue };
             let len = meta.len();
+            seen.insert(path.clone());
             if let Some(hit) = cache.get(&path)
                 && hit.mtime == mtime
                 && hit.len == len
@@ -569,8 +592,11 @@ impl Cache {
                 continue;
             };
             out.push(record.clone());
-            cache.insert(path, CachedTurn { mtime, len, record });
+            if within_ttl(mtime) {
+                cache.insert(path, CachedTurn { mtime, len, record });
+            }
         }
+        cache.retain(|p, _| p.parent() != Some(dir) || seen.contains(p));
         Ok(())
     }
 }
@@ -1533,5 +1559,67 @@ mod tests {
         assert_eq!(codex.totals.prompt_tokens(), 50_000);
         assert_eq!(codex.totals.cache_unrecorded_turns, 0);
         assert_eq!(codex.totals.input_includes_cache_turns, 1);
+    }
+
+    #[test]
+    fn cache_evicts_deleted_files_and_entries_older_than_90_days() {
+        let sb = Sandbox::new();
+        let store = Store::open_global(&sb.state).unwrap();
+        let at = 1_765_000_000_000i64;
+        store
+            .save_turn(&turn(
+                "fresh",
+                "claude",
+                TurnKind::Chat,
+                None,
+                at,
+                None,
+                None,
+            ))
+            .unwrap();
+        store
+            .save_turn(&turn("old", "claude", TurnKind::Chat, None, at, None, None))
+            .unwrap();
+        let dir = store::real_root(&sb.state.data_dir)
+            .unwrap()
+            .join("runs")
+            .join("turns");
+        let fresh_path = dir.join("run-fresh.json");
+        let old_path = dir.join("run-old.json");
+
+        let now = SystemTime::now();
+        let expired_time = now - CACHE_TTL - Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&old_path)
+            .unwrap()
+            .set_modified(expired_time)
+            .unwrap();
+
+        let cache = Cache::default();
+        let mut out = Vec::new();
+        cache.read_dir_at(&dir, now, &mut out).unwrap();
+        assert_eq!(out.len(), 2);
+        {
+            let entries = cache.entries.lock().unwrap();
+            assert!(entries.contains_key(&fresh_path));
+            assert!(!entries.contains_key(&old_path));
+        }
+
+        // Advancing the injected clock past 90 days evicts the previously cached fresh entry.
+        let future = now + CACHE_TTL + Duration::from_secs(60);
+        out.clear();
+        cache.read_dir_at(&dir, future, &mut out).unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(cache.entries.lock().unwrap().is_empty());
+
+        // Deleting a cached file evicts its cache entry on the next scan.
+        out.clear();
+        cache.read_dir_at(&dir, now, &mut out).unwrap();
+        assert!(cache.entries.lock().unwrap().contains_key(&fresh_path));
+        fs::remove_file(&fresh_path).unwrap();
+        out.clear();
+        cache.read_dir_at(&dir, now, &mut out).unwrap();
+        assert!(!cache.entries.lock().unwrap().contains_key(&fresh_path));
     }
 }

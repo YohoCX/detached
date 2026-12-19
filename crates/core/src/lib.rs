@@ -3,6 +3,7 @@ pub mod adapters;
 pub mod api;
 // A backend's protocol stays in a private module of its crate; only its constructor leaves it.
 pub mod backend;
+pub mod capped;
 pub mod chat_index;
 pub mod chat_settings;
 mod claude;
@@ -29,6 +30,7 @@ pub mod plugins;
 pub mod proc;
 pub mod processes;
 pub mod report;
+pub mod retention;
 pub mod run_record;
 pub mod search;
 pub mod secrets;

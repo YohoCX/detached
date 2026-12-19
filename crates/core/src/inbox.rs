@@ -10,6 +10,9 @@ use crate::error::Result;
 use crate::state::AppState;
 use crate::store;
 
+/// Maximum read messages retained per chat inbox; unread messages are never pruned.
+pub const READ_CAP: usize = 100;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
@@ -43,6 +46,26 @@ pub enum WorkerOutcome {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Inbox {
     pub messages: Vec<Message>,
+}
+
+impl Inbox {
+    /// Drops the oldest read messages past `READ_CAP`, preserving all unread messages and order.
+    pub fn prune_read(&mut self) -> bool {
+        let read = self.messages.iter().filter(|m| m.read).count();
+        let mut drop = read.saturating_sub(READ_CAP);
+        if drop == 0 {
+            return false;
+        }
+        self.messages.retain(|m| {
+            if m.read && drop > 0 {
+                drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -295,6 +318,18 @@ pub struct Saved {
     pub councils: HashMap<String, ActiveCouncil>,
 }
 
+impl Saved {
+    pub fn prune_read(&mut self) -> bool {
+        let mut pruned = false;
+        for inbox in self.inboxes.values_mut() {
+            if inbox.messages.iter().filter(|m| m.read).count() > READ_CAP {
+                pruned |= Arc::make_mut(inbox).prune_read();
+            }
+        }
+        pruned
+    }
+}
+
 #[derive(Clone)]
 pub struct Store(PathBuf);
 
@@ -373,5 +408,58 @@ mod tests {
             loaded.inboxes["conductor"].messages,
             saved.inboxes["conductor"].messages
         );
+    }
+
+    #[test]
+    fn prune_read_keeps_newest_100_read_and_all_unread() {
+        let mut inbox = Inbox::default();
+        for i in 0..(READ_CAP + 20) {
+            inbox.messages.push(Message {
+                id: format!("r-{i}"),
+                from: "worker".into(),
+                text: "done".into(),
+                reply_to: None,
+                read: true,
+                read_bytes: 4,
+                report: false,
+                worker: None,
+            });
+            if i % 10 == 0 {
+                inbox.messages.push(Message {
+                    id: format!("u-{i}"),
+                    from: "worker".into(),
+                    text: "pending".into(),
+                    reply_to: None,
+                    read: false,
+                    read_bytes: 0,
+                    report: false,
+                    worker: None,
+                });
+            }
+        }
+        let unread_before: Vec<String> = inbox
+            .messages
+            .iter()
+            .filter(|m| !m.read)
+            .map(|m| m.id.clone())
+            .collect();
+        assert!(inbox.prune_read());
+        assert!(!inbox.prune_read());
+        let read_after: Vec<String> = inbox
+            .messages
+            .iter()
+            .filter(|m| m.read)
+            .map(|m| m.id.clone())
+            .collect();
+        let unread_after: Vec<String> = inbox
+            .messages
+            .iter()
+            .filter(|m| !m.read)
+            .map(|m| m.id.clone())
+            .collect();
+        assert_eq!(read_after.len(), READ_CAP);
+        assert_eq!(read_after.first().map(String::as_str), Some("r-20"));
+        assert_eq!(read_after.last(), Some(&format!("r-{}", READ_CAP + 19)));
+        assert_eq!(unread_after, unread_before);
     }
 }

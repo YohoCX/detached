@@ -33,7 +33,7 @@ const KANBAN_JQL: &str = "statusCategory != Done OR updated >= -14d";
 const AGILE_PAGE: u32 = 50;
 const MAX_PAGES: u32 = 20;
 const AVATAR_MAX_BYTES: u64 = 1 << 20;
-const AVATAR_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+pub(crate) const AVATAR_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 const AVATAR_TYPES: [(&str, &str); 5] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),

@@ -176,6 +176,15 @@ pub fn get<T: Send + 'static>(
     get_key(cx, (None, key), true, make)
 }
 
+/// Shares a resource while a view holds an `Interest` in it.
+pub fn get_for_view<T: Send + 'static>(
+    cx: &mut App,
+    key: String,
+    make: impl FnOnce() -> Resource<T>,
+) -> Entity<Resource<T>> {
+    get_key(cx, (None, key), false, make)
+}
+
 /// Shares a resource and its named call loader within the captured workspace.
 pub fn named<T: Send + 'static>(
     cx: &mut App,
@@ -278,6 +287,13 @@ pub(crate) fn input(cx: &mut App, input: Input<'_>) {
     });
     for (e, apply) in all {
         apply(e, &input, cx);
+    }
+    if let Input::Revoked(id) = input
+        && cx.has_global::<Resources>()
+    {
+        cx.global_mut::<Resources>()
+            .0
+            .retain(|(scope, _), _| scope.as_ref() != Some(id));
     }
 }
 
@@ -983,5 +999,90 @@ mod tests {
             Some(2)
         );
         assert_eq!(cx.read(|cx| late.loaded(cx).and_then(|r| r.value)), Some(2));
+    }
+
+    #[gpui::test]
+    fn view_scoped_get_and_named_evict_when_last_interest_drops(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let policy = Policy {
+            fresh_for: None,
+            poll: None,
+        };
+        let scope = Scope::local("ws".into());
+        let named_res = cx.update(|cx| {
+            named_for_view(
+                cx,
+                scope.clone(),
+                "item:1".into(),
+                policy,
+                vec![],
+                |_, _| Task::ready(Ok(1usize)),
+            )
+        });
+        let first = cx.update(|cx| Interest::new(named_res.clone(), cx));
+        let second = cx.update(|cx| Interest::new(named_res.clone(), cx));
+        let weak_named = named_res.downgrade();
+        drop(named_res);
+        assert!(cx.read(|cx| find_named::<usize>(cx, scope.id(), "item:1").is_some()));
+        drop(first);
+        cx.update(|_| {});
+        assert!(weak_named.upgrade().is_some());
+        assert!(cx.read(|cx| find_named::<usize>(cx, scope.id(), "item:1").is_some()));
+        drop(second);
+        cx.update(|_| {});
+        assert!(weak_named.upgrade().is_none());
+        assert!(cx.read(|cx| find_named::<usize>(cx, scope.id(), "item:1").is_none()));
+
+        let unscoped = cx.update(|cx| {
+            get_for_view(cx, "docs:repo".into(), || {
+                Resource::from_task(
+                    Policy {
+                        fresh_for: None,
+                        poll: None,
+                    },
+                    |_| Task::ready(Ok(2usize)),
+                )
+            })
+        });
+        let held = cx.update(|cx| Interest::new(unscoped.clone(), cx));
+        let weak_unscoped = unscoped.downgrade();
+        drop(unscoped);
+        assert!(cx.read(|cx| find::<usize>(cx, "docs:repo").is_some()));
+        drop(held);
+        cx.update(|_| {});
+        assert!(weak_unscoped.upgrade().is_none());
+        assert!(cx.read(|cx| find::<usize>(cx, "docs:repo").is_none()));
+    }
+
+    #[gpui::test]
+    fn revoking_a_scope_drops_its_retained_resources(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let remote = Scope::local("remote-ws".into());
+        let local = Scope::local("local-ws".into());
+        let make = |scope: Scope, cx: &mut App| {
+            named(
+                cx,
+                scope,
+                "retained".into(),
+                Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![],
+                |_, _| Task::ready(Ok(1usize)),
+            )
+        };
+        let remote_res = cx.update(|cx| make(remote.clone(), cx));
+        let local_res = cx.update(|cx| make(local.clone(), cx));
+        let weak = remote_res.downgrade();
+        drop(remote_res);
+        assert!(cx.read(|cx| find_named::<usize>(cx, remote.id(), "retained").is_some()));
+        cx.update(|cx| input(cx, Input::Revoked(remote.id())));
+        assert!(weak.upgrade().is_none());
+        assert!(cx.read(|cx| find_named::<usize>(cx, remote.id(), "retained").is_none()));
+        assert_eq!(
+            cx.read(|cx| find_named::<usize>(cx, local.id(), "retained")),
+            Some(local_res)
+        );
     }
 }

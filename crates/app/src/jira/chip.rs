@@ -1,7 +1,8 @@
 //! Reusable interactive Jira issue chip, lazy per-key cache, and top-bar branch chip.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
+use detached_core::capped::CapMap;
 use detached_core::tracker::{StatusCategory, TrackerSource, extract_keys};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
@@ -30,12 +31,14 @@ pub(crate) struct JiraChipState {
     pub error: Option<String>,
 }
 
+const ISSUE_CAP: usize = 128;
+
 /// Lazy per-key cache of tracker projects and issue details for any view rendering issue chips.
 #[derive(Default)]
 pub(crate) struct JiraKeyCache {
     scope: Option<ScopeId>,
     projects: Option<Interest<BTreeMap<String, TrackerSource>>>,
-    issues: HashMap<String, (Option<TrackerSource>, Interest<JiraIssueDetail>)>,
+    issues: CapMap<String, (Option<TrackerSource>, Interest<JiraIssueDetail>), ISSUE_CAP>,
 }
 
 impl JiraKeyCache {
@@ -397,9 +400,11 @@ impl Render for BranchJiraChip {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let Some(current) = w.session_current() else {
+            self.cache.issues.clear();
             return div().hidden().into_any_element();
         };
         let Some(st) = Repo::get(cx, current).and_then(Repo::status).cloned() else {
+            self.cache.issues.clear();
             return div().hidden().into_any_element();
         };
         let branch = st.branch.as_deref().unwrap_or_default();
@@ -409,8 +414,10 @@ impl Render for BranchJiraChip {
             .map(|c| c.subject.as_str())
             .unwrap_or_default();
         let Some((key, state)) = self.cache.key_for(&scope, [branch, subject], cx) else {
+            self.cache.issues.clear();
             return div().hidden().into_any_element();
         };
+        self.cache.issues.retain(|k, _| *k == key);
         issue_chip("branch.jira", &key, &state, scope, window, cx).into_any_element()
     }
 }

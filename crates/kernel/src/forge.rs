@@ -85,7 +85,7 @@ pub fn current_mr(
         On::Mrs(repo.into()),
     ];
     let repo = repo.to_string();
-    resource::named(cx, scope, key, MR, on, move |scope, cx| {
+    resource::named_for_view(cx, scope, key, MR, on, move |scope, cx| {
         scope.forge_read(cx, repo.clone(), ForgeRead::CurrentMr, |view| match view {
             ForgeView::CurrentMr(mr) => Some(mr),
             _ => None,
@@ -173,7 +173,7 @@ pub fn pipelines(
         On::Pipelines(repo.into()),
     ];
     let repo = repo.to_string();
-    resource::named(cx, scope, key, PIPELINES, on, move |scope, cx| {
+    let load = move |scope: &Scope, cx: &App| {
         scope.forge_read(
             cx,
             repo.clone(),
@@ -183,7 +183,12 @@ pub fn pipelines(
                 _ => None,
             },
         )
-    })
+    };
+    if mr.is_none() && !all {
+        resource::named(cx, scope, key, PIPELINES, on, load)
+    } else {
+        resource::named_for_view(cx, scope, key, PIPELINES, on, load)
+    }
 }
 
 pub fn pipeline_hosts(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<PipelineHosts>> {
@@ -1591,5 +1596,40 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[gpui::test]
+    fn per_item_forge_resources_evict_when_their_interest_drops(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let repo = "/tmp/fake-repo";
+
+        let mr = cx.update(|cx| current_mr(cx, scope.clone(), repo, "feat"));
+        let mr_weak = mr.downgrade();
+        let mr_held = cx.update(|cx| Interest::new(mr, cx));
+        drop(mr_held);
+        cx.update(|_| {});
+        assert!(mr_weak.upgrade().is_none());
+
+        let mr_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, Some(7), false));
+        let mr_pipe_weak = mr_pipe.downgrade();
+        let mr_pipe_held = cx.update(|cx| Interest::new(mr_pipe, cx));
+        drop(mr_pipe_held);
+        cx.update(|_| {});
+        assert!(mr_pipe_weak.upgrade().is_none());
+
+        let all_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, true));
+        let all_pipe_weak = all_pipe.downgrade();
+        let all_pipe_held = cx.update(|cx| Interest::new(all_pipe, cx));
+        drop(all_pipe_held);
+        cx.update(|_| {});
+        assert!(all_pipe_weak.upgrade().is_none());
+
+        // Active-branch pipelines stay retained so `loaded_pipelines` can read them without an active view.
+        let branch_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false));
+        let branch_held = cx.update(|cx| Interest::new(branch_pipe, cx));
+        drop(branch_held);
+        cx.update(|_| {});
+        assert!(cx.read(|cx| loaded_pipelines(cx, repo).is_some()));
     }
 }

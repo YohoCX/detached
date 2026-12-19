@@ -24,7 +24,7 @@ pub fn compare_line_counts(
 ) -> Entity<Resource<WorkingLineCounts>> {
     let scope = Workspace::get(cx).scope().clone();
     let path = repo.to_owned();
-    resource::named(
+    resource::named_for_view(
         cx,
         scope,
         format!(

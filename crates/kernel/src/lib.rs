@@ -30,6 +30,7 @@ pub mod pty;
 pub mod remote;
 pub mod repo;
 pub mod resource;
+pub mod retention;
 pub mod secrets;
 pub mod session;
 pub mod settings;
@@ -157,6 +158,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     autofetch::init(cx);
     plugins::init(cx);
     session::plan_loop::recover(cx);
+    retention::init(cx);
 }
 
 /// Core's state, for the calls that go through `blocking`.
