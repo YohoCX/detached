@@ -1837,3 +1837,59 @@ fn ask_sheet_drops_duplicate_labels_and_mission_peek_uses_compact_repo_table(
     app.click(("mission.peek.repo", 0usize));
     assert!(app.find(("mission.peek.repo.files", 0usize)).is_none());
 }
+
+#[gpui_kit::test]
+fn toast_countdown_re_renders_toast_without_notifying_activity(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::AppContext;
+
+    let app = &mut open_app(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let activity_hits = Rc::new(Cell::new(0usize));
+    let notice_hits = Rc::new(Cell::new(0usize));
+    let (a_seen, n_seen) = (activity_hits.clone(), notice_hits.clone());
+    let _obs = app.update(|_, cx| {
+        let notices = cx.new(detached_app::notices::Notices::new);
+        let a = cx.observe(&kernel::activity::Activity::global(cx), move |_, _| {
+            a_seen.set(a_seen.get() + 1)
+        });
+        let n = cx.observe(&notices, move |_, _| n_seen.set(n_seen.get() + 1));
+        (notices, a, n)
+    });
+    let id = app.activity(|a, cx| {
+        a.notify(
+            Notice {
+                level: Level::Info,
+                signal: Some(ToastSignal::Ready),
+                title: "Build ready".into(),
+                action: Some(("Open".into(), ToastAction::Command("panel.events".into()))),
+                duration_ms: Some(4_000),
+                ..Notice::default()
+            },
+            cx,
+        )
+    });
+    settle(app);
+    let el = ElementId::from(("notice", id as usize));
+    assert_eq!(label(app, "toast.status").as_deref(), Some("4s"));
+
+    activity_hits.set(0);
+    notice_hits.set(0);
+    app.executor().advance_clock(Duration::from_secs(1));
+    settle(app);
+    assert_eq!(
+        activity_hits.get(),
+        0,
+        "toast ticks must not notify Activity"
+    );
+    assert_eq!(notice_hits.get(), 4, "toast ticks must notify Notices");
+    assert_eq!(label(app, "toast.status").as_deref(), Some("3s"));
+
+    app.executor().advance_clock(Duration::from_secs(3));
+    settle(app);
+    assert_eq!(activity_hits.get(), 1);
+    assert!(app.find(el).is_none());
+}

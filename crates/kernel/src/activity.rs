@@ -3,10 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use detached_core::state::AppState;
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
+use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 
 use crate::blocking;
@@ -104,6 +105,8 @@ impl Logged {
 
 /// What the Events app keeps at most.
 const LOG: usize = 500;
+/// Active toasts kept at most; older ones drop while remaining in `log`.
+const NOTICES: usize = 50;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
@@ -116,6 +119,9 @@ pub struct OpEnded {
     pub scope: ScopeId,
     pub repo: String,
 }
+
+/// Emitted on toast countdown and pause updates so only toast views re-render.
+pub struct NoticeTick;
 
 #[derive(Default)]
 pub struct Activity {
@@ -142,6 +148,7 @@ struct GlobalActivity(Entity<Activity>);
 impl Global for GlobalActivity {}
 
 impl EventEmitter<OpEnded> for Activity {}
+impl EventEmitter<NoticeTick> for Activity {}
 
 pub(crate) fn init(cx: &mut App) {
     let activity = cx.new(|_| Activity::default());
@@ -372,7 +379,11 @@ impl Activity {
             .detach();
         }
         self.notices.push(n);
-        cx.notify();
+        if self.notices.len() > NOTICES {
+            self.dismiss(self.notices[0].id, cx);
+        } else {
+            cx.notify();
+        }
         id
     }
 
@@ -389,7 +400,7 @@ impl Activity {
             self.dismiss(id, cx);
             return false;
         }
-        cx.notify();
+        cx.emit(NoticeTick);
         true
     }
 
@@ -409,7 +420,7 @@ impl Activity {
             self.paused.remove(&id)
         };
         if changed {
-            cx.notify();
+            cx.emit(NoticeTick);
         }
     }
 
@@ -420,14 +431,14 @@ impl Activity {
             self.keyboard_paused.remove(&id)
         };
         if changed {
-            cx.notify();
+            cx.emit(NoticeTick);
         }
     }
 
     pub fn set_notice_hint_mode(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.hint_mode != open {
             self.hint_mode = open;
-            cx.notify();
+            cx.emit(NoticeTick);
         }
     }
 
@@ -540,21 +551,30 @@ impl Activity {
                 .ok();
             },
         );
-        let repo = repo.to_string();
-        let life = crate::Lifetime::of(cx);
+        // Created before spawn so dropping an unpolled Task still clears the op.
+        let mut guard = OpGuard {
+            op: Some((id, scope, repo.to_string())),
+            core: crate::core(cx).clone(),
+            activity: cx.weak_entity(),
+            life: crate::Lifetime::of(cx),
+            cx: cx.to_async(),
+        };
         cx.spawn(async move |this, cx| {
             let r = done.await;
-            if !life.is_closed() {
-                this.update(cx, |a, cx| {
-                    a.ops.retain(|o| o.id != id);
-                    a.op_scopes.remove(&id);
-                    cx.emit(OpEnded { scope, repo });
-                    cx.notify();
-                })
-                .ok();
+            if let Some((id, scope, repo)) = guard.op.take()
+                && !guard.life.is_closed()
+            {
+                this.update(cx, |a, cx| a.end_op(id, scope, repo, cx)).ok();
             }
             r
         })
+    }
+
+    fn end_op(&mut self, id: u64, scope: ScopeId, repo: String, cx: &mut Context<Self>) {
+        self.ops.retain(|o| o.id != id);
+        self.op_scopes.remove(&id);
+        cx.emit(OpEnded { scope, repo });
+        cx.notify();
     }
 
     pub fn cancel_op(id: u64, cx: &App) {
@@ -562,9 +582,38 @@ impl Activity {
     }
 }
 
+struct OpGuard {
+    op: Option<(u64, ScopeId, String)>,
+    core: Arc<AppState>,
+    activity: WeakEntity<Activity>,
+    life: crate::Lifetime,
+    cx: AsyncApp,
+}
+
+impl Drop for OpGuard {
+    fn drop(&mut self) {
+        if let Some((id, scope, repo)) = self.op.take() {
+            self.core.ops.cancel(id);
+            if !self.life.is_closed() {
+                let (activity, life) = (self.activity.clone(), self.life.clone());
+                // Defer so dropping inside an Activity or App borrow never re-enters App.
+                self.cx
+                    .spawn(async move |cx| {
+                        if !life.is_closed() {
+                            activity
+                                .update(cx, |a, cx| a.end_op(id, scope, repo, cx))
+                                .ok();
+                        }
+                    })
+                    .detach();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::atomic::Ordering;
 
@@ -642,6 +691,16 @@ mod tests {
     #[gpui::test]
     fn info_notices_go_after_6_s_and_others_stay(cx: &mut TestAppContext) {
         let (_dir, activity) = boot(cx);
+        let (a_hits, t_hits) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
+        let (a_seen, t_seen) = (a_hits.clone(), t_hits.clone());
+        let _subs = cx.update(|cx| {
+            (
+                cx.observe(&activity, move |_, _| a_seen.set(a_seen.get() + 1)),
+                cx.subscribe(&activity, move |_, _: &NoticeTick, _| {
+                    t_seen.set(t_seen.get() + 1)
+                }),
+            )
+        });
         let notice = |level| Notice {
             level,
             title: "t".into(),
@@ -654,9 +713,14 @@ mod tests {
             )
         });
         assert_ne!(info, warn);
+        cx.run_until_parked();
+        a_hits.set(0);
+        t_hits.set(0);
         cx.executor().advance_clock(Duration::from_secs(5));
+        assert_eq!((a_hits.get(), t_hits.get()), (0, 20));
         assert_eq!(activity.read_with(cx, |a, _| a.notices.len()), 2);
         cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!((a_hits.get(), t_hits.get()), (1, 23));
         let ids = activity.read_with(cx, |a, _| {
             a.notices.iter().map(|n| n.id).collect::<Vec<_>>()
         });
@@ -882,6 +946,70 @@ mod tests {
             assert_eq!(a.log.len(), 1);
             assert_eq!(a.log[0].level, Level::Info);
             assert_eq!(a.log[0].text, "Export ready\nSaved to disk");
+        });
+    }
+
+    #[gpui::test]
+    fn dropping_an_op_ends_it_and_cancels_the_work(cx: &mut TestAppContext) {
+        let (_dir, activity) = boot(cx);
+        let ended = Rc::new(RefCell::new(vec![]));
+        let seen = ended.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&activity, move |_, e: &OpEnded, _| {
+                seen.borrow_mut().push(e.repo.clone())
+            })
+        });
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let task = activity.update(cx, |a, cx| {
+            a.run_op(
+                "/r",
+                "Fetch",
+                move |core, id, _| {
+                    core.op(id, |c| {
+                        while !c.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                    });
+                    let _ = done_tx.send(());
+                },
+                cx,
+            )
+        });
+        assert_eq!(activity.read_with(cx, |a, _| a.ops.len()), 1);
+        drop(task);
+        cx.run_until_parked();
+        done_rx
+            .recv_timeout(detached_core::testutil::scaled(Duration::from_secs(5)))
+            .unwrap();
+        // Dropping an unpolled Task inside an Activity update must not re-enter App.
+        activity.update(cx, |a, cx| drop(a.run_op("/u", "Fetch", |_, _, _| {}, cx)));
+        cx.run_until_parked();
+        assert!(activity.read_with(cx, |a, _| a.ops.is_empty() && a.op_scopes.is_empty()));
+        assert_eq!(*ended.borrow(), ["/r", "/u"]);
+    }
+
+    #[gpui::test]
+    fn notices_cap_at_50_dropping_the_oldest(cx: &mut TestAppContext) {
+        let (_dir, activity) = boot(cx);
+        let note = |level, title| Notice {
+            level,
+            title,
+            ..Notice::default()
+        };
+        let first = activity.update(cx, |a, cx| {
+            let first = a.notify(note(Level::Info, "n0".into()), cx);
+            a.set_paused(first, true, cx);
+            for i in 1..(NOTICES + 5) {
+                a.notify(note(Level::Error, format!("n{i}")), cx);
+            }
+            first
+        });
+        activity.read_with(cx, |a, _| {
+            assert_eq!(a.notices.len(), NOTICES);
+            assert_eq!(a.notices[0].title, "n5");
+            assert_eq!(a.notices[NOTICES - 1].title, "n54");
+            assert!(a.remaining(first).is_none() && !a.paused.contains(&first));
+            assert_eq!(a.log.len(), NOTICES + 4);
         });
     }
 }

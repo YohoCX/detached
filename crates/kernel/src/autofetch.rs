@@ -41,6 +41,9 @@ pub(crate) fn init(cx: &mut App) {
         let state = cx.global_mut::<AutoFetch>();
         state.seconds = seconds;
         state.timer = timer;
+        if seconds == 0 {
+            state.batch = None;
+        }
     })
     .detach();
     cx.on_app_quit(|cx| {
@@ -50,6 +53,12 @@ pub(crate) fn init(cx: &mut App) {
         std::future::ready(())
     })
     .detach();
+}
+
+pub(crate) fn cancel(cx: &mut App) {
+    if cx.has_global::<AutoFetch>() {
+        cx.global_mut::<AutoFetch>().batch = None;
+    }
 }
 
 pub fn set_manual_batch(running: bool, cx: &mut App) {
@@ -62,7 +71,7 @@ fn manual_busy(cx: &App) -> bool {
             .read(cx)
             .ops
             .iter()
-            .any(|op| matches!(op.label.as_str(), "Fetch" | "Pull"))
+            .any(|op| matches!(op.label.as_str(), "Fetch" | "Pull" | "Prune"))
 }
 
 fn tick(cx: &mut App) {
@@ -158,7 +167,10 @@ fn finish(scope: &ScopeId, repo: &str, result: detached_core::error::Result<bool
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+    use std::net::TcpListener;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use detached_core::git::{pull::set_auto_fetch_seconds, testutil::Sandbox};
     use gpui::TestAppContext;
@@ -170,6 +182,23 @@ mod tests {
     fn advance(cx: &TestAppContext, seconds: u64) {
         cx.executor().advance_clock(Duration::from_secs(seconds));
         cx.run_until_parked();
+    }
+
+    fn silent_remote() -> (String, Arc<AtomicBool>, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r.git", listener.local_addr().unwrap());
+        let connected = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (c, d) = (connected.clone(), closed.clone());
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                c.store(true, Ordering::SeqCst);
+                let mut buf = [0u8; 64];
+                while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+                d.store(true, Ordering::SeqCst);
+            }
+        });
+        (url, connected, closed)
     }
 
     #[gpui::test]
@@ -218,6 +247,28 @@ mod tests {
         assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
         assert_eq!(cx.read(behind), Some(0));
         cx.update(|cx| set_manual_batch(false, cx));
+        let prune = cx.update(|cx| {
+            Activity::global(cx).update(cx, |a, cx| {
+                a.run_op(
+                    &path,
+                    "Prune",
+                    |core, id, _| {
+                        core.op(id, |c| {
+                            while !c.load(Ordering::SeqCst) {
+                                std::thread::yield_now();
+                            }
+                        })
+                    },
+                    cx,
+                )
+            })
+        });
+        assert!(cx.read(manual_busy));
+        advance(cx, 300);
+        assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
+        drop(prune);
+        cx.run_until_parked();
+        assert!(!cx.read(manual_busy));
         advance(cx, 299);
         assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
         advance(cx, 1);
@@ -280,5 +331,56 @@ mod tests {
         advance(cx, 2);
         wait_until(cx, |cx| !failed(cx));
         cx.read(|cx| assert!(Activity::global(cx).read(cx).notices.is_empty()));
+    }
+
+    #[gpui::test]
+    fn disabling_or_switching_workspaces_cancels_an_in_flight_batch(cx: &mut TestAppContext) {
+        let (url1, conn1, closed1) = silent_remote();
+        let (url2, conn2, closed2) = silent_remote();
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let other = sb.clone_pair("other");
+        let (path, other_path) = (work.display().to_string(), other.display().to_string());
+        for (repo, url) in [(&work, url1.as_str()), (&other, url2.as_str())] {
+            sb.git(repo, &["remote", "set-url", "origin", url]);
+            sb.git(repo, &["config", "remote.origin.proxy", ""]);
+        }
+        sb.state.add_folder(None, path.clone()).unwrap();
+        let other_id = sb.state.save_workspace("Other".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(other_id.clone()), other_path.clone())
+            .unwrap();
+
+        let Sandbox { dir: _dir, state } = sb;
+        let state = Arc::new(state);
+        cx.update(|cx| crate::init(state.clone(), cx));
+        wait_until(cx, |cx| {
+            !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
+        });
+        let orig_repo = cx.read(|cx| Workspace::get(cx).repo(&path).unwrap().clone());
+        advance(cx, 300);
+        wait_until(cx, |_| conn1.load(Ordering::SeqCst));
+
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.switch(other_id.clone(), cx));
+        });
+        assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
+        wait_until(cx, |_| closed1.load(Ordering::SeqCst));
+        wait_until(cx, |cx| {
+            !crate::invalidate::rescanning(cx)
+                && Workspace::get(cx).local_id().workspace == other_id
+        });
+        assert!(orig_repo.read_with(cx, |r, _| r.auto_fetch_error.is_none()));
+
+        advance(cx, 300);
+        wait_until(cx, |_| conn2.load(Ordering::SeqCst));
+        let save = cx.update(|cx| blocking::run(cx, move || set_auto_fetch_seconds(&state, 0)));
+        cx.foreground_executor().block_test(save).unwrap();
+        wait_until(cx, |cx| cx.global::<AutoFetch>().seconds == 0);
+        assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
+        wait_until(cx, |_| closed2.load(Ordering::SeqCst));
+        assert!(cx.read(|cx| {
+            Repo::get(cx, &other_path).is_some_and(|r| r.auto_fetch_error.is_none())
+        }));
     }
 }
