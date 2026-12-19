@@ -1255,6 +1255,8 @@ fn an_idle_session_a_slash_command_or_a_claude_without_replay_leaves_a_steer_to_
     assert!(steer(&s, "say steered").0);
     until(&s.1, |_, e| matches!(e, Event::Ended(..)));
 
+    // A fresh app: the version probe is cached per binary for an app's life.
+    let run = boot();
     std::fs::write(
         run.sb.dir.path().join("claude-config/fake-version"),
         "2.1.300",
