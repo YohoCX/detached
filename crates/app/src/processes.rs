@@ -2,8 +2,6 @@
 //! the selected one's log and what agents may do with it, and a form that defines one. A shell is
 //! not a process: agents never read or type into one.
 
-use std::collections::{HashMap, HashSet};
-
 use detached_core::error::Error;
 use detached_core::host::Op;
 use detached_core::processes::{Agents, Definition, Entry, gate, scripts::Candidate};
@@ -194,7 +192,7 @@ struct Processes {
     error: Option<String>,
     busy: bool,
     job: u64,
-    runs: HashMap<EntityId, Subscription>,
+    watched_log: Option<(EntityId, Subscription)>,
     _workspace: Subscription,
     _settings: Subscription,
     _runs: Subscription,
@@ -217,7 +215,7 @@ impl Processes {
             error: None,
             busy: false,
             job: 0,
-            runs: HashMap::new(),
+            watched_log: None,
             _workspace: Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
             _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
             _runs: procs::observe_runs(cx),
@@ -1154,17 +1152,20 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
 impl Render for Processes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.entries(cx);
-        let mut seen = HashSet::new();
-        if let Some(repo) = &self.repo {
-            for e in &entries {
-                if let Some(p) = procs::get_in(cx, self.scope.id(), repo, &e.name) {
-                    seen.insert(p.entity_id());
-                    (self.runs.entry(p.entity_id()))
-                        .or_insert_with(|| cx.observe(&p, |_, _, cx| cx.notify()));
-                }
+        let watched = self
+            .scope
+            .id()
+            .is_local()
+            .then(|| self.repo.as_deref().zip(self.selected.as_deref()))
+            .flatten()
+            .and_then(|(repo, name)| procs::get_in(cx, self.scope.id(), repo, name));
+        match watched {
+            Some(p) if self.watched_log.as_ref().map(|(id, _)| *id) != Some(p.entity_id()) => {
+                self.watched_log = Some((p.entity_id(), cx.observe(&p, |_, _, cx| cx.notify())));
             }
+            None => self.watched_log = None,
+            _ => {}
         }
-        self.runs.retain(|id, _| seen.contains(id));
         let log = self
             .repo
             .as_ref()

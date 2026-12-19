@@ -14,9 +14,9 @@ use detached_core::types::{
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, EntityId, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{FileData, FileSource, Machine, PreviewDocs};
 use kernel::council::{self, live};
@@ -1381,6 +1381,7 @@ pub(crate) fn toggle_ci(window: &mut Window, cx: &mut App) {
 struct ProcessesState {
     defs: HashMap<String, Interest<Vec<ProcEntry>>>,
     ports: Option<(kernel::calls::ScopeId, Interest<Vec<Port>>)>,
+    watched_log: Option<(EntityId, Subscription)>,
     _subs: [Subscription; 3],
 }
 
@@ -1395,6 +1396,7 @@ impl ProcessesState {
         let mut this = Self {
             defs: HashMap::new(),
             ports: None,
+            watched_log: None,
             _subs,
         };
         this.sync(cx);
@@ -1542,12 +1544,13 @@ impl ProcessesState {
             .collect()
     }
 
-    fn detail(&self, row: &Row, cx: &App) -> AnyElement {
+    fn detail(&mut self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let mut parts = row.id.split('\0');
         match parts.next() {
             Some("proc") => {
                 let (Some(repo), Some(name)) = (parts.next(), parts.next()) else {
+                    self.watched_log = None;
                     return div().into_any_element();
                 };
                 let repos = screen_repos(cx);
@@ -1556,6 +1559,16 @@ impl ProcessesState {
                     .find(|p| p.repo == repo && p.name == name);
                 let scope = Workspace::get(cx).scope().clone();
                 let run = procs::get_in(cx, scope.id(), repo, name);
+                match (&run, scope.id().is_local()) {
+                    (Some(p), true)
+                        if self.watched_log.as_ref().map(|(id, _)| *id) != Some(p.entity_id()) =>
+                    {
+                        self.watched_log =
+                            Some((p.entity_id(), cx.observe(p, |_, _, cx| cx.notify())));
+                    }
+                    (None, _) | (_, false) => self.watched_log = None,
+                    _ => {}
+                }
                 let running = run.as_ref().is_some_and(|p| p.read(cx).running());
                 let log_lines: Vec<String> = run
                     .as_ref()
@@ -1762,6 +1775,7 @@ impl ProcessesState {
                     .into_any_element()
             }
             Some("file") => {
+                self.watched_log = None;
                 let (Some(repo), Some(path)) = (parts.next(), parts.next()) else {
                     return div().into_any_element();
                 };
@@ -1838,7 +1852,10 @@ impl ProcessesState {
                     )
                     .into_any_element()
             }
-            _ => div().into_any_element(),
+            _ => {
+                self.watched_log = None;
+                div().into_any_element()
+            }
         }
     }
 }
@@ -1865,7 +1882,7 @@ pub(crate) fn toggle_processes(window: &mut Window, cx: &mut App) {
                 .empty("No processes or modified files in this session.")
                 .section("Processes", move |cx| proc_state.read(cx).process_rows(cx))
                 .section("Files", move |cx| file_state.read(cx).file_rows(cx))
-                .detail(move |row, _, cx| detail_state.read(cx).detail(row, cx))
+                .detail(move |row, _, cx| detail_state.update(cx, |s, cx| s.detail(row, cx)))
                 .section_key(0, "s", "Start / Stop", |row, _, cx| {
                     let Some((repo, name)) = parse_proc_id(&row.id) else {
                         return;

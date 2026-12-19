@@ -40,6 +40,7 @@ const HEARTBEAT: Duration = Duration::from_secs(3);
 const SILENCE: Duration = Duration::from_secs(12);
 const DOWN_AFTER: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(30);
 const MAX_TCP_TUNNELS_PER_PEER: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +396,7 @@ async fn follow(
     let started = cx.background_executor().now();
     let mut down_base = None;
     let mut retry = false;
+    let mut backoff = RETRY;
     loop {
         let now = cx.background_executor().now();
         let Ok(mut down_at) = this.update(cx, |remote, cx| {
@@ -422,8 +424,11 @@ async fn follow(
         let until_down = down_at.saturating_duration_since(now);
         if retry {
             let delay = if until_down.is_zero() {
-                RETRY
+                let delay = backoff;
+                backoff = (backoff * 2).min(RETRY_MAX);
+                delay
             } else {
+                backoff = RETRY;
                 RETRY.min(until_down)
             };
             let timer = cx.background_executor().timer(delay);
@@ -438,6 +443,7 @@ async fn follow(
                 let now = cx.background_executor().now();
                 down_base = Some(now);
                 down_at = now + DOWN_AFTER;
+                backoff = RETRY;
                 if this
                     .update(cx, |remote, cx| {
                         if !matches!(remote.state, LinkState::Refused(Access::Revoked)) {
@@ -540,11 +546,13 @@ async fn follow(
                 }
                 down_base = Some(cx.background_executor().now());
                 retry = false;
+                backoff = RETRY;
                 continue;
             }
             _ => continue,
         };
         down_base = None;
+        backoff = RETRY;
         let applied = this.update(cx, |remote, cx| {
             let devices = apply(&scope, &ticket, snapshot, true, cx)?;
             remote.snapshot_gen = remote.snapshot_gen.saturating_add(1);
@@ -2427,5 +2435,99 @@ mod tests {
         drop(remote);
         drop(client);
         assert!(matches!(foreground.block_test(task), WriteOutcome::Unknown));
+    }
+
+    #[gpui::test]
+    fn down_host_backs_off_dials_and_resets_on_retry_and_online(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+
+        let _client = crate::boot(cx);
+        let dials = Rc::new(Cell::new(0usize));
+        let online = Rc::new(Cell::new(false));
+        let (tx, mut pipes) = mpsc::unbounded();
+        let remote = {
+            let dials = dials.clone();
+            let online = online.clone();
+            cx.update(|cx| {
+                Remote::connect(
+                    "home".into(),
+                    "workspace".into(),
+                    move || {
+                        dials.set(dials.get() + 1);
+                        if online.get() {
+                            let (c, h) = Pipe::pair();
+                            tx.unbounded_send(h).unwrap();
+                            std::future::ready(Ok(c))
+                        } else {
+                            std::future::ready(Err(Error::Other("offline".into())))
+                        }
+                    },
+                    cx,
+                )
+            })
+        };
+
+        // Reach Down after DOWN_AFTER of 1s retries.
+        for _ in 0..30 {
+            tick(cx, RETRY);
+        }
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
+
+        // While Down: 1s, 2s, 4s, 8s, 16s, 30s, 30s.
+        let eps = Duration::from_millis(10);
+        for secs in [1, 2, 4, 8, 16, 30, 30] {
+            dials.set(0);
+            tick(cx, Duration::from_secs(secs) - eps);
+            assert_eq!(dials.get(), 0, "dialed early during {secs}s backoff");
+            tick(cx, eps);
+            assert_eq!(dials.get(), 1, "expected dial at {secs}s backoff");
+        }
+
+        // Manual Retry wakes immediately and resets backoff back to 1s.
+        dials.set(0);
+        tick(cx, RETRY);
+        assert_eq!(dials.get(), 0);
+        cx.read(|cx| remote.read(cx).retry());
+        cx.run_until_parked();
+        assert_eq!(dials.get(), 1);
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Connecting));
+
+        for _ in 0..30 {
+            tick(cx, RETRY);
+        }
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
+        for secs in [1, 2] {
+            dials.set(0);
+            tick(cx, Duration::from_secs(secs) - eps);
+            assert_eq!(dials.get(), 0, "after retry: dialed early at {secs}s");
+            tick(cx, eps);
+            assert_eq!(dials.get(), 1, "after retry: expected dial at {secs}s");
+        }
+
+        // Coming Online resets backoff back to 1s on the next outage.
+        online.set(true);
+        tick(cx, Duration::from_secs(4));
+        let foreground = cx.foreground_executor();
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        foreground.block_test(welcome(
+            &mut feed,
+            &ticket("boot", 1),
+            snapshot("up", 1, REPO),
+        ));
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
+
+        online.set(false);
+        drop(feed);
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting));
+        for _ in 0..30 {
+            tick(cx, RETRY);
+        }
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
+        dials.set(0);
+        tick(cx, RETRY - eps);
+        assert_eq!(dials.get(), 0);
+        tick(cx, eps);
+        assert_eq!(dials.get(), 1);
     }
 }

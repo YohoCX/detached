@@ -63,7 +63,9 @@ impl Pty {
 
     #[cfg(unix)]
     fn signal_foreground(&self, signal: libc::c_int) {
-        if let Some(pg) = self.master.process_group_leader() {
+        if let Some(pg) = self.master.process_group_leader()
+            && pg > 0
+        {
             // SAFETY: a signal to a process group.
             unsafe { libc::killpg(pg, signal) };
         }

@@ -343,6 +343,11 @@ fn start_run(
         mut child,
     } = pty::spawn(cmd, size)?;
     let pid = child.process_id().unwrap_or(0);
+    #[cfg(unix)]
+    if pid == 0 || pid > i32::MAX as u32 {
+        let _ = child.kill();
+        return Err(Error::Other("No process id.".into()));
+    }
     #[cfg(windows)]
     let job = {
         let handle = child
@@ -386,8 +391,7 @@ fn start_run(
         let status = child.wait();
         // What it started outlives it in its group or job, which Stop still reaches meanwhile.
         #[cfg(unix)]
-        // SAFETY: signal 0 only checks that the group has a process.
-        let alive = || unsafe { libc::killpg(pid as i32, 0) } == 0;
+        let alive = || group_alive(pid);
         #[cfg(windows)]
         let alive = || held.active();
         while alive() {
@@ -436,6 +440,10 @@ impl Stopper {
     /// Asks its process group to end, kills it after `proc::GRACE`; returns once all of it ended.
     /// On Windows its job is ended at once.
     pub fn stop(&self) {
+        #[cfg(unix)]
+        if self.pid == 0 || self.pid > i32::MAX as u32 {
+            return;
+        }
         for term in [true, false] {
             if self.ended(Duration::ZERO) {
                 return;
@@ -461,6 +469,12 @@ impl Drop for Run {
     fn drop(&mut self) {
         self.pty.hangup();
     }
+}
+
+#[cfg(unix)]
+fn group_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the group has a process.
+    pid > 0 && pid <= i32::MAX as u32 && unsafe { libc::killpg(pid as i32, 0) } == 0
 }
 
 fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> Result<()> {
@@ -1019,5 +1033,20 @@ mod tests {
         };
         let got = printed(&sb, &repo, &def);
         assert_eq!(got[0], Output::Line("got-from-zprofile".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pid_zero_is_never_signaled_or_polled() {
+        assert!(!group_alive(0));
+        assert!(!group_alive(u32::MAX));
+        let ended = Arc::new((Mutex::new(false), Condvar::new()));
+        Stopper { pid: 0, ended }.stop();
+        let ended = Arc::new((Mutex::new(false), Condvar::new()));
+        Stopper {
+            pid: u32::MAX,
+            ended,
+        }
+        .stop();
     }
 }

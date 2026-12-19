@@ -139,6 +139,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
         });
     }
     pty::init(cx);
+    proc::init(cx);
     activity::init(cx);
     crash::check(cx).detach();
     settings::init(cx);

@@ -826,7 +826,10 @@ fn attrs(bits: u16) -> Attrs {
 }
 
 extern "C" fn write_pty(_: Handle, ud: *mut c_void, data: *const u8, len: usize) {
-    // SAFETY: ud is the terminal's boxed listener and data a slice for the length of the call.
+    if ud.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: ud is the terminal's boxed listener and data a non-null slice for the call.
     let listener = unsafe { &*ud.cast::<Listener>() };
     if let Some(input) = &listener.input
         && !listener.replaying.get()
@@ -973,5 +976,15 @@ mod tests {
             cursor_move |= cell.row == 4 && cell.col == 8 && cell.text == "X";
         });
         assert!(restored && cursor_move);
+    }
+
+    #[test]
+    fn write_pty_ignores_null_and_empty_slices() {
+        let term = Term::new(Some(pty::Io::new().input()), None).unwrap();
+        let ud = (&*term.listener as *const Listener).cast_mut().cast();
+        write_pty(null_mut(), null_mut(), null(), 0);
+        write_pty(null_mut(), ud, null(), 0);
+        write_pty(null_mut(), ud, null(), 4);
+        write_pty(null_mut(), ud, b"x".as_ptr(), 0);
     }
 }
