@@ -1,0 +1,7 @@
+4d4a0b2d3efe4eb7 crates/app/src/sessions/overview/changes.rs::operation 2
+7302325f87071966 crates/app/src/remote/pair.rs::section_label 2
+8a6b47f2ec5ee00b crates/kernel/src/pty.rs::from 2
+910f104d1abbd617 crates/app/src/forge/pipelines.rs::matches 2
+ba881f630dc9436a crates/kernel/src/calls.rs::written 3
+cdf969e1de8e7c88 crates/app/src/council/mod.rs::set_repo_scope 2
+e504f03a24181a9c crates/acp/src/history.rs::records 2
